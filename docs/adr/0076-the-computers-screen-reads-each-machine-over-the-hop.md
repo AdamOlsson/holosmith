@@ -55,10 +55,10 @@ rather than as "you are looking at it from the wrong machine". `hostRef(host, re
 byte for byte.
 
 `main.ts` keeps passing the host the way it already passes the id: each section's closure captures it
-(`composerSection(host, id, …)`, `changesSection(host, id, …)`, `deleteSection(host, id, …)`,
-`openSessionStream(host, id, …)`, `applyChange(…, host)`), so there is no module-level "current machine" to get out
-of step with what is on screen. A row carries its host in `data-host`, because the row is also a stream's owner and
-`main.ts` keeps no state beyond the DOM (ADR-0017).
+(`composerSection(host, id, …)`, `changesSection(host, id, …)`, `openSessionStream(host, id, …)`,
+`applyChange(…, host)`, and since ADR-0133 a row's delete, which reads its row's `data-host`), so there is no
+module-level "current machine" to get out of step with what is on screen. A row carries its host in `data-host`,
+because the row is also a stream's owner and `main.ts` keeps no state beyond the DOM (ADR-0017).
 
 **The session's page names its machine in the address**: `/sessions/<id>` is this machine's and
 `/hosts/<host>/sessions/<id>` is another's — the API's own prefix, one level out. A query string would have been the
@@ -132,7 +132,7 @@ the fork this decision exists to prevent.
 
 Removal is a request to **this** machine's registry and never a forwarded one — a registry is each machine's own,
 and the hub's route refuses to relay `hosts/…` (ADR-0074). `409 host_busy` shows its message *and* offers one forced
-retry (`?force=true`), which is `deleteSection`'s `unsaved_work` arm one registry out: the API's sentence names the
+retry (`?force=true`), which is a session delete's `unsaved_work` arm one registry out: the API's sentence names the
 sessions that are still live, and the button is the operator saying they meant it.
 
 The screen redraws from the server after an add or a remove rather than patching a card from a guess: the probe's

@@ -58,14 +58,56 @@ section {
   gap: 0.5rem;
 }
 
+/* One row: a column of facts and the trash button at its far right (ADR-0133). The button is the row's own
+   sibling and never the link's child, so a tap on the row reads and a tap on the glyph deletes. */
 .session {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 0.5rem;
   padding: 0.75rem;
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   border-radius: 0.5rem;
   overflow-wrap: anywhere;
+}
+
+/* What the row was before the button arrived: the head, the facts, the step and the retention line. `min-width: 0`
+   is what lets a long id wrap inside the column instead of widening the row past a phone's screen. */
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+/* The row's delete. `margin-left: auto` pins it to the far right, the square is the smallest target that is not
+   a mis-tap under a thumb, and `currentColor` is what makes the glyph follow the row's own colour in either
+   theme. The ring below is the app's first `:focus-visible` treatment: a keyboard operator had nothing to see. */
+.session-delete {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.session-delete:hover {
+  opacity: 1;
+}
+
+.session-delete:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .session-head {
@@ -389,14 +431,20 @@ textarea {
   margin: 0.5rem 0 0;
 }
 
-/* The delete affordance. It sits apart from the composer because it is not an action on the turn,
-   and the confirm is laid out as a block of its own so a phone wraps the two buttons under the question
-   rather than beside it. No `display` here fights the `[hidden]` rule below: the block is written above it
-   and states the same property, so the later rule wins. */
-.danger-zone {
-  margin-top: 1rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+/* The delete confirmation (ADR-0133). A native `<dialog>`: `showModal()` brings the backdrop and the top layer,
+   so this rule is the box and nothing else. `background: Canvas` and `color: inherit` are what keep it a sheet of
+   the page's own theme rather than the UA's white box on a dark screen; its buttons are `.confirm`'s block. */
+.delete-dialog {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  max-width: min(24rem, 90vw);
+  color: inherit;
+  background: Canvas;
+}
+
+.delete-dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
 }
 
 .confirm {

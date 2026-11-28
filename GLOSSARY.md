@@ -269,16 +269,18 @@ state and last activity, and — where this machine runs sessions — the form t
 answer per machine (`GET /api/sessions` for this one, `GET /api/hosts/<name>/sessions` for every **host registry**
 row), so a session's owner is the heading above it, and a machine that answered nothing is a group whose body is the
 refusal's sentence — never an empty list. A machine whose **role** forwards nothing has one group, its own, and one
-sentence saying so. Its states arrive as `session.status` frames, so the page holds no state of its own.
+sentence saying so. Its states arrive as `session.status` frames, so the page holds no state of its own. Each row
+carries its session's **delete**: a trash button behind one confirmation in a pop-up, and an accepted delete leaves
+the row `deleting`, with the answer's `kept` sentence under its facts, until the next read (ADR-0133).
 _Avoid_: Dashboard, home page, console, session list page
 
 **Session screen**:
-The page for one session: its state badge and reason, its transcript, the composer, the **Changes sheet** and the
-delete affordance. Its path names the **machine that owns the session** — `/sessions/<id>` for this one and
-`/hosts/<host>/sessions/<id>` for another's — so a reload lands on the same machine's transcript and every request the
-screen makes is made against that name. Its first answer is `GET /api/sessions/:id` (through the hub's prefix when the
-session is a peer's) and everything after that arrives on the session's stream; the path is read from the address, not
-from a router.
+The page for one session: its state badge and reason, its transcript, the composer and the **Changes sheet**. A
+session is deleted from its row on the **sessions screen**, not from here. Its path names the **machine that owns
+the session** — `/sessions/<id>` for this one and `/hosts/<host>/sessions/<id>` for another's — so a reload lands on
+the same machine's transcript and every request the screen makes is made against that name. Its first answer is
+`GET /api/sessions/:id` (through the hub's prefix when the session is a peer's) and everything after that arrives on
+the session's stream; the path is read from the address, not from a router.
 _Avoid_: Detail page, viewer, session viewer
 
 **Computers screen**:

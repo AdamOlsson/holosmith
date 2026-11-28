@@ -19,7 +19,8 @@ between the meta row and the transcript: a *Changes* button, and a body that is 
 attribute until it is tapped. Not an overlay or a `<dialog>`: the transcript stays where it was, a merge's notice
 cannot be dismissed by Escape, and the fold costs no new layout idiom.
 
-The section's shape is `deleteSection`'s: a function that builds nodes, draws itself from an
+The section's shape is the delete affordance's (a section on the session screen when this was written; ADR-0133
+moved it to a row's button): a function that builds nodes, draws itself from an
 answer, exposes `update(state)`, and owns its own requests. What it adds is `refresh()`, called from the screen's
 one `showState` — see D6.
 
@@ -30,7 +31,7 @@ Every sentence and every branch the sheet shows is a pure function in `web/src/t
 `targetOptions`/`preselectedTarget`, `publishVisible`/`publishQuestion`, `conflictLine`, `mergedNotice`/
 `publishedNotice`, `diffPath`, `sheetFailure`, and the constants (`CI_WARNING`, `COMMIT_PROMPT`/`COMMIT_ASKED`,
 `RESOLVE_PROMPT`/`RESOLVE_ASKED`, `NOTHING_COMMITTED`, `COMMIT_LABEL`/`RESOLVE_LABEL`). `main.ts` keeps only the DOM:
-which node, which event, which request — and the labels of its own buttons, which is `deleteSection`'s existing
+which node, which event, which request — and the labels of its own buttons, which is that affordance's existing
 split (an affordance's button text is inline there too).
 
 That split is ADR-0018's rule applied to the first story since phase 1 that adds a screen's worth of copy, and it
@@ -108,8 +109,9 @@ A `changes` read is five git subprocesses (`ahead`, `files`×2, `dirty`, `target
 therefore re-reads at three moments and no others: when it is opened, when the screen's `showState` fires (a
 `session.status` transition — a turn ending is exactly when a branch moves, and a step report is not a transition),
 and after each of its own requests. Deltas never refresh anything, and the stream's `showState` is the same
-callback the badge, the preview link, the composer and the delete affordance already read — a fifth reader of one
-seam, not a second seam.
+callback the badge, the preview link and the composer already read — a fourth reader of one seam, not a second
+seam. (The delete affordance was one of the readers until ADR-0133 moved it to a row on the sessions screen, where
+the answer patches the row it was pressed from and nothing on this screen.)
 
 A refresh keeps the operator's selected file and re-fetches its diff, so the pane is never a patch of a branch that
 has moved; a path that has left `files[]` clears the pane.
