@@ -81,6 +81,9 @@ frame costs a walk over the transcript. The transcript container is a bounded, s
 not truncated or paged — the compaction and the history paging own that, and a third
 truncation rule in the page would be a second source of truth about what history is.
 
+**Amended by ADR-0132:** the pane follows its newest block until the operator scrolls away, and follows again when
+they scroll back.
+
 ## The screen is a path, not a router
 
 `/sessions/<id>` is not a route on the server: the fallback already answers the app shell for every

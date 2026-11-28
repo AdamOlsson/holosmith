@@ -204,6 +204,8 @@ button:disabled {
   overflow-y: auto;
   /* A growing transcript must not push the composer off a phone's screen. */
   overscroll-behavior: contain;
+  /* No `scroll-behavior: smooth` here, deliberately: the latch in `scroll.ts` owns `scrollTop`, and an animation
+     per delta would lag a streaming turn and make "is the pane at the bottom" false mid-flight, which unlatches. */
 }
 
 .message {

@@ -102,6 +102,7 @@ import {
   type SessionState,
   type Spend,
 } from "./transcript";
+import { bottomLatch, type ScrollPane } from "./scroll";
 import {
   COMPUTERS_PATH,
   PER_MACHINE_SENTENCE,
@@ -1763,9 +1764,45 @@ type StreamTarget = {
   lost: HTMLElement;
 };
 
+// The transcript's pane as `scroll.ts`'s port. `scrollTop = scrollHeight` is the clamp-safe form of "go to the
+// bottom": the browser keeps the largest scrollable offset, so a pane that grew by less than a line still lands
+// at the end, and — unlike `scrollIntoView` — the assignment scrolls no ancestor, which matters because the
+// composer is sticky under this pane.
+function transcriptPane(element: HTMLElement): ScrollPane {
+  return {
+    metrics: () => ({
+      scrollTop: element.scrollTop,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }),
+    toBottom: () => {
+      element.scrollTop = element.scrollHeight;
+    },
+  };
+}
+
 function openSessionStream(host: string, id: string, target: StreamTarget): void {
   const { transcript, placeholder, earlier, showState, showSpend, lost } = target;
   const model = new Transcript();
+  // The pane follows its newest block until the operator scrolls away from it, and follows again when they come
+  // back. The rule lives in `scroll.ts` and is tested without a DOM; these three listeners and the two `follow()`
+  // calls below are the whole of the wiring.
+  const latch = bottomLatch(transcriptPane(transcript));
+  transcript.addEventListener("scroll", () => latch.scrolled(), { passive: true });
+  transcript.addEventListener(
+    "wheel",
+    (event) => {
+      // A wheel a way up the transcript unlatches before its scroll event is dispatched, so a frame landing in
+      // the same frame cannot pull the pane back under a scroll already started. A tap must not: `touchstart`
+      // and `click` are deliberately not handled here.
+      if (event.deltaY < 0) {
+        latch.away();
+      }
+    },
+    { passive: true },
+  );
+  // A rotation changes the pane's height under a latched finger: `max-height: 60vh` is the pane's whole height.
+  window.addEventListener("resize", () => latch.follow());
   const blocks = new Map<string, MessageBlock>();
   const tools = new Map<string, ToolBlock>();
   const source = new EventSource(streamPath(host, id));
@@ -1821,6 +1858,11 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
         if (placeholder.isConnected) {
           placeholder.remove();
         }
+        // One page is one write to the pane, and the same `follow()` the stream uses — no reading position is
+        // re-derived here. An unlatched operator is above the page that landed, so `follow()` writes nothing and
+        // their place is untouched; a latched one is watching the newest block and stays there. No `follow()`
+        // inside the loop above: those `applyChange` calls write the detached fragment, not the document.
+        latch.follow();
         cursor = answer.value.before_seq;
         earlier.hidden = !answer.value.has_more;
       } finally {
@@ -1864,6 +1906,9 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
       for (const change of model.apply(frame)) {
         applyChange(change, transcript, blocks, tools, host);
       }
+      // The frame is on screen, so the newest block is now below where the pane was: latched keeps up, unlatched
+      // writes nothing.
+      latch.follow();
       // One pure rule over what the stream has said about cost, applied after every frame: the
       // sentence is the same one the screen builds with.
       showSpend(model.spend());
