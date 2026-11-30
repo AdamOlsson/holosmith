@@ -674,6 +674,30 @@ export const UNSAVED_WORK_NOTICE =
 
 export const FORCED_DELETE_LABEL = "Delete anyway";
 
+// What a delete's confirmation asks, and the words on its two buttons.
+//
+// A row on the sessions screen can be `running`, and a delete ends its turn before it removes anything
+// (ADR-0023), so the question says so: the trash glyph is the only thing an operator taps, and this sentence is
+// the only place that says a turn is about to stop. The order is the request's own — the turn, the container and
+// the worktree, the snapshot — because that is the order the delete does them in.
+//
+export const DELETE_QUESTION =
+  "Delete this session? A running turn is ended, its container and its worktree are removed, " +
+  "and uncommitted work is snapshotted first.";
+
+export const DELETE_LABEL = "Delete";
+
+export const CANCEL_LABEL = "Cancel";
+
+// The trash button's accessible name, with its row's id in it.
+//
+// A screen reader hears one button per row and would otherwise hear ten called "Delete session", with no way to
+// tell which row it is on. The id is the row's, and it is also what keeps the words "Delete session" in the
+// shipped bundle, where a case greps for them.
+export function deleteSessionLabel(id: string): string {
+  return `Delete session ${id}`;
+}
+
 // What a session's Internet access says on its screen.
 //
 // Spec item 2's checkbox is **topology, not configuration** (ADR-0045, ADR-0046): the container carries the same

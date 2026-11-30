@@ -43,8 +43,12 @@ import {
   affordances,
   budgetNotice,
   PROJECT_REFUSALS,
+  CANCEL_LABEL,
+  DELETE_LABEL,
+  DELETE_QUESTION,
   createFailure,
   deletedNotice,
+  deleteSessionLabel,
   FORCED_DELETE_LABEL,
   UNSAVED_WORK_NOTICE,
   DAY,
@@ -1262,6 +1266,37 @@ test("the refused-snapshot sentence offers a decision, not a query string", () =
   assert.match(UNSAVED_WORK_NOTICE, /could not be saved/, UNSAVED_WORK_NOTICE);
   assert.doesNotMatch(UNSAVED_WORK_NOTICE, /force|\?/, UNSAVED_WORK_NOTICE);
   assert.equal(FORCED_DELETE_LABEL, "Delete anyway");
+});
+
+// The confirmation in front of a row's delete (ADR-0133). The session screen no longer draws the affordance, so
+// the question is what says a turn is about to stop — the row it is asked from can be `running`.
+test("the delete question names the turn, the container, the worktree and the snapshot, in that order", () => {
+  const at = (text: string): number => {
+    const index = DELETE_QUESTION.indexOf(text);
+    assert.ok(index >= 0, `the question does not name ${text}: ${DELETE_QUESTION}`);
+    return index;
+  };
+  const turn = at("running turn");
+  const container = at("container");
+  const worktree = at("worktree");
+  const snapshot = at("snapshotted");
+  assert.ok(turn < container, DELETE_QUESTION);
+  assert.ok(container < worktree, DELETE_QUESTION);
+  assert.ok(worktree < snapshot, DELETE_QUESTION);
+  // It is a question, and the delete is one request either way.
+  assert.match(DELETE_QUESTION, /^Delete this session\?/, DELETE_QUESTION);
+});
+
+test("the two buttons are words, and the trash names the row it would delete", () => {
+  assert.equal(DELETE_LABEL, "Delete");
+  assert.equal(CANCEL_LABEL, "Cancel");
+  // The forced request is the same dialog's second button, so the two danger words must stay distinguishable.
+  assert.notEqual(FORCED_DELETE_LABEL, DELETE_LABEL);
+  // A screen reader hears one button per row: the id is part of the accessible name, and "Delete session" is
+  // what the shipped bundle is grepped for.
+  const label = deleteSessionLabel("0123456789abcdef");
+  assert.equal(label, "Delete session 0123456789abcdef");
+  assert.match(label, /\b0123456789abcdef\b/, label);
 });
 
 // --- the Changes sheet's rules ----------------------------------------------------------

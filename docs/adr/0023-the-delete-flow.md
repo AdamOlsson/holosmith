@@ -125,6 +125,11 @@ Two smaller consequences, both about code that outlives the row:
 "the snapshot failed — delete anyway?" path, which is the sheet the hub owns. A page that
 fired this request from a row would be the mis-tap the story's own "as/so that" is about.
 
+*Superseded in part by ADR-0133.* The affordance is a button on the sessions screen's row — beside the row's link
+and never inside it — behind one confirmation in a pop-up, which is the confirmation and the
+"delete anyway" path this paragraph asks for, on the screen where the sessions are listed. What it protects is
+unchanged: a tap on the row still reads.
+
 **Nothing verifies that the work is recoverable.** A snapshot writes `refs/holosmith/wip/<id>`, and
 spec item 9 says the branch and the ref survive the delete — but this flow removes the session's
 directory, and with it the worktree the branch is checked out in. Recovery is `git branch rescue

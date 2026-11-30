@@ -9,11 +9,14 @@
 // nodes, which is why every delta is one appended text node and nothing is ever re-rendered.
 
 import {
+  CANCEL_LABEL,
   COMMIT_ASKED,
   COMMIT_LABEL,
   COMMIT_PROMPT,
   COMPUTERS_INTRO,
   COUNTS_UNKNOWN,
+  DELETE_LABEL,
+  DELETE_QUESTION,
   DIRTY_MERGE_REASON,
   FORCED_DELETE_LABEL,
   GROUP_WAITING,
@@ -46,6 +49,7 @@ import {
   conflictLine,
   countsLine,
   deletedNotice,
+  deleteSessionLabel,
   diffPath,
   fileLine,
   forwards,
@@ -308,6 +312,10 @@ function field(label: string, input: HTMLElement): HTMLLabelElement {
 // Every node is built with `createElement` and filled with `textContent`: the payload carries
 // operator- and agent-controlled text and none of it is parsed as markup.
 //
+// The row is two columns: everything above, and the trash button at the far right (ADR-0133). The button is the
+// link's **sibling** and never its child — a button inside an `<a>` is invalid nesting and the tap would navigate
+// — which is what keeps a mis-tap on the row a read rather than a delete.
+//
 // `host` is the machine that owns the row: it is the row's link's first segment, the machine every request
 // for this row is made against, and the stream's own path. A row is the *peer's* row, forwarded byte for byte
 // (ADR-0074), so the machine it lives on is the page's fact and not a column of the answer.
@@ -315,6 +323,8 @@ function sessionRow(session: Session, ttlDays: number, host: string): HTMLLIElem
   const row = make("li", "session");
   row.dataset.session = session.id;
   row.dataset.host = host;
+
+  const main = make("div", "session-main");
 
   const head = document.createElement("a");
   head.className = "session-head session-link";
@@ -343,7 +353,22 @@ function sessionRow(session: Session, ttlDays: number, host: string): HTMLLIElem
   const retention = make("span", "retention", detail);
   retention.title = detail;
   retention.hidden = session.status !== "stopped";
-  row.append(head, meta, step, retention);
+  main.append(head, meta, step, retention);
+
+  // The one excluded state is `deleting`, whose transition table has no way out (ADR-0023): every other row is
+  // deletable — `stopped` is what the daily expiry deletes, `running` is a turn the flow ends itself, and a
+  // peer's row is a request the hub forwards (ADR-0074).
+  const remove = make("button", "session-delete");
+  remove.type = "button";
+  remove.title = DELETE_TITLE;
+  remove.setAttribute("aria-label", deleteSessionLabel(session.id));
+  remove.append(trashGlyph());
+  remove.hidden = session.status === "deleting";
+  remove.addEventListener("click", () => {
+    openDeleteDialog(row);
+  });
+
+  row.append(main, remove);
   syncStream(row, session.status);
   return row;
 }
@@ -421,23 +446,32 @@ function parseStatusFrame(data: string): StatusFrame | null {
 // running and changes nothing else; a transition is the new state, its reason, and the end of the
 // step line.
 function applyStatus(row: HTMLLIElement, frame: StatusFrame): void {
-  const step = row.querySelector<HTMLElement>(".step");
   if (frame.from === frame.to) {
+    const step = row.querySelector<HTMLElement>(".step");
     if (step !== null && frame.step !== null) {
       step.textContent = `${frame.step}…`;
     }
     return;
   }
+  patchRowState(row, frame.to, frame.reason);
+}
+
+// What one row's state means, written into the nodes that carry it: the badge, the step line, the retention
+// detail, and the trash button a transition can take away. One function because a frame and a delete's 202 are
+// two answers about one row, and a second writer of the same nodes is the pair that drifts (`stoppedDetail`
+// serves the row's build and its patch the same way).
+function patchRowState(row: HTMLLIElement, status: SessionState, reason: string | null): void {
   const state = row.querySelector<HTMLElement>(".state");
   if (state !== null) {
-    state.textContent = stateText(frame.to, frame.reason);
+    state.textContent = stateText(status, reason);
   }
+  const step = row.querySelector<HTMLElement>(".step");
   if (step !== null) {
     step.textContent = "";
   }
   const retention = row.querySelector<HTMLElement>(".retention");
   if (retention !== null) {
-    // The frame is the only path by which a row *becomes* stopped while the operator is looking at
+    // A state change is the only path by which a row *becomes* stopped while the operator is looking at
     // it — an eviction lands exactly this way — so the detail line is written here too, not only
     // where the row was built. One function, so the two paths cannot say different things.
     //
@@ -450,13 +484,20 @@ function applyStatus(row: HTMLLIElement, frame: StatusFrame): void {
     const stoppedAt = secondsNow();
     const now = stoppedAt;
     const expires =
-      frame.to === "stopped"
+      status === "stopped"
         ? expiryText(stoppedAt, stoppedTtlDays(row.closest(".session-list")), now)
         : null;
-    const detail = stoppedDetail(frame.to, frame.reason, expires);
-    retention.hidden = frame.to !== "stopped";
+    const detail = stoppedDetail(status, reason, expires);
+    retention.hidden = status !== "stopped";
     retention.textContent = detail;
     retention.title = detail;
+  }
+  // `deleting` has no way out of the transition table, so its row offers nothing to delete (ADR-0023): the same
+  // write that says the row is being removed is what takes the button away, whether the delete was asked for
+  // here or arrived on another page's frame.
+  const remove = row.querySelector<HTMLElement>(".session-delete");
+  if (remove !== null) {
+    remove.hidden = status === "deleting";
   }
 }
 
@@ -880,7 +921,7 @@ function machineCard(
     const cancel = make("button", "secondary", "Cancel");
     cancel.type = "button";
     // The retry a `409 host_busy` earns: the row names live sessions, and `?force=true` is the operator saying
-    // they meant it (`deleteSection`'s `unsaved_work` arm, one registry out).
+    // they meant it (a session delete's `unsaved_work` arm, one registry out).
     const forced = make("button", "danger", HOST_FORCE_LABEL);
     forced.type = "button";
     forced.hidden = true;
@@ -1927,10 +1968,11 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
 
 // The Changes sheet (spec item 12's UI): item 12's screen, folded away behind one button.
 //
-// `deleteSection` is the shape — a section that draws itself from an answer and is patched by the one state
-// callback the screen already has (ADR-0023's precedent) — with three differences the story adds: it re-reads
-// when the row's state changes (a turn ending is what moves a branch), it has three actions rather than one, and
-// every sentence it shows is a rule in `transcript.ts`, because `npm test` is the only gate that can see one.
+// A section that draws itself from an answer and is patched by the one state callback the screen already has —
+// the shape the delete affordance had before it moved to the sessions screen's rows (ADR-0023's precedent) — with
+// three differences the story adds: it re-reads when the row's state changes (a turn ending is what moves a
+// branch), it has three actions rather than one, and every sentence it shows is a rule in `transcript.ts`,
+// because `npm test` is the only gate that can see one.
 //
 // Two closure variables hold what the server said — the last answer and the last row state — so the disabled
 // reason and the pickers are derived from the answer the body rendered rather than read back out of the DOM. They
@@ -2410,118 +2452,216 @@ function changesSection(
   };
 }
 
-// The session screen's destructive affordance (spec item 9).
+// The delete confirmation the sessions screen's rows share (ADR-0133).
 //
-// ADR-0023 deferred it because a destructive request needs a confirmation step and a way past a refused
-// snapshot; the story's fourth bullet asks the UI to show the recovery command, so the screen owns both.
-// The notice after the 202 is the *answer's* `kept` read through `deletedNotice`, so the page shows the
-// command the server carried rather than spelling a second one.
+// A native `<dialog>`: `showModal()` brings the backdrop, the focus trap, Escape and the top layer with no CSS
+// stack and no dependency, and the alternative — an inline `.confirm` inside a row's `li` — reflows a phone's list
+// and has no room for the refusal's sentence. One element is created on first use and found again by its id,
+// because `main.ts` keeps no state beyond the DOM (ADR-0017): the row it was opened for is in its `dataset`, the
+// same way a row's id is on the row.
+//
+// Nothing is requested until *Delete*, *Cancel* and Escape leave the session exactly as it was, and the buttons
+// are never the default focus — *Cancel* is, because a destructive default is the wrong thing under a thumb.
+const DELETE_DIALOG_ID = "delete-dialog";
 
-type DeleteSection = { element: HTMLElement; update: (state: SessionState) => void };
+// The button's tooltip. Its accessible name is `deleteSessionLabel(id)`, one id per row; this is the mouse's
+// shorter one, and the glyph itself is `aria-hidden`, so it contributes nothing to either.
+const DELETE_TITLE = "Delete session";
 
-function deleteSection(
-  host: string,
-  id: string,
-  showState: (state: SessionState, reason: string | null) => void,
-): DeleteSection {
-  const section = make("section", "danger-zone");
-  const start = make("button", "danger", "Delete session");
-  start.type = "button";
+// The row's glyph: one inline `<svg>` and no icon set (ADR-0133). `currentColor` is what makes it survive the
+// dark theme and a row's muted opacity, and one path is enough for a lid, a body and two slats.
+function trashGlyph(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M3 4.5h10M6.5 4.5V3a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 .5.5v1.5M4.5 4.5l.6 8.2a.5.5 0 0 0 .5.3h5.8a.5.5 0 0 0 .5-.3l.6-8.2M6.8 7.2v3.6M9.2 7.2v3.6");
+  svg.append(path);
+  return svg;
+}
+
+type DeleteDialogParts = {
+  question: HTMLElement;
+  yes: HTMLButtonElement;
+  forced: HTMLButtonElement;
+  cancel: HTMLButtonElement;
+  notice: HTMLElement;
+};
+
+// The dialog's parts, looked up rather than captured: the element outlives every open, and a listener bound at
+// its build has nothing else to read at click time.
+function deleteDialogParts(dialog: HTMLDialogElement): DeleteDialogParts | null {
+  const question = dialog.querySelector<HTMLElement>(".question");
+  const yes = dialog.querySelector<HTMLButtonElement>(".delete-yes");
+  const forced = dialog.querySelector<HTMLButtonElement>(".delete-forced");
+  const cancel = dialog.querySelector<HTMLButtonElement>(".delete-cancel");
+  const notice = dialog.querySelector<HTMLElement>(".notice");
+  if (question === null || yes === null || forced === null || cancel === null || notice === null) {
+    return null;
+  }
+  return { question, yes, forced, cancel, notice };
+}
+
+// The element once, then the same one every time. The buttons reuse `.confirm`'s block layout, which is the one
+// the host card and the publish step already draw.
+function deleteDialog(): HTMLDialogElement {
+  const existing = document.getElementById(DELETE_DIALOG_ID);
+  if (existing !== null) {
+    return existing as HTMLDialogElement;
+  }
+  const dialog = document.createElement("dialog");
+  dialog.id = DELETE_DIALOG_ID;
+  dialog.className = "delete-dialog";
 
   const confirm = make("div", "confirm");
-  confirm.hidden = true;
-  const question = make(
-    "p",
-    "question",
-    "Delete this session? Its container and its worktree are removed; uncommitted work is snapshotted first.",
-  );
-  const yes = make("button", "danger", "Delete");
+  const question = make("p", "question", DELETE_QUESTION);
+  const yes = make("button", "danger delete-yes", DELETE_LABEL);
   yes.type = "button";
-  const cancel = make("button", "secondary", "Cancel");
+  const forced = make("button", "danger delete-forced", FORCED_DELETE_LABEL);
+  forced.type = "button";
+  forced.hidden = true;
+  const cancel = make("button", "secondary delete-cancel", CANCEL_LABEL);
   cancel.type = "button";
-  confirm.append(question, yes, cancel);
+  confirm.append(question, yes, forced, cancel);
 
   const notice = make("p", "notice");
   notice.hidden = true;
-  // The second request a `409 unsaved_work` earns: the envelope's message names `?force=true`, which is a
-  // query string rather than a button, so the screen offers the button and this sentence says what it does.
-  const forced = make("button", "danger", FORCED_DELETE_LABEL);
-  forced.type = "button";
-  forced.hidden = true;
-  section.append(start, confirm, notice, forced);
+  dialog.append(confirm, notice);
 
-  const say = (message: string): void => {
-    notice.textContent = message;
-    notice.hidden = false;
-  };
-
-  // One DELETE, with the two headers every mutating request carries (the guard reads the content type as
-  // well) and the spec's one spelling of force. The 202's body is the row plus `kept`; a refusal is
-  // ADR-0008's envelope.
-  const send = async (force: boolean): Promise<void> => {
-    yes.disabled = true;
-    forced.disabled = true;
-    try {
-      const response = await fetch(`${sessionPath(host, id)}${force ? "?force=true" : ""}`, {
-        method: "DELETE",
-        headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-      });
-      const body = (await response.json()) as Partial<Session> &
-        Partial<ErrorEnvelope> & { kept?: Kept | null };
-      if (!response.ok) {
-        if (body.code === "unsaved_work") {
-          // The question is answered: the same request without force will only earn this 409 again, so the
-          // confirm step goes and the one button that can go ahead takes its place.
-          say(UNSAVED_WORK_NOTICE);
-          confirm.hidden = true;
-          forced.hidden = false;
-          return;
-        }
-        say(`${body.code ?? response.status}: ${body.message ?? "the delete did not answer"}`);
-        return;
-      }
-      // Accepted: the row is `deleting`, the affordance has nothing left to ask, and the answer is what the
-      // teardown will leave in the repository.
-      confirm.hidden = true;
-      start.hidden = true;
-      forced.hidden = true;
-      showState("deleting", null);
-      say(deletedNotice(body.kept ?? null));
-    } catch (failure) {
-      say(`unreachable: ${String(failure)}`);
-    } finally {
-      yes.disabled = false;
-      forced.disabled = false;
-    }
-  };
-
-  start.addEventListener("click", () => {
-    confirm.hidden = false;
-    start.hidden = true;
-    notice.hidden = true;
-    forced.hidden = true;
-  });
-  cancel.addEventListener("click", () => {
-    confirm.hidden = true;
-    start.hidden = false;
-  });
   yes.addEventListener("click", () => {
-    void send(false);
+    void sendDelete(dialog, false);
   });
   forced.addEventListener("click", () => {
-    void send(true);
+    void sendDelete(dialog, true);
+  });
+  cancel.addEventListener("click", () => {
+    dialog.close();
+  });
+  // Escape closes a modal dialog natively; this one listener is the whole of "the dialog is over", so a
+  // `dataset` naming a row nobody is asking about cannot be left behind for the next open to trust.
+  dialog.addEventListener("close", () => {
+    delete dialog.dataset.session;
+    delete dialog.dataset.host;
   });
 
-  // A session whose delete was already accepted has nothing left to ask about, so the affordance follows
-  // the state the badge does rather than a flag of its own.
-  const update = (state: SessionState): void => {
-    if (state === "deleting") {
-      start.hidden = true;
-      confirm.hidden = true;
-    }
-  };
+  document.body.append(dialog);
+  return dialog;
+}
 
-  return { element: section, update };
+// One row's click: reset the element to the question, name the row, and open it.
+function openDeleteDialog(row: HTMLLIElement): void {
+  const id = row.dataset.session;
+  const host = row.dataset.host;
+  if (id === undefined || host === undefined) {
+    return;
+  }
+  const dialog = deleteDialog();
+  const parts = deleteDialogParts(dialog);
+  if (parts === null) {
+    return;
+  }
+  // The question state on every open: the element outlives the row it was opened for, so the last open's
+  // refusal notice, forced button and disabled pair may not survive into this one.
+  parts.question.hidden = false;
+  parts.yes.hidden = false;
+  parts.yes.disabled = false;
+  parts.forced.hidden = true;
+  parts.forced.disabled = false;
+  parts.cancel.hidden = false;
+  parts.notice.textContent = "";
+  parts.notice.hidden = true;
+  dialog.dataset.session = id;
+  dialog.dataset.host = host;
+  dialog.showModal();
+  parts.cancel.focus();
+}
+
+// The row a dialog's `dataset` names, found again rather than held: the list is one read's answer and a later
+// read can replace its rows, so a held element could be a node no longer on the page.
+function rowFor(host: string, id: string): HTMLLIElement | null {
+  return document.querySelector<HTMLLIElement>(
+    `.session-list[data-host="${host}"] .session[data-session="${id}"]`,
+  );
+}
+
+// The answer's `kept`, read through `deletedNotice`, under the row's own facts. The row is the sentence's home
+// because the row is what stays until the next read (ADR-0133 D4) — the teardown has only been accepted, and a
+// row removed on the 202 would tell the operator it had finished.
+function showRowNotice(row: HTMLLIElement, text: string): void {
+  const existing = row.querySelector<HTMLElement>(".deleted-notice");
+  const notice = existing ?? make("p", "notice deleted-notice");
+  if (existing === null) {
+    const meta = row.querySelector(".session-meta");
+    if (meta !== null) {
+      meta.after(notice);
+    } else {
+      row.querySelector(".session-main")?.append(notice);
+    }
+  }
+  notice.textContent = text;
+  notice.hidden = false;
+}
+
+// One DELETE, with the two headers every mutating request carries (the guard reads the content type as well) and
+// the request's one spelling of force. The 202's body is the row plus `kept`; a refusal is ADR-0008's envelope,
+// and `409 unsaved_work` is the one code with a second request of its own.
+async function sendDelete(dialog: HTMLDialogElement, force: boolean): Promise<void> {
+  const id = dialog.dataset.session;
+  const host = dialog.dataset.host;
+  const parts = deleteDialogParts(dialog);
+  if (id === undefined || host === undefined || parts === null) {
+    return;
+  }
+  parts.yes.disabled = true;
+  parts.forced.disabled = true;
+  try {
+    const response = await fetch(`${sessionPath(host, id)}${force ? "?force=true" : ""}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
+    });
+    const body = (await response.json()) as Partial<Session> &
+      Partial<ErrorEnvelope> & { kept?: Kept | null };
+    if (!response.ok) {
+      if (body.code === "unsaved_work") {
+        // The question is answered: the same request without force will only earn this 409 again, so the question
+        // and the primary button go and the one button that can go ahead takes their place. *Cancel* stays, which
+        // is the only way out of a dialog whose question has just been withdrawn.
+        parts.question.hidden = true;
+        parts.yes.hidden = true;
+        parts.forced.hidden = false;
+        parts.notice.textContent = UNSAVED_WORK_NOTICE;
+        parts.notice.hidden = false;
+        return;
+      }
+      parts.notice.textContent = `${body.code ?? response.status}: ${body.message ?? "the delete did not answer"}`;
+      parts.notice.hidden = false;
+      return;
+    }
+    // Accepted: the row is `deleting`, so its stream closes with the state (`deleting` is not live), its trash
+    // goes with it, and the answer's `kept` is what the row says under its facts. The list is **not** re-read —
+    // the page holds no state of its own, and a reload is the honest way to see a finished teardown's row gone.
+    const row = rowFor(host, id);
+    if (row !== null) {
+      patchRowState(row, "deleting", null);
+      syncStream(row, "deleting");
+      showRowNotice(row, deletedNotice(body.kept ?? null));
+    }
+    dialog.close();
+  } catch (failure) {
+    parts.notice.textContent = `unreachable: ${String(failure)}`;
+    parts.notice.hidden = false;
+  } finally {
+    parts.yes.disabled = false;
+    parts.forced.disabled = false;
+  }
 }
 
 // The session screen: one row's worth of the list, the transcript, and the composer. The state badge
@@ -2644,26 +2784,23 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   earlier.hidden = true;
 
   const composer = composerSection(host, session.id, (state, reason) => showState(state, reason));
-  const deleted = deleteSection(host, session.id, (state, reason) => showState(state, reason));
   const changes = changesSection(host, session.id, session.status, (state, reason) =>
     showState(state, reason),
   );
 
-  // The one place a state change patches the screen: the badge, the preview link, the composer's actions,
-  // the delete affordance and the Changes sheet. Two writers of one state is the blocker the review
-  // found, and the affordance is the fourth reader and the sheet the fifth — so it is one function,
-  // and `session.status` goes through it too. The sheet is the one reader that *acts* on the transition: a turn
-  // ending is what moves the branch, so it re-reads.
+  // The one place a state change patches the screen: the badge, the preview link, the composer's actions and the
+  // Changes sheet. Two writers of one state is the blocker the review found, so it is one function — and the
+  // sheet is the reader that *acts* on the transition: a turn ending is what moves the branch, so it re-reads.
+  // The delete affordance is no longer one of the readers: it is a button on a list row, and the row it was
+  // pressed from is what the answer patches (ADR-0133).
   function showState(state: SessionState, reason: string | null): void {
     badge.textContent = stateText(state, reason);
     preview.hidden = !previewShown(state, host, health.role);
     composer.update(state);
-    deleted.update(state);
     changes.update(state);
     changes.refresh();
   }
   composer.update(session.status);
-  deleted.update(session.status);
 
   const section = make("section", "session-screen");
   section.id = "session";
@@ -2677,7 +2814,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     earlier,
     transcript,
     composer.element,
-    deleted.element,
   );
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
   openSessionStream(host, session.id, {
