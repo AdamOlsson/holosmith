@@ -1,11 +1,13 @@
 //! The fake pi: a container's `pi` that replays a recorded turn (spec item 10 step 2).
 //!
-//! Item 10's second step must run a **successful** turn against the real daemon with no provider key on the machine,
-//! and the build has no such turn in it: a session's container is on an `--internal` network with a dummy key, so pi
-//! refuses `prompt` before a stream exists — that refusal is what `case_docker_turn` measures, and `AGENTS.md`'s
-//! V3 procedure is the by-hand run that needs a real key. What makes a *successful* turn measurable by a robot is
-//! this module: a program that speaks pi's side of the RPC protocol (`docs/rpc.md`) into the launch's two pipes and
-//! prints a turn that was recorded once, from a real one.
+//! **Two behaviours, and the flag says which.** A session's container runs the helper with pi on the terminal it owns
+//! (ADR-0137), and what a promotion can check there is the launch, the terminal's bytes and the exit — so
+//! [`TERMINAL_FLAG`] makes the fake a program that draws one line and quits, which is what the smoke image's wrapper
+//! asks for. Without it the fake is the **JSONL peer** this module is mostly about: a program that speaks pi's side of
+//! the RPC protocol (`docs/rpc.md`) over two pipes and prints a turn that was recorded once, from a real one, which is
+//! what the agent's own tests and `scripts/verify.sh`'s first smoke arm still drive. There is no launch left that runs
+//! it that way — a session's agent is a terminal — and it is kept because it is the only robot that has ever driven
+//! this build's record mapping end to end (ADR-0040's replay, `rpc::Mapping`, `tests/rpc.rs`).
 //!
 //! **The recording is that story's, byte for byte.** `fixtures/smoke-turn.jsonl` is one header line and then the 69
 //! records of `tests/fixtures/pi-turn-tool.jsonl`: `agent_start`, deltas, one tool round trip, non-zero usage and a
@@ -17,17 +19,18 @@
 //! recording: `include_str!` puts it in the artifact (ADR-0080's rule for recipes, for the same reason — a release has
 //! no `fixtures/` beside it).
 //!
-//! **Two halves, and the reader's rules are the contract.**
+//! **Two halves, and the replay's rules are pi's.**
 //!
-//! * A command in, a `response` out, with the **incoming** id echoed. [`crate::agent`] routes `response` records by
-//!   command id, so the recorded id (`req-1`) is not usable: it belongs to a command this client never sent. Every
-//!   command is answered — `get_state`, `prompt`, `abort`, `steer`, `clear_queue`, and anything a later pi adds —
-//!   because a command answered with nothing is a `COMMAND_TIMEOUT` inside a *different* story's path (the delete's
-//!   abort, the ladder's rungs), which is a hang in the wrong place.
+//! * A command in, a `response` out, with the **incoming** id echoed. The recorded id (`req-1`) is not usable even
+//!   for a client that correlates by id: it belongs to a command nobody here sent. Every command is answered —
+//!   `get_state`, `prompt`, `abort`, `steer`, `clear_queue`, and anything a later pi adds — because pi answers every
+//!   command, and a replay that answered some and not others would be a second protocol.
 //! * The recording follows the `prompt` answer, minus its own `response` line: that line is pi's answer to *that*
 //!   recording's command, and the id above replaces it.
-//! * EOF is an orderly end: closing stdin is what pi treats as shutdown, so this exits 0 and the exit classifier sees
-//!   a clean stop rather than a failure.
+//! * EOF is an orderly end: closing stdin is what pi treats as shutdown, so this exits 0.
+//!
+//! Nothing in this build drives that replay any more — a session's agent is pi on a terminal, so the only callers are
+//! the fake's own tests and the gate's first smoke arm, which speak to it over two pipes (ADR-0137).
 //!
 //! **`--version` is the pinned one.** The image's `pi` is this binary, so `agent::version_of` asking the image which
 //! pi it runs gets [`crate::pins::pi_version`] — the check stays *measured* through the real launch path instead of
@@ -40,6 +43,20 @@ use serde_json::{Value, json};
 
 /// The recording: one header line, then the tool turn verbatim.
 pub const FIXTURE: &str = include_str!("../fixtures/smoke-turn.jsonl");
+
+/// The flag that asks for the fake's **terminal** behaviour instead of its replay.
+///
+/// A program's behaviour must not depend on where its output was piped: a fake that sniffed `isatty` would be a
+/// session that behaves differently under a promotion than under the tests, so the smoke image's wrapper says what it
+/// wants and nothing here asks the kernel.
+pub const TERMINAL_FLAG: &str = "--terminal";
+
+/// The line the fake draws when it is asked to be a program on a terminal.
+///
+/// Visible text and a real cursor/screen sequence, because a test that only saw the text would not know a terminal was
+/// in the middle of it. It names the run it belongs to, so an assertion can find it in `session.log` among the
+/// launch line and whatever `docker run` said.
+pub const TERMINAL_LINE: &str = "holosmith smoke: the fake pi drew this on its terminal";
 
 /// The fixture format's own version — what a line of the file means, not what the database is.
 pub const FIXTURE_VERSION: u32 = 1;
@@ -214,11 +231,24 @@ pub fn replay<R: BufRead, W: Write>(mut commands: R, mut out: W) -> io::Result<u
     }
 }
 
+/// Draw [`TERMINAL_LINE`] the way a full-screen program draws — clear the screen, home the cursor, write, flush — and
+/// answer how many bytes were written.
+///
+/// **This is a program that ran and exited**, not a program that kept running: the smoke run's subject is the launch,
+/// the terminal's bytes and the exit's classification (ADR-0137), so the fake draws once and quits with pi's clean
+/// status. Nothing waits for input, because there is no channel to send any through yet.
+pub fn draw_on_terminal<W: Write>(mut out: W) -> io::Result<usize> {
+    let drawn = format!("\u{1b}[2J\u{1b}[H{TERMINAL_LINE}\r\n");
+    out.write_all(drawn.as_bytes())?;
+    out.flush()?;
+    Ok(drawn.len())
+}
+
 /// One `response` record for the command `id` of `kind`.
 ///
-/// The payloads are pi's documented ones where the client reads them: `get_state`'s answer is what the ready
-/// handshake checks (`success`), and the prompt's `disposition` is what the backend logs. Nothing else is invented,
-/// because nothing else is read.
+/// The payloads are pi's documented ones — `get_state`'s `isStreaming`, the prompt's `disposition` — and `success` is
+/// true for everything: pi answers every command, and a replay that refused one would be a different protocol. Nothing
+/// reads them any more; they are what a caller of the replay sees, which is the gate's first smoke arm.
 fn answer(id: &str, kind: &str) -> Value {
     let data = match kind {
         "get_state" => json!({ "isStreaming": false }),

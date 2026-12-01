@@ -24,7 +24,10 @@ fn typed() -> String {
 
 fn main() -> ExitCode {
     // Before `Cli::parse`, so no verb and no flag can be read first: uid 0 is refused whatever was typed, which is
-    // what keeps a verb from acquiring an exemption (ADR-0090).
+    // what keeps a verb from acquiring an exemption (ADR-0090). The one exemption is the terminal's helper, and it is
+    // read from the command line's first word rather than from a parsed verb — [`identity::root_refusal`] — because
+    // the helper runs inside a session's container as the data root's owner, which may legitimately be uid 0, and it
+    // must be able to start before anything else is parsed.
     if let Some(refusal) = identity::euid().and_then(|uid| identity::root_refusal(uid, &typed())) {
         eprintln!("{refusal}");
         return ExitCode::FAILURE;

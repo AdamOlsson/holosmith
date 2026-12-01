@@ -223,3 +223,23 @@ bind count and the inode argument above.
 entries and a session's container mounts one more read-only file. `holosmith pty --protocol 1 -- <program>` exists and
 is measurable without a daemon. `AGENTS.md`'s "`unsafe_code` is denied" and "the five mounts" sentences both move to
 say so, and the three module comments that gave "no `libc`" as their reason now give the real one.
+
+## Amendment: the launch line, and the exemption this file left to it
+
+Two of the items in "What this leaves open" are answered, and neither changes a decision above.
+
+**The launch line has a caller.** A session's container runs `holosmith pty --protocol 1 -- pi …` at the path this
+file's sixth mount binds, with the row's `--approve`, `--model` and `--thinking` after the `--` (ADR-0137). `-i` is
+still passed without `-t`, so this file's frame protocol is the only terminal in the container, and readiness, the
+version assertion, `session.log` and the exit's reason are ADR-0137's.
+
+**The root refusal exempts this verb, and nothing else.** This file recorded the tension rather than acting on it. The
+helper runs inside a session's container as the data root's owner, which may legitimately be uid 0, so
+`identity::root_refusal` lets the typed command's **first word** `pty` through and refuses everything else — including
+`holosmith --config x pty …`, because a global flag puts the verb out of the first word's place. The helper writes no
+file of this machine's: it allocates a pty, runs one program and exits with that program's status. The amendment is
+ADR-0090's, and the test is `tests/root_refusal.rs`'s.
+
+**The resize writer exists and still has no caller.** `Agent::resize` encodes a `TAG_RESIZE` frame and a unit test
+measures the bytes; which client's grid wins is ADR-0135 D3's answer and a later change's code. Until then the helper's
+80×24 default is the grid pi draws into.

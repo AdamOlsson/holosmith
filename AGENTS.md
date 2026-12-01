@@ -285,6 +285,13 @@ Optional, and each one is a `SKIP` with a reason rather than a failure — a mac
   the generic session image, and what `base_image` defaults to (ADR-0057, ADR-0114, ADR-0117). This repository's own
   toolchain is not a third: it is the recipe at `docker/Dockerfile`, whose image is `hs-holosmith:<digest>`
   (ADR-0126).
+- **`dist/<triple>/holosmith`, or `$HOLOSMITH_TEST_HELPER` naming another** — for the two cases that launch a real
+  session: `tests/agent.rs`'s and `tests/container.rs`'s. A session's container runs the **helper** as its main process,
+  and a container cannot run the dynamically linked debug build `cargo test` links (a Debian-based image answers
+  `weak version 'GLIBC_2.39' not found`), so those cases need the static artifact `scripts/build.sh` writes and print one
+  `SKIP` naming it when it is not there. `scripts/verify.sh` runs its `cargo test` phase **before** its `build` phase, so
+  on a cold tree those two SKIP inside the gate as well: what the gate measures from the shipped artifact there is
+  `case_agent_launch` and `case_smoke` (ADR-0137).
 - **A Docker daemon.** The development sandbox binds its socket because every story is a fact about a real
   `docker run` — that is host root by another name (anything reaching the socket can mount `/`), so it is
   granted deliberately and only when the socket exists. The empty-root run `scripts/check-static.sh` makes is a
@@ -395,10 +402,14 @@ the two. Facts that cost an hour when you learn them the hard way:
 - **The container is the agent**, and its shape is one value (ADR-0039, `container.rs`): attached (`-i`, never
   `--detach`), `--rm --init --cap-drop ALL --security-opt no-new-privileges`, one `--internal` network per session
   (`agents_<id>`), the six mounts (the four git paths, pi's directory, and this binary read-only at its own path for
-  the pty helper, ADR-0136), and the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
-  `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`). "Ready" is a protocol fact — a `get_state` command
-  and the `response` that repeats its id, under a 30 s bound — and the pi version is asserted against `pins/pi.txt`
-  once per process. Every start is `docker rm -f` then `docker run`, serialised per session (ADR-0037).
+  the pty helper, ADR-0136), the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
+  `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`) and `TERM=xterm-256color`, without which a container
+  started without a local terminal has no terminal type for pi's screen. Its main process is `holosmith pty --protocol
+  1 -- pi …` — the helper, with pi on the pty it owns (ADR-0137) — so the container lives as long as the helper and the
+  helper exits with pi's code. "Ready" is the **first bytes** off the helper, under a 30 s bound, and the pi version is
+  asserted against `pins/pi.txt` once per image per process, before the launch. Every start is `docker rm -f` then
+  `docker run`, serialised per session (ADR-0037). **A prompt has no channel yet**: typing into a session arrives with
+  the terminal's channel, and until then `POST …/prompt` ends a docker session in `error` with one sentence saying so.
 - **The isolation is measured at every boot** (ADR-0044): a probe from `base_image` on a temporary internal
   network. `Passed` is a debug line, `Unknown` (no image, no daemon, a probe that did not finish) one warn, and
   `Failed` refuses the boot with the sentence naming what was reached. `hub` and `stub` run neither, and
@@ -411,19 +422,36 @@ needs none (a stand-in `openssl` on `PATH`, asserting the bytes the proxy produc
 is below. It needs a daemon and `base_image`, a git repository under `projects_root`, a data root under
 `target/`, and `min_free_gb` low enough for the machine.
 
+**Two of the three are not runnable in this build, and saying so is the point.** A session's agent is pi on a
+terminal with no input channel, so there is nothing to prompt and nothing to read back: a `POST …/prompt` on a docker
+session ends it in `error` with one sentence (ADR-0137), and the transcript that answered `message.delta` has no
+producer. V3's end-to-end and V5's "real turn" come back when typing reaches the terminal; what measures the key path
+today is `case_key_proxy` (the proxy's bytes against a stand-in `openssl`), the store's own checks (`holosmith key
+list`, `doctor --full`'s `key-*` and `tool-key` findings, and their gate case, which names a `401` and a `200`), and
+V4, which still asks a container a question.
+
 - **Never put the key on argv**: `… holosmith key set <provider>` reads it from **stdin**.
-- **V3** — create a session, let it reach `idle`, prompt it twice (one prompt that makes it call a tool, one that
-  makes it think), and read the transcript back from
+- **V3** — **not measurable in this build's shape, and deliberately kept as the procedure to run when it is.** It was:
+  create a session, let it reach `idle`, prompt it twice (one prompt that makes it call a tool, one that makes it
+  think), and read the transcript back from
   `GET /api/sessions/<id>/events/history?before=<big>&limit=1000`: both `message.delta` kinds, one
-  `tool.start`/`tool.end` pair, `usage` on `message.end`. `docker inspect s_<id>` must show no provider key in
-  the environment, and the `pi-home` must carry the dummy.
-- **V4** — in the same container, `printf '{"type":"get_available_models","id":"m1"}\n' | docker exec -i
-  s_<id> pi --mode rpc --no-session` answers the bundled catalog with `PI_OFFLINE=1` and only the dummy key.
+  `tool.start`/`tool.end` pair, `usage` on `message.end`. What is gone is the prompt and the transcript; what is
+  **still worth running today** is the half that reads the container rather than the agent: `docker inspect s_<id>`
+  must show no provider key in the environment, and the `pi-home` must carry the dummy. That half is a fact about the
+  credential path and needs no turn.
+- **V4** — the bundled catalog, asked of the image's pi in a container of its own:
+  `docker run --rm --network none --entrypoint pi <base_image> --version` answers `pins/pi.txt`, which is what the
+  launch's version assertion reads. (What this used to be — `printf '{"type":"get_available_models","id":"m1"}\n' |
+  docker exec -i s_<id> pi --mode rpc --no-session` — described a session's process, and a session's process is now pi
+  on a terminal: there is no RPC mode to ask. The transcript's replay is `tests/rpc.rs`'s committed fixtures, and the
+  session's own screen is the terminal.)
 - **V5** — `docker logs hs_key` names the session for a real turn (`session=<id> … status=forwarded`). Put a
   competing value where precedence says it wins (`<data>/sessions/<id>/pi-home/auth.json`) and the proxy logs
   `status=bad-key` with `session=-`; remove it and the turn works again. The provider's environment variable is
   the **weakest** source and does not displace the `models.json` key — which is why the seeded `pi-home` carries
-  no `auth.json` and the container environment no provider key.
+  no `auth.json` and the container environment no provider key. **The "real turn" is V3's blocker too**: a session's
+  prompt has no channel yet, so the half that runs today is the precedence one — the competing `auth.json` and the
+  proxy's `bad-key` line, which a `docker exec`'d or restarted container's own first request produces, not a turn.
 
 Two failure signatures worth recognising first: a `502 the provider closed the connection before answering`
 means the forwarded request declared a `Content-Length` it did not carry, and `401 … session=- … status=bad-key`

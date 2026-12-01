@@ -182,8 +182,9 @@ async fn a_scripted_agent_exit_reaches_the_row_through_the_server() {
     // after a successful pi step the provisioner hands the backend's exit watcher to a task of its
     // own, and that task records what the exit means (`Exits::record`). The stub's scripted exit is the only
     // way to prove that wiring without Docker — and the row's ending is the classifier's, not this test's:
-    // a process that dies without the expected-stop flag is `error` with the tail of what it printed
-    // (spec item 6).
+    // a process that dies without the expected-stop flag is `error` with the exit code and the last thing its
+    // terminal drew — which for the stub, that has no terminal, is the sentence it was told to print (spec item 6,
+    // ADR-0137).
     let dir = TempDir::new("provisioning-exit");
     let state = with_stub(
         state_in(&dir, Config::default()),
@@ -200,8 +201,8 @@ async fn a_scripted_agent_exit_reaches_the_row_through_the_server() {
     assert_eq!(crashed.status, Status::Error);
     assert_eq!(
         crashed.status_reason.as_deref(),
-        Some("the agent fell over"),
-        "the row's reason is not what the process printed"
+        Some("the container exited 137: the agent fell over"),
+        "the row's reason is not the code and what the process printed"
     );
 
     served.finish().await.expect("a clean shutdown");

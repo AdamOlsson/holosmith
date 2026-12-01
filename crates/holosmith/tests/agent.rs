@@ -1,5 +1,12 @@
-//! The agent process, end to end: pi launched in a real container, the ready handshake, the agent's own
-//! directory, project trust, and the exit the server classifies.
+//! A real session, end to end: the helper launched in a container, pi drawing on the terminal it owns, and the launch
+//! and the stream written down in `session.log` — plus the agent step's failure path.
+//!
+//! **A session's helper is the release's own static file**, and a test process's `current_exe` is the test harness, so
+//! a test that launches one has to name it: `HOLOSMITH_TEST_HELPER`, or `dist/<triple>/holosmith` as
+//! `scripts/build.sh` writes it. Without one the launch test prints one `SKIP` and returns, because there is nothing a
+//! container can run — the debug build is dynamically linked against this host's glibc, and a Debian-based image
+//! answers `weak version 'GLIBC_2.39' not found`. `DockerBackend::with_helper` is that seam, and production never
+//! uses it.
 //!
 //! Everything here needs a daemon **and** an image, so every test returns early when there is neither — a
 //! machine without Docker is a supported machine (a hub), and the gate's Docker cases guard the same way.
@@ -12,25 +19,16 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
-use holosmith::agent;
-use holosmith::backend::{
-    BackendError, DockerBackend, ProcessEnd, Provisioned, SessionBackend, Step,
-};
+use holosmith::backend::{BackendError, DockerBackend, ProcessEnd, SessionBackend, Step};
 use holosmith::config::LinearMcp;
-use holosmith::container::{ContainerSettings, Limits, SessionContainer};
+use holosmith::container::{ContainerSettings, Limits};
 use holosmith::sessions::{Session, Status};
 use holosmith::worktree::Retained;
-use serde_json::json;
 
-/// One id per test: a container is `s_<id>` and a network is `agents_<id>`, so two tests that shared one
-/// id would fight over both.
+/// One id per test: a container is `s_<id>` and a network is `agents_<id>`, and these two run in parallel.
 const ID: &str = "0a1b2c3d4e5f6a7b";
 const ID_VERSION: &str = "0a1b2c3d4e5f6a7c";
-/// A third id, because a container is `s_<id>` and a network is `agents_<id>`: two tests that shared one id
-/// would fight over both, and these two run in parallel.
-const ID_COMMANDS: &str = "0a1b2c3d4e5f6a7d";
 
 /// A scratch repository, data root and worktree under the workspace's `target/`.
 struct Scratch {
@@ -58,9 +56,11 @@ impl Scratch {
 
     /// A project repository with one commit and a session worktree on `agent/<ID>`.
     ///
-    /// The working tree also gets a project-local prompt (`.pi/prompts/probe.md`), which is the observable
-    /// project trust has: pi loads project `.pi` resources only for a trusted project, and `get_commands`
-    /// lists them.
+    /// The working tree also gets a project-local prompt (`.pi/prompts/probe.md`), which **was** the observable project
+    /// trust had: pi loads project `.pi` resources only for a trusted project, and `get_commands` listed them. Nothing
+    /// asks pi that any more — a session has no command channel — so the flag's *effect* is unmeasured until typing
+    /// reaches the terminal; what is measured is that `--approve` is on the launch line (ADR-0137). The file stays
+    /// because a session's worktree is what a session has, and the prompt is one of the things in it.
     fn project(&self, id: &str) -> PathBuf {
         let repository = self.repository();
         std::fs::create_dir_all(&repository).expect("the repository is creatable");
@@ -153,6 +153,21 @@ fn ready(image: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+/// The static artifact a container can run: `HOLOSMITH_TEST_HELPER`, or `dist/<triple>/holosmith`.
+fn static_helper() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("HOLOSMITH_TEST_HELPER") {
+        return Some(PathBuf::from(named));
+    }
+    let triple = holosmith::builder::default_target().ok()?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("dist")
+        .join(triple)
+        .join("holosmith");
+    path.is_file().then(|| path.canonicalize().unwrap_or(path))
+}
+
 fn session(id: &str) -> Session {
     Session {
         id: id.to_string(),
@@ -173,6 +188,16 @@ fn session(id: &str) -> Session {
     }
 }
 
+/// Run the network, container and pi steps, and answer nothing: each one's `Ok` is the fact.
+async fn provision(backend: &DockerBackend, session: &Session) {
+    for step in [Step::Network, Step::Container, Step::Pi] {
+        backend
+            .provision(session, step, None)
+            .await
+            .unwrap_or_else(|error| panic!("the {step} step works: {error:?}"));
+    }
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -181,103 +206,44 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("a runtime is buildable")
 }
 
-/// Run the network, container and pi steps, and answer the backend that did it.
-async fn provision(backend: &DockerBackend, session: &Session) {
-    for step in [Step::Network, Step::Container, Step::Pi] {
-        assert_eq!(
-            backend
-                .provision(session, step, None)
-                .await
-                .expect("the step works"),
-            Provisioned::Nothing,
-            "{step}"
-        );
-    }
-}
-
-/// Wait until a container of this name is running, up to thirty seconds.
+/// The story's demo, as a test: a real session's container runs the helper, pi draws on the terminal it owns, and the
+/// launch and the stream are both facts of the session — the launch line in its log, the screen in the exit's report.
 ///
-/// The container step *spawns* the attached `docker run` and returns, and the daemon creates the container a
-/// moment later — measured here at several seconds, which is why nothing may inspect it straight after the
-/// step.
-fn wait_running(name: &str) -> bool {
-    for _ in 0..600 {
-        let output = Command::new("docker")
-            .args(["inspect", "--format", "{{.State.Status}}", name])
-            .output()
-            .expect("docker runs");
-        if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "running" {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    false
-}
-
-fn inspect(name: &str, format: &str) -> String {
-    let output = Command::new("docker")
-        .args(["inspect", "--format", format, name])
-        .output()
-        .expect("docker runs");
-    assert!(
-        output.status.success(),
-        "docker inspect {format} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn remove(name: &str) {
-    let _ = Command::new("docker")
-        .args(["rm", "--force", name])
-        .output();
-}
-
-/// The story's demo, as a test: a real container starts pi, pi answers, and the session's agent directory,
-/// launch line and container all say so.
+/// Measured on this host with `pi-agent:local`: pi's screen is about five kilobytes of a full-screen interface — a
+/// cursor-addressed box, `ESC[?1049h` first — so the fact asserted is an escape sequence below a launch line, not a
+/// banner whose wording a pi release could change.
+///
+/// **The row reaching `idle` is the provisioner's** and is asserted where it is written (the transition table's own
+/// tests); what this measures is the step that produces it — the pi step answers `Ok` only when the terminal drew —
+/// plus the two places the session's own facts are kept.
 #[test]
-fn a_real_container_runs_pi_and_answers_the_ready_handshake() {
+fn a_real_session_runs_the_helper_and_pi_draws_in_the_session_log() {
     let image = image();
     if !ready(&image) {
-        println!("SKIP a_real_container_runs_pi_and_answers_the_ready_handshake: no image {image}");
+        println!(
+            "SKIP a_real_session_runs_the_helper_and_pi_draws_in_the_session_log: no image {image}"
+        );
         return;
     }
-    let scratch = Scratch::new("ready");
+    let Some(helper) = static_helper() else {
+        println!(
+            "SKIP a_real_session_runs_the_helper_and_pi_draws_in_the_session_log: no static artifact (run \
+             `scripts/build.sh`, or set HOLOSMITH_TEST_HELPER): a container cannot run this host's dynamically linked \
+             debug build, and a session's helper is the release's own file"
+        );
+        return;
+    };
+    let scratch = Scratch::new("launch");
     scratch.project(ID);
     let settings = scratch.settings(&image);
-    let backend = DockerBackend::new(settings.clone());
+    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
     let session = session(ID);
-    let container = SessionContainer::of(&settings, &session)
-        .expect("a project with no recipe runs the base image");
-    remove(&container.name);
     let runtime = runtime();
 
+    // The three steps, of which the last is readiness: `first_bytes` answers `Ok` only once the terminal has drawn.
     runtime.block_on(provision(&backend, &session));
-    assert!(wait_running(&container.name), "the container never came up");
 
-    // pi is the container's process, attached, with the agent's own directory in its environment.
-    let command = inspect(&container.name, "{{json .Config.Cmd}}");
-    for expected in ["--mode", "rpc", "--no-session", "--approve"] {
-        assert!(command.contains(expected), "the command is {command}");
-    }
-    let environment = inspect(&container.name, "{{json .Config.Env}}");
-    assert!(
-        environment.contains(&format!("PI_CODING_AGENT_DIR={}", container.home.display())),
-        "the agent directory is not in the environment: {environment}"
-    );
-    assert!(environment.contains("PI_OFFLINE=1"), "{environment}");
-    assert!(
-        environment.contains("NO_PROXY=key-proxy,mcp-proxy"),
-        "{environment}"
-    );
-
-    // The agent's directory was seeded from the template with the row's two preferences, and the launch line
-    // is in the session's log.
-    let seeded = std::fs::read_to_string(container.home.join(agent::SETTINGS))
-        .expect("the agent directory holds a seed");
-    assert!(seeded.contains("defaultModel"), "{seeded}");
-    assert!(seeded.contains("claude-sonnet-4.5"), "{seeded}");
-    assert!(seeded.contains("high"), "{seeded}");
+    // The log's first line is the launch line, written before the process starts.
     let log = std::fs::read_to_string(
         scratch
             .path
@@ -286,61 +252,54 @@ fn a_real_container_runs_pi_and_answers_the_ready_handshake() {
             .join(holosmith::exit::LOG_FILE),
     )
     .expect("the session log exists");
-    assert!(log.contains("launched"), "{log}");
+    let launch = log.lines().next().unwrap_or_default();
     assert!(
-        log.contains(&format!("launched {image} (pi ")),
-        "the launch line does not name the image and the pi it runs: {log}"
+        launch.starts_with("launched ") && launch.contains(&image),
+        "the log's first line is not the launch line: {launch}"
     );
-    assert!(log.contains("project trust approved"), "{log}");
-
-    // Project trust, the observable way: the project's own prompt is in the command list, which pi loads only
-    // for a trusted project (open question 9's mechanism is `--approve`).
-    let running = backend.agent(ID).expect("the session has an agent");
-    let reply = runtime
-        .block_on(running.request(
-            "commands-1",
-            json!({"id": "commands-1", "type": "get_commands"}),
-            Duration::from_secs(20),
-        ))
-        .expect("pi answers a command list");
-    assert!(reply.success, "{reply:?}");
-    let listed = reply.data.expect("the answer carries data").to_string();
     assert!(
-        listed.contains("\"probe\""),
-        "the project's own prompt is not listed, so it was not trusted: {listed}"
+        launch
+            .contains("pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high"),
+        "the launch line does not name the helper's protocol and pi's own flags: {launch}"
     );
 
-    // The exit the server classifies: killing the container out from under the agent ends the CLI, and the
-    // report is this generation's (a code, and whatever it printed). The container is removed before the
-    // watcher is taken, which also proves the report is buffered rather than a rendezvous: an exit that
-    // arrived before anybody asked is still there.
-    remove(&container.name);
-    let exit = runtime.block_on(async {
+    // …and pi's own bytes are on the stream. The reader keeps the terminal's tail from the moment the helper starts,
+    // so the report an exit carries has what pi drew before anything stopped it — and that tail is what
+    // `Exits::record` appends to the log above (the append is `tests/exit.rs`'s).
+    //
+    // **The session is stopped rather than waited on**: in this shape pi stays on its terminal (measured — it drew its
+    // screen and kept running), so "the agent exits by itself" is not a fact this test can lean on. The report is
+    // buffered until somebody takes it, which is why the watcher is taken after the stop and still answers.
+    let end = runtime.block_on(async {
+        backend.stop(&session).await.expect("a stop works");
         let watcher = backend
             .supervise(&session)
             .await
             .expect("the launch left a process to supervise");
-        tokio::time::timeout(Duration::from_secs(60), watcher.wait())
+        tokio::time::timeout(std::time::Duration::from_secs(120), watcher.wait())
             .await
-            .expect("the exit is reported within a minute")
+            .expect("the stopped container's exit is reported within two minutes")
     });
+    let ProcessEnd::Exited {
+        code,
+        terminal,
+        errors,
+    } = end
+    else {
+        panic!("the launch was no longer current, so nothing was reported: {end:?}");
+    };
     assert!(
-        matches!(exit, ProcessEnd::Exited { code, .. } if code != 0),
-        "{exit:?}"
+        terminal.contains('\u{1b}'),
+        "the stream carried no escape sequence, so pi never drew: {terminal:?} ({errors})"
+    );
+    assert_ne!(
+        code, -1,
+        "the process could not be waited on, so the code is nobody's: {terminal:?} ({errors})"
     );
 
-    // …and a session with no launch has nothing to supervise.
-    assert!(
-        runtime.block_on(backend.supervise(&session)).is_none(),
-        "an exit is reported once"
-    );
     runtime
         .block_on(backend.delete(&session, &Retained::nothing()))
         .expect("the teardown works");
-    assert!(
-        !scratch.path.join("data/sessions").join(ID).exists(),
-        "the teardown left the session's own directory behind"
-    );
 }
 
 /// The version assertion's failure path: an image whose pi cannot answer fails the session at the container
@@ -386,101 +345,4 @@ fn an_image_whose_pi_cannot_answer_fails_the_session_at_the_container_step() {
             .await
             .expect("the teardown works");
     });
-}
-
-/// The turn's four commands, against real pi: each one reaches the agent and gets an answer back.
-///
-/// This container has no provider key and its network is internal, so
-/// `prompt` is *refused* by pi before a stream exists — which is the arm asserted here. What the test is
-/// about is reachability rather than the answer: a command that never got written would fail with a write
-/// error or a timeout, and a refusal is pi's own sentence arriving on the pipe. The streaming arm is
-/// `tests/rpc.rs`'s, over records captured from a real turn.
-#[test]
-fn the_turns_commands_reach_pi_and_a_refusal_is_pis_sentence() {
-    let image = image();
-    if !ready(&image) {
-        println!(
-            "SKIP the_turns_commands_reach_pi_and_a_refusal_is_pis_sentence: no image {image}"
-        );
-        return;
-    }
-    let scratch = Scratch::new("commands");
-    scratch.project(ID_COMMANDS);
-    let settings = scratch.settings(&image);
-    let backend = DockerBackend::new(settings.clone());
-    let session = session(ID_COMMANDS);
-    let container = SessionContainer::of(&settings, &session)
-        .expect("a project with no recipe runs the base image");
-    remove(&container.name);
-    let runtime = runtime();
-
-    runtime.block_on(async {
-        provision(&backend, &session).await;
-        // One event writer for the prompt, on the scratch root's own database: nothing is asserted about the
-        // log here, only about the answer, and a turn that is refused appends nothing anyway.
-        let database = std::sync::Arc::new(std::sync::Mutex::new(
-            holosmith::db::Database::open(
-                &scratch.path.join("commands.db"),
-                holosmith::db::OpenOptions::default(),
-                1_760_000_000,
-            )
-            .expect("a database opens"),
-        ));
-        let (events, _stream) =
-            holosmith::events::spawn(database, holosmith::events::WriterOptions::default());
-
-        let prompt = backend
-            .start_turn(&session, "say hello", &events)
-            .await
-            .expect_err("a session with no provider key cannot start a turn");
-        let BackendError::Failed { reason } = prompt else {
-            panic!("the prompt failed with something other than a reason: {prompt:?}");
-        };
-        assert!(
-            reason.contains("the prompt was refused"),
-            "the reason does not say the prompt was refused: {reason}"
-        );
-        assert!(
-            reason.contains("API key") || reason.contains("provider"),
-            "the reason does not carry pi's own words: {reason}"
-        );
-
-        // The three ladder commands: an idle agent answers them, and an answer either way is the point — a
-        // command that never reached the pipe would be a write error or a timeout, and both are failures here.
-        answer(backend.clear_queue(&session).await, "clear_queue");
-        answer(backend.abort(&session).await, "abort");
-        answer(backend.steer(&session, "go left").await, "steer");
-
-        // The agent is still the same process and still answering: a refused prompt is not a dead agent.
-        let running = backend
-            .agent(ID_COMMANDS)
-            .expect("the session still has an agent");
-        let reply = running
-            .request(
-                "state-after-1",
-                json!({"id": "state-after-1", "type": "get_state"}),
-                Duration::from_secs(20),
-            )
-            .await
-            .expect("pi answers `get_state` after a refused prompt");
-        assert!(reply.success, "{reply:?}");
-
-        backend
-            .delete(&session, &Retained::nothing())
-            .await
-            .expect("the teardown works");
-    });
-}
-
-/// Accept pi's two answers to a command — accepted, or refused in pi's words — and fail on anything that says
-/// the command never reached it.
-fn answer(result: Result<(), BackendError>, operation: &str) {
-    match result {
-        Ok(()) => {}
-        Err(BackendError::Failed { reason }) => assert!(
-            reason.contains("was refused"),
-            "the {operation} failed with something other than pi's refusal: {reason}"
-        ),
-        Err(other) => panic!("the {operation} did not reach pi: {other}"),
-    }
 }

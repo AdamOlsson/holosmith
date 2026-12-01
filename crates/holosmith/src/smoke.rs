@@ -2,24 +2,31 @@
 //!
 //! Item 10's pipeline is "build it in a container, then smoke test it on the host": run the candidate with a smoke
 //! config — alternate port, a temporary data directory, `container_prefix=smoke_`, `network_prefix=smoke_` — against
-//! the real Docker daemon, using a fake pi in the image that replays the session recorded in phase 1: create a
-//! session, run a turn, delete it. the `upgrade <binary>` is this module's caller, so **the exit code is the
-//! contract**:
+//! the real Docker daemon, using a fake pi in the image: create a session, watch its agent run and exit, delete it. The
+//! `upgrade <binary>` is this module's caller, so **the exit code is the contract**:
 //!
-//! * **0** — the candidate passed. It served a session, ran a turn whose frames were the recorded turn's, deleted it,
-//!   and left no container, no network and no proxy behind.
+//! * **0** — the candidate passed. It served a session whose container ran the helper with pi on the terminal it owns,
+//!   recorded the terminal's bytes in `session.log`, classified the exit as `pi_exit`, deleted the session, and left no
+//!   container, no network and no proxy behind.
 //! * **1** — a measurement failed. The candidate is bad, or a step of this run failed: a `serve` that did not answer,
-//!   a create that was refused, a turn whose frames were missing, a delete that left a row. A failed **image build**
-//!   is here too: the recipe is this build's own, so a daemon that cannot build it is a failed measurement rather
-//!   than a missing prerequisite.
+//!   a create that was refused, a session that never drew, a row that ended in `error`, a delete that left a row. A
+//!   failed **image build** is here too: the recipe is this build's own, so a daemon that cannot build it is a failed
+//!   measurement rather than a missing prerequisite.
 //! * **2** — the test could not run. No daemon, no `git`, a `--binary` that is missing, not executable, or built for
 //!   another CPU. Decided **before** anything is attempted, so an operator can tell "this machine cannot judge a
 //!   release" from "this release failed".
 //!
+//! **The claim is the launch, and it is smaller than a turn.** This run used to send a prompt and judge the frames the
+//! agent produced; a session's agent is now pi on a terminal (ADR-0135, ADR-0137), so the facts a promotion can check
+//! without a channel are the launch, the terminal's bytes and the exit: the session's `session.log` must carry the
+//! launch line and then what pi drew, and the row must end `stopped` with `pi_exit`. What is given up is stated
+//! plainly — *a turn produced the recorded frames* is gone with the records.
+//!
 //! **The candidate is the `pi` too.** The smoke image is built from the candidate's own bytes, and its
-//! `/usr/local/bin/pi` is a two-line wrapper onto `holosmith container fake-pi` (see `images/smoke.Dockerfile`), so
-//! the launch, the ready handshake, the record framing and the version check are the *shipped* ones — the fake is
-//! behind pi's name, not beside it.
+//! `/usr/local/bin/pi` is a two-line wrapper onto `holosmith container fake-pi --terminal` (see
+//! `images/smoke.Dockerfile`), so the launch, the helper's mount, the readiness by first bytes and the version check
+//! are the *shipped* ones — the fake is behind pi's name, not beside it, and the flag is what says which behaviour it
+//! has rather than whether its output is a pipe.
 //!
 //! **What it deliberately does not do.** No provider call is made, so the key proxy is started and joined and never
 //! exercised — that is V3's by-hand run, and the ADR says so in as many words. Nothing on the machine is named
@@ -52,11 +59,12 @@ pub const LABEL_RECIPE: &str = "org.holosmith.smoke-recipe-sha256";
 /// How long the candidate may take to print its banner and answer `/api/health`.
 pub const START_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long one created session may take to reach `idle` (the worktree, the network and pi's handshake are real).
+/// How long one created session may take to reach `idle` (the worktree, the network, the image and pi's first bytes
+/// are real).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How long one turn may take to settle: the fixture replays in milliseconds, so this is a wedged candidate's bound.
-pub const TURN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the fake's agent may take to exit: it draws one line and quits, so this is a wedged candidate's bound.
+pub const EXIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a delete may take to answer 404 (the snapshot, the stop and the worktree removal are real).
 pub const DELETE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -72,9 +80,6 @@ pub const TAIL_LINES: usize = 20;
 
 /// The project the smoke session is created in, under the smoke run's own projects root.
 pub const PROJECT: &str = "smoke";
-
-/// The prompt. It is never read by anything (the fake replays a recording), so it says what it is.
-pub const PROMPT: &str = "holosmith smoke: replay the recorded turn";
 
 /// The first line of every smoke config, and how a directory is recognised as one this command wrote.
 ///
@@ -178,115 +183,61 @@ pub fn config_text(image: &str, root: &Path, preview_port: u16) -> String {
     )
 }
 
-/// What one turn's frames said, once they were judged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What one session's ending said, once it was judged.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// How many events the page held.
-    pub frames: usize,
-    /// How many `message.delta` frames arrived.
-    pub deltas: usize,
-    /// What the turn read, from the `message.end` that carried usage.
-    pub in_tokens: u64,
-    /// What it wrote.
-    pub out_tokens: u64,
+    /// How many bytes the terminal drew after the launch line.
+    pub bytes: usize,
+    /// What the row's `status_reason` said: `pi_exit` is the pass.
+    pub reason: String,
 }
 
-/// One event from the history page: its kind and its payload, both as the API spells them.
-pub type Event = (String, String);
-
-/// Judge a session's log against what the acceptance says a turn must show.
+/// Judge a session's log and row against what the acceptance says a launch must show.
 ///
-/// Four facts, and each failure names what was missing: a `turn.start`/`turn.end` pair around it (the transcript's
-/// turn is the prompt, ADR-0040), at least one `message.delta` (the streaming the acceptance asks for), a
-/// `tool.start` and a `tool.end` with the **same** id (the tool call), and a `message.end` whose payload carries a
-/// non-zero `usage` (the spend). It is a pure function of the page so each arm can be tested without a daemon, and the
-/// arms are what make "a failed promotion" measurable at this level: a candidate that replays nothing fails here.
-pub fn assert_frames(events: &[Event]) -> Result<Report, String> {
-    let mut starts = 0;
-    let mut ends = 0;
-    let mut deltas = 0;
-    let mut started_tools: Vec<String> = Vec::new();
-    let mut ended_tools: Vec<String> = Vec::new();
-    let mut usage: Option<(u64, u64)> = None;
-    for (kind, payload) in events {
-        match kind.as_str() {
-            "turn.start" => starts += 1,
-            "turn.end" => ends += 1,
-            "message.delta" => deltas += 1,
-            "tool.start" => {
-                if let Some(id) = tool_id(payload) {
-                    started_tools.push(id);
-                }
-            }
-            "tool.end" => {
-                if let Some(id) = tool_id(payload) {
-                    ended_tools.push(id);
-                }
-            }
-            "message.end" => {
-                if let Some((input, output)) = counted_usage(payload) {
-                    usage = Some((input, output));
-                }
-            }
-            _ => {}
-        }
-    }
-    if starts == 0 || ends == 0 {
+/// Three facts, and each failure names what was missing: the log's first line is the launch line and it names the
+/// helper with its protocol and pi after the `--`; what follows it holds the fake's own drawing, escape sequence and
+/// all (a terminal's bytes, not text); and the row ended `stopped` with `pi_exit` (exit 0 and no stop of ours). It is a
+/// pure function of the log and the row so each arm can be tested without a daemon, and the arms are what make "a
+/// failed promotion" measurable at this level: a candidate that launches nothing fails here.
+pub fn assert_terminal(log: &str, status: &str, reason: &str) -> Result<Report, String> {
+    if status != "stopped" {
         return Err(format!(
-            "the turn's log holds {starts} `turn.start` and {ends} `turn.end` frames: one prompt must open and close \
-             exactly one turn (the transcript's turn is the prompt, not pi's assistant response)"
+            "the session is {status} — {reason}: a session whose agent exits cleanly ends `stopped`, and anything else \
+             is a launch or a terminal that did not work"
         ));
     }
-    if deltas == 0 {
-        return Err(
-            "the turn's log holds no `message.delta` frame: the replayed recording streams its answer in deltas, so \
-             an empty log means the fixture never reached the writer"
-                .to_string(),
-        );
-    }
-    let paired = started_tools
-        .iter()
-        .find(|id| ended_tools.contains(id))
-        .cloned();
-    let Some(_tool) = paired else {
+    if reason != crate::exit::PI_EXIT {
         return Err(format!(
-            "the turn's log holds {} `tool.start` and {} `tool.end` frames and no id in both: the recording makes one \
-             tool call, and a start without its end is a transcript block that never closes",
-            started_tools.len(),
-            ended_tools.len()
+            "the session's reason is `{reason}` rather than `{}`: exit 0 without a stop of ours is the agent \
+             finishing, and a different reason is a session that was stopped or that failed",
+            crate::exit::PI_EXIT
         ));
-    };
-    let Some((input, output)) = usage else {
-        return Err(
-            "the turn's log holds no `message.end` carrying a non-zero usage: the recording reports what it spent, \
-             and a session with no usage is a budget that never counts"
-                .to_string(),
-        );
-    };
+    }
+    let mut lines = log.lines();
+    let launch = lines.next().unwrap_or_default();
+    if !launch.starts_with("launched ") {
+        return Err(format!(
+            "the session's log does not begin with the launch line: {:?}",
+            crate::builder::tail(log, 3)
+        ));
+    }
+    if !launch.contains("pty --protocol") || !launch.contains("-- pi --approve") {
+        return Err(format!(
+            "the launch line does not name the terminal's helper and pi: {launch}"
+        ));
+    }
+    let drawn = lines.collect::<Vec<&str>>().join("\n");
+    if !drawn.contains(crate::fake_pi::TERMINAL_LINE) {
+        return Err(format!(
+            "the terminal's bytes are not in the session's log: the fake draws `{}`, and a log without it is a \
+             launch whose stream never reached the server",
+            crate::fake_pi::TERMINAL_LINE
+        ));
+    }
     Ok(Report {
-        frames: events.len(),
-        deltas,
-        in_tokens: input,
-        out_tokens: output,
+        bytes: drawn.len(),
+        reason: reason.to_string(),
     })
-}
-
-/// A frame's `tool_id`, when it has one.
-fn tool_id(payload: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(payload).ok()?;
-    value
-        .get("tool_id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
-/// A `message.end` payload's usage as the contract's two counts, when it reports any.
-fn counted_usage(payload: &str) -> Option<(u64, u64)> {
-    let value: Value = serde_json::from_str(payload).ok()?;
-    let usage = value.get("usage")?;
-    let input = usage.get("in").and_then(Value::as_u64)?;
-    let output = usage.get("out").and_then(Value::as_u64)?;
-    (input > 0 || output > 0).then_some((input, output))
 }
 
 /// A free loopback port, for the preview listener (`config` refuses the two listeners being the same address, so the
@@ -411,7 +362,7 @@ fn execute(config: &Config, binary: &Path, root: &Path) -> Result<(), Ending> {
     // The session's id as soon as it exists, so a run that fails **after** the create can still take its own
     // container and network away: the interesting ending, and the one nothing else cleans up.
     let mut session: Option<String> = None;
-    let measured = drive(&log, pid, &mut session);
+    let measured = drive(&log, &root, pid, &mut session);
     // **Cleanup runs on every ending, not only a passing one.** `and_then` over the measurement would skip all of
     // this exactly when a promotion needs it: a candidate left serving a root about to be removed, and four names
     // left on a machine the next boot has to sweep (P1).
@@ -618,15 +569,15 @@ fn spawn(
         })
 }
 
-/// The steps against the running candidate: banner, health, create, turn, delete.
-fn drive(log: &Path, pid: u32, session: &mut Option<String>) -> Result<(), Ending> {
+/// The steps against the running candidate: banner, health, create, the terminal, delete.
+fn drive(log: &Path, root: &Path, pid: u32, session: &mut Option<String>) -> Result<(), Ending> {
     let banner = wait_for_banner(log, pid)?;
     println!("smoke: server: pid {pid} on {}", banner.control_listen);
     let client = Client::new(banner.control_listen, &banner.control_origin);
     wait_healthy(&client, log, pid)?;
 
     // The session. Model and thinking are the row's, and the fake ignores them: what the create proves is that the
-    // worktree, the network, the container and pi's handshake really happened.
+    // worktree, the network, the container and pi's terminal really happened.
     let (status, body) = client
         .post(
             "/api/sessions",
@@ -652,31 +603,30 @@ fn drive(log: &Path, pid: u32, session: &mut Option<String>) -> Result<(), Endin
         .ok_or_else(|| Ending::failed(log, format!("the create answered no session id: {body}")))?;
     *session = Some(id.clone());
     println!("smoke: session: {id} (created)");
-    wait_status(&client, &id, "idle", IDLE_TIMEOUT)
-        .map_err(|sentence| Ending::failed(log, sentence))?;
+    wait_ready(&client, &id).map_err(|sentence| Ending::failed(log, sentence))?;
 
-    // The turn.
-    let (status, body) = client
-        .post(
-            &format!("/api/sessions/{id}/prompt"),
-            None,
-            &serde_json::json!({ "prompt": PROMPT }).to_string(),
-        )
-        .map_err(|error| Ending::failed(log, format!("the prompt did not answer ({error})")))?;
-    if !(200..300).contains(&status) {
-        return Err(Ending::failed(
+    // The agent exits on its own — it drew one line and quit — and the row says so: `stopped` with `pi_exit`, which is
+    // the exit classifier's clean row surviving the helper (ADR-0038, ADR-0137).
+    let (ended, reason) =
+        wait_exit(&client, &id).map_err(|sentence| Ending::failed(log, sentence))?;
+    // The terminal's bytes and the launch line are the file's, not the event log's: `session.log` is where the
+    // session's own stream is kept (spec item 15).
+    let path = crate::exit::session_dir(&root.join("data"), &id).join(crate::exit::LOG_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        Ending::failed(
             log,
             format!(
-                "the prompt was refused with {status}: {}",
-                message_of(&body)
+                "the session's log {} could not be read after the agent exited ({error}): the launch line and the \
+                 terminal's bytes are what a candidate's session leaves behind",
+                path.display()
             ),
-        ));
-    }
-    let events = wait_turn(&client, &id).map_err(|sentence| Ending::failed(log, sentence))?;
-    let report = assert_frames(&events).map_err(|sentence| Ending::failed(log, sentence))?;
+        )
+    })?;
+    let report = assert_terminal(&text, &ended, &reason)
+        .map_err(|sentence| Ending::failed(log, sentence))?;
     println!(
-        "smoke: turn: {} frames, {} deltas, one tool call, usage {}/{}",
-        report.frames, report.deltas, report.in_tokens, report.out_tokens
+        "smoke: terminal: {} bytes drawn after the launch line, and the row {} with {}",
+        report.bytes, ended, report.reason
     );
 
     // The delete, and the row that is gone afterwards.
@@ -780,22 +730,25 @@ fn wait_healthy(client: &Client, log: &Path, pid: u32) -> Result<(), Ending> {
     ))
 }
 
-/// Wait for a session to reach `status`, and answer its reason when it settles somewhere that is not `idle`.
-fn wait_status(client: &Client, id: &str, wanted: &str, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
+/// Wait for a session to be provisioned: `idle`, which is the provisioner's own word for "the agent drew something".
+///
+/// A session whose agent already exited is not a failure here — the fake draws one line and quits, so the row can reach
+/// `stopped` before this ever sees `idle`. An `error` is the failure, and its reason is the sentence.
+fn wait_ready(client: &Client, id: &str) -> Result<(), String> {
+    let deadline = Instant::now() + IDLE_TIMEOUT;
     let mut seen = String::from("no answer");
     while Instant::now() < deadline {
         match client.get(&format!("/api/sessions/{id}")) {
             Ok((200, body)) => {
                 let status = field_of(&body, "status").unwrap_or_default();
-                if status == wanted {
+                if matches!(status.as_str(), "idle" | "running" | "stopped") {
                     return Ok(());
                 }
-                if matches!(status.as_str(), "error" | "stopped") {
+                if status == "error" {
                     let reason = field_of(&body, "status_reason")
                         .unwrap_or_else(|| "no reason given".to_string());
                     return Err(format!(
-                        "the session never reached {wanted}: it is {status} — {reason}"
+                        "the session never ran: it is error — {reason}, and a launch that fails is not a candidate"
                     ));
                 }
                 seen = status;
@@ -806,30 +759,32 @@ fn wait_status(client: &Client, id: &str, wanted: &str, timeout: Duration) -> Re
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
-        "the session did not reach {wanted} within {}s (it is {seen})",
-        timeout.as_secs()
+        "the session did not reach idle within {}s (it is {seen})",
+        IDLE_TIMEOUT.as_secs()
     ))
 }
 
-/// Read the session's log until the turn has ended, and answer its events.
+/// Wait for the agent to exit on its own, and answer the row's **status and reason** as they were read.
 ///
-/// `turn.end` is the marker rather than the row's `idle`: the row and the log are written by different paths
-/// (ADR-0019), so a row that says `idle` does not mean the frames are committed — the gate's landmine, and the reason
-/// this waits for the frame it means.
-fn wait_turn(client: &Client, id: &str) -> Result<Vec<Event>, String> {
-    let deadline = Instant::now() + TURN_TIMEOUT;
+/// The pair rather than the reason alone: [`assert_terminal`] judges the status, so a caller that passed a literal
+/// would be telling the judge what it was supposed to find. Here the two facts come from the same read.
+fn wait_exit(client: &Client, id: &str) -> Result<(String, String), String> {
+    let deadline = Instant::now() + EXIT_TIMEOUT;
     let mut seen = String::from("no answer");
     while Instant::now() < deadline {
-        match client.get(&format!(
-            "/api/sessions/{id}/events/history?before={}&limit=1000",
-            i64::MAX
-        )) {
+        match client.get(&format!("/api/sessions/{id}")) {
             Ok((200, body)) => {
-                let events = events_of(&body);
-                if events.iter().any(|(kind, _)| kind == "turn.end") {
-                    return Ok(events);
+                let status = field_of(&body, "status").unwrap_or_default();
+                let reason = field_of(&body, "status_reason").unwrap_or_default();
+                if status == "stopped" {
+                    return Ok((status, reason));
                 }
-                seen = format!("{} events", events.len());
+                if status == "error" {
+                    return Err(format!(
+                        "the session's agent ended in error rather than cleanly: {reason}"
+                    ));
+                }
+                seen = format!("{status} {reason}");
             }
             Ok((status, body)) => seen = format!("{status}: {}", body.trim()),
             Err(error) => seen = error,
@@ -837,8 +792,9 @@ fn wait_turn(client: &Client, id: &str) -> Result<Vec<Event>, String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
-        "the turn did not end within {}s ({seen})",
-        TURN_TIMEOUT.as_secs()
+        "the session did not end within {}s (it is {seen}): the fake draws one line and exits 0, so a session that is \
+         still there is one whose exit the server never classified",
+        EXIT_TIMEOUT.as_secs()
     ))
 }
 
@@ -862,27 +818,6 @@ fn wait_gone(client: &Client, id: &str) -> Result<(), String> {
          log in one transaction (spec item 5), so a row that stays is a delete that did not finish",
         DELETE_TIMEOUT.as_secs()
     ))
-}
-
-/// The events of a history page, as `(kind, payload)`.
-fn events_of(body: &str) -> Vec<Event> {
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
-    value
-        .get("events")
-        .and_then(Value::as_array)
-        .map(|events| {
-            events
-                .iter()
-                .filter_map(|event| {
-                    let kind = event.get("type").and_then(Value::as_str)?;
-                    let payload = event.get("payload").and_then(Value::as_str).unwrap_or("{}");
-                    Some((kind.to_string(), payload.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Stop the candidate: `SIGTERM` (its own orderly shutdown), then a bound, then `SIGKILL`.
@@ -1207,27 +1142,15 @@ fn message_of(body: &str) -> String {
 mod tests {
     use super::*;
 
-    fn full_turn() -> Vec<Event> {
-        vec![
-            ("turn.start".to_string(), "{}".to_string()),
-            (
-                "message.delta".to_string(),
-                "{\"text\":\"hello\"}".to_string(),
-            ),
-            (
-                "tool.start".to_string(),
-                "{\"tool_id\":\"call_1\",\"name\":\"bash\"}".to_string(),
-            ),
-            (
-                "tool.end".to_string(),
-                "{\"tool_id\":\"call_1\",\"name\":\"bash\",\"status\":\"ok\"}".to_string(),
-            ),
-            (
-                "message.end".to_string(),
-                "{\"usage\":{\"in\":1003,\"out\":4}}".to_string(),
-            ),
-            ("turn.end".to_string(), "{}".to_string()),
-        ]
+    /// A session's log as a pass writes it: the launch line, then what the fake drew on the terminal.
+    fn passed_log() -> String {
+        format!(
+            "launched holosmith-smoke:0.1.0 (pi 1.2.3) for session 0123456789abcdef: \
+             /usr/local/bin/holosmith pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high in \
+             /root/data/sessions/0123456789abcdef/pi-home — model claude-sonnet-4.5, thinking high, project trust \
+             approved\n\u{1b}[2J\u{1b}[H{}\r\n",
+            crate::fake_pi::TERMINAL_LINE
+        )
     }
 
     /// The generated config is a **valid config** — read back through the real parser, which is the only thing that
@@ -1265,46 +1188,56 @@ mod tests {
         assert!(text.contains("network_prefix = \"smoke_\""));
     }
 
-    /// The judgement, arm by arm: the full turn passes, and every fact the acceptance names fails on its own.
+    /// The judgement, arm by arm: a passing run passes, and every fact the acceptance names fails on its own.
     ///
-    /// Each arm removes exactly one thing, so a `assert_frames` that counted the wrong frame — or that passed over an
+    /// Each arm changes exactly one thing, so an `assert_terminal` that read the wrong line — or that passed over an
     /// empty log — fails here rather than at a promotion.
     #[test]
-    fn every_required_frame_is_demanded_and_named_when_it_is_missing() {
-        let report = assert_frames(&full_turn()).expect("the recorded turn's frames are a pass");
-        assert_eq!(report.frames, 6);
-        assert_eq!(report.deltas, 1);
-        assert_eq!((report.in_tokens, report.out_tokens), (1003, 4));
+    fn every_required_fact_is_demanded_and_named_when_it_is_missing() {
+        let log = passed_log();
+        let report = assert_terminal(&log, "stopped", crate::exit::PI_EXIT)
+            .expect("a launch that drew and exited cleanly is a pass");
+        assert!(report.bytes > 0, "{report:?}");
+        assert_eq!(report.reason, crate::exit::PI_EXIT);
 
-        let without = |kind: &str| -> Vec<Event> {
-            full_turn()
-                .into_iter()
-                .filter(|(mine, _)| mine != kind)
-                .collect()
-        };
-        for (kind, wanted) in [
-            ("turn.start", "`turn.start`"),
-            ("turn.end", "`turn.end`"),
-            ("message.delta", "no `message.delta` frame"),
-            ("message.end", "no `message.end` carrying a non-zero usage"),
-            ("tool.end", "no id in both"),
-        ] {
-            let Err(sentence) = assert_frames(&without(kind)) else {
-                panic!("a log without {kind} passed");
-            };
+        // The row's half: a session that is still up, and one that failed, are both not a pass.
+        for status in ["idle", "running", "error", "starting"] {
             assert!(
-                sentence.contains(wanted),
-                "the sentence for a missing {kind} does not name it: {sentence}"
+                assert_terminal(&log, status, crate::exit::PI_EXIT).is_err(),
+                "a {status} row passed"
             );
         }
-        // A tool pair whose ids disagree is not a pair, and a zero usage is not a report (ADR-0042).
-        let mut mismatched = full_turn();
-        mismatched[3].1 = "{\"tool_id\":\"call_2\",\"name\":\"bash\"}".to_string();
-        assert!(assert_frames(&mismatched).is_err());
-        let mut zeros = full_turn();
-        zeros[4].1 = "{\"usage\":{\"in\":0,\"out\":0}}".to_string();
-        assert!(assert_frames(&zeros).is_err());
-        assert!(assert_frames(&[]).is_err(), "an empty log is not a turn");
+        // …and a clean stop with another reason is a session the server ended, not the agent finishing.
+        for reason in ["idle_stop", "forced_abort", "unexpected_exit"] {
+            let sentence = assert_terminal(&log, "stopped", reason)
+                .expect_err("only a clean exit is the agent finishing");
+            assert!(sentence.contains(reason), "{sentence}");
+        }
+
+        // The log's half: a log that does not begin with the launch line, a launch line that names no helper, and one
+        // whose terminal drew nothing.
+        let no_launch = log.lines().skip(1).collect::<Vec<&str>>().join("\n");
+        assert!(assert_terminal(&no_launch, "stopped", crate::exit::PI_EXIT).is_err());
+        for launch in [
+            "launched the image for session x: pi --approve",
+            "launched the image for session x: /usr/local/bin/holosmith pty --protocol 1 -- sh",
+        ] {
+            assert!(
+                assert_terminal(launch, "stopped", crate::exit::PI_EXIT).is_err(),
+                "{launch:?} passed"
+            );
+        }
+        let launch_only = log.lines().next().unwrap_or_default();
+        let sentence = assert_terminal(launch_only, "stopped", crate::exit::PI_EXIT)
+            .expect_err("a launch that drew nothing is not a pass");
+        assert!(
+            sentence.contains(crate::fake_pi::TERMINAL_LINE),
+            "the sentence for a terminal that drew nothing does not name the drawing: {sentence}"
+        );
+        assert!(
+            assert_terminal("", "stopped", crate::exit::PI_EXIT).is_err(),
+            "an empty log is not a launch"
+        );
     }
 
     /// The label is about the recipe **and** the candidate: either one changing is a rebuild.
@@ -1345,9 +1278,10 @@ mod tests {
             !images::SMOKE_DOCKERFILE.contains("apt-get"),
             "the smoke image installs packages it does not need"
         );
-        // The wrapper is what makes `pi` the candidate, and `$@` is what lets the launch's own flags through.
+        // The wrapper is what makes `pi` the candidate, `--terminal` is what says the fake is a program on a terminal
+        // there (the flag rather than an `isatty`), and `$@` is what lets the launch's own flags through.
         assert!(
-            images::SMOKE_DOCKERFILE.contains("container fake-pi \"$@\""),
+            images::SMOKE_DOCKERFILE.contains("container fake-pi --terminal \"$@\""),
             "the recipe's `pi` does not pass pi's arguments to the fake"
         );
     }

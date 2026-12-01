@@ -1,46 +1,44 @@
-//! The agent process: pi in RPC mode over a container's stdio.
+//! The agent process: pi on the terminal a container's helper owns.
 //!
-//! Spec item 2 launches one agent per session as `pi --mode rpc` inside the session's container, and item
-//! 6's run line is `docker run -i …` — attached, with the container's stdin and stdout on the server's side
-//! of the pipe. This module is that pipe as one value: an [`Agent`] is a spawned `docker run` whose stdout
-//! is JSONL, whose stdin takes JSONL commands, and whose exit code and stderr are kept until somebody asks.
+//! A session's container runs one process, and that process is `holosmith pty --protocol 1 -- pi …`: the helper
+//! allocates a pty inside the container, runs pi on it, copies bytes in both directions and exits with pi's status
+//! ([`crate::pty`], ADR-0136). This module is that client as one value: an [`Agent`] is a spawned `docker run`
+//! whose stdout is **the terminal's bytes** — pi's output and pi's stderr are one stream, because both point at the
+//! pty's slave — whose stdin takes frames, and whose exit code is kept until somebody asks.
 //!
-//! **It holds no database, no events and no config.** Writing a row is the server's (ADR-0019), so the exit
-//! goes out through a [`oneshot`] the caller awaits and records with [`crate::exit::Exits`]; this module
-//! only knows that the process ended and what it printed.
+//! **It holds no database, no events and no config.** Writing a row is the server's (ADR-0019), so the exit goes out
+//! through a [`oneshot`] the caller awaits and records with [`crate::exit::Exits`]; this module only knows that the
+//! process ended and what the terminal drew.
 //!
-//! **Framing is strict JSONL split on LF only** (`docs/rpc.md`): one complete JSON object per record, `\n`
-//! as the only separator, an optional `\r` before it stripped. A generic line reader is wrong here — Node's
-//! `readline` also splits on `U+2028`/`U+2029`, which are legal inside a JSON string — so the reader uses
-//! [`tokio::io::AsyncBufReadExt::read_until`] on the byte `b'\n'` and nothing else.
+//! **"Ready" is the first bytes off the helper, not a handshake.** There is no command to send and no record to read
+//! back: a program that has drawn something is running, so [`Agent::first_bytes`] waits for that, and a process that
+//! draws nothing inside [`READY_TIMEOUT`] is a failed launch with a sentence. What the old handshake also proved — that
+//! pi *is* pi — is asked of the image before the launch instead ([`version_of`]), once per image per process.
 //!
-//! **"Ready" is a protocol fact, not a sleep.** The handshake is a `get_state` command with an `id`, and the
-//! answer is the `response` record that repeats that `id` (`docs/rpc.md`, "Correlate commands and
-//! responses"). A process that never answers is a failed launch after [`READY_TIMEOUT`], and one that
-//! answers `success: false` says what pi refused.
+//! **Two streams, and only one of them is the terminal.** The helper's stdout is the terminal's bytes and nothing
+//! else — no header, no tag — because that is the stream `session.log` records. The pipe `docker run` still owns is
+//! the *server's* stderr: Docker's own sentences and the helper's own refusals, which is where a launch that never
+//! reached the container says why. Both are drained from the moment the process starts, because a full pipe stalls
+//! it, and both are kept as a bounded tail — [`TERMINAL_TAIL`] and [`ERRORS_TAIL`] — because the whole of either can
+//! be a build log.
 //!
-//! **A record that is not a `response` belongs to the turn.** Session events, extension UI records and pi's own
-//! bookkeeping are published to whoever is running the session's turn ([`Slots`], [`Received`]) while `response`
-//! records are routed to the command waiting for them; only a line that is not JSON at all is counted. A turn
-//! subscribes *before* it writes its command, and the channel is bounded so a slow writer slows pi rather than
-//! losing text (ADR-0040).
+//! **Only the terminal's bytes reach the log, and the exit's reason is the code plus the last thing it drew**
+//! ([`crate::exit::classify`]). A pty's stream is a drawing rather than text: its escapes and its redraws are removed
+//! before a phone is shown five lines of it, which is why the classifier's sanitiser lives beside the log.
 //!
-//! **stderr is a pipe that must be drained.** A client that stops reading stalls the process (`docs/rpc.md`:
-//! "Read stdout continuously"), so both pipes have a reader from the moment the process starts. stderr is
-//! kept as a bounded tail — [`STDERR_TAIL`] bytes — because the whole of it can be a build log, and the two
-//! readers of it (the row's reason and `session.log`) are both about the end.
+//! **The frame writer is here, with no caller yet.** A resize is a `TAG_RESIZE` frame; this build writes it
+//! ([`Agent::resize`]) and nothing sends one until the terminal's channel decides who resizes on whose behalf. The
+//! encoding is the helper's reader's, measured here rather than left to a second spelling that could drift.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
 use crate::docker::Docker;
 use crate::sessions::Session;
@@ -56,8 +54,8 @@ pub const SETTINGS: &str = "settings.json";
 /// Its two keys are pi's own (`docs/settings.md`): `defaultModel` and `defaultThinkingLevel`, which are what
 /// a process started *without* `--model`/`--thinking` would use. The launch passes those two flags as well
 /// (see `container::SessionContainer::run_args`), so the file is the session's durable configuration and the
-/// flags are how this build makes pi honour it with `PI_OFFLINE=1` — measured: the file alone leaves
-/// `get_state` at `model.id: "unknown"`.
+/// flags are how this build makes pi honour it with `PI_OFFLINE=1` — measured: a pi started with the file and
+/// neither flag resolves no model at all.
 ///
 /// Embedded rather than read from disk, because the binary is the product (item 10 §1): a deployment has
 /// no `templates/` next to the executable. The two fields are patched per session from the row
@@ -84,39 +82,76 @@ pub const ENVIRONMENT: [(&str, &str); 4] = [
     ("PI_TELEMETRY", "0"),
 ];
 
-/// How long a launch may take to answer the ready handshake.
+/// How long a launch may take to draw its first bytes.
 ///
-/// Thirty seconds is generous for a process that has already started: pi answers `get_state` from its own
-/// state, so the time is process start plus reading one file. A bound rather than nothing, because an
-/// agent that never answers must fail its session with a sentence instead of leaving it `starting`
-/// forever.
+/// Thirty seconds is generous for a program that has already started: pi draws its screen as soon as it has read its
+/// settings, so the time is process start plus one file. A bound rather than nothing, because an agent that never
+/// draws must fail its session with a sentence instead of leaving it `starting` forever.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long one line that is not a command may take to reach the agent's stdin.
+/// How long one frame may take to reach the helper's stdin.
 ///
-/// The RPC extension UI protocol is the only writer besides [`Agent::request`]: a dialog the client answers
-/// with an `extension_ui_response`. It is a small write, so the bound is short, and it lives here
-/// rather than being a caller's argument because a bound somebody has to remember to pass is a bound somebody
-/// will forget — and the thing it protects against is a process that stopped reading its stdin, which would
-/// otherwise pin the agent's stdin mutex for the session's life.
-pub const RESPOND_TIMEOUT: Duration = Duration::from_secs(10);
+/// The frame writer has no caller yet (see the module doc), so this bound is the one that will hold when it has one:
+/// the write covers the lock it takes and the bytes it copies, because the thing it protects against is a process
+/// that stopped reading its stdin, which would otherwise pin the helper's stdin mutex for the session's life.
+pub const INPUT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How much of stderr is kept for the row's reason and `session.log`.
+/// How much of the terminal's stream is kept for `session.log` and the exit's reason.
 ///
-/// A tail, not a cap on what is read: the pipe is drained to the end either way (a pipe nobody reads stalls
-/// the process), and only the last 64 KiB is remembered. That is more than the five lines a reason uses and
-/// enough of a crash's tail to diagnose it.
-pub const STDERR_TAIL: usize = 64 * 1024;
+/// A tail, not a cap on what is read: the pipe is drained to the end either way (a pipe nobody reads stalls the
+/// process), and only the last 64 KiB is remembered. That is more than a reason uses and enough of a crash's screen
+/// to diagnose it — a prompt and the error under it are in the last lines, not the first.
+pub const TERMINAL_TAIL: usize = 64 * 1024;
+
+/// How much of `docker run`'s own stderr is kept.
+///
+/// The same size for the same reason, and a separate constant because the two streams say different things: Docker's
+/// and the helper's sentences arrive here (an image that is not there, a protocol this build does not know), and a
+/// launch that never reached the container has nothing on the terminal at all.
+pub const ERRORS_TAIL: usize = 64 * 1024;
 
 /// The `--version` argument pi answers with the release it is (`pins/pi.txt` is the other side).
 pub const VERSION_ARGUMENT: &str = "--version";
 
-/// The command a container runs: pi in RPC mode, no session file, project trust approved.
+/// The program the terminal runs: pi, with the project's trust decision.
 ///
-/// `--no-session` because a session's own state is Holosmith's event log, not pi's JSONL file (spec item 5).
-/// `--approve` is open question 9's answer: per process, visible in the launch line, and never a setting in
-/// the seed — ADR-0039's "Project trust is `--approve`" says why.
-pub const COMMAND: [&str; 5] = ["pi", "--mode", "rpc", "--no-session", "--approve"];
+/// `--approve` is open question 9's answer: per process, visible in the launch line, and never a setting in the seed
+/// — ADR-0039's "Project trust is `--approve`" says why. `--mode rpc` and `--no-session` are gone (ADR-0135 D1): pi
+/// is interactive on a terminal, and the session file it writes under the seeded pi-home is what makes its own
+/// `/resume` work. Nothing in this build reads that file.
+pub const PROGRAM: [&str; 2] = ["pi", "--approve"];
+
+/// The command a session's container runs, after the image: the helper, its protocol, and pi on the terminal it
+/// owns.
+///
+/// **The helper is named by the path it is mounted at**, not by its file name: the sixth mount binds the release's
+/// own file at its own host path ([`crate::container::Mounts::helper`]), which is where a container finds it. That is
+/// the one place the path comes from, so this function takes it as an argument rather than reaching for it.
+///
+/// The three words after the image are the launch: `pty` is the subcommand, `--protocol` is the frame protocol both
+/// ends ship with ([`crate::pty::PROTOCOL`]), and `--` ends the helper's own arguments so everything after it belongs
+/// to pi. The row's `--model` and `--thinking` go there with pi for the reason they always did: measured with
+/// `PI_OFFLINE=1`, a pi started without them resolves no model, so the picker's choice has to be on the command line
+/// and not only in the seeded settings file.
+///
+/// `-i` without `-t` stays the container's lifecycle ([`crate::container::SessionShape::lifecycle`]), and the
+/// terminal is the helper's: Docker refuses to attach a terminal to a caller that has none, and the grid is inside the
+/// container where the CLI cannot reach it (ADR-0135 D4, ADR-0136).
+pub fn command(helper: &Path, model: &str, thinking: &str) -> Vec<String> {
+    let mut command = vec![
+        helper.display().to_string(),
+        "pty".to_string(),
+        "--protocol".to_string(),
+        crate::pty::PROTOCOL.to_string(),
+        "--".to_string(),
+    ];
+    command.extend(PROGRAM.map(str::to_string));
+    command.push("--model".to_string());
+    command.push(model.to_string());
+    command.push("--thinking".to_string());
+    command.push(thinking.to_string());
+    command
+}
 
 /// `<data>/sessions/<id>/pi-home`: the directory pi reads its configuration from (spec item 2).
 pub fn home(data_root: &Path, session_id: &str) -> PathBuf {
@@ -199,11 +234,17 @@ pub fn seed(session: &Session) -> String {
 ///
 /// It answers "which command did we run, as whom, with which versions" — the first question a failed
 /// launch asks — and it is written *before* the process starts, so a launch that fails has one too.
-pub fn launch_line(image: &str, version: &str, session: &Session, home: &Path) -> String {
+pub fn launch_line(
+    image: &str,
+    version: &str,
+    session: &Session,
+    home: &Path,
+    helper: &Path,
+) -> String {
     format!(
         "launched {image} (pi {version}) for session {id}: {} in {} — model {model}, thinking {thinking}, \
          project trust approved",
-        COMMAND.join(" "),
+        command(helper, &session.model, &session.thinking).join(" "),
         home.display(),
         id = session.id,
         model = session.model,
@@ -213,170 +254,74 @@ pub fn launch_line(image: &str, version: &str, session: &Session, home: &Path) -
 
 /// How a launched agent's process ended, as the process itself reported it.
 ///
-/// Not to be confused with [`crate::exit::Exit`], which is what an exit *means* for the row: this is the
-/// code and the tail of stderr, and that is the classifier's three answers over them.
+/// Not to be confused with [`crate::exit::Exit`], which is what an exit *means* for the row: this is the code, the
+/// last of what the terminal drew, and the last of what `docker run` said, and that is the classifier's three answers
+/// over them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
     /// The container's exit code, as `docker run -i` reports it: the CLI's own code *is* the container's
-    /// (`--detach` is what would hide it). A process killed by a signal answers `128 + the signal`.
+    /// (`--detach` is what would hide it). A process killed by a signal answers `128 + the signal`, and the helper
+    /// exits with pi's status, so this is pi's code.
     pub code: i32,
-    /// The tail of what it printed on stderr, at most [`STDERR_TAIL`] bytes.
-    pub stderr: String,
+    /// The tail of the terminal's bytes, at most [`TERMINAL_TAIL`] bytes: what pi drew, escape sequences and all.
+    pub terminal: String,
+    /// The tail of `docker run`'s own stderr, at most [`ERRORS_TAIL`] bytes: the CLI's sentences and the helper's
+    /// refusals, which is all a launch that never reached the container has to say.
+    pub errors: String,
 }
 
-/// One answer to one command: the `response` record that repeats the command's `id`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    /// Whether pi handled the command. `success: false` is a refusal, and `error` says why.
-    pub success: bool,
-    pub error: Option<String>,
-    /// The command's data, for the caller that asked for it.
-    pub data: Option<Value>,
-}
-
-/// Why a command did not get an answer.
+/// Why the helper did not draw anything, or did not take a frame.
 #[derive(Debug)]
 pub enum AgentError {
-    /// The command could not be written: the process is gone.
+    /// A frame could not be written: the helper is gone.
     Write(io::Error),
-    /// The agent answered `success: false`.
-    Refused(String),
-    /// The answer did not arrive in time.
+    /// The terminal drew nothing in time.
     Timeout(Duration),
-    /// The process ended (or its stdout closed) before answering.
+    /// The process ended before the terminal drew anything.
     Closed,
 }
 
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Write(error) => write!(f, "the agent's stdin could not be written ({error})"),
-            Self::Refused(reason) => write!(f, "pi refused the command: {reason}"),
+            Self::Write(error) => write!(f, "the helper's stdin could not be written ({error})"),
             Self::Timeout(duration) => write!(
                 f,
-                "pi did not answer within {} seconds",
+                "the terminal drew nothing within {} seconds",
                 duration.as_secs_f32()
             ),
-            Self::Closed => f.write_str("pi closed its output before answering"),
+            Self::Closed => f.write_str("the helper ended before the terminal drew anything"),
         }
     }
 }
 
 impl std::error::Error for AgentError {}
 
-/// How many records may be waiting for a turn before the reader waits for the turn to catch up.
+/// How far the terminal has got, as the reader publishes it and [`Agent::first_bytes`] waits for it.
 ///
-/// A streaming turn prints a record per token and the pump appends each frame through the writer's own bounded
-/// queue (ADR-0013, and `EventWriter::append` awaits), so the two paces can differ. This is the slack between
-/// them; when it fills, the reader **waits** — which stops it draining pi's stdout, which blocks pi on the pipe
-/// — instead of dropping a record. Backpressure all the way to the agent is what makes the story's "every delta
-/// reaches the writer" true by construction rather than by hope (ADR-0040).
-pub const RECORDS_BUFFER: usize = 256;
-
-/// One thing a subscriber for a turn can learn from the agent's stdout.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Received {
-    /// One record pi printed that was not a `response`: a session event, an extension UI request, or pi's own
-    /// bookkeeping. [`crate::rpc::Mapping`] decides what it means.
-    Record(Value),
-    /// The process is gone: nothing more will arrive, and every later call answers this too.
-    Closed,
+/// A watch rather than a channel: the reader's answer is a state, and a state is what a late waiter needs
+/// immediately — a subscriber that arrived after the first byte must not wait for the second one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Readiness {
+    /// Nothing yet.
+    Quiet,
+    /// At least one byte has come off the terminal.
+    Drawn,
+    /// The terminal's stream ended **before anything was drawn**: a process that never started, which is what a
+    /// failed launch looks like when the program dies on its first instruction.
+    Ended,
 }
 
-/// A turn's subscription to the records the agent's stdout reader publishes.
+/// A launched agent: the helper's stdin, and what its terminal has drawn.
 ///
-/// Taken **before** the prompt is written, because a record printed between the write and the subscription
-/// would otherwise be lost — and the first records of a turn arrive immediately.
-pub struct AgentRecords {
-    receiver: tokio::sync::mpsc::Receiver<Value>,
-    /// Set once the channel has ended, so every later call answers the same thing instead of waiting on a
-    /// channel nothing will write to again.
-    done: bool,
-}
-
-impl std::fmt::Debug for AgentRecords {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AgentRecords")
-    }
-}
-
-impl AgentRecords {
-    /// The next record, or that the process is gone.
-    ///
-    /// A closed channel is the reader's own last word: it takes the sender out of the agent's slot as it ends
-    /// ([`Slots::close`]), because the [`Agent`] value the backend keeps in its registry would otherwise keep the
-    /// channel open for as long as the session exists — and a turn that waited for that would wait for its
-    /// session to be deleted.
-    pub async fn recv(&mut self) -> Received {
-        if self.done {
-            return Received::Closed;
-        }
-        match self.receiver.recv().await {
-            Some(record) => Received::Record(record),
-            None => {
-                self.done = true;
-                Received::Closed
-            }
-        }
-    }
-}
-
-/// Where the reader publishes and where a turn subscribes, which is the one place a session's records cross.
-///
-/// A `std` mutex over an `Option<mpsc::Sender<Value>>`, never held across an `await`: the reader clones the sender
-/// out, drops the guard and then awaits the send. **One subscriber is the design** — a session runs one turn at a
-/// time — so a new subscription replaces the previous sender rather than fanning out: a fan-out would have to
-/// pick a slow consumer to punish, and a single receiver is what lets the reader *wait* instead of dropping.
-#[derive(Default)]
-struct Slots {
-    current: Mutex<Option<tokio::sync::mpsc::Sender<Value>>>,
-}
-
-impl Slots {
-    /// Install a fresh channel for a turn and answer the receiver it reads.
-    fn subscribe(&self) -> AgentRecords {
-        let (sender, receiver) = tokio::sync::mpsc::channel(RECORDS_BUFFER);
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        // A previous turn's sender is dropped here, which ends its channel: a turn that has returned is not
-        // waiting for records, and keeping two senders alive would mean choosing between them.
-        *current = Some(sender);
-        AgentRecords {
-            receiver,
-            done: false,
-        }
-    }
-
-    /// The sender a record should go to, if a turn is listening.
-    fn sender(&self) -> Option<tokio::sync::mpsc::Sender<Value>> {
-        self.current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// End the channel: the reader is done, so the turn's `recv` answers [`Received::Closed`].
-    ///
-    /// Called from the reader's own end, so the answer is about the **process** rather than about the registry
-    /// entry the backend keeps for the session.
-    fn close(&self) {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        *current = None;
-    }
-}
-
-/// A launched agent: its stdin and the answers awaiting it.
-///
-/// The process itself belongs to the task [`Agent::launch`] spawns, because a `Child` has to be waited on
-/// exactly once and the value that does it must be the one that also collects stderr and hands the exit to
-/// the server. That is why the exit's receiver comes back from [`Agent::launch`] beside the agent rather
-/// than out of it: the process is the task's, and the report is the caller's.
+/// The process itself belongs to the task [`Agent::launch`] spawns, because a `Child` has to be waited on exactly
+/// once and the value that does it must be the one that also collects the two streams and hands the exit to the
+/// server. That is why the exit's receiver comes back from [`Agent::launch`] beside the agent rather than out of it:
+/// the process is the task's, and the report is the caller's.
 pub struct Agent {
     stdin: AsyncMutex<tokio::process::ChildStdin>,
-    /// Command id → the caller waiting for its answer. A `std` mutex, never held across an `await`: it is
-    /// touched for one insert and one removal.
-    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Reply>>>>,
-    /// Where the stdout reader publishes the records it does not route as a `response`.
-    records: Arc<Slots>,
+    /// Where the terminal's reader publishes what it has done, so a launch can tell "drawn" from "still starting".
+    drawn: watch::Sender<Readiness>,
     session_id: String,
 }
 
@@ -389,16 +334,15 @@ impl fmt::Debug for Agent {
 }
 
 impl Agent {
-    /// Spawn `command` and start reading its stdout and stderr.
+    /// Spawn `command` and start reading the terminal and the CLI's stderr.
     ///
-    /// The two readers start here rather than when somebody first asks, because both pipes block the child
-    /// when they fill. `kill_on_drop` is set: the process is a container's stdio, and a `docker run` left
-    /// behind by a dropped task would keep a container alive with nobody to talk to it. Closing its stdin
-    /// is what pi treats as an orderly shutdown (`docs/rpc.md`).
+    /// The two readers start here rather than when somebody first asks, because both pipes block the child when they
+    /// fill. `kill_on_drop` is set: the process is a container's stdio, and a `docker run` left behind by a dropped
+    /// task would keep a container alive with nobody to talk to it. Closing the helper's stdin is what ends the
+    /// session it owns (`crate::pty`), and it is what a dropped `Agent` does.
     ///
-    /// The answer is the agent and the receiver its exit will arrive on. The exit is sent **after** every
-    /// record has been routed, so a caller cannot be told the process ended before it read the answer it was
-    /// waiting for.
+    /// The answer is the agent and the receiver its exit will arrive on. The exit is sent **after** both readers
+    /// have ended, so a caller cannot be told the process ended while the terminal's last bytes are still in a pipe.
     pub fn launch(
         command: std::process::Command,
         session_id: &str,
@@ -423,22 +367,14 @@ impl Agent {
             .take()
             .ok_or_else(|| io::Error::other("the launched process has no stderr to read"))?;
 
-        let waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Reply>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let records = Arc::new(Slots::default());
+        let (drawn, _) = watch::channel(Readiness::Quiet);
         let (exit, exit_rx) = oneshot::channel();
         let session = session_id.to_string();
-        let reader_waiting = Arc::clone(&waiting);
-        let reader_records = records.clone();
+        let reader_drawn = drawn.clone();
         let reader_session = session.clone();
         tokio::spawn(async move {
-            let reader = tokio::spawn(read_records(
-                stdout,
-                reader_waiting,
-                reader_records,
-                reader_session,
-            ));
-            let errors = tokio::spawn(read_stderr(stderr));
+            let reader = tokio::spawn(read_terminal(stdout, reader_drawn, reader_session));
+            let errors = tokio::spawn(read_errors(stderr));
             let code = match child.wait().await {
                 Ok(status) => exit_code(&status),
                 Err(error) => {
@@ -451,13 +387,19 @@ impl Agent {
                     -1
                 }
             };
-            // stderr first: the record of how it ended is the reason it is kept, and the pipe closes when
-            // the process is gone (so this cannot wait on the process's own lifetime).
-            let stderr = errors.await.unwrap_or_default();
-            // The stdout reader ends when the pipe closes; awaiting it here means the exit report is sent
-            // after every record has been routed, so a caller cannot see an exit before its last answer.
-            let _ = reader.await;
-            if exit.send(Ended { code, stderr }).is_err() {
+            // The CLI's stderr first: it closes when the process is gone, so it cannot wait on the process's own
+            // lifetime and its sentences are the ones a launch that never drew has to show. The terminal's reader
+            // ends when its pipe closes as well, which the helper holds open until the last byte is written.
+            let errors = errors.await.unwrap_or_default();
+            let terminal = reader.await.unwrap_or_default();
+            if exit
+                .send(Ended {
+                    code,
+                    terminal,
+                    errors,
+                })
+                .is_err()
+            {
                 tracing::debug!(
                     target: "holosmith::agent",
                     session = %session,
@@ -470,125 +412,75 @@ impl Agent {
         Ok((
             Self {
                 stdin: AsyncMutex::new(stdin),
-                waiting,
-                records,
+                drawn,
                 session_id: session_id.to_string(),
             },
             exit_rx,
         ))
     }
 
-    /// Subscribe to the records this agent prints from now on.
+    /// Wait until the terminal has drawn something, which is what "this session's agent is running" means.
     ///
-    /// Taken before a command is written, so the records that command causes cannot arrive before there is
-    /// somebody to receive them. Every call is an independent subscription: a turn's own.
-    pub fn records(&self) -> AgentRecords {
-        self.records.subscribe()
-    }
-
-    /// Send one command and await the response that repeats its `id`.
-    ///
-    /// The waiter is registered *before* the bytes are written, because pi answers asynchronously and a
-    /// fast answer must not be lost between the write and the registration (`docs/rpc.md`: "command handling
-    /// is asynchronous, so clients should correlate by ID"). The bound is the caller's, because a handshake
-    /// and a future turn's command do not deserve the same one.
-    pub async fn request(
-        &self,
-        id: &str,
-        command: Value,
-        timeout: Duration,
-    ) -> Result<Reply, AgentError> {
-        let (sender, receiver) = oneshot::channel();
-        {
-            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-            waiting.insert(id.to_string(), sender);
-        }
-        // The write is bounded as well as the answer (`docs/rpc.md`: honour stdin backpressure). A process
-        // that stops reading its stdin would otherwise hold the mutex for ever, and the bound would never
-        // start: the handshake's payload is tiny, but the commands are not, and a session stuck in
-        // `starting` because a `write_all` blocked is exactly the hang the bound exists to prevent.
-        if let Err(error) = self.write_line(&command, timeout).await {
-            self.forget(id);
-            return Err(error);
-        }
-        match tokio::time::timeout(timeout, receiver).await {
-            Ok(Ok(reply)) => Ok(reply),
-            // The sender was dropped: the reader ended, so the process is gone.
-            Ok(Err(_)) => {
-                self.forget(id);
-                Err(AgentError::Closed)
+    /// The first bytes, not a handshake: there is no command in this protocol and no answer to correlate, and a
+    /// program that has drawn is a program that started. A process whose stream ends before it draws is
+    /// [`AgentError::Closed`], and one that draws nothing inside [`READY_TIMEOUT`] is [`AgentError::Timeout`].
+    pub async fn first_bytes(&self) -> Result<(), AgentError> {
+        let mut drawn = self.drawn.subscribe();
+        let wait = async {
+            loop {
+                let state = *drawn.borrow_and_update();
+                match state {
+                    Readiness::Quiet => {}
+                    Readiness::Drawn => return Ok(()),
+                    Readiness::Ended => return Err(AgentError::Closed),
+                }
+                if drawn.changed().await.is_err() {
+                    return Err(AgentError::Closed);
+                }
             }
-            Err(_) => {
-                self.forget(id);
-                Err(AgentError::Timeout(timeout))
-            }
+        };
+        match tokio::time::timeout(READY_TIMEOUT, wait).await {
+            Ok(answer) => answer,
+            Err(_) => Err(AgentError::Timeout(READY_TIMEOUT)),
         }
     }
 
-    /// Drop `id`'s waiter, after a write failed or a bound expired.
-    fn forget(&self, id: &str) {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        waiting.remove(id);
-    }
-
-    /// Write one JSONL line to the agent's stdin, for the sub-protocol that is not a command.
+    /// One frame on the helper's stdin: a tag byte, a big-endian `u32` length, then the body.
     ///
-    /// An extension's dialog is answered this way: pi is **blocked** until the `extension_ui_response` with the
-    /// request's id arrives (`docs/rpc-extension-ui.md`), so the line is not a request that something answers —
-    /// it is the answer. There is no reply to correlate, so no waiter is registered, and the bound is
-    /// [`RESPOND_TIMEOUT`] because the payload is small and its only failure mode is a process that stopped
-    /// reading.
-    pub async fn respond(&self, line: Value) -> Result<(), AgentError> {
-        self.write_line(&line, RESPOND_TIMEOUT).await
-    }
-
-    /// One JSONL line on the agent's stdin, under `bound`.
-    ///
-    /// The one spelling of the write, shared by [`Agent::request`] and [`Agent::respond`] because the two
-    /// differ only in what they do about the answer: the first waits for it, the second has none to wait for.
-    /// The bound covers the write as well as the lock it takes, and closing the gate on a process that stopped
-    /// reading is what keeps a session from parking a worker for ever.
-    async fn write_line(&self, line: &Value, bound: Duration) -> Result<(), AgentError> {
-        let mut bytes = serde_json::to_vec(line).unwrap_or_default();
-        bytes.push(b'\n');
-        let written = tokio::time::timeout(bound, async {
+    /// The one spelling of the write. [`crate::pty::read_frame`] is the other end of it, and the two are one
+    /// protocol: the tag decides the body's meaning ([`crate::pty::TAG_DATA`] bytes for the terminal,
+    /// [`crate::pty::TAG_RESIZE`] a row count and a column count), and an unknown one is the helper's refusal rather
+    /// than a dropped frame.
+    pub async fn frame(&self, tag: u8, body: &[u8]) -> Result<(), AgentError> {
+        let mut frame = Vec::with_capacity(crate::pty::HEADER + body.len());
+        frame.push(tag);
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(body);
+        let written = tokio::time::timeout(INPUT_TIMEOUT, async {
             let mut stdin = self.stdin.lock().await;
-            stdin.write_all(&bytes).await?;
+            stdin.write_all(&frame).await?;
             stdin.flush().await
         })
         .await;
         match written {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(AgentError::Write(error)),
-            Err(_) => Err(AgentError::Timeout(bound)),
+            Err(_) => Err(AgentError::Timeout(INPUT_TIMEOUT)),
         }
     }
 
-    /// The ready handshake: ask pi for its state and accept only a real answer.
+    /// Set the terminal's grid: `rows` and `columns`, as a [`crate::pty::TAG_RESIZE`] frame.
     ///
-    /// `get_state` rather than a bare "hello", because it is a documented command whose answer carries the
-    /// session id and the model — so a `success: true` proves the loop is running and the runtime has
-    /// loaded, which is what "ready" has to mean for the next step to be a prompt.
-    pub async fn ready(&self) -> Result<Reply, AgentError> {
-        let reply = self
-            .request(
-                READY_COMMAND,
-                json!({"id": READY_COMMAND, "type": "get_state"}),
-                READY_TIMEOUT,
-            )
-            .await?;
-        if reply.success {
-            Ok(reply)
-        } else {
-            Err(AgentError::Refused(
-                reply.error.unwrap_or_else(|| "no reason given".to_string()),
-            ))
-        }
+    /// **Nothing calls this yet.** The frame is the server's half of ADR-0136's protocol, and which client's grid wins
+    /// is a later decision (ADR-0135 D3): until it has a caller, the helper's 80×24 default is the grid pi draws
+    /// into.
+    pub async fn resize(&self, rows: u16, cols: u16) -> Result<(), AgentError> {
+        let mut body = [0_u8; crate::pty::RESIZE_BYTES as usize];
+        body[..2].copy_from_slice(&rows.to_be_bytes());
+        body[2..].copy_from_slice(&cols.to_be_bytes());
+        self.frame(crate::pty::TAG_RESIZE, &body).await
     }
 }
-
-/// The id of the ready handshake's command. Constant, because there is never more than one per agent.
-pub const READY_COMMAND: &str = "ready-1";
 
 /// The exit code `docker run -i` reports, with a signal's spelled the way a shell does.
 fn exit_code(status: &std::process::ExitStatus) -> i32 {
@@ -598,131 +490,59 @@ fn exit_code(status: &std::process::ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(9))
 }
 
-/// Read one agent's stdout as JSONL, and route every `response` to the caller waiting for it.
+/// Read the terminal's stream to the end, keeping the last [`TERMINAL_TAIL`] bytes, and publish what it has done.
 ///
-/// Splitting is [`AsyncBufReadExt::read_until`] on `b'\n'`, which is the only separator the protocol has;
-/// one trailing `\r` is stripped so a CRLF peer is still readable (`docs/rpc.md`). Two destinations: a
-/// `response` goes to the command waiting on its id, and every other record is **published** to the session's
-/// turn ([`Slots`]), which is what lets `crate::rpc::Mapping` decide what it means and what will let
-///  answer an extension's UI request. Only a line that is not JSON, or a `response` nobody is waiting for,
-/// is counted and dropped — never fatal: a reader that dies on a frame it does not understand would take the
-/// session with it.
-async fn read_records(
+/// Draining is the point — a full pipe stalls the process — and the tail is what `session.log` and the row's reason
+/// want. A chunk that would overflow the tail drops from the front, which can cut an escape sequence in half; the
+/// log is a tail of a stream (`crate::exit::classify` takes the readable end of it), and nothing here pretends the
+/// bytes have boundaries.
+async fn read_terminal(
     stdout: tokio::process::ChildStdout,
-    waiting: Arc<Mutex<HashMap<String, oneshot::Sender<Reply>>>>,
-    records: Arc<Slots>,
+    drawn: watch::Sender<Readiness>,
     session_id: String,
-) {
-    let mut reader = BufReader::new(stdout);
-    let mut line: Vec<u8> = Vec::new();
-    let mut skipped = 0_u64;
+) -> String {
+    let mut reader = stdout;
+    let mut kept: Vec<u8> = Vec::new();
+    let mut chunk = vec![0_u8; 8 * 1024];
+    let mut drew = false;
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
+        match reader.read(&mut chunk).await {
             Ok(0) => break,
-            Ok(_) => {}
+            Ok(read) => {
+                kept.extend_from_slice(&chunk[..read]);
+                if kept.len() > TERMINAL_TAIL {
+                    let overflow = kept.len() - TERMINAL_TAIL;
+                    kept.drain(..overflow);
+                }
+                // A late subscriber must see this rather than wait for the next chunk: the state is what it asks.
+                // `Drawn` is sticky — a program that drew and then quit was still ready, and the exit is the other
+                // receiver's news.
+                drew = true;
+                drawn.send_replace(Readiness::Drawn);
+            }
             Err(error) => {
                 tracing::warn!(
                     target: "holosmith::agent",
                     session = %session_id,
                     %error,
-                    "the agent's output could not be read"
+                    "the terminal's stream could not be read"
                 );
                 break;
             }
         }
-        if line.last() == Some(&b'\n') {
-            line.pop();
-        }
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
-        if line.is_empty() {
-            continue;
-        }
-        let record: Value = match serde_json::from_slice(&line) {
-            Ok(record) => record,
-            Err(error) => {
-                skipped += 1;
-                tracing::debug!(
-                    target: "holosmith::agent",
-                    session = %session_id,
-                    %error,
-                    line = %String::from_utf8_lossy(&line[..line.len().min(120)]),
-                    "a record on the agent's output was not JSON"
-                );
-                continue;
-            }
-        };
-        if record.get("type").and_then(Value::as_str) != Some("response") {
-            // Session events, extension UI records and pi's own bookkeeping: published for the turn's mapping
-            //  and for the extension UI requests. `send` fails when no turn is listening,
-            // which is not an error — a steer's records and a settle after the pump has returned both land
-            // there.
-            if let Some(sender) = records.sender() {
-                // Awaited, so a turn that is behind slows the reader instead of losing text (see RECORDS_BUFFER).
-                // A failed send means the turn is gone, which is not an error: the next turn subscribes again.
-                let _ = sender.send(record).await;
-            }
-            continue;
-        }
-        let Some(id) = record.get("id").and_then(Value::as_str) else {
-            skipped += 1;
-            continue;
-        };
-        let reply = Reply {
-            success: record
-                .get("success")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            error: record
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            data: record.get("data").cloned(),
-        };
-        let sender = {
-            let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
-            waiting.remove(id)
-        };
-        match sender {
-            Some(sender) => {
-                // A receiver that has gone away (a timed-out handshake) is not an error worth a line.
-                let _ = sender.send(reply);
-            }
-            None => {
-                skipped += 1;
-                tracing::debug!(
-                    target: "holosmith::agent",
-                    session = %session_id,
-                    %id,
-                    "a response named a command nobody is waiting for"
-                );
-            }
-        }
     }
-    if skipped > 0 {
-        tracing::debug!(
-            target: "holosmith::agent",
-            session = %session_id,
-            skipped,
-            "records on the agent's output could not be read"
-        );
+    if !drew {
+        drawn.send_replace(Readiness::Ended);
     }
-    // The last word: a turn subscribed to this agent learns that nothing more will arrive. Taken out of the slot
-    // rather than dropped, because the `Agent` value keeps the slot for as long as the backend's registry holds
-    // it, and a channel that stayed open would leave the turn waiting for a process that is gone.
-    records.close();
-    // The map's senders are dropped with this task, so every waiter learns the process is gone.
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
-/// Drain stderr to the end, keeping the last [`STDERR_TAIL`] bytes.
+/// Drain `docker run`'s stderr to the end, keeping the last [`ERRORS_TAIL`] bytes.
 ///
-/// Draining is the point — a full pipe stalls the process — and the tail is what the row's reason and
-/// `session.log` want. A chunk that would overflow the tail drops from the front, which can cut a line in
-/// half; the log is a tail of a stream, and `Exits`'s reason trims what it takes.
-async fn read_stderr(stderr: tokio::process::ChildStderr) -> String {
-    let mut reader = BufReader::new(stderr);
+/// This is not the terminal and not pi: it is the CLI's own sentences and the helper's refusals, which is what a
+/// launch that never reached the container has to say. A chunk that would overflow the tail drops from the front.
+async fn read_errors(stderr: tokio::process::ChildStderr) -> String {
+    let mut reader = stderr;
     let mut kept: Vec<u8> = Vec::new();
     let mut chunk = vec![0_u8; 8 * 1024];
     loop {
@@ -730,8 +550,8 @@ async fn read_stderr(stderr: tokio::process::ChildStderr) -> String {
             Ok(0) => break,
             Ok(read) => {
                 kept.extend_from_slice(&chunk[..read]);
-                if kept.len() > STDERR_TAIL {
-                    let overflow = kept.len() - STDERR_TAIL;
+                if kept.len() > ERRORS_TAIL {
+                    let overflow = kept.len() - ERRORS_TAIL;
                     kept.drain(..overflow);
                 }
             }
@@ -950,13 +770,14 @@ mod tests {
 
     #[test]
     fn the_launch_line_is_built_from_an_allow_list() {
-        // Nothing is scrubbed because nothing can be a secret: the line names the image, the version, the
-        // session, the directory, the model, the thinking level and the trust decision, and no environment.
+        // Nothing is scrubbed because nothing can be a secret: the line names the image, the version, the session,
+        // the directory, the command, the model and the thinking level, and no environment.
         let line = launch_line(
             "agent-image:0.1.0",
             "1.2.3",
             &session(),
             Path::new("/var/lib/holosmith/sessions/0123456789abcdef/pi-home"),
+            Path::new("/opt/holosmith/holosmith"),
         );
         for expected in [
             "agent-image:0.1.0",
@@ -966,7 +787,7 @@ mod tests {
             "claude-sonnet-4.5",
             "high",
             "project trust approved",
-            "pi --mode rpc --no-session --approve",
+            "/opt/holosmith/holosmith pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high",
         ] {
             assert!(line.contains(expected), "{expected} is not in {line}");
         }
@@ -1022,108 +843,128 @@ mod tests {
         assert!(!error.is_empty(), "the failure says nothing");
     }
 
-    /// A child process that waits for one command, writes `records` on stdout and exits `code`.
-    ///
-    /// It reads one line first, so the handshake's write cannot race the process's exit: a fake that
-    /// answered before its stdin was read failed the write with `Broken pipe` and read as a bug in the
-    /// plumbing (measured — the first version of these tests did exactly that).
-    fn fake(records: &[&str], code: i32) -> (Agent, oneshot::Receiver<Ended>) {
-        let mut script = String::from("read line\n");
-        for record in records {
-            script.push_str(&format!("printf '%s\\n' '{record}'\n"));
-        }
+    /// A child process that `script`s, with its stdout and stdin on pipes the agent reads and writes.
+    fn fake(script: &str) -> (Agent, oneshot::Receiver<Ended>) {
         let mut command = std::process::Command::new("sh");
-        command.arg("-c").arg(format!("{script}exit {code}"));
+        command.arg("-c").arg(script);
         Agent::launch(command, "0123456789abcdef").expect("the fake agent starts")
     }
 
     #[tokio::test]
-    async fn the_ready_handshake_is_the_response_that_repeats_the_id() {
-        let (agent, _exit) = fake(
-            &[
-                r#"{"type":"agent_start"}"#,
-                r#"{"id":"ready-1","type":"response","command":"get_state","success":true,"data":{"isStreaming":false}}"#,
-            ],
-            0,
-        );
-        let reply = agent.ready().await.expect("the handshake answers");
-        assert!(reply.success);
-        assert_eq!(reply.data.expect("data")["isStreaming"], false);
-    }
-
-    #[tokio::test]
-    async fn a_refusal_is_the_agents_own_words() {
-        let (agent, _exit) = fake(
-            &[
-                r#"{"id":"ready-1","type":"response","command":"get_state","success":false,"error":"no model"}"#,
-            ],
-            0,
-        );
-        let error = agent
-            .ready()
+    async fn the_first_bytes_off_the_terminal_are_what_ready_means() {
+        // A program that draws is a program that started: no command, no answer to correlate, and the bytes are the
+        // terminal's own — here a real cursor-position escape, because a program that has not started its TUI yet
+        // draws exactly this much.
+        let (agent, _exit) = fake(r"printf '\\033[2Jready'; sleep 1");
+        agent
+            .first_bytes()
             .await
-            .expect_err("a refusal is a failed launch");
-        assert_eq!(error.to_string(), "pi refused the command: no model");
+            .expect("a process that drew is ready");
     }
 
     #[tokio::test]
-    async fn a_process_that_says_nothing_fails_the_handshake_instead_of_hanging() {
-        // The bound is what makes "ready from a real signal" safe: a process that starts and never answers
-        // must fail its session, and the story's demo is the case where it answers. A process that exits
-        // first is the same failure by a shorter route — its stdin is gone before the command is written —
-        // so all three arms are "not ready" and none of them is a hang.
-        let (agent, _exit) = fake(&[], 0);
-        let error = agent
-            .request(
-                "ready-1",
-                json!({"id":"ready-1","type":"get_state"}),
-                Duration::from_millis(50),
-            )
-            .await
-            .expect_err("silence is not an answer");
-        assert!(
-            matches!(
-                error,
-                AgentError::Closed | AgentError::Timeout(_) | AgentError::Write(_)
-            ),
-            "{error}"
-        );
+    async fn a_process_that_draws_nothing_fails_readiness_instead_of_hanging() {
+        // Silence is a failed launch: the session must not stay `starting` for a program that never drew. A process
+        // that ended is the same failure by a shorter route, and neither is a hang.
+        for script in ["sleep 5", "exit 0"] {
+            let (agent, _exit) = fake(script);
+            let error = tokio::time::timeout(READY_TIMEOUT, agent.first_bytes())
+                .await
+                .expect("readiness is bounded by READY_TIMEOUT")
+                .expect_err("a process that drew nothing is not ready");
+            assert!(
+                matches!(error, AgentError::Closed | AgentError::Timeout(_)),
+                "{script}: {error}"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn a_record_that_is_not_json_is_skipped_and_the_next_one_still_answers() {
-        let (agent, _exit) = fake(
-            &[
-                "not json at all",
-                r#"{"type":"queue_update","steering":[]}"#,
-                r#"{"id":"ready-1","type":"response","command":"get_state","success":true}"#,
-            ],
-            0,
-        );
-        let reply = agent
-            .ready()
-            .await
-            .expect("the good record is still routed");
-        assert!(reply.success);
-    }
-
-    #[tokio::test]
-    async fn the_exit_carries_the_code_and_the_tail_of_stderr() {
-        let mut command = std::process::Command::new("sh");
-        command.arg("-c").arg("printf 'the reason\\n' >&2; exit 3");
-        let (agent, exit) = Agent::launch(command, "0123456789abcdef").expect("it starts");
+    async fn the_exit_carries_the_code_and_the_last_of_the_terminal() {
+        // The terminal's bytes and `docker run`'s stderr are two streams: one is what pi drew (escape sequences and
+        // all), the other is the CLI's and the helper's, and the exit report keeps both.
+        let (agent, exit) =
+            fake("printf '\\033[2Jthe screen\\n'; printf 'no such image\\n' >&2; exit 3");
         assert!(format!("{agent:?}").contains("0123456789abcdef"));
         let exit = exit.await.expect("the exit is reported");
         assert_eq!(exit.code, 3);
-        assert_eq!(exit.stderr.trim(), "the reason");
+        assert!(exit.terminal.contains("the screen"), "{}", exit.terminal);
+        assert!(exit.terminal.contains('\u{1b}'), "{}", exit.terminal);
+        assert!(exit.errors.contains("no such image"), "{}", exit.errors);
+    }
+
+    #[tokio::test]
+    async fn a_frame_is_a_tag_a_length_and_a_body() {
+        // The protocol's server half, measured as bytes rather than described: the helper's reader is what consumes
+        // this, so the encoding is the thing that has to be right. The fake keeps its stdin, so a frame that was not
+        // read yet is still there when it prints.
+        let dir = scratch("frame");
+        let file = dir.join("frames");
+        let (agent, _exit) = fake(&format!("cat > {}", file.display()));
+        agent
+            .resize(24, 80)
+            .await
+            .expect("the frame reaches the helper");
+        // The bytes are the helper's to read, so the file appears a moment after the write returns: waiting for it is
+        // what makes the assertion about the encoding rather than about the scheduler.
+        for _ in 0..600 {
+            if std::fs::metadata(&file)
+                .is_ok_and(|about| about.len() >= (crate::pty::HEADER + 4) as u64)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let written = std::fs::read(&file).expect("the fake wrote what it read");
+        assert_eq!(
+            written,
+            vec![crate::pty::TAG_RESIZE, 0, 0, 0, 4, 0, 24, 0, 80]
+        );
+        // The tag-1 arm: the body is the bytes themselves, and its length is what the reader reads next.
+        agent
+            .frame(crate::pty::TAG_DATA, b"hi")
+            .await
+            .expect("a data frame reaches the helper");
+        for _ in 0..600 {
+            if std::fs::metadata(&file)
+                .is_ok_and(|about| about.len() >= (2 * crate::pty::HEADER + 6) as u64)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let written = std::fs::read(&file).expect("the fake wrote what it read");
+        assert_eq!(
+            &written[written.len() - (crate::pty::HEADER + 2)..],
+            &[crate::pty::TAG_DATA, 0, 0, 0, 2, b'h', b'i']
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_command_is_pi_in_rpc_mode_with_trust_approved() {
+    fn the_container_runs_the_helper_and_pi_after_the_terminals_dash_dash() {
+        // The launch line's three facts in one value: the helper at the path its mount binds, the frame protocol
+        // both ends ship with, and pi's own arguments after the `--` that ends the helper's.
         assert_eq!(
-            COMMAND,
-            ["pi", "--mode", "rpc", "--no-session", "--approve"],
-            "spec item 2's launch line, and open question 9's answer"
+            command(Path::new("/opt/holosmith/holosmith"), "openai/gpt-5", "low"),
+            vec![
+                "/opt/holosmith/holosmith",
+                "pty",
+                "--protocol",
+                "1",
+                "--",
+                "pi",
+                "--approve",
+                "--model",
+                "openai/gpt-5",
+                "--thinking",
+                "low",
+            ]
+        );
+        assert_eq!(
+            crate::pty::PROTOCOL,
+            1,
+            "the command names the protocol as a number, so this is the number it must name"
         );
         assert!(
             ENVIRONMENT

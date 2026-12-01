@@ -3,8 +3,8 @@
 //! The decision takes a uid ([`holosmith::identity::root_refusal`]), so both answers are drivable here without a
 //! root account: uid 0 gets the sentence, an ordinary uid gets `None`. The verbs are **enumerated from clap's own
 //! command** rather than listed here, so this measures that the sentence is the right one for every name clap knows
-//! and widens by itself when a verb is added. That no verb can be exempt is a structural fact this suite cannot
-//! measure: the check sits before `Cli::parse` in `main.rs`.
+//! and widens by itself when a verb is added. That the check sits before `Cli::parse`, so that no verb but the
+//! helper's can be exempt, is a structural fact this suite cannot measure: it is argued in `main.rs`.
 
 use std::process::Command;
 
@@ -26,9 +26,10 @@ const ORDINARY_UID: u32 = 1000;
 #[test]
 fn every_verb_is_refused_with_the_same_sentence() {
     // The verb list is clap's rather than this file's: the sentence is the right one for every name clap knows, and a
-    // verb added later is measured without an edit here. That no verb has an exemption is argued in `main.rs`, where
-    // the check sits before `Cli::parse` and so before any verb is visible — not here, where the decision only ever
-    // prints the words back.
+    // verb added later is measured without an edit here. The one name that is not refused is the helper's, and it is
+    // excluded by the constant the decision reads rather than by a word spelled here. That no *other* verb has an
+    // exemption is argued in `main.rs`, where the check sits before `Cli::parse` and so before any verb is visible —
+    // not here, where the decision only ever prints the words back.
     let verbs: Vec<String> = Cli::command()
         .get_subcommands()
         .map(|verb| verb.get_name().to_string())
@@ -37,16 +38,58 @@ fn every_verb_is_refused_with_the_same_sentence() {
         !verbs.is_empty(),
         "clap named no verbs, so nothing was measured"
     );
+    assert!(
+        verbs.iter().any(|verb| verb == identity::HELPER_VERB),
+        "clap has no `{}` verb, so the exemption's name is stale",
+        identity::HELPER_VERB
+    );
     for verb in &verbs {
+        assert_eq!(
+            identity::root_refusal(ORDINARY_UID, verb),
+            None,
+            "the verb `{verb}` is refused for an ordinary uid"
+        );
+        if verb == identity::HELPER_VERB {
+            continue;
+        }
         assert_eq!(
             identity::root_refusal(identity::ROOT_UID, verb),
             Some(sentence(verb)),
             "the verb `{verb}` is not refused with the one sentence"
         );
+    }
+}
+
+#[test]
+fn the_helpers_verb_is_the_one_uid_zero_may_reach() {
+    // The helper runs inside a session's container, where `--user` is the data root's owner and may legitimately be 0.
+    // Its own sentence is absent rather than different: a root session's helper has to start.
+    for typed in [
+        "pty",
+        "pty --protocol 1 -- pi --approve --model claude-sonnet-4.5",
+    ] {
         assert_eq!(
-            identity::root_refusal(ORDINARY_UID, verb),
+            identity::root_refusal(identity::ROOT_UID, typed),
             None,
-            "the verb `{verb}` is refused for an ordinary uid"
+            "`{typed}` is a session's helper and was refused"
+        );
+    }
+}
+
+#[test]
+fn the_exemption_is_the_first_word_and_nothing_else() {
+    // Narrow on purpose: a global flag puts the verb out of the first word's place, and a verb that merely names the
+    // helper later is still a refused one. This is the shape the launch line has — `holosmith pty --protocol 1 -- pi`
+    // — and not a rule about which words are trusted.
+    for typed in [
+        "--config /etc/holosmith.toml pty --protocol 1 -- pi",
+        "version pty",
+        "ptyish",
+    ] {
+        assert_eq!(
+            identity::root_refusal(identity::ROOT_UID, typed),
+            Some(sentence(typed)),
+            "`{typed}` was exempted by a word that is not the first one"
         );
     }
 }

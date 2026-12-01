@@ -1,49 +1,20 @@
 //! `holosmith container fake-pi`, measured as a process (spec item 10 step 2).
 //!
-//! The smoke run needs a container's `pi` that replays a recorded turn, and the only honest place to measure that is
-//! a real process over two real pipes: [`holosmith::agent::launch`] is the *shipped* reader — it splits records on LF
-//! only, routes `response` records by command id, publishes the rest and sends the exit after the last record — so a
-//! fake that danied a wire it shared with pi would fail here rather than at a promotion.
+//! The smoke run needs a container's `pi` that the candidate's own bytes can be, and the honest place to measure it is
+//! a real process over real pipes: `CARGO_BIN_EXE_holosmith` is the file `cargo test` compiled, so there is no daemon,
+//! no image and no network in any of these.
 //!
-//! `CARGO_BIN_EXE_holosmith` is the binary these tests spawn, which is the same file `cargo test` compiled: there is no
-//! daemon, no image and no network in any of them.
+//! **Two behaviours, and the flag says which.** Without [`holosmith::fake_pi::TERMINAL_FLAG`] the fake is the RPC peer
+//! that replays a recorded turn — which is what the frames the transcript used to publish are still measured from, and
+//! what `scripts/verify.sh`'s `case_smoke` drives over two pipes. With it, the fake is a program on a terminal: it
+//! draws one line and exits 0, which is what a session's helper runs in a promotion (ADR-0137). A program that decided
+//! by looking at its own stdout would be a fake that behaves differently in a gate than in production, so nothing here
+//! asks the kernel.
 
 use std::process::Command;
-use std::time::Duration;
 
-use holosmith::agent::{self, Ended, Received};
 use holosmith::rpc::{Mapped, Mapping};
-use serde_json::{Value, json};
-
-/// One command that speaks pi's own args, exactly as [`holosmith::container::SessionContainer::run_args`] does.
-fn pi() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_holosmith"));
-    command.args([
-        "container",
-        "fake-pi",
-        "--mode",
-        "rpc",
-        "--no-session",
-        "--approve",
-        "--model",
-        "claude-sonnet-4.5",
-        "--thinking",
-        "high",
-    ]);
-    command
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("a runtime is buildable")
-}
-
-/// How long the fake may take to answer anything. Generous, because the first call in a debug build pays the dynamic
-/// loader; a bound rather than a sleep, because a hang must fail the test rather than wedge the suite.
-const BOUND: Duration = Duration::from_secs(30);
+use serde_json::Value;
 
 /// The image's `pi` answers the pinned version, which is what keeps `agent::version_check` measured in a smoke run.
 #[test]
@@ -60,101 +31,41 @@ fn version_is_the_pinned_one() {
     );
 }
 
-/// The handshake, the prompt answer and the exit — through the shipped launch, with no daemon.
+/// The terminal behaviour: one line drawn with a real screen sequence, and a clean exit.
 ///
-/// Three protocol facts in one test, because they are one conversation: `get_state` is answered with the id that was
-/// sent (the ready handshake), `prompt` is answered with **its** id (never the recording's `req-1`), and closing stdin
-/// exits 0 — which is what a delete does, and what the exit classifier reads as an orderly stop.
+/// This is the shape a session's container runs (ADR-0137), so it is measured at the process level: the bytes a
+/// promotion's `session.log` asserts are these, and the status is what the exit classifier reads as `pi_exit`.
 #[test]
-fn the_launch_handshakes_prompts_and_exits_cleanly_on_a_closed_stdin() {
-    let runtime = runtime();
-    runtime.block_on(async {
-        let (agent, exit) = agent::Agent::launch(pi(), "0123456789abcdef").expect("the fake starts");
-        let reply = agent
-            .ready()
-            .await
-            .expect("the ready handshake is answered");
-        assert!(reply.success);
-        assert_eq!(
-            reply.data.and_then(|data| data.get("isStreaming").cloned()),
-            Some(json!(false)),
-            "a get_state answer carries pi's state, which is what the handshake reads"
-        );
-
-        // Subscribe **before** the command: pi starts printing as soon as it accepts, and a record printed between the
-        // write and the subscription is a hole in the log (ADR-0040).
-        let mut records = agent.records();
-        let reply = agent
-            .request(
-                "turn-1",
-                json!({"id": "turn-1", "type": "prompt", "message": "replay the recorded turn"}),
-                BOUND,
-            )
-            .await
-            .expect("the prompt is answered");
-        assert!(reply.success);
-        assert_eq!(
-            reply
-                .data
-                .and_then(|data| data.get("disposition").and_then(Value::as_str).map(str::to_string)),
-            Some("started".to_string()),
-            "the backend logs the disposition, and pi documents `started` for a prompt that begins a run"
-        );
-
-        // The recorded turn, record by record, until pi says it has no work left.
-        let mut seen: Vec<Value> = Vec::new();
-        let mut settled = false;
-        loop {
-            let next = tokio::time::timeout(BOUND, records.recv())
-                .await
-                .expect("the fake keeps printing");
-            match next {
-                Received::Record(record) => {
-                    settled = record.get("type").and_then(Value::as_str) == Some("agent_settled");
-                    seen.push(record);
-                    if settled {
-                        break;
-                    }
-                }
-                Received::Closed => break,
-            }
-        }
-        assert!(settled, "the replay never reached `agent_settled`: {} records", seen.len());
-        assert!(
-            !seen.iter().any(|record| record.get("id").and_then(Value::as_str) == Some("req-1")),
-            "the recording's own command id was published as an answer"
-        );
-
-        // The writer half's three facts, in the recording's own vocabulary.
-        let count = |kind: &str| {
-            seen.iter()
-                .filter(|record| record.get("type").and_then(Value::as_str) == Some(kind))
-                .count()
-        };
-        assert!(count("message_update") > 0, "no deltas arrived");
-        assert_eq!(count("tool_execution_start"), 1, "one tool call starts");
-        assert_eq!(count("tool_execution_end"), 1, "and ends");
-        let usage = seen
-            .iter()
-            .filter_map(|record| record.get("message"))
-            .filter_map(|message| message.get("usage"))
-            .filter_map(|usage| usage.get("totalTokens").and_then(Value::as_u64))
-            .max()
-            .unwrap_or(0);
-        assert!(usage > 0, "the recording reports no usage");
-
-        // Closing stdin is an orderly end: `serve` does exactly this on a delete, and a non-zero code would be
-        // classified as a failed agent.
-        drop(agent);
-        let Ended { code, stderr } = tokio::time::timeout(BOUND, exit)
-            .await
-            .expect("the exit arrives after the last record")
-            .expect("the exit is reported");
-        assert_eq!(
-            code, 0,
-            "closing stdin must end the fake with 0, and it printed: {stderr}"
-        );
-    });
+fn the_terminal_flag_draws_one_line_and_exits_cleanly() {
+    let output = Command::new(env!("CARGO_BIN_EXE_holosmith"))
+        .args([
+            "container",
+            "fake-pi",
+            holosmith::fake_pi::TERMINAL_FLAG,
+            "--approve",
+            "--model",
+            "claude-sonnet-4.5",
+            "--thinking",
+            "high",
+        ])
+        .output()
+        .expect("the binary runs");
+    assert!(output.status.success(), "the fake refused the terminal");
+    let drawn = String::from_utf8(output.stdout).expect("the drawing is UTF-8");
+    assert!(
+        drawn.contains(holosmith::fake_pi::TERMINAL_LINE),
+        "the terminal's line is not what was drawn: {drawn:?}"
+    );
+    assert!(
+        drawn.contains('\u{1b}'),
+        "a program on a terminal draws sequences, not just text: {drawn:?}"
+    );
+    assert_eq!(
+        output.stderr.len(),
+        0,
+        "the fake said something on stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The frames the shipped mapping makes of the replayed records: a delta, a tool pair with one id, and usage.

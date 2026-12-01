@@ -110,9 +110,10 @@ pub enum Cmd {
     /// Run the smoke run against a candidate binary: a promotion's go/no-go (ADR-0081).
     ///
     /// The promotion's go/no-go: it starts the binary named by `--binary` as a `serve` with a smoke config — its own
-    /// port, its own temporary roots, `smoke_` in front of every container and network it names — creates a session,
-    /// runs one turn through a container whose `pi` replays a recorded turn, asserts the frames, deletes it, and
-    /// answers 0 when the candidate passed, 1 when a measurement failed and 2 when the run could not happen at all.
+    /// port, its own temporary roots, `smoke_` in front of every container and network it names — creates a session
+    /// whose container runs the terminal's helper with pi on the pty it owns, judges the launch line, the terminal's
+    /// bytes and the exit, deletes it, and answers 0 when the candidate passed, 1 when a measurement failed and 2 when
+    /// the run could not happen at all.
     Smoke {
         /// The binary to test. Absent means this executable.
         #[arg(long, value_name = "PATH")]
@@ -358,14 +359,15 @@ pub enum ProxyAction {
 pub enum ContainerAction {
     /// Save the worktree's uncommitted work at `refs/holosmith/wip/<HS_SESSION_ID>`.
     Snapshot,
-    /// Be pi, for the smoke run: replay the committed turn on stdin/stdout.
+    /// Be pi, for the smoke run: replay the committed turn on stdin/stdout, or draw one line on a terminal.
     ///
     /// The smoke image's `/usr/local/bin/pi` is a two-line wrapper around this, so a session's container runs this
-    /// binary under pi's own name and `agent::COLUMN`'s launch line, version check and record framing are the real
-    /// ones. Every argument after the subcommand is pi's and is **ignored** — `--mode rpc`, `--no-session`,
-    /// `--approve`, `--model` and `--thinking` are the launch's, and a fake that refused them would be a fake nobody
-    /// can start the way the build starts pi. `--version` answers the pinned version, which is what
-    /// `agent::version_of` asks the image.
+    /// binary under pi's own name and the launch line, the version check and the terminal are the real ones. Every
+    /// argument after the subcommand is pi's and is **ignored** — `--approve`, `--model` and `--thinking` are the
+    /// launch's, and a fake that refused them would be a fake nobody can start the way the build starts pi.
+    /// `--terminal` is the one switch that is read: it is what the smoke image's wrapper passes to ask for the
+    /// terminal behaviour rather than the replay, so the choice is the caller's and never the kernel's. `--version`
+    /// answers the pinned version, which is what `agent::version_of` asks the image.
     FakePi {
         /// pi's own flags, accepted and ignored; `--version` is the one that is read.
         #[arg(

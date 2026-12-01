@@ -206,12 +206,15 @@ mod tests {
 
     #[test]
     fn one_pass_prints_the_file_and_stops() {
-        let file = TempFile::new("one-pass", "launch: pi --mode rpc\nexit 0\n");
+        let file = TempFile::new(
+            "one-pass",
+            "launch: holosmith pty --protocol 1 -- pi --approve\nexit 0\n",
+        );
         let mut out = Vec::new();
         follow(&file.0, &mut out, Duration::from_millis(1), || false).expect("the file reads");
         assert_eq!(
             String::from_utf8_lossy(&out),
-            "launch: pi --mode rpc\nexit 0\n"
+            "launch: holosmith pty --protocol 1 -- pi --approve\nexit 0\n"
         );
     }
 
@@ -262,13 +265,16 @@ mod tests {
     fn a_session_log_is_printed_as_written() {
         let config = config("printed-as-written");
         let log = SessionLog::new(config.data_root.clone());
-        log.append("0123456789abcdef", "launch: pi --mode rpc");
+        log.append(
+            "0123456789abcdef",
+            "launch: holosmith pty --protocol 1 -- pi --approve",
+        );
         log.append("0123456789abcdef", "exit 0");
         let mut out = Vec::new();
         session("0123456789abcdef", false, &config, &mut out).expect("the log reads");
         assert_eq!(
             String::from_utf8_lossy(&out),
-            "launch: pi --mode rpc\nexit 0\n"
+            "launch: holosmith pty --protocol 1 -- pi --approve\nexit 0\n"
         );
     }
 

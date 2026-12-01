@@ -29,8 +29,8 @@ use std::process::{Command, Output};
 use holosmith::backend::{DockerBackend, Provisioned, SessionBackend, Step};
 use holosmith::config::LinearMcp;
 use holosmith::container::{
-    ContainerSettings, GIT_CONFIG_ENV, GIT_CONFIG_FILE, Limits, Mounts, PROXY_ALIAS, PROXY_NAME,
-    SessionContainer, Source, network_name,
+    ContainerSettings, GIT_CONFIG_ENV, GIT_CONFIG_FILE, Limits, Mount, Mounts, PROXY_ALIAS,
+    PROXY_NAME, SessionContainer, Source, network_name,
 };
 use holosmith::docker::Docker;
 use holosmith::sessions::{Session, Status};
@@ -47,6 +47,8 @@ const ID_START: &str = "1111222233334444";
 const ID_RACE: &str = "9999888877776666";
 const ID_PROXY: &str = "5555666677778888";
 const ID_AUTHOR: &str = "13579bdf2468ace0";
+const ID_LAUNCH: &str = "abcdefabcdefabcd";
+const ID_KILLED: &str = "abcdefabcdefabce";
 
 /// A scratch repository under the workspace's `target/`, which the daemon can see.
 ///
@@ -146,6 +148,46 @@ fn git(repository: &Path, arguments: &[&str]) -> Output {
         .args(arguments)
         .output()
         .expect("git runs")
+}
+
+/// The helper a container can actually run: a **static** artifact, or where to get one.
+///
+/// A container's image is not this host, so the helper the session mounts has to be the release's own static file
+/// (`scripts/build.sh` writes `dist/<triple>/holosmith`) rather than the debug build `cargo test` links: that one is
+/// dynamically linked against this host's glibc, and a Debian-based image answers
+/// `weak version 'GLIBC_2.39' not found`. `HOLOSMITH_TEST_HELPER` names one elsewhere. `None` is a `SKIP` with the
+/// sentence below, because a tree that has not built its artifact has nothing a container can run — the gate's own
+/// measurement of the same fact is the smoke run, whose session is the built artifact on a terminal.
+fn static_helper() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("HOLOSMITH_TEST_HELPER") {
+        return Some(PathBuf::from(named));
+    }
+    let triple = holosmith::builder::default_target().ok()?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("dist")
+        .join(triple)
+        .join("holosmith");
+    path.is_file().then(|| path.canonicalize().unwrap_or(path))
+}
+
+/// A stand-in for the terminal's helper: a program the image can run that does not exit.
+///
+/// A session's container runs the helper as its main process, so the container lives exactly as long as that process
+/// does (ADR-0137). The tests below measure the container's **shape** — mounts, capabilities, names, `docker inspect`,
+/// `docker exec` — and for that a main process that stays up is all they need: a `#!/bin/sh` that `exec`s `sleep`, bound
+/// at the path the sixth mount binds, which is V1's "bind a probe over the command" precedent. Nothing here claims it
+/// is the product's helper: the launch itself is
+/// `the_helper_is_the_main_process_and_pi_quits_or_is_killed_inside_it`'s, with the static artifact.
+///
+/// `dir` must be a path the daemon can see, which is why it is the scratch root under `target/`.
+fn stand_in_helper(dir: &Path) -> PathBuf {
+    let path = dir.join("helper");
+    std::fs::write(&path, "#!/bin/sh\nexec sleep 300\n").expect("the stand-in is writable");
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("the stand-in is executable");
+    path
 }
 
 /// The image the V1 container runs. `<image>` is what a deployed machine has (item 10 §3); the default
@@ -459,10 +501,11 @@ fn a_commits_author_is_the_builds_and_a_plain_git_commit_works_in_the_container(
     let scratch = Scratch::new("author", ID_AUTHOR);
     scratch.project();
     let settings = settings(&scratch.path);
-    let backend = DockerBackend::new(settings.clone());
+    let helper = stand_in_helper(&scratch.path);
+    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_AUTHOR);
-    let container = SessionContainer::of(&settings, &session)
+    let container = SessionContainer::of_named(&settings, &session, &helper)
         .expect("a project with no recipe runs the base image");
     rm_container(&container.name);
     docker.remove_network(&container.network);
@@ -538,10 +581,11 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
         preview_port: 3000,
         mcp: LinearMcp::Off,
     };
-    let backend = DockerBackend::new(settings.clone());
+    let helper = stand_in_helper(&scratch.path);
+    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_RUN);
-    let container = SessionContainer::of(&settings, &session)
+    let container = SessionContainer::of_named(&settings, &session, &helper)
         .expect("a project with no recipe runs the base image");
     rm_container(&container.name);
     docker.remove_network(&container.network);
@@ -833,10 +877,11 @@ fn a_second_start_never_fails_on_a_leftover_name() {
     let scratch = Scratch::new("start", ID_START);
     scratch.project();
     let settings = settings(&scratch.path);
-    let backend = DockerBackend::new(settings.clone());
+    let helper = stand_in_helper(&scratch.path);
+    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_START);
-    let container = SessionContainer::of(&settings, &session)
+    let container = SessionContainer::of_named(&settings, &session, &helper)
         .expect("a project with no recipe runs the base image");
     rm_container(&container.name);
     docker.remove_network(&container.network);
@@ -949,10 +994,11 @@ fn removing_the_container_loses_nothing_the_worktree_holds() {
     let scratch = Scratch::new("resume", ID_RESUME);
     scratch.project();
     let settings = settings(&scratch.path);
-    let backend = DockerBackend::new(settings.clone());
+    let helper = stand_in_helper(&scratch.path);
+    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_RESUME);
-    let container = SessionContainer::of(&settings, &session)
+    let container = SessionContainer::of_named(&settings, &session, &helper)
         .expect("a project with no recipe runs the base image");
     rm_container(&container.name);
     docker.remove_network(&container.network);
@@ -1032,9 +1078,10 @@ async fn two_starts_of_one_session_do_not_race() {
     let scratch = Scratch::new("race", ID_RACE);
     scratch.project();
     let settings = settings(&scratch.path);
-    let backend = DockerBackend::new(settings.clone());
+    let helper = stand_in_helper(&scratch.path);
+    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
-    let container = SessionContainer::of(&settings, &session(ID_RACE))
+    let container = SessionContainer::of_named(&settings, &session(ID_RACE), &helper)
         .expect("a project with no recipe runs the base image");
     rm_container(&container.name);
     docker.remove_network(&container.network);
@@ -1211,5 +1258,184 @@ struct StandIn<'a> {
 impl Drop for StandIn<'_> {
     fn drop(&mut self) {
         self.docker.remove_container(self.name);
+    }
+}
+
+/// The launch, measured as the container sees it: the helper is the main process, pi runs on the terminal it owns,
+/// the terminal's bytes are a stream, and the exit is pi's own.
+///
+/// **The container's `pi` is a script this test writes**, bound over the image's `/usr/local/bin/pi` the way V1 binds a
+/// probe over the command: the image's own pi is a TUI that would have to be typed at, and what this case is about is
+/// the launch and the exit, which need a program whose ending the test decides. The helper is the **real** artifact —
+/// `dist/<triple>/holosmith`, static — because the mount a session makes is a bind of the running binary, and a test
+/// process's own `current_exe` is the *test* binary, not the product.
+///
+/// The two arms are `crate::exit`'s two rows whose subject this change preserves: a program that quits cleanly is
+/// `pi_exit` (the row `stopped`), and one a signal killed is `error` with a reason made of the code and what it drew.
+/// The row itself is the transition table's (`sessions/state.rs`, unit-tested); what only a container can say is what
+/// the classifier is handed.
+#[test]
+fn the_helper_is_the_main_process_and_pi_quits_or_is_killed_inside_it() {
+    if !ready() {
+        return;
+    }
+    let Some(helper) = static_helper() else {
+        eprintln!(
+            "SKIP the_helper_is_the_main_process_and_pi_quits_or_is_killed_inside_it: no static artifact \
+             (run `scripts/build.sh`, or set HOLOSMITH_TEST_HELPER): a container cannot run this host's dynamically \
+             linked debug build, and the helper a session mounts is the release's own file"
+        );
+        return;
+    };
+    for (id, script, clean) in [
+        // Quits by itself, after drawing a screen the way a full-screen program does.
+        (
+            ID_LAUNCH,
+            "printf '\\033[2J\\033[Hthe terminal drew this\\r\\n'\nexit 0\n",
+            true,
+        ),
+        // Killed, after drawing the same: a program a signal ended is `128 + signo`, and its drawn line is the
+        // reason's material.
+        (
+            ID_KILLED,
+            "printf '\\033[2Hthe terminal drew this\\r\\n'\nkill -9 $$\n",
+            false,
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("launch-{id}"), id);
+        let worktree = scratch.project();
+        let mut container = container(&scratch.path, id);
+        let mounts = container.mounts.clone();
+        std::fs::create_dir_all(&mounts.agent.host).expect("the agent directory is creatable");
+
+        // The static artifact as the sixth mount, at its own path.
+        container.mounts.helper = Mount {
+            host: helper.clone(),
+            at: helper.clone(),
+            read_only: true,
+            source: Source::File,
+        };
+        // Checked **after** the override: a check of the pre-override value would be a check of the *test harness*
+        // (a test process's `current_exe` is not the product), and it would pass while the vector below ran a file that
+        // is not there.
+        container
+            .mounts
+            .check()
+            .expect("the mounts with the real helper are all on disk");
+
+        // The script stands in for pi: one file, bound read-only where the image's own pi is.
+        let bin = scratch.path.join("bin");
+        std::fs::create_dir_all(&bin).expect("the scratch bin directory is creatable");
+        let pi = bin.join("pi");
+        std::fs::write(&pi, format!("#!/bin/sh\n{script}")).expect("the fake pi is writable");
+        std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("the fake pi is executable");
+
+        let docker = Docker::new(None);
+        docker
+            .create_internal_network(&container.network)
+            .expect("the session network is creatable");
+        rm_container(&container.name);
+
+        // The production vector, with one more read-only bind just before the image — which is where a `-v` belongs
+        // — and the command exactly as a session runs it.
+        let mut arguments: Vec<String> = container.run_args();
+        let image = arguments
+            .iter()
+            .position(|argument| argument == &container.image)
+            .expect("the run vector names its image");
+        arguments.splice(
+            image..image,
+            [
+                "-v".to_string(),
+                format!("{}:/usr/local/bin/pi:ro", pi.display()),
+            ],
+        );
+        // The image has moved two places along (one `-v` and its value), so the command is found from where it is now
+        // rather than from where it was before the splice.
+        let image = arguments
+            .iter()
+            .position(|argument| argument == &container.image)
+            .expect("the vector still names its image");
+        let launch = &arguments[image + 1..];
+        let helper_path = helper.display().to_string();
+        assert_eq!(
+            launch,
+            [
+                helper_path.as_str(),
+                "pty",
+                "--protocol",
+                "1",
+                "--",
+                "pi",
+                "--approve",
+                "--model",
+                "claude-sonnet-4.5",
+                "--thinking",
+                "high",
+            ],
+            "the container's command is the helper and pi after it"
+        );
+
+        let mut child = Command::new("docker")
+            .args(&arguments)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("docker runs");
+        // The terminal's stdin stays **open** for the whole run: a `docker run -i` whose stdin closes is the helper's
+        // EOF, which hangs the program up and would turn a clean exit into the escalation's 129.
+        let held = child.stdin.take();
+        let output = child.wait_with_output().expect("the container ends");
+        drop(held);
+        rm_container(&container.name);
+        let terminal = String::from_utf8_lossy(&output.stdout).into_owned();
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+
+        // The stream is a terminal's: the drawing arrives, and its escape sequences arrive with it.
+        assert!(
+            terminal.contains("the terminal drew this"),
+            "the terminal's bytes did not reach the server: {terminal:?} ({errors})"
+        );
+        assert!(
+            terminal.contains('\u{1b}'),
+            "the stream carried no escape sequence, so it is not a terminal's: {terminal:?}"
+        );
+        assert!(
+            worktree.is_dir(),
+            "the worktree is the container's, and it is still on the host"
+        );
+
+        let code = output
+            .status
+            .code()
+            .expect("docker run reports the container's status");
+        match holosmith::exit::classify(false, code, &terminal, &errors) {
+            holosmith::exit::Exit::Clean => {
+                assert!(clean, "a killed pi classified as a clean exit: {code}");
+                // Exit 0 without a stop of ours is `pi_exit`, and that is the row the session ends in.
+                assert_eq!(code, 0, "a clean exit is code 0: {terminal:?}");
+            }
+            holosmith::exit::Exit::Failed { reason } => {
+                assert!(!clean, "a clean exit classified as a failure: {code}");
+                assert_eq!(code, 137, "a killed pi is 128 + 9: {terminal:?}");
+                assert!(
+                    reason.starts_with("the container exited 137: "),
+                    "the reason does not begin with the code: {reason}"
+                );
+                assert!(
+                    reason.contains("the terminal drew this"),
+                    "the reason does not carry what the terminal last drew: {reason}"
+                );
+                assert!(
+                    !reason.contains('\u{1b}'),
+                    "the reason carries an escape sequence rather than text: {reason:?}"
+                );
+            }
+            holosmith::exit::Exit::Expected => {
+                panic!("the test asked for no stop, so this exit is nobody's but the program's")
+            }
+        }
     }
 }
