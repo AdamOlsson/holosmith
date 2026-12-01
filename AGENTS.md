@@ -52,7 +52,9 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 ## Build and gates
 
 The workspace is Rust 2024, `rust-version = "1.100"`, one binary crate. `unsafe_code` is denied and
-`unwrap_used` is warned; CI treats warnings as errors.
+`unwrap_used` is warned; CI treats warnings as errors. The denial has exactly one bound exception: the pty helper's
+syscall module, `crates/holosmith/src/pty.rs`, where each item that needs a system call carries
+`#[expect(unsafe_code)]` — so an allowance that stops being used fails the build, and no other file has one (ADR-0136).
 
 One command proves the tree:
 
@@ -392,7 +394,8 @@ the two. Facts that cost an hour when you learn them the hard way:
   plain `git commit` in the container work: without it the image has no author to stamp and git refuses (ADR-0103).
 - **The container is the agent**, and its shape is one value (ADR-0039, `container.rs`): attached (`-i`, never
   `--detach`), `--rm --init --cap-drop ALL --security-opt no-new-privileges`, one `--internal` network per session
-  (`agents_<id>`), the five mounts, and the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
+  (`agents_<id>`), the six mounts (the four git paths, pi's directory, and this binary read-only at its own path for
+  the pty helper, ADR-0136), and the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
   `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`). "Ready" is a protocol fact — a `get_state` command
   and the `response` that repeats its id, under a 30 s bound — and the pi version is asserted against `pins/pi.txt`
   once per process. Every start is `docker rm -f` then `docker run`, serialised per session (ADR-0037).

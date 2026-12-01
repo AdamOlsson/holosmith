@@ -1,5 +1,6 @@
 //! The command line. Phase 1 adds `doctor`, `key set` and the rest of `config`.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -82,6 +83,29 @@ pub enum Cmd {
     Container {
         #[command(subcommand)]
         action: ContainerAction,
+    },
+    /// Own a terminal in a session's container, run one program on it, and carry the server's frames to it.
+    ///
+    /// This is a session's container main process: it allocates the pty, starts `pi` on the slave with the slave as
+    /// its controlling terminal, writes the frames its stdin carries to the master and copies the master's bytes to
+    /// its stdout, then exits with the program's status. It is a subcommand of the binary the container mounts rather
+    /// than a second artifact, so the helper and the server cannot disagree about a protocol version.
+    ///
+    /// Its stdout is the terminal's bytes and nothing else; its stdin is frames — a tag byte, a big-endian four-byte
+    /// length, then the payload. Closing its stdin ends the session, as a closed pipe has always ended an attached
+    /// `docker run`.
+    Pty {
+        /// The frame protocol's version. There is no negotiation: both ends ship in this one binary, so a version
+        /// this build does not know is refused with one sentence.
+        #[arg(long, value_name = "N")]
+        protocol: u32,
+        /// The program to run on the terminal, after `--`.
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "PROGRAM"
+        )]
+        command: Vec<OsString>,
     },
     /// Run the smoke run against a candidate binary: a promotion's go/no-go (ADR-0081).
     ///

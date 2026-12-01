@@ -33,7 +33,7 @@ literal and asserts that **both** vectors carry every block whole and adjacent, 
 change to the value fails there rather than in a project's CI months later.
 
 The session's own half stays the session's, and the test says so: `--name`, `--env`, `--detach` are asserted **absent**
-from the run's vector, and a session's private `agents_<id>` network, its five mounts, pi's environment and the launch
+from the run's vector, and a session's private `agents_<id>` network, its six mounts, pi's environment and the launch
 command stay in `SessionContainer`. A build or a CI run wants none of them.
 
 ## D2 — `--network none`, and one mount, and the project's checkout
@@ -44,8 +44,8 @@ proxy to reach and no model to call, so `--network none` is the stronger stateme
 
 The verb mounts **one** directory, writable, at `WORKDIR` (`/work`): the project's checkout at
 `<projects root>/<project>`, or `--work DIR`. Deriving `Mounts` wholesale would put a session's `.git`, its read-only
-hooks and config, and a `pi-home` into a CI run, so the single mount is built directly and goes through the same
-`Mount::argument` producer as the five a session has. A `--work` that is not a directory is **refused**, because
+hooks and config, a `pi-home` and the helper's binary into a CI run, so the single mount is built directly and goes
+through the same `Mount::argument` producer as the six a session has. A `--work` that is not a directory is **refused**, because
 `docker run -v` creates a missing source as an empty root-owned directory rather than failing (ADR-0035).
 
 The identity is `owner_of(&settings.data_root)` — the read ADR-0087 puts behind `--user` — reached through

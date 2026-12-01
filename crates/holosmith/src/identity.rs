@@ -13,9 +13,9 @@
 //! ([`root_refusal`]). `XDG_CONFIG_HOME`/`XDG_DATA_HOME` are refused for `HOME`'s reason: an operator who keeps
 //! their data elsewhere says so with `HOLOSMITH_ROOT`, `--root` or `--config`.
 //!
-//! There is no `getuid` to call: this crate denies `unsafe` and carries no `libc`. The uid is therefore a
-//! **read** — `/proc/self`'s owner is this process's own effective uid — and the passwd entry is parsed from
-//! `/etc/passwd`. One module, so which account this is, and every default path derived from it, are one answer.
+//! There is no `getuid` here: the crate's one syscall module is the pty helper's, and it offers none. The uid is
+//! therefore a **read** — `/proc/self`'s owner is this process's own effective uid — and the passwd entry is parsed
+//! from `/etc/passwd`. One module, so which account this is, and every default path derived from it, are one answer.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
@@ -58,8 +58,8 @@ pub fn euid() -> Option<u32> {
 /// dangling space.
 ///
 /// `uid` is a parameter and not a read, so both answers are drivable by a test. It is [`euid`]'s — `/proc/self`'s
-/// owner — because a crate that denies `unsafe` and carries no `libc` has no `getuid` to call; a uid it cannot
-/// read is never a refusal, because an unread identity is not root.
+/// owner — because the crate's one syscall module is the pty helper's and offers no `getuid`; a uid it cannot read is
+/// never a refusal, because an unread identity is not root.
 pub fn root_refusal(uid: u32, command: &str) -> Option<String> {
     (uid == ROOT_UID).then(|| {
         let program = if command.is_empty() {
