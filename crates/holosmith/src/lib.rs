@@ -55,6 +55,7 @@ pub mod projectimage;
 pub mod projects;
 pub mod provisioner;
 pub mod proxies;
+pub mod pty;
 pub mod publish;
 pub mod push;
 pub mod quota;

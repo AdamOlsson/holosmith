@@ -281,12 +281,12 @@ fn v1_holds_the_hardened_git_mounts_answer_the_way_spec_item_one_says() {
     // never provisions, so it makes it here.
     std::fs::create_dir_all(&mounts.agent.host).expect("the agent directory is creatable");
 
-    // The mount check the container step asks before it creates anything: all five sources are there, of
+    // The mount check the container step asks before it creates anything: all six sources are there, of
     // the kind their mount needs, because `docker run -v` would create a missing one as an empty
     // directory and mount nothing.
     mounts
         .check()
-        .expect("the five mount sources exist on a real worktree");
+        .expect("the six mount sources exist on a real worktree");
     assert_eq!(mounts.config.source, Source::File);
     let config_before =
         std::fs::read_to_string(&mounts.config.host).expect("the config is readable");
@@ -631,7 +631,8 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
         field("{{.HostConfig.PidsLimit}}"),
         TEST_LIMITS.pids.to_string()
     );
-    // No way out: no socket, no host network, and the four mounts and nothing else.
+    // No way out: no socket, no host network, and the six mounts and nothing else. The sixth is this
+    // process's own binary — the helper a session's terminal runs on — mounted read-only.
     let binds = field("{{.HostConfig.Binds}}");
     assert!(
         !binds.contains("docker.sock"),
@@ -639,8 +640,16 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
     );
     assert_eq!(
         field("{{len .HostConfig.Binds}}"),
-        "5",
-        "the mounts are not the four and the agent directory: {binds}"
+        "6",
+        "the mounts are not the four, the agent directory and the helper: {binds}"
+    );
+    assert!(
+        binds.contains(&format!(
+            "{}:{}:ro",
+            container.mounts.helper.host.display(),
+            container.mounts.helper.at.display()
+        )),
+        "the helper's binary is not mounted read-only at its own path: {binds}"
     );
     assert_ne!(field("{{.HostConfig.NetworkMode}}"), "host");
     assert_eq!(

@@ -779,7 +779,7 @@ fn a_session_container_carries_no_git_credential() {
     // The story's last acceptance bullet, and the one assertion about something that is *not* there. Three reads,
     // because a credential could reach a container three ways and each has its own shape:
     //
-    // 1. the mount vector — five mounts, and none of them a home directory, a `.ssh`, a `.gitconfig`, a
+    // 1. the mount vector — six mounts, and none of them a home directory, a `.ssh`, a `.gitconfig`, a
     //    `.git-credentials`, a `.netrc`, the key store or the secrets directory;
     // 2. the environment — a named allow-list: `GIT_CONFIG_GLOBAL` names the commit author's file inside the
     //    pi-home, and no askpass, no `SSH_*`, no `GIT_SSH*`, no second git config location and nothing named for a
@@ -812,7 +812,8 @@ fn a_session_container_carries_no_git_credential() {
         .expect("a project with no recipe runs the base image");
     let arguments = container.run_args();
 
-    // 1. The mounts: `-v host:at[:ro]`, five of them (spec item 1's four plus pi's own directory).
+    // 1. The mounts: `-v host:at[:ro]`, six of them (spec item 1's four, pi's own directory, and the helper's own
+    //    binary).
     let mounts: Vec<&String> = arguments
         .iter()
         .enumerate()
@@ -821,8 +822,8 @@ fn a_session_container_carries_no_git_credential() {
         .collect();
     assert_eq!(
         mounts.len(),
-        5,
-        "the mount vector is not the spec's five: {arguments:?}"
+        6,
+        "the mount vector is not the spec's five and the helper's binary: {arguments:?}"
     );
     for mount in &mounts {
         for forbidden in [

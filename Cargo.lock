@@ -304,6 +304,7 @@ dependencies = [
  "clap",
  "futures-core",
  "include_dir",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

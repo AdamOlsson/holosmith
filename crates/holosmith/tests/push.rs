@@ -890,11 +890,18 @@ fn no_session_container_carries_a_subscription_the_pair_or_the_word_push() {
         state.config.projects_root.clone(),
         state.config.data_root.clone(),
     );
-    let arguments = SessionContainer::of(&settings, &session)
-        .expect("a project with no recipe runs the base image")
-        .run_args();
+    let container = SessionContainer::of(&settings, &session)
+        .expect("a project with no recipe runs the base image");
+    // The helper's own bind is the one mount whose text is this build's executable, and the harness names that file:
+    // a test binary called `push-<hash>` would put the word under test into a container's mount list by being the
+    // program. It is asserted by shape instead — read-only, at its own path — and skipped by the vocabulary scan.
+    let helper = container.mounts.helper.argument();
+    let arguments = container.run_args();
     let endpoint_value = endpoint("containers");
     for argument in &arguments {
+        if argument == &helper {
+            continue;
+        }
         for forbidden in ["push", "vapid", "subscribe", &endpoint_value] {
             assert!(
                 !argument.contains(forbidden),

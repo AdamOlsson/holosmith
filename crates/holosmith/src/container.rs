@@ -1,4 +1,4 @@
-//! The session's container: the four mounts and the hardening flags, in one value.
+//! The session's container: the mounts and the hardening flags, in one value.
 //!
 //! Spec item 1 names the mounts and says why they are shaped the way they are, and V1 is the check that
 //! they actually behave that way. This module is that list as data — a [`Mounts`] value built from the
@@ -235,7 +235,9 @@ impl Mount {
 ///
 /// A struct rather than a `Vec<Mount>` so a caller cannot drop one: all four git mounts are the isolation,
 /// and three of them without the fourth is a weaker thing than the spec describes. The fifth is that story's:
-/// pi's own directory, which is not an isolation rule but the place pi keeps its configuration.
+/// pi's own directory, which is not an isolation rule but the place pi keeps its configuration. The sixth is the
+/// helper's: this binary, mounted read-only at its own path, because a session's terminal is owned by a subcommand
+/// of the server rather than by a second artifact (ADR-0136).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mounts {
     /// `<worktree>:/work`: the agent's files, writable, at a fresh path.
@@ -254,14 +256,23 @@ pub struct Mounts {
     /// Docker creates a missing mount *destination* as a root-owned directory the image's own user cannot
     /// write. `PI_CODING_AGENT_DIR` is the path's other half.
     pub agent: Mount,
+    /// The running binary at its own path, read-only: the helper a session's terminal runs on.
+    ///
+    /// `holosmith pty` is this binary's subcommand, so the artifact a container needs is the release's own file and
+    /// there is no second program to build, ship or version. Read-only because nothing in a session should be able to
+    /// write the server's program; at its own path for ADR-0035's reason. The bind resolves to an **inode**, so a
+    /// release replaced underneath a live session leaves that session's helper running the bytes it started with.
+    pub helper: Mount,
 }
 
 impl Mounts {
-    /// The mounts for the session whose worktree is `worktree` and whose agent directory is `home`.
+    /// The mounts for the session whose worktree is `worktree`, whose agent directory is `home`, and whose helper is
+    /// the binary at `binary`.
     ///
     /// The paths are the worktree's own ([`Worktree`]), so the naming rule lives in one place: this
-    /// function derives nothing and decides nothing.
-    pub fn of(worktree: &Worktree, home: PathBuf) -> Self {
+    /// function derives nothing and decides nothing — the binary's path is [`crate::pty::binary_path`]'s, taken as a
+    /// parameter so a test can name its own file.
+    pub fn of(worktree: &Worktree, home: PathBuf, binary: &Path) -> Self {
         let git_dir = worktree.repository.join(".git");
         Self {
             worktree: Mount {
@@ -294,24 +305,31 @@ impl Mounts {
                 read_only: false,
                 source: Source::Directory,
             },
+            helper: Mount {
+                host: binary.to_path_buf(),
+                at: binary.to_path_buf(),
+                read_only: true,
+                source: Source::File,
+            },
         }
     }
 
     /// Every mount, in the spec's order — the order they are passed to `docker run`, and the order a
     /// diagnostic lists them in.
-    pub fn all(&self) -> [&Mount; 5] {
+    pub fn all(&self) -> [&Mount; 6] {
         [
             &self.worktree,
             &self.git_dir,
             &self.hooks,
             &self.config,
             &self.agent,
+            &self.helper,
         ]
     }
 
     /// The `-v` arguments, two per mount.
     pub fn arguments(&self) -> Vec<String> {
-        let mut arguments = Vec::with_capacity(10);
+        let mut arguments = Vec::with_capacity(12);
         for mount in self.all() {
             arguments.push("-v".to_string());
             arguments.push(mount.argument());
@@ -643,7 +661,7 @@ impl SessionContainer {
             home: home.clone(),
             model: session.model.clone(),
             thinking: session.thinking.clone(),
-            mounts: Mounts::of(&worktree, home),
+            mounts: Mounts::of(&worktree, home, &crate::pty::binary_path()),
             shape: SessionShape::of(&settings.data_root, settings.limits),
             preview_port: settings.preview_port,
         })
@@ -721,7 +739,7 @@ impl SessionContainer {
 /// It is [`SessionContainer`]'s shape without the session. The hardening, the lifecycle, the limits and the
 /// identity come from the same [`SessionShape`] a session's vector does; what differs is what a session's own
 /// half gives: `--network none` instead of a private `agents_<id>` network, one writable mount at [`WORKDIR`]
-/// instead of the five a session has, and a command instead of pi. Nothing here names a session, a row or an
+/// instead of the six a session has, and a command instead of pi. Nothing here names a session, a row or an
 /// event: it is the argument vector for one `docker run`, and a project's CI can check its image with it
 /// without a model and a provider key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1140,13 +1158,13 @@ mod tests {
         assert!(mcp.run_args().iter().any(|word| word == "smoke_hs_mcp"));
     }
 
-    /// The five mounts: spec item 1's four, then the agent's own directory (spec item 2).
+    /// The six mounts: spec item 1's four, the agent's own directory (spec item 2), then the helper's binary.
     #[test]
-    fn the_four_git_mounts_and_the_agent_directory_are_the_specs_five() {
+    fn the_four_git_mounts_the_agent_directory_and_the_helper_are_the_six() {
         let mounts = container().mounts;
         let rendered: Vec<String> = mounts.all().iter().map(|mount| mount.argument()).collect();
         assert_eq!(
-            rendered,
+            rendered[..5],
             [
                 "/srv/holosmith/projects/.worktrees/0123456789abcdef:/work",
                 "/srv/holosmith/projects/holosmith/.git:/srv/holosmith/projects/holosmith/.git",
@@ -1157,6 +1175,15 @@ mod tests {
                 "/var/lib/holosmith/sessions/0123456789abcdef/pi-home:\
                  /var/lib/holosmith/sessions/0123456789abcdef/pi-home",
             ]
+        );
+        // The sixth is the running binary at its own path, and the path is this process's rather than a value the
+        // settings carry: a container mounts the release's own file, so the helper and the server are one artifact.
+        let helper = crate::pty::binary_path();
+        assert_eq!(mounts.helper.host, helper);
+        assert_eq!(
+            rendered[5],
+            format!("{}:{}:ro", helper.display(), helper.display()),
+            "the helper is mounted read-only at its own host path"
         );
     }
 
@@ -1173,8 +1200,9 @@ mod tests {
     /// The shared paths are deliberate and are spec item 1's: a project's `.git` holds the object store, the refs
     /// and `worktrees/<id>`, so two sessions of one project see one repository — that is the design, not a cache,
     /// and git's own store there (`objects/`) is safe to share by being immutable. Its `hooks` and `config` are
-    /// shared **read-only**, which is what item 1's hardening says. A second project shares nothing at all,
-    /// which the last assertion shows.
+    /// shared **read-only**, which is what item 1's hardening says. The helper's binary is the other shared path,
+    /// and it is the machine's rather than a session's: one file, read-only, the same for every project. A second
+    /// project shares nothing else at all, which the last assertion shows.
     #[test]
     fn two_sessions_share_nothing_but_the_projects_git_tree() {
         /// Every `-v host:at[:ro]` of a `docker run` vector, as `(host, read_only)`, in the vector's order.
@@ -1209,12 +1237,18 @@ mod tests {
             .filter(|host| theirs.iter().any(|(theirs, _)| theirs == host))
             .collect();
 
-        // The whole sharing, exactly: the repository's `.git` directory and the two read-only paths under it.
+        // The whole sharing, exactly: the repository's `.git` directory, the two read-only paths under it, and the
+        // helper's binary — one file per machine, which every session of every project mounts read-only.
         let git = one.mounts.git_dir.host.clone();
         assert_eq!(
             shared,
-            vec![git.clone(), git.join("hooks"), git.join("config")],
-            "the two vectors share more than the project's .git tree"
+            vec![
+                git.clone(),
+                git.join("hooks"),
+                git.join("config"),
+                one.mounts.helper.host.clone(),
+            ],
+            "the two vectors share more than the project's .git tree and the machine's own binary"
         );
         // …of which only `.git` itself is writable, which is item 1's "objects, refs, logs and worktrees/<id>".
         for (host, read_only) in volumes(&one) {
@@ -1250,6 +1284,10 @@ mod tests {
             .expect("a project with no recipe runs the base image");
         let elsewhere_volumes = volumes(&elsewhere);
         for (host, _) in volumes(&one) {
+            if host == one.mounts.helper.host {
+                // The machine's own binary, not a session's: every project's container runs the same helper.
+                continue;
+            }
             assert!(
                 !elsewhere_volumes.iter().any(|(theirs, _)| theirs == &host),
                 "{} is shared across projects",
@@ -1267,7 +1305,12 @@ mod tests {
             mounts.worktree.host, mounts.worktree.at,
             "/work is the exception"
         );
-        for mount in [&mounts.git_dir, &mounts.hooks, &mounts.config] {
+        for mount in [
+            &mounts.git_dir,
+            &mounts.hooks,
+            &mounts.config,
+            &mounts.helper,
+        ] {
             assert_eq!(
                 mount.host,
                 mount.at,
@@ -1294,15 +1337,25 @@ mod tests {
             mounts.config.read_only,
             "core.fsmonitor and core.sshCommand live here"
         );
+        assert!(
+            mounts.helper.read_only,
+            "nothing in a session may write the server's own program"
+        );
     }
 
     #[test]
-    fn the_config_is_a_file_and_the_other_three_are_directories() {
+    fn the_config_and_the_helper_are_files_and_the_other_four_are_directories() {
         // A kind the mount does not expect is a `-v` of the wrong thing: Docker would mount a directory
         // where git expects its config file, or the reverse.
         let mounts = container().mounts;
         assert_eq!(mounts.config.source, Source::File);
-        for mount in [&mounts.worktree, &mounts.git_dir, &mounts.hooks] {
+        assert_eq!(mounts.helper.source, Source::File);
+        for mount in [
+            &mounts.worktree,
+            &mounts.git_dir,
+            &mounts.hooks,
+            &mounts.agent,
+        ] {
             assert_eq!(mount.source, Source::Directory);
         }
     }
@@ -1893,6 +1946,7 @@ mod tests {
     fn a_mount_whose_source_is_not_on_disk_is_reported_rather_than_created() {
         // `docker run -v` creates a missing source as a root-owned empty directory, so a projects root
         // that is not there would give the agent an empty `/work` and no error at all.
+        let binary = std::env::current_exe().expect("this test's own path");
         let mounts = Mounts::of(
             &Worktree::of(
                 Path::new("/nonexistent/projects"),
@@ -1900,6 +1954,7 @@ mod tests {
                 "0123456789abcdef",
             ),
             PathBuf::from("/nonexistent/data/sessions/0123456789abcdef/pi-home"),
+            &binary,
         );
         let error = mounts
             .check()
@@ -1939,9 +1994,11 @@ mod tests {
         std::fs::write(projects.join(".worktrees/0123456789abcdef"), "").expect("writable");
         std::fs::create_dir_all(dir.join("data/sessions/0123456789abcdef/pi-home"))
             .expect("writable");
+        let binary = std::env::current_exe().expect("this test's own path");
         let mounts = Mounts::of(
             &Worktree::of(&projects, "holosmith", "0123456789abcdef"),
             dir.join("data/sessions/0123456789abcdef/pi-home"),
+            &binary,
         );
         let error = mounts
             .check()
@@ -1949,6 +2006,40 @@ mod tests {
         let sentence = error.to_string();
         assert!(sentence.contains("is not a directory"), "{sentence}");
         assert!(!sentence.contains("is not a file"), "{sentence}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A helper path this process could not name is a source that is not there, so the mount check refuses the create
+    /// rather than mounting a different program.
+    ///
+    /// [`crate::pty::binary_path`] answers the empty path when it cannot name this process's own file, and no disk holds
+    /// the empty path. `/proc/self/exe` would not be a substitute: it exists on every Linux host, so this check would
+    /// pass it and the daemon would resolve it in **its** namespace — `dockerd`'s executable, mounted read-only into the
+    /// container in place of the server's.
+    #[test]
+    fn a_helper_path_this_process_could_not_name_is_refused_rather_than_mounted() {
+        let dir = crate::container::tests::scratch("unnamed-helper");
+        let projects = dir.join("projects");
+        let repository = projects.join("holosmith");
+        std::fs::create_dir_all(repository.join(".git/hooks")).expect("writable");
+        std::fs::write(repository.join(".git/config"), "").expect("writable");
+        std::fs::create_dir_all(projects.join(".worktrees/0123456789abcdef")).expect("writable");
+        std::fs::create_dir_all(dir.join("data/sessions/0123456789abcdef/pi-home"))
+            .expect("writable");
+        let mounts = Mounts::of(
+            &Worktree::of(&projects, "holosmith", "0123456789abcdef"),
+            dir.join("data/sessions/0123456789abcdef/pi-home"),
+            Path::new(""),
+        );
+        let error = mounts.check().expect_err("the empty path is on no disk");
+        let sentence = error.to_string();
+        // One problem, so every other source this session owns exists and the sentence is the helper's own.
+        assert!(sentence.ends_with("is not there"), "{sentence}");
+        assert!(
+            !sentence.contains(';'),
+            "more than the helper is missing: {sentence}"
+        );
+        assert!(!sentence.contains("/proc/self/exe"), "{sentence}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

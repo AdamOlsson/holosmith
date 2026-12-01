@@ -8,9 +8,8 @@
 //! root yet") is not the create's ("free some space"). "The same measurement" is then a function call rather
 //! than a convention two modules have to keep in step (ADR-0068).
 //!
-//! The measurement is `df -Pk` rather than `statvfs` for the reason: the crate denies `unsafe`, so the
-//! syscall is not reachable without a `libc` dependency, and a POSIX `df` is on every machine item 10 §1
-//! describes.
+//! The measurement is `df -Pk` rather than `statvfs` for the reason: the crate's one `unsafe` module is the pty
+//! helper's, so a syscall here would be a second one, and a POSIX `df` is on every machine item 10 §1 describes.
 //!
 //! Everything here is synchronous and std-only, like [`crate::changes`], [`crate::publish`] and
 //! [`crate::worktree`]: the request path runs it on `spawn_blocking`, which is the rule every subprocess on a

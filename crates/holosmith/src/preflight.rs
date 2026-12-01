@@ -25,7 +25,7 @@
 //! - **Git** — `git --version` is 2.38 or newer, which is the release `git merge-tree --write-tree`
 //!   arrived in (V2's mergeability check runs it).
 //! - **Disk** — the data root's filesystem has `min_free_gb` free. Measured with `df -Pk` rather than
-//!   `statvfs`: the crate denies `unsafe`, so the syscall is not reachable without a `libc` dependency, and
+//!   `statvfs`: the crate's one `unsafe` module is the pty helper's, so a syscall here would be a second one, and
 //!   a POSIX `df` is on every machine item 10 §1 describes (Linux with coreutils). A `df` that cannot be
 //!   run is a complaint, not a pass — the same rule as `ssh://`.
 //!

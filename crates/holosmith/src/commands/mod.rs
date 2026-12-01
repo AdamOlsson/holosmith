@@ -10,6 +10,7 @@ pub mod key;
 pub mod logs;
 pub mod project;
 pub mod proxy;
+pub mod pty;
 pub mod serve;
 pub mod smoke;
 pub mod status;
