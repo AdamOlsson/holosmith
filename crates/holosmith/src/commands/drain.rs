@@ -113,7 +113,7 @@ fn ask(path: &Path, wait: Duration) -> Result<Ending, String> {
 /// second caller's seam.
 ///
 /// `on_line` sees every line the server sends and answers whether to keep reading. It is how one client serves two
-/// commands with two different endings: `holosmith drain` prints and reads on, while `holosmith upgrade` stops on
+/// commands with two different endings: `holosmith drain` prints and reads on, while a promotion stops on
 /// [`crate::drain::ALREADY`] and refuses the promotion rather than waiting out a drain it did not start.
 ///
 /// The read loop is the part that matters: a read that times out is **not** a dead socket. The server writes a

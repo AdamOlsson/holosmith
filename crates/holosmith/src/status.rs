@@ -64,6 +64,7 @@
 //! `GROUP BY` rather than six counts.
 
 use std::fmt::{self, Write as _};
+use std::time::{Duration, Instant};
 
 use crate::clock;
 use crate::config::Config;
@@ -157,6 +158,79 @@ pub fn run(config: &Config, machine: &dyn proxies::Containers) -> Report {
     lines.extend(proxies(config, machine));
     lines.extend(machines(config));
     Report { lines }
+}
+
+/// What `status --wait` asks: how long to wait, and the instant a process must have started after.
+///
+/// `since` is a **unix second** rather than an [`Instant`] because it comes from a script, which has no access to this
+/// process's monotonic clock and did observe the wall clock: the moment it asked for the restart is what it can record
+/// and hand to the next command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    /// How long to keep asking.
+    pub window: Duration,
+    /// When the restart was asked for, in unix seconds; absent means the moment the wait began.
+    pub since: Option<u64>,
+}
+
+/// `status --wait`: wait for a process that started after `since` to answer `/api/health`, or say why none did.
+///
+/// The rule is [`health::fresh`]'s — the same three facts a promotion's restart-and-poll asks — with this verb's
+/// clock: `since` when the script named one, and the moment the wait began when it did not. The version asked for is
+/// this binary's, because a script runs this after putting **its** binary live, so the process it is waiting for is
+/// the one that reports the same version.
+///
+/// The `Ok` is that process's own payload, which the command prints as one line; the `Err` is the sentence explaining
+/// why nothing answered as itself, and it is what the command's exit 1 says out loud.
+pub fn wait(config: &Config, asked: &Wait) -> Result<health::Answer, String> {
+    let listen = config.control_listen;
+    let version = VersionInfo::current().version;
+    let began = Instant::now();
+    loop {
+        let last = match health::ask(listen) {
+            Ok(answer) => {
+                if health::fresh(&answer, &version, already_running(asked, began)) {
+                    return Ok(answer);
+                }
+                format!(
+                    "the last answer was {} with uptime {}s",
+                    answer.version, answer.uptime_s
+                )
+            }
+            // Not a failure of the wait: a machine whose process is still starting answers nothing at all until it
+            // is up, and the window is what decides how long that is allowed to take.
+            Err(sentence) => sentence,
+        };
+        let spent = began.elapsed();
+        if spent >= asked.window {
+            return Err(format!(
+                "no answer with version {version} in {:?} on {listen}: {last}",
+                asked.window
+            ));
+        }
+        std::thread::sleep(HEALTH_POLL.min(asked.window - spent));
+    }
+}
+
+/// How often the wait asks again: a serving unit answers in milliseconds, and 250 ms is four asks a second for the
+/// whole window — the interval a restarted machine is polled at, and small enough that the window is what a wait
+/// costs rather than the interval.
+const HEALTH_POLL: Duration = Duration::from_millis(250);
+
+/// How long a process that answers now has been able to run, for [`health::fresh`]'s comparison.
+///
+/// `--since` in the future is a clock that disagrees with the caller's about the present, and the honest reading of
+/// that is "no time has passed" rather than a wrapping subtraction: the answer is then not fresh, and the wait keeps
+/// asking until the window or the clock catches up.
+fn already_running(asked: &Wait, began: Instant) -> Duration {
+    match asked.since {
+        Some(since) => Duration::from_secs(
+            u64::try_from(clock::unix_now().max(0))
+                .unwrap_or(0)
+                .saturating_sub(since),
+        ),
+        None => began.elapsed(),
+    }
 }
 
 /// The `proxy <name>` lines, one per container, which are three-armed like every other fact.
@@ -618,6 +692,100 @@ mod tests {
         let rendered = run(&config, &Fake::default()).render();
         assert!(rendered.contains("sessions starting 1\n"), "{rendered}");
         assert!(rendered.contains("sessions idle 0\n"), "{rendered}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A `/api/health` answer on loopback, for the rest of the test's life: `uptime_s` is the one fact the wait
+    /// judges, and a `version` that is not this binary's is the other arm.
+    ///
+    /// `tests/`' helpers are not reachable from a unit test, and the wait's subject is a socket read, so this is the
+    /// smallest server that answers one: the payload `Health` serialises, behind one status line.
+    fn health_server(version: &str, uptime_s: u64) -> std::net::SocketAddr {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port is bindable");
+        let address = listener
+            .local_addr()
+            .expect("a bound listener has an address");
+        let version = version.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = [0_u8; 512];
+                let _ = stream.read(&mut request);
+                let body = format!(
+                    r#"{{"name":"holosmith","version":"{version}","role":"server","uptime_s":{uptime_s}}}"#
+                );
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        address
+    }
+
+    /// The process a script restarted is the one that answers, and the wait returns it the first time it does.
+    ///
+    /// The `--since` arm is the whole point: `uptime_s` 1 against a `since` a moment ago is a process that started
+    /// after the restart, and the same answer against a `since` a minute ago is the process the restart replaced.
+    #[test]
+    fn a_wait_returns_the_answer_of_a_process_that_started_after_its_since() {
+        let (mut config, root) = config("wait-fresh");
+        config.control_listen = health_server(crate::VERSION, 1);
+        let now = u64::try_from(clock::unix_now().max(0)).unwrap_or(0);
+        let window = Duration::from_secs(5);
+        for since in [Some(now), None] {
+            let answer = wait(&config, &Wait { window, since }).expect("a fresh process answered");
+            assert_eq!(answer.uptime_s, 1);
+            assert_eq!(answer.version, crate::VERSION);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The other ending, and the sentence it earns: nothing younger than the restart answered, so the wait says
+    /// what it did hear and how long it waited — 1 is the exit code the command answers.
+    #[test]
+    fn a_wait_that_runs_out_names_the_last_answer_and_the_window() {
+        let (mut config, root) = config("wait-stale");
+        config.control_listen = health_server(crate::VERSION, 1000);
+        // The process has been up for a thousand seconds, so a clock that starts now never makes it fresh.
+        let refused = wait(
+            &config,
+            &Wait {
+                window: Duration::from_millis(300),
+                since: None,
+            },
+        )
+        .expect_err("a process up for 1000s is not the one a wait that started now is waiting for");
+        assert!(
+            refused.contains("no answer with version")
+                && refused.contains(&format!("{:?}", Duration::from_millis(300)))
+                && refused.contains(&config.control_listen.to_string()),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("the last answer was") && refused.contains("uptime 1000s"),
+            "the sentence does not say what it did hear: {refused}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A version that is not this binary's is not the process a script is waiting for, however young it is: what a
+    /// restart makes live is the binary the script just put there.
+    #[test]
+    fn an_answer_from_another_version_is_not_the_one_the_wait_wants() {
+        let (mut config, root) = config("wait-version");
+        config.control_listen = health_server("0.0.9", 0);
+        let refused = wait(
+            &config,
+            &Wait {
+                window: Duration::from_millis(250),
+                since: None,
+            },
+        )
+        .expect_err("another version's answer is not this binary's");
+        assert!(refused.contains("0.0.9"), "{refused}");
         let _ = std::fs::remove_dir_all(root);
     }
 }

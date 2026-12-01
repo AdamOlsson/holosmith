@@ -1,5 +1,9 @@
 # A promotion is one command, and its pipeline is the spec's order
 
+**Superseded by ADR-0134:** all of it. The pipeline's order survives as `scripts/deploy.sh`'s upgrade phases and so do
+the twenty-second poll and the switch-back; the verb, the review gate, the in-process smoke call, the unit rendering and
+the database backup do not. This file is the record of what was decided here, not the shipped design.
+
 This is spec item 10's closing sentence — "In v1 these steps are implemented by `holosmith upgrade <binary>` and
 `holosmith rollback` (see Single binary and CLI), not by a separate script" — and the acceptance is a list of six
 things that have to be true at once: the review gate acknowledged, a host smoke test, a drain, a database backup, a

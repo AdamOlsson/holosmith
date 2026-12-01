@@ -1,5 +1,10 @@
 # A deploy plants the binary it is running, so the path it was started from stops mattering
 
+**Superseded by ADR-0134:** all of it. The tree, `current` and "a live release is never reseeded" are
+`scripts/deploy.sh`'s tree and release phases; what goes is the sentence that a *deploy* plants bytes, because the
+script installs the artifact a build left and never the file it is running from. This file is the record of what was
+decided here, not the shipped design.
+
 `server deploy`'s step 5 rendered the unit's `ExecStart` from `std::env::current_exe()` whenever the release tree had
 no live release. That is a fact about the *download*, not about the machine: `deploy --ssh` runs a copy under
 `~/.cache/holosmith` (ADR-0078), a local build runs `dist/<triple>/holosmith`, and the unit named whichever of those

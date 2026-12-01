@@ -42,8 +42,8 @@ on **443** and previews on **8444** on the node's name, so the origins are that 
    allowed_hosts  = ["laptop.tailnet.ts.net"]
    ```
 
-3. `systemctl --user restart holosmith` — the new origins are read at boot, and a deploy does not restart a unit that
-   is already enabled. Then forward both ports; both entries survive a reboot:
+3. `systemctl --user restart holosmith.service` — the new origins are read at boot, and a deploy does not restart a
+   unit: a second run of the same tree is a **repair**, which writes nothing and restarts nothing. Then forward both ports; both entries survive a reboot:
 
    ```bash
    sudo tailscale serve --bg --yes --https=443  http://127.0.0.1:8080

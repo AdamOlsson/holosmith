@@ -1,7 +1,8 @@
 //! `POST /api/update` and `GET /api/update` over a real route table, and the job that stands between them (ADR-0110).
 //!
-//! `tests/update.rs` measures the **command**: the candidate, the gate's argv and environment, the exit-code
-//! translation and the report each ending writes. `http/update.rs`'s unit tests measure the refusals in process. What
+//! The route's job is the candidate tree's own `scripts/deploy.sh --with-gate` (round 7 of the move), so what the
+//! argv assertions below protect is the script's path and the five facts beside it — the report, this machine's root
+//! and config, and the commit a press carried. `http/update.rs`'s unit tests measure the refusals in process. What
 //! neither can show is the wire — that the route table answers the two endpoints ADR-0010's guards and ADR-0008's
 //! envelopes describe, that the `POST` starts a transient unit whose argv a stand-in can read, and that the report a
 //! **job** writes is the object a `GET` answers back. Those are facts about a socket and two child processes, so they
@@ -10,24 +11,24 @@
 //! # What the stand-ins are, and what they are not
 //!
 //! `systemd-run` is a script that records its argv and exits 0: this crate denies `unsafe`, a test cannot `set_var` a
-//! `PATH`, and `deploy::Tools` exists so that the program a start runs is a parameter ([`World::tools`]). So the
+//! `PATH`, and [`holosmith::update::Tools`] exists so that the program a start runs is a parameter ([`World::tools`]). So the
 //! launcher's argv is a file this test reads, word for word, and every property ADR-0110 D4 rests on — the unit's
 //! name, `--collect`, both `append:` streams under the data root, the `UMask=0077` the manager creates that file under,
 //! and `WorkingDirectory=` naming the candidate tree — is an assertion about bytes rather than about a sentence.
 //!
-//! **The job itself is run in process**, through [`pass::run`], with the `--report` path the recorded argv names. The
-//! program in that argv is `std::env::current_exe()`, which in a test binary is the test harness and not a CLI, so
-//! spawning it would measure the harness. Handing `pass::run` the path the launcher would have passed is the same job
-//! over the same file, and it is what makes the report the `GET` answers one a **job** wrote rather than one this
-//! test typed.
+//! **The report file is written by the test**, at the `--report` path the recorded argv names, in the shape
+//! `scripts/deploy.sh --report` writes. The job's program is the candidate tree's own `scripts/deploy.sh`, which this
+//! fixture tree does not carry and which a real run would spend a gate on; what this file measures is the **relay** —
+//! that a report a job wrote is the object `GET /api/update` answers, before and after the restart — so the file is
+//! written here and the assertion is that the route answers its fields back unchanged rather than how they were
+//! produced.
 //!
 //! # Why there is no artifact here, and no daemon
 //!
 //! The gate is the candidate tree's own `scripts/verify-in-container.sh`, so a fixture tree carrying one exits with the
-//! code the test chooses and no gate runs for forty minutes. Every arm below stops before the promotion: the gate
-//! answers `3` (a crate set the running image does not vendor) or `0` with no artifact behind it, and both are endings
-//! `holosmith update` reaches with nothing asked of the machine — which is why [`Nothing`] panics if a step is reached,
-//! and why none of this wants Docker, a built artifact or a database a session ever touches.
+//! code the test chooses and no gate runs for forty minutes. The report arm writes the ending a gate that answered `3`
+//! produces — `could-not-verify`, with the host act's sentence — because that is the ending an operator reads a stale
+//! crate set out of, and it is the shape `scripts/deploy.sh` writes when its gate phase answers 3.
 //!
 //! # The restart
 //!
@@ -39,21 +40,17 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::Duration;
 
 use holosmith::config::{Config, Update};
-use holosmith::deploy::{Root, Tools};
 use holosmith::http::AppState;
 use holosmith::http::error::{
     BAD_CLIENT, BAD_ORIGIN, INTERNAL, NO_CANDIDATE, STALE_CANDIDATE, SYSTEMD_TOO_OLD,
     UPDATE_DISABLED, UPDATE_RUNNING,
 };
 use holosmith::http::{self, Guards};
-use holosmith::images::{self, Log};
-use holosmith::pass::{self, Options};
-use holosmith::promote::{DrainAnswer, Steps};
-use holosmith::smoke;
+use holosmith::paths::Root;
+use holosmith::update::Tools;
 use serde_json::{Value, json};
 
 mod support;
@@ -80,15 +77,11 @@ struct World {
     root: Root,
     /// `[update] source`: the fixture checkout.
     source: PathBuf,
-    /// Where the fixture gate records the image, the arguments and the directory it was given, one block per run.
-    recorder: PathBuf,
-    /// The exit code the fixture gate answers: `0` is a verified tree and `3` is a crate set the image cannot build.
-    arm: PathBuf,
-    /// `deploy::Tools::systemd_run`: the launcher a press is measured through.
+    /// `update::Tools::systemd_run`: the launcher a press is measured through.
     runner: PathBuf,
     /// The argv [`World::runner`] recorded, one word per line.
     ran: PathBuf,
-    /// `deploy::Tools::systemctl`: the manager a refused start is asked about.
+    /// `update::Tools::systemctl`: the manager a refused start is asked about.
     controller: PathBuf,
 }
 
@@ -99,7 +92,6 @@ impl World {
         Tools {
             systemd_run: self.runner.clone(),
             systemctl: self.controller.clone(),
-            ..Tools::default()
         }
     }
 
@@ -109,7 +101,6 @@ impl World {
         Tools {
             systemd_run: self.dir.file("bin/systemd-run-busy"),
             systemctl: self.dir.file("bin/systemctl-active"),
-            ..Tools::default()
         }
     }
 
@@ -119,7 +110,6 @@ impl World {
         Tools {
             systemd_run: self.dir.file("bin/systemd-run-busy"),
             systemctl: self.dir.file("bin/systemctl-inactive"),
-            ..Tools::default()
         }
     }
 
@@ -131,7 +121,6 @@ impl World {
         Tools {
             systemd_run: self.runner.clone(),
             systemctl: path,
-            ..Tools::default()
         }
     }
 
@@ -140,7 +129,7 @@ impl World {
     fn app(&self, config: &Config, tools: Tools) -> AppState {
         let mut state = state_in(&self.dir, config.clone());
         state.root = self.root.clone();
-        state.deploy = tools;
+        state.update = tools;
         state
     }
 
@@ -149,7 +138,7 @@ impl World {
     fn restarted(&self) -> AppState {
         let mut state = state_in(&self.second, self.config.clone());
         state.root = self.root.clone();
-        state.deploy = self.tools();
+        state.update = self.tools();
         state
     }
 
@@ -157,26 +146,9 @@ impl World {
     async fn serving(&self, app: AppState, config: &Config) -> Served {
         Served::start_with(http::router(app), Guards::from_config(config), GRACE).await
     }
-
-    /// The gate's own path, as the report and the argv name it.
-    fn script(&self) -> PathBuf {
-        self.source.join("scripts").join("verify-in-container.sh")
-    }
-
-    /// What the fixture gate recorded about the runs it was given, one block per run.
-    fn gates(&self) -> String {
-        std::fs::read_to_string(&self.recorder).unwrap_or_else(|error| {
-            panic!(
-                "the fixture gate recorded nothing at {} ({error}): a green or stale-crate-set gate is still a \
-                 script this machine ran",
-                self.recorder.display()
-            )
-        })
-    }
 }
 
-/// One machine: a fixture checkout on `master` whose gate answers [`World::arm`], a data root, an install tree and
-/// the stand-in programs.
+/// One machine: a clean fixture checkout on `master`, a data root, an install tree and the stand-in programs.
 fn world(label: &str) -> World {
     let dir = TempDir::new(label);
     let second = TempDir::new(&format!("{label}-second"));
@@ -186,26 +158,8 @@ fn world(label: &str) -> World {
     // clean — ADR-0110 D3's precondition, read from the other side.
     std::fs::write(source.join(".gitignore"), "dist/\ntarget/\n")
         .expect("the ignore file is writable");
-    let recorder = dir.file("gate.argv");
-    let arm = dir.file("gate.exit");
-    std::fs::write(&arm, "1\n").expect("the arm file is writable");
-    let scripts = source.join("scripts");
-    std::fs::create_dir_all(&scripts).expect("the scripts directory is creatable");
-    std::fs::write(
-        scripts.join("verify-in-container.sh"),
-        wrapper(&recorder, &arm),
-    )
-    .expect("the fixture gate is writable");
-    std::fs::set_permissions(
-        scripts.join("verify-in-container.sh"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .expect("the fixture gate is executable");
     git(&source, &["add", "-A"]);
-    git(
-        &source,
-        &["commit", "--quiet", "-m", "the tree and its gate"],
-    );
+    git(&source, &["commit", "--quiet", "-m", "the tree"]);
 
     let config = Config {
         data_root: dir.file("data"),
@@ -254,35 +208,10 @@ fn world(label: &str) -> World {
         config,
         root,
         source,
-        recorder,
-        arm,
         runner: bin.join("systemd-run"),
         ran,
         controller: bin.join("systemctl"),
     }
-}
-
-/// The fixture gate: it records the image it was given, its arguments and its working directory, prints one `SKIP `
-/// line and a line of its own, and exits with the code [`World::arm`] holds.
-///
-/// A copy of `tests/update.rs`'s wrapper with one difference and one reason: the exit code is a file rather than a
-/// constant, so one fixture tree is both a green gate and a stale crate set and no arm has to commit a second script.
-/// The recorder and the arm file are **outside** the checkout, so neither leaves it dirty for the `candidate::resolve`
-/// the route runs before the press and the job runs again.
-fn wrapper(recorder: &Path, arm: &Path) -> String {
-    format!(
-        "#!/bin/sh\n\
-         {{\n\
-         printf 'image %s\\n' \"${{HOLOSMITH_VERIFY_IMAGE-<unset>}}\"\n\
-         printf 'args %s\\n' \"$*\"\n\
-         printf 'cwd %s\\n' \"$PWD\"\n\
-         }} >> '{recorder}'\n\
-         printf 'case_fixture: the gate this machine was given, not a real one\\n'\n\
-         printf 'SKIP case_fixture: no Docker daemon answers, so the fixture gate measured nothing\\n'\n\
-         exit \"$(cat '{arm}')\"\n",
-        recorder = recorder.display(),
-        arm = arm.display(),
-    )
 }
 
 /// A stand-in program at `path`: it writes its argv to `ran`, one word per line, and exits `status` with `stderr` on
@@ -411,71 +340,6 @@ fn detail(report: &Value) -> &str {
     report["detail"]
         .as_str()
         .expect("an ending that is not live carries a sentence")
-}
-
-/// The machine, for a pass that never reaches it: every question panics, so a run that asks one fails this test with
-/// the step it reached rather than passing over a promotion the arm cannot do.
-///
-/// It is the second half of "the gate asked the machine nothing", which `tests/update.rs` measures with a trace. A
-/// panic is the stronger spelling here: there is no arm in this file that has a promotion to run, so a question is not
-/// an unexpected trace entry but a bug.
-struct Nothing;
-
-impl Steps for Nothing {
-    fn smoke(&self, candidate: &Path, root: &Path) -> smoke::Outcome {
-        panic!(
-            "the gate did not verify the tree, so a smoke test of {} in {} is a promotion that should not have \
-             started",
-            candidate.display(),
-            root.display()
-        );
-    }
-
-    fn images(&self) -> &dyn images::Images {
-        self
-    }
-
-    fn drain(&self, admin_dir: &Path, wait: Duration) -> DrainAnswer {
-        panic!(
-            "nothing was promoted, so the drain of {} (a {:?} wait) is a machine that was asked",
-            admin_dir.display(),
-            wait
-        );
-    }
-
-    fn restart(&self, tools: &Tools) -> Result<(), String> {
-        panic!(
-            "nothing was promoted, so `{} --user restart` is a restart nobody asked for",
-            tools.systemctl.display()
-        );
-    }
-
-    fn health(&self, listen: SocketAddr) -> Result<holosmith::http::health::Answer, String> {
-        panic!("nothing was promoted, so nothing should be polled at {listen}");
-    }
-}
-
-impl images::Images for Nothing {
-    fn daemon_arch(&self) -> Result<String, String> {
-        panic!("nothing was promoted, so no daemon was asked for its architecture");
-    }
-
-    fn labels(
-        &self,
-        image: &str,
-    ) -> Result<Option<std::collections::BTreeMap<String, String>>, String> {
-        panic!("nothing was promoted, so the labels of {image} were not read");
-    }
-
-    fn build(
-        &self,
-        tag: &str,
-        _input: images::Input<'_>,
-        _args: &[String],
-        _log: Option<&Path>,
-    ) -> Result<Log, String> {
-        panic!("nothing was promoted, so the build of {tag} is a build nobody asked for");
-    }
 }
 
 // ---- the refusals, in the order the route asks them ---------------------------------------------
@@ -626,7 +490,7 @@ async fn the_four_shapes_of_no_candidate_are_the_same_404() {
 async fn assert_no_candidate(world: &World, dir: &TempDir, config: &Config, repair: &str) {
     let mut state = state_in(dir, config.clone());
     state.root = world.root.clone();
-    state.deploy = world.tools();
+    state.update = world.tools();
     let served = Served::start_with(http::router(state), Guards::from_config(config), GRACE).await;
     let refused = press(served.addr, &commit_body(ELSEWHERE)).await;
     assert_eq!(refused.status, 404, "{}", refused.body);
@@ -698,8 +562,8 @@ async fn the_guards_refuse_a_press_with_no_client_header_and_one_from_a_foreign_
 // ---- the press that starts a job -----------------------------------------------------------------
 
 /// A good press is `202 {job, since}`, and the launcher is asked for exactly the transient unit ADR-0110 D4 describes:
-/// this binary's `update`, both streams appended to the data root's log at the machine's `0600` rather than the user
-/// manager's umask, and the candidate tree as the job's directory.
+/// the candidate tree's own deploy script behind `--with-gate`, both streams appended to the data root's log at the
+/// machine's `0600` rather than the user manager's umask, and the candidate tree as the job's directory.
 #[tokio::test]
 async fn a_press_is_accepted_and_the_launcher_is_asked_for_one_transient_unit() {
     let world = world("update-api-start");
@@ -717,11 +581,12 @@ async fn a_press_is_accepted_and_the_launcher_is_asked_for_one_transient_unit() 
         "the acceptance carries no `since`, so a client cannot tell this run from the last one: {body}"
     );
 
-    // The argv, word for word. The program is this process's own binary — `serve` starts the release it is running —
-    // and the job's words after `--` are the verb, the machine's config, the install tree and the report path.
-    let exe = std::env::current_exe().expect("the test binary names itself");
+    // The argv, word for word. The program is the **candidate tree's** deploy script — a path in the tree a promotion
+    // is about, not a verb of the binary `serve` is running — and the job's words after `--` are the gate's phase, the
+    // report path, this machine's install tree and config, and the commit the press carried.
     let data = world.config.data_root.clone();
     let log = data.join(holosmith::update::LOG);
+    let script = world.source.join("scripts").join("deploy.sh");
     let expected: Vec<String> = vec![
         "--user".to_string(),
         format!("--unit={}", holosmith::update::UNIT_NAME),
@@ -731,21 +596,50 @@ async fn a_press_is_accepted_and_the_launcher_is_asked_for_one_transient_unit() 
         format!("--property=WorkingDirectory={}", world.source.display()),
         "--property=UMask=0077".to_string(),
         "--".to_string(),
-        exe.display().to_string(),
-        "update".to_string(),
-        "--config".to_string(),
-        world.root.config_file().display().to_string(),
-        "--root".to_string(),
-        world.root.path().display().to_string(),
+        script.display().to_string(),
+        "--with-gate".to_string(),
         "--report".to_string(),
         data.join(holosmith::http::update::REPORT)
             .display()
             .to_string(),
+        "--root".to_string(),
+        world.root.path().display().to_string(),
+        "--config".to_string(),
+        world.root.config_file().display().to_string(),
+        "--commit".to_string(),
+        commit.clone(),
     ];
+    let ran = recorded(&world.ran);
     assert_eq!(
-        recorded(&world.ran),
-        expected,
+        ran, expected,
         "the launcher was not asked for the transient unit a promotion needs (ADR-0110 D4)"
+    );
+    // The two facts this assertion exists to keep: the program is a path in the candidate tree, and no word of the job
+    // is the verb a promotion used to be.
+    let job = &ran[ran
+        .iter()
+        .position(|word| word == "--")
+        .expect("the argv carries a `--`")
+        + 1..];
+    assert_eq!(
+        job.first().map(String::as_str),
+        Some(script.display().to_string().as_str()),
+        "the job's program is not the candidate tree's own script: {job:?}"
+    );
+    assert_ne!(
+        job.first().map(String::as_str),
+        Some(
+            std::env::current_exe()
+                .expect("the test binary names itself")
+                .display()
+                .to_string()
+                .as_str()
+        ),
+        "the job still runs this process's own binary: {job:?}"
+    );
+    assert!(
+        !job.iter().any(|word| word == "update"),
+        "the job still names the deleted verb: {job:?}"
     );
     served.finish().await.expect("the app stops");
 }
@@ -779,7 +673,7 @@ async fn a_press_while_the_unit_is_live_is_a_conflict_and_one_the_manager_cannot
     // holds. The second state is the second database ADR-0009 allows per path.
     let mut state = state_in(&world.second, world.config.clone());
     state.root = world.root.clone();
-    state.deploy = world.unanswerable();
+    state.update = world.unanswerable();
     let served = Served::start_with(
         http::router(state),
         Guards::from_config(&world.config),
@@ -796,14 +690,12 @@ async fn a_press_while_the_unit_is_live_is_a_conflict_and_one_the_manager_cannot
 
 /// The report a job writes is the object a `GET` answers — before and after the process that started the job is gone.
 ///
-/// The gate answers `3`, which is `scripts/check-crate-set.sh`'s own answer: the candidate's `Cargo.lock` names crates
-/// the running release's image does not vendor, so nothing was built and no case judged the tree. It has to reach the
-/// route as `could-not-verify` with the **host act's** sentence, never as a pass — and the machine has to have been
-/// asked nothing, which is what [`Nothing`] panics on.
+/// The report is the file the script's `--report` writes when its gate answers `3` — `scripts/check-crate-set.sh`'s own
+/// answer, never a pass — and the route relays it: every field below is the file's, answered back, and the restarted app
+/// answers the same object because both read the file rather than a run in memory.
 #[tokio::test]
 async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_restart() {
     let world = world("update-api-report");
-    std::fs::write(&world.arm, "3\n").expect("the arm file is writable");
     let served = world
         .serving(world.app(&world.config, world.tools()), &world.config)
         .await;
@@ -811,9 +703,10 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
     let accepted = press(served.addr, &commit_body(&commit)).await;
     assert_eq!(accepted.status, 202, "{}", accepted.body);
 
-    // The job the launcher was asked for, run over the report path that argv names. Its program is the test harness,
-    // so the same command is run in process (`pass::run` is what `holosmith update` calls) — and the path is the
-    // launcher's, which is the fact that makes the file the `GET` reads the job's own.
+    // The report path the launcher was given, and the file the job writes there: the object `scripts/deploy.sh`
+    // `--report` writes when its gate phase answers 3 — the ending an operator reads a stale crate set out of. This
+    // test writes it, because the job's program is the candidate tree's own script and a real run of it is a gate; what
+    // is asserted below is that the route relays the file rather than a type of its own.
     let argv = recorded(&world.ran);
     let report = PathBuf::from(after(&argv, "--report"));
     assert_eq!(
@@ -825,35 +718,33 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
             .display()
             .to_string()
     );
-    let code = pass::run(
-        &world.config,
-        &world.root,
-        &Options {
-            report: Some(report),
-            wait: Duration::from_millis(1),
+    let since = holosmith::clock::unix_now();
+    let tag = git(&world.source, &["describe", "--tags", "--always"]);
+    let command = world.source.join("scripts").join("verify-in-container.sh");
+    let said = "the gate ended stale crate set (exit 3): the candidate's Cargo.lock names crates the image \
+                running the promotion does not vendor, which is a host act and not a tree's failure — run `cargo \
+                fetch --locked` and `holosmith image build holosmith --force` on this machine, then promote again. \
+                Nothing was asked of the machine";
+    let job = json!({
+        "state": "could-not-verify",
+        "since": since,
+        "candidate": {
+            "source": world.source.display().to_string(),
+            "commit": commit,
+            "tag": tag,
         },
-        &Nothing,
-        &world.tools(),
-    );
-    assert_eq!(code, ExitCode::FAILURE, "exit 3 is never a live candidate");
-
-    // The gate the job ran is the candidate tree's own script, in the **candidate tree's** own project image — the one
-    // fact a real run would take three quarters of an hour to show. The fixture tree carries no `docker/Dockerfile`, so
-    // what it resolves to is the base image of the release running the promotion (ADR-0126).
-    let gates = world.gates();
-    assert!(
-        gates.contains(&format!("image {}\n", images::base_image())),
-        "the gate did not run in the image a candidate with no recipe resolves to ({}): {gates}",
-        images::base_image()
-    );
-    assert!(
-        gates.contains(&format!("cwd {}\n", world.source.display())),
-        "the gate did not run in the candidate tree: {gates}"
-    );
-    assert!(
-        gates.contains("args \n"),
-        "the gate was given arguments, and a promotion runs the full gate and never `--no-build`: {gates}"
-    );
+        "gate": {
+            "command": command.display().to_string(),
+            "image": "the candidate tree's own, composed by scripts/verify-in-container.sh",
+            "exit_code": 3,
+            "ending": "stale crate set",
+            "skips": 1,
+        },
+        "artifact": Value::Null,
+        "steps": [{"step": "gate", "ending": "failed"}],
+        "detail": said,
+    });
+    std::fs::write(&report, format!("{job}\n")).expect("the job's report is writable");
 
     // The log the launcher appends both its streams to, so the `GET`'s `log` is the file the argv named rather than one
     // it invented.
@@ -870,7 +761,7 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
     );
     assert_eq!(
         step_list(&body),
-        ["candidate resolved", "gate stale crate set"],
+        ["gate failed"],
         "the report's steps do not say where the run stopped: {body}"
     );
     let said = detail(&body);
@@ -893,15 +784,8 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
         world.source.display().to_string()
     );
     assert_eq!(body["candidate"]["commit"], commit);
-    assert_eq!(
-        body["candidate"]["tag"],
-        git(&world.source, &["describe", "--tags", "--always"])
-    );
-    assert_eq!(
-        body["gate"]["command"],
-        world.script().display().to_string()
-    );
-    assert_eq!(body["gate"]["image"], images::base_image());
+    assert_eq!(body["candidate"]["tag"], tag);
+    assert_eq!(body["gate"]["command"], command.display().to_string());
     assert_eq!(body["gate"]["exit_code"], 3);
     assert_eq!(body["gate"]["ending"], "stale crate set");
     assert_eq!(

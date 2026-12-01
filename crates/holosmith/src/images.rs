@@ -1,4 +1,4 @@
-//! The two images `server deploy`'s step 3 builds — proxy and base — from the Dockerfiles embedded here.
+//! The two images the deploy's images phase builds — proxy and base — from the Dockerfiles embedded here.
 //!
 //! The Dockerfiles are `include_str!`ed rather than shipped beside the binary: a deploy runs on a machine that
 //! has the artifact and nothing else, so the recipe has to be *inside* it, and `scripts/check-static.sh` greps
@@ -16,7 +16,7 @@
 //!   archive, which is the only way to build without a directory on disk that holds a copy of this binary. What
 //!   travels in it besides the Dockerfile and the binary is [`Context`]'s answer, which is nothing for both of
 //!   these recipes: neither installs a Rust build for a context to reach.
-//! - **The image's labels are the read.** `server deploy`'s second run must be honestly `satisfied`, and the
+//! - **The image's labels are the read.** a deploy's second run must build nothing, and the
 //!   five `org.holosmith.*` labels are what says an image was built by *this* binary — not a tag, which any
 //!   `docker tag` can move, and not a build timestamp, which says nothing about what is inside. One of them is a
 //!   digest of the bytes the build copies, because `git describe --dirty` names the same tree twice and the
@@ -36,6 +36,16 @@ use std::time::Duration;
 use crate::docker::Docker;
 use crate::progress::Progress;
 use crate::version::VersionInfo;
+
+/// The exit code a build answers when a **pinned fetch did not answer** — musl.cc unreachable while an image is
+/// built — rather than a recipe that will not build.
+///
+/// `4`, because 0, 1, 2 and 3 are spoken for: 1 is a build that failed, 2 is a gate invoked wrongly, and 3 is
+/// `scripts/check-crate-set.sh`'s stale image. The code exists so that a caller can tell an outage from a verdict:
+/// `scripts/verify.sh` prints a line that measured nothing and exits the same 4 rather than a `FAIL` a
+/// `scripts/deploy.sh --with-gate` run would record as a refusal, and the deploy script's image phase forwards it
+/// (ADR-0111).
+pub const FETCH_UNANSWERED: u8 = 4;
 
 /// The proxy image's Dockerfile, as the file in `crates/holosmith/images/`.
 pub const PROXY_DOCKERFILE: &str = include_str!("../images/proxy.Dockerfile");
@@ -85,7 +95,7 @@ pub const RUST_IMAGE_ARG: &str = "HOLOSMITH_RUST_IMAGE";
 
 /// The labels an image carries: the four facts this binary knows about itself, all under this build's own namespace.
 ///
-/// Read back by step 3's skip rule and by `doctor`, so the spelling is a contract: an image built by another
+/// Read back by the images phase's skip rule and by `doctor`, so the spelling is a contract: an image built by another
 /// tool and labelled differently is "not built from this binary's Dockerfile" rather than "close enough".
 ///
 /// There is no label for the recipe's package set. The set is fixed — this repository's own toolchain, the crate set
@@ -101,7 +111,7 @@ pub const LABEL_PI: &str = "org.holosmith.pi-version";
 /// The git tag alone cannot answer that question. `HOLOSMITH_GIT_TAG` is `git describe --tags --always --dirty`
 /// (`build.rs`), so two builds of the same commit — or of the same *dirty tree*, which is what a working tree
 /// gets — carry the same tag while their bytes differ: edit a file, rebuild, deploy, and a label set of
-/// version + tag + pi says `satisfied` over an image holding the previous binary, while `hs_egress` keeps
+/// version + tag + pi reads as current over an image holding the previous binary, while `hs_egress` keeps
 /// running it. The acceptance's word is "the binary", so the read measures the binary.
 pub const LABEL_BINARY: &str = "org.holosmith.binary-sha256";
 
@@ -137,7 +147,7 @@ pub fn base_image() -> String {
     Kind::Base.image_of(crate::VERSION)
 }
 
-/// Which of the two images step 3 builds.
+/// Which of the two images the deploy's images phase builds.
 ///
 /// There is no third arm. This repository's own session image is a **project's** image — `hs-holosmith:<digest>` over
 /// `docker/Dockerfile` — so it is resolved and built by [`crate::projectimage`] and [`crate::imagebuild`] like any
@@ -187,7 +197,7 @@ impl Kind {
 /// What one image's labels must say, from a release's own values.
 ///
 /// Built from a [`VersionInfo`] — which is *this* process's values for the two callers that build images for the
-/// binary they are running (`server deploy`'s step 3 and `doctor`), and the **candidate's** for a promotion — and
+/// binary they are running (the deploy's images phase and `doctor`), and the **candidate's** for a promotion — and
 /// from a **digest of the binary the build is made from**: an image is current when its labels are exactly this,
 /// which is why nothing here reads a build timestamp or an image id — a rebuild of identical inputs would change
 /// both and still be current. The binary is in the list because it is the one input a tag cannot describe: two
@@ -195,8 +205,8 @@ impl Kind {
 /// older one would otherwise read as current.
 ///
 /// Every image carries the digest, including the base image, whose recipe copies no binary at all: the label is the
-/// **build's** fact — these bytes went into this recipe — and a rule that skipped it there would answer `satisfied`
-/// for an image built from the previous artifact.
+/// **build's** fact — these bytes went into this recipe — and a rule that skipped it there would leave the image the
+/// previous artifact built reading as current.
 ///
 /// The `kind` is a field because the **tag** the image is read and built under is `kind`'s, and that depends on the
 /// release's version: a promotion to 0.2.0 asks the daemon for `holosmith-proxy:0.2.0`, which is what the *new*
@@ -501,7 +511,8 @@ pub struct Log {
 
 /// The daemon questions an image build asks, and nothing else.
 ///
-/// [`Docker`] is the production implementation and the only one; a fake exists for the tests that drive step 3
+/// [`Docker`] is the production implementation and the only one; a fake exists for the tests that drive the images
+/// phase
 /// without a daemon (see the module docs).
 pub trait Images {
     /// `docker version --format '{{.Server.Arch}}'` → `amd64`/`arm64` (Docker's words).
@@ -761,7 +772,7 @@ pub fn log_clause(log: Option<&Path>) -> String {
 /// the sentence says so rather than starting with a colon.
 ///
 /// A log [`fetch_did_not_answer`] reads as a pinned download that never arrived gets its own sentence, with the host's
-/// name and the fact that the tree is not what failed — the words `server deploy`'s exit 4 and the gate's own line are
+/// name and the fact that the tree is not what failed — the words the images phase's exit 4 and the gate's own line are
 /// about (ADR-0111).
 pub fn failure(image: &str, text: &str) -> String {
     let layer = text
@@ -948,8 +959,8 @@ fn final_exit_code(text: &str) -> Option<u8> {
 /// Why an image build the step asked for left no image: the sentence to print, and whether the thing that failed was a
 /// **pinned fetch that did not answer** rather than the recipe or the tree.
 ///
-/// The second field is what `server deploy` turns into [`crate::deploy::FETCH_UNANSWERED`] and `scripts/verify.sh` into
-/// a line that measured nothing (ADR-0111). It is `false` for every failure that is the tree's — a compile error, a
+/// The second field is what an image build turns into [`FETCH_UNANSWERED`] — the deploy script's image phase and
+/// `holosmith image build` alike — and `scripts/verify.sh` into a line that measured nothing (ADR-0111). It is `false` for every failure that is the tree's — a compile error, a
 /// `COPY` of a file the context does not carry, a tarball that failed its digest, a daemon that would not build —
 /// because those are exit 1's, and a caller that could not tell them apart would excuse a broken recipe as an outage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1011,7 +1022,7 @@ pub enum Status {
 /// next boot will run.
 ///
 /// Every arm is an answer: a daemon that cannot answer becomes a `Missing`/`Stale` carrying what it said, because
-/// a read that failed would stop the run at step 3 in a *dry run* — and a dry run's whole job is to print the
+/// a read that failed would stop the images phase in a *plan* — and a plan's whole job is to print the
 /// plan, including the plan for a machine it cannot fully measure. The `Result` this once had never carried an
 /// `Err`, and a signature that promises an error nothing produces invites a caller's dead arm.
 pub fn read(images: &dyn Images, expectation: &Expectation) -> Status {
@@ -1044,7 +1055,7 @@ pub fn read(images: &dyn Images, expectation: &Expectation) -> Status {
 /// The images of `release` that are not on this machine or not built from its bytes: the proxy and the base.
 ///
 /// **One function with two callers**, because acceptance bullet 4 ("rebuilds the images only when the binary or
-/// a pinned version changed") has to mean one thing for `server deploy`'s step 3 and for a promotion: the read is
+/// a pinned version changed") has to mean one thing for the deploy's images phase and for a promotion: the read is
 /// the labels, the reason is the read's own sentence, and an empty answer is "nothing to build". The digest is the
 /// caller's because both already have one (the deploy hashes its own bytes once; a promotion has the candidate's
 /// `.sha256`), and `release` is the version whose tag the images are read under.
@@ -1130,7 +1141,7 @@ pub fn architecture(images: &dyn Images, target: &str) -> Result<String, String>
 ///
 /// `Err` is a [`BuildError`]: the sentence, and whether a pin's host did not answer — the one failure here that is the
 /// machine's network rather than the tree's ([`fetch_did_not_answer`] reads it out of the log, and
-/// [`crate::deploy::Report::exit_code`] is where it becomes an exit code).
+/// the image phase is where it becomes an exit code).
 ///
 /// The sentence also carries a `; …` clause when a build's log carried a certificate warning ([`CERTIFICATE_CLAUSE`]):
 /// the sink is `install`'s, and a verb that passes [`crate::progress::Silent`] has no other way to say it (ADR-0116 D3).

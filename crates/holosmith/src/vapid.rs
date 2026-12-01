@@ -5,10 +5,11 @@
 //! `keys.toml` on purpose: that one is the provider-key store `key set` and `key list` own, and a VAPID pair is
 //! not a provider key.
 //!
-//! `server deploy` is the file's only writer, and it writes it **once**. Three facts make "never regenerated"
-//! true rather than intended, and each has a test: the deploy's read answers "generate" only when the path is
-//! absent; a present file that does not parse is a failed step whose sentence says so (regenerating would
-//! invalidate every push subscription made against the old pair); and a second deploy leaves the bytes identical.
+//! `holosmith key vapid` is the file's only writer, and it writes it **once**: `scripts/deploy.sh`'s tree phase
+//! runs that verb only when the path is absent. Three facts make "never regenerated" true rather than intended,
+//! and each has a test: the verb's read answers "generate" only when the path is absent; a present file that does
+//! not parse is a refusal whose sentence says so (regenerating would invalidate every push subscription made
+//! against the old pair); and a second run leaves the bytes identical.
 //!
 //! Generation is one child — `openssl ecparam -name prime256v1 -genkey -noout -outform DER` — so this module
 //! owns the SEC1 walk that turns its stdout into the two strings ([`from_der`]), and the base64url alphabet
@@ -24,8 +25,7 @@ use std::path::{Path, PathBuf};
 pub const VAPID_FILE: &str = "vapid.toml";
 
 /// The file's first line, so a reader who opens it by hand knows why it is never rewritten.
-const HEADER: &str =
-    "# The machine's Web Push key pair. `server deploy` writes this once and never rewrites it.";
+const HEADER: &str = "# The machine's Web Push key pair. `holosmith key vapid` writes this once and never rewrites it.";
 
 /// The pair as the file carries it: base64url, no padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,8 +137,8 @@ pub fn unbase64url(text: &str) -> Option<Vec<u8>> {
 /// `None` when this machine has no pair, and also when the file is there and is not one: a browser must not be
 /// handed a key that is not a key, and the two states are the same answer to the only question the caller asks.
 /// `Pusher::pair` is the reader that tells them apart, because its caller has a log line to spend on the
-/// difference. Read at the moment of asking rather than cached, so a machine that ran `server deploy` since the
-/// last request answers with the new pair.
+/// difference. Read at the moment of asking rather than cached, so a machine whose pair `holosmith key vapid` made
+/// since the last request answers with the new one.
 pub fn public_key(data_root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(store(data_root)).ok()?;
     parse(&text).map(|pair| pair.public_key)
@@ -146,8 +146,8 @@ pub fn public_key(data_root: &Path) -> Option<String> {
 
 /// Whether `path` holds a pair: `Ok(false)` when it is not there at all, `Err` when it is there and is not one.
 ///
-/// The three answers are the deploy's whole "never regenerate" rule: absent is the only state that earns a
-/// generation, and a present file it cannot read is a failure rather than a file to replace.
+/// The three answers are `holosmith key vapid`'s whole "never regenerate" rule: absent is the only state that
+/// earns a generation, and a present file it cannot read is a failure rather than a file to replace.
 pub fn is_pair(path: &Path) -> Result<bool, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -168,6 +168,62 @@ pub fn is_pair(path: &Path) -> Result<bool, String> {
          deploy` writes",
         path.display()
     ))
+}
+
+/// What one `key vapid` run found, and what it therefore did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ensured {
+    /// The path was absent, so a pair was made and written. What it was is the file's to say.
+    Generated,
+    /// A valid pair was already there. Its bytes were not touched.
+    AlreadyThere,
+    /// The path holds something that is not a pair. Nothing was written, and nothing will be: see [`ensure`].
+    NotAPair,
+}
+
+/// Ensure `path` holds a pair: generate one when it is absent, leave a valid one alone, refuse one that is there and
+/// is not a pair.
+///
+/// **The three arms are the whole rule, and the third is the one that matters.** A present file that does not parse is
+/// refused rather than replaced, because regenerating it would stop every push subscription made against the old pair;
+/// and the refusal is not a formality either way round — a wrong *scalar* still parses as two base64url strings, so a
+/// machine that "just regenerated" over a typo would sign notifications nothing can decrypt and deliver them to
+/// nobody. The absent case is the only state that earns a key.
+///
+/// `generate` is the caller's because the pair is a program's output ([`from_der`] and one `openssl` child), and this
+/// module owns the file rather than the process. It is called **only** in the absent arm, which is what makes a second
+/// run free as well as safe.
+///
+/// The write is the key store's own: created 0600 beside its name and renamed into place ([`crate::key`]), and the
+/// `secrets` directory at 0700 around it. One writer for one kind of secret, so a pair cannot end up world-readable
+/// through a mode this module invented.
+pub fn ensure(
+    path: &Path,
+    generate: impl FnOnce() -> Result<Pair, String>,
+) -> Result<Ensured, String> {
+    match std::fs::read_to_string(path) {
+        // A closed file is the whole of this arm's business: the bytes stay exactly as they are, which is what makes
+        // a second run free as well as safe.
+        Ok(text) if parse(&text).is_some() => Ok(Ensured::AlreadyThere),
+        Ok(_) => Ok(Ensured::NotAPair),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let pair = generate()?;
+            if let Some(directory) = path.parent() {
+                crate::key::create_directories(directory).map_err(|error| {
+                    format!("{} could not be made ({error})", directory.display())
+                })?;
+            }
+            crate::key::write_file(path, &render(&pair)).map_err(|error| error.to_string())?;
+            Ok(Ensured::Generated)
+        }
+        // A file this account may not read is not an absent one: it may well be a pair, and replacing what it
+        // cannot see is the regeneration this function exists to refuse.
+        Err(error) => Err(format!(
+            "{} could not be read ({error}): it is where the machine's Web Push key pair lives, so it is not \
+             replaced unseen",
+            path.display()
+        )),
+    }
 }
 
 /// Whether two strings are the two halves of a P-256 pair as far as their encodings prove it.
@@ -473,5 +529,101 @@ mod tests {
         std::fs::write(&path, render(&pair)).expect("the file is writable");
         assert_eq!(is_pair(&path), Ok(true));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pair built from the hand-written encodings above, which is a pair [`parse`] accepts: the write's subject is
+    /// the file's three states, and what the generator returns is only what lands in them.
+    fn pair() -> Pair {
+        Pair {
+            public_key: PUBLIC_BASE64URL.to_string(),
+            private_key: PRIVATE_BASE64URL.to_string(),
+        }
+    }
+
+    /// A scratch data root for one test, and the pair's path inside it — the `secrets` directory does not exist yet,
+    /// which is the state `ensure` creates.
+    fn scratch(label: &str) -> (PathBuf, PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("holosmith-vapid-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = store(&root);
+        (root, path)
+    }
+
+    /// The absent case: one generation, one write, mode 0600, and the directory the deploy also writes — 0700, so a
+    /// pair cannot be read by another account on the machine.
+    #[test]
+    fn an_absent_pair_is_generated_once_and_written_at_0600() {
+        let (root, path) = scratch("absent");
+        let made = ensure(&path, || Ok(pair())).expect("an absent path is generated");
+        assert_eq!(made, Ensured::Generated);
+        let text = std::fs::read_to_string(&path).expect("the pair was written");
+        assert_eq!(parse(&text), Some(pair()));
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path)
+            .expect("the pair is there")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the pair's mode is {mode:04o}");
+        let directory = std::fs::metadata(root.join(crate::key::SECRETS_DIR))
+            .expect("the secrets directory is there")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            directory, 0o700,
+            "the secrets directory's mode is {directory:04o}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A valid pair is the answer and the bytes stay as they were: this is the arm that keeps every push
+    /// subscription made against the pair working, so the generator must not even be called.
+    #[test]
+    fn a_valid_pair_is_left_alone_and_nothing_is_generated() {
+        let (root, path) = scratch("present");
+        std::fs::create_dir_all(path.parent().expect("the path has a parent"))
+            .expect("the scratch directory is creatable");
+        // A pair with different bytes from the one the generator would answer, so "untouched" is measurable.
+        std::fs::write(&path, render(&halves(0x22, 0x07))).expect("the file is writable");
+        let before = std::fs::read(&path).expect("the pair is readable");
+        let made = ensure(&path, || panic!("a valid pair must not be regenerated"))
+            .expect("a valid pair is an answer");
+        assert_eq!(made, Ensured::AlreadyThere);
+        assert_eq!(std::fs::read(&path).expect("the pair is readable"), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pair of other bytes, so the arms above can tell one generation from another.
+    fn halves(scalar: u8, first_point_byte: u8) -> Pair {
+        let mut point = [0u8; 65];
+        point[0] = 0x04;
+        point[1] = first_point_byte;
+        Pair {
+            public_key: base64url(&point),
+            private_key: base64url(&[scalar; 32]),
+        }
+    }
+
+    /// The third arm, and the one the whole function exists for: a file that is there and is not a pair is neither
+    /// replaced nor read as one. A wrong scalar still parses as two strings, so a machine that regenerated here would
+    /// sign notifications nothing can decrypt — and a wrong point would stop every subscription made against it.
+    #[test]
+    fn a_file_that_is_not_a_pair_is_refused_and_nothing_is_written() {
+        let (root, path) = scratch("unparsable");
+        std::fs::create_dir_all(path.parent().expect("the path has a parent"))
+            .expect("the scratch directory is creatable");
+        // Parseable TOML, wrong key material: the shape that makes this arm reachable rather than theoretical.
+        std::fs::write(&path, "public_key = \"BAEC\"\nprivate_key = \"ERER\"\n")
+            .expect("the file is writable");
+        let before = std::fs::read(&path).expect("the file is readable");
+        let made = ensure(&path, || {
+            panic!("an unparsable file must not be regenerated")
+        })
+        .expect("an unparsable file is an answer rather than an error");
+        assert_eq!(made, Ensured::NotAPair);
+        assert_eq!(std::fs::read(&path).expect("the file is readable"), before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -18,7 +18,7 @@
 //!    words). It is bound by `serve` beside the two policies and aborted with them.
 //! 5. [`serve`] — one task per connection: read one line, answer with progress lines and one terminal
 //!    `result:` line.
-//! 6. [`socket_path`] — `<admin dir>/drain.sock`, the one spelling both sides use ([`crate::deploy::ADMIN_DIR`]
+//! 6. [`socket_path`] — `<admin dir>/drain.sock`, the one spelling both sides use ([`crate::commands::drain::ADMIN_DIR`]
 //!    on a machine; `--admin-dir` for a run that is not the machine's).
 //!
 //! # Why a socket and not an endpoint
@@ -73,7 +73,7 @@ pub const SERVER_RESTART: &str = "server_restart";
 /// The socket's name inside the admin directory.
 ///
 /// One constant, because two spellings of a socket path is a drain nobody can connect to. The directory is
-/// [`crate::deploy::ADMIN_DIR`]'s; this is only what the drain puts in it.
+/// the admin directory's; this is only what the drain puts in it.
 pub const SOCKET_NAME: &str = "drain.sock";
 
 /// How often the wait looks at the rows.
@@ -96,9 +96,10 @@ pub const MAX_REQUEST: usize = 64;
 
 /// The line the server's first answer carries when the machine was **already** draining.
 ///
-/// One spelling, because it is read: `holosmith upgrade` refuses a promotion on it (acceptance: "refuses to upgrade
-/// while draining is already in progress"), and the whole difference between "this request started the drain" and
-/// "somebody else's drain is running" is that word. `state: draining` is the other first answer.
+/// One spelling, because it is read: `scripts/deploy.sh`'s drain phase refuses an upgrade on it (acceptance:
+/// "refuses to upgrade while draining is already in progress"), and the whole difference between "this request
+/// started the drain" and "somebody else's drain is running" is that word. `state: draining` is the other first
+/// answer.
 pub const ALREADY: &str = "state: already draining";
 
 /// The path of the drain socket inside one admin directory.
@@ -623,7 +624,7 @@ fn prepare(admin_dir: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(admin_dir).map_err(|error| {
         format!(
-            "the admin directory {} could not be created ({error}); `server deploy`'s step 2 creates it for \
+            "the admin directory {} could not be created ({error}); `serve`'s boot creates it for \
              the account that runs it",
             admin_dir.display()
         )

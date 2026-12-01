@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use holosmith::config::{Config, Role};
 use holosmith::container;
 use holosmith::db;
-use holosmith::deploy::Root;
+use holosmith::paths::Root;
 use holosmith::sessions::NewSession;
 use holosmith::uninstall::{self, Args, Machines, Word};
 
@@ -237,7 +237,7 @@ fn root_target(dir: &TempDir) -> (Root, Config) {
     (root, deployed)
 }
 
-/// The tree a `server deploy` leaves: the rendered unit, the data root with its 0700 secrets and the two files.
+/// The tree a deploy leaves: the rendered unit, the data root with its 0700 secrets and the two files.
 fn installed_tree(root: &Root, deployed: &Config) {
     let unit = root.unit();
     std::fs::create_dir_all(root.path()).expect("the root is creatable");

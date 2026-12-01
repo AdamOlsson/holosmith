@@ -70,13 +70,13 @@
 //! ([`Candidate::stale`]).
 //!
 //! **The tag's rule.** [`crate::release::tag_problem`] says whether a tag can name a release directory, and
-//! [`crate::promote`] applies it when it writes `releases/<tag>/`. This value carries `git describe`'s answer
-//! unedited rather than papering a bad one over: a candidate whose tag the promotion would refuse is a fact the
+//! `scripts/deploy.sh`'s release phase applies it when it writes `releases/<tag>/`. This value carries `git describe`'s
+//! answer unedited rather than papering a bad one over: a candidate whose tag the deploy would refuse is a fact the
 //! report should state.
 //!
 //! # Two `Candidate`s
 //!
-//! `promote::Candidate` is the **artifact** a command read — its path, its bytes, its digest and its
+//! A promotion's candidate is the **artifact** a command read — its path, its bytes, its digest and its
 //! `version --json` — and is private to that module. A caller outside `promote` sees this one only: the
 //! source-tree commit a promotion is about.
 
@@ -119,7 +119,7 @@ const DESCRIBE: [&str; 3] = ["describe", "--tags", "--always"];
 /// The commit a promotion would make live: a clean checkout's `master`, and the tag it describes itself with.
 ///
 /// [`resolve`] is its only constructor. The fields are `pub` because that is how this crate's values are read, and
-/// the type serializes because a job's report carries it ([`crate::pass::Report`]): the commit a run promoted is a
+/// the type serializes because a job's report carries it: the commit a run promoted is a
 /// fact a caller reads out of a file, and one spelling of it is the point of this module. The rule that a `Candidate`
 /// is only ever [`resolve`]'s answer is a doc and not a compiler error: a value built from a caller's own `rev-parse`
 /// is the second spelling of "what would be promoted" this module exists to prevent, and is a bug.

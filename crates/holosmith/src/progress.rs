@@ -1,6 +1,6 @@
 //! What a run says **while** it works, as one line per fact, as against what it reports when it is over.
 //!
-//! A [`crate::deploy::Report`] is written after the last step, and that is right for a verdict and wrong for the two
+//! A run's report is written after the last step, and that is right for a verdict and wrong for the two
 //! silences an install has: step 3 builds two images, the first of which downloads pi, and the wait for `/api/health`
 //! after the unit is enabled may take a minute. Neither prints anything until the whole run is done, so a first
 //! install is minutes of a terminal that looks hung. So the run tells a **sink** what it is about to do and what a
@@ -36,7 +36,7 @@ pub trait Progress {
 }
 
 /// The sink that says nothing, and the default: a plan has nothing to wait for, `deploy` has no one to tell, and a
-/// test that asserts a [`crate::deploy::Report`] wants the report rather than a stream.
+/// test that asserts a report wants the report rather than a stream.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Silent;
 

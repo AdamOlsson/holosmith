@@ -774,7 +774,7 @@ impl ImageRun {
 /// * **It is detached with a restart policy**, unlike a session's container: it has no stdio to hold and no
 ///   exit to classify, and `unless-stopped` is the spec's own word. `--rm` and `--restart` conflict, so a
 ///   restart policy means a stopped proxy leaves its name behind — the next start's `rm -f` is what clears it.
-/// * **It runs the proxy image** — `holosmith-proxy:<version>`, built by `server deploy`'s step 3 from the
+/// * **It runs the proxy image** — `holosmith-proxy:<version>`, built by the deploy's images phase from the
 ///   Dockerfile embedded in this binary ([`crate::images`]). Nothing of the host's is mounted and nothing is
 ///   passed as an entrypoint beyond the image's own: the binary inside the image *is* this release's, which is
 ///   what item 1's identity rule asks for and what stops a running proxy from being a different build than the

@@ -62,11 +62,11 @@ on. So a host that accepts the connection and then goes quiet is an `unknown` li
 `--quick` does not ask the question at all. It is the unit's `ExecStartPre`, so a check there decides whether the
 machine boots, and a stored tool key is not a requirement for serving.
 
-The same rule reaches `server deploy` and `holosmith install`: their health step runs `doctor --full`, and a refused
-key does not fail it. The step's line names the finding — and says it is the stored key rather than this machine's
-fitness — so an install stays green on a machine that is serving. `holosmith key set <tool>` is what fixes it, and
-re-deploying is not. `doctor --full` itself still exits 1, because the report is the measurement and the step is the
-one deciding what a machine needs.
+The same rule reaches `scripts/deploy.sh`: an install's `full` phase runs `doctor --full` and a repair's `health`
+phase does not, and a refused key does not fail either. The phase's line names the finding — and says it is the stored
+key rather than this machine's fitness — so a deploy stays green on a machine that is serving. `holosmith key set
+<tool>` is what fixes it, and re-deploying is not. `doctor --full` itself still exits 1, because the report is the
+measurement and the phase is the one deciding what a machine needs.
 
 ## What `key revoke linear` does to a running session
 

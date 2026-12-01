@@ -1,5 +1,10 @@
 # Progress is stderr and the verdict is stdout
 
+**Amended by ADR-0134:** the split stands and is `scripts/deploy.sh`'s — phase lines and the verdict on stdout,
+`--verbose`'s child output on stderr. What has no caller left is D4's **`Announce`**: the run that announced a deploy's
+steps is the script, whose labels are its phases (`deploy: <phase>: <word>`) rather than step numbers. `Progress` and
+`Silent` stay, because the image builds and a session's provisioning still note what they are doing through them.
+
 An install printed nothing until it was over. `install` ran the deploy, wrote the unit, set linger and waited for
 `/api/health`, and the first byte a reader saw was the report — minutes later, because step 3 builds two Docker images
 and the first of those downloads pi inside the build. Step 3's own log goes to a temporary file

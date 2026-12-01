@@ -303,8 +303,8 @@ mod tests {
                 tools: Tools::default(),
                 // The three `/api/update` routes' wiring, which nothing in this pass reads: the state is one value and
                 // this test's subject is the expiry's decision about a row.
-                root: crate::deploy::Root::resolve(Some(dir.0.clone()), None),
-                deploy: crate::deploy::Tools::default(),
+                root: crate::paths::Root::resolve(Some(dir.0.clone()), None),
+                update: crate::update::Tools::default(),
                 forwarding: crate::forward::Forwarding::default(),
             },
             stub,

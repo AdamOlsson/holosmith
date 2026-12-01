@@ -1,8 +1,7 @@
-//! `holosmith uninstall`: the inverse of `server deploy`'s install, keeping the data (, spec's Commands
-//! table).
+//! `holosmith uninstall`: the inverse of a deploy, keeping the data (, spec's Commands table).
 //!
 //! Four things are removed, in this order, and each is a **read** followed by an **apply** so that a second run is
-//! honestly `nothing` rather than a re-application (the order `server deploy` uses, ADR-0056):
+//! honestly `nothing` rather than a re-application (the read-then-apply order every deploy phase uses):
 //!
 //! 1. **The unit**, at [`Root::unit`] — and it is two arms, because the file a tree names and the file the account's
 //!    own manager loads are two different files whenever `--root` or `--config` moved the tree. The account's own unit
@@ -47,7 +46,7 @@
 //!
 //! # The root, and the privilege
 //!
-//! [`crate::deploy::Root`] is the same value the deploy installs into: one directory, owned by the account that runs
+//! [`crate::paths::Root`] is the same value the deploy installs into: one directory, owned by the account that runs
 //! the daemon — the operator's own (ADR-0088). Its unit is that account's **user** unit, at [`Root::unit`], which is
 //! why this command needs no privilege at all: `systemctl --user`, `rm` and `loginctl` are children of a run made by
 //! the account that owns the file, the manager and the linger flag. There is no root half to print and no line
@@ -68,8 +67,8 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::container::{network_listing_prefix, network_name};
 use crate::db;
-use crate::deploy::{Root, UNIT_NAME};
 use crate::docker::{self, Docker};
+use crate::paths::{Root, UNIT_NAME};
 use crate::sessions::Status;
 
 /// How long one daemon call may take. A teardown is not on a startup path, so the bound is generous; it exists for
@@ -221,7 +220,7 @@ impl Machines for Docker {
     }
 }
 
-/// The programs a teardown runs, as a seam — the same shape and the same reason as [`crate::deploy::Tools`].
+/// The programs a teardown runs, as a seam — the same shape and the same reason as [`crate::update::Tools`].
 ///
 /// Three programs, because retiring the operator's own user unit is three of them: `systemctl` disables it and
 /// reloads the manager that read it, `rm` removes the file, and `loginctl` turns linger off so the account stops
@@ -272,7 +271,7 @@ pub struct Args {
 
 /// Tear the install down and answer the report.
 ///
-/// `config` is the value [`Root::config`] produced, so `config.data_root` is the root's own path — [`crate::deploy::run`]'s
+/// `config` is the value [`Root::config`] produced, so `config.data_root` is the root's own path — the deploy's
 /// contract and this function's too.
 ///
 /// **`Err` is a refusal, not a failure**: `--purge` over live sessions, or a database the refusal could not be

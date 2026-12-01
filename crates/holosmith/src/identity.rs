@@ -182,8 +182,10 @@ nohome:x:1002:1002:::/bin/sh\n";
     #[test]
     fn the_refusal_names_the_command_as_typed_and_a_bare_run_names_none() {
         assert_eq!(
-            root_refusal(ROOT_UID, "server deploy --root /x"),
-            Some("this runs as you, drop the sudo: holosmith server deploy --root /x".to_string())
+            root_refusal(ROOT_UID, "doctor --deploy --root /x"),
+            Some(
+                "this runs as you, drop the sudo: holosmith doctor --deploy --root /x".to_string()
+            )
         );
         // The sentence ends at the program name: a trailing space would be a command with nothing in it.
         assert_eq!(

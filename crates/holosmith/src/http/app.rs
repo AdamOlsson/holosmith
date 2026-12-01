@@ -100,17 +100,17 @@ pub struct AppState {
     /// The install tree this machine serves from: `<root>/releases`, `<root>/current`, and the config file a
     /// promotion's job is told to read.
     ///
-    /// A value rather than `deploy::Root::resolve(None, None)` inside a handler, for [`Self::tools`]' reason one
+    /// A value rather than [`crate::paths::Root::resolve`] inside a handler, for [`Self::tools`]' reason one
     /// field over: the crate denies `unsafe`, so a test cannot `set_var` `HOLOSMITH_ROOT`, and a route that resolved
     /// the machine's root itself would answer about whatever account the test process runs as.
-    pub root: crate::deploy::Root,
+    pub root: crate::paths::Root,
     /// The programs a **promotion** runs — `systemd-run` and `systemctl`, both of the operator's own user manager —
-    /// carried as the value that already holds them ([`crate::deploy::Tools`]).
+    /// carried as the value that already holds them ([`crate::update::Tools`]).
     ///
     /// Beside [`Self::tools`] rather than in it because the two are different jobs: that one is the request path's
     /// own measurements (`df`, `du`), this one is the verbs whose point is to outlive the process that runs them. A
     /// test points at recorders the same way, which is the only way a start can be measured without systemd.
-    pub deploy: crate::deploy::Tools,
+    pub update: crate::update::Tools,
 }
 
 impl AppState {
@@ -329,7 +329,7 @@ impl AppState {
         update::Promotion::new(
             self.root.clone(),
             self.config.data_root.clone(),
-            self.deploy.clone(),
+            self.update.clone(),
         )
     }
 }

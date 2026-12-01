@@ -1,5 +1,9 @@
 # A rollback is the release tree's own order plus the promotion's restart
 
+**Superseded by ADR-0134:** all of it. The order is `release`'s and unchanged (`history`, `older_than`, `--to TAG`);
+the verb, its exit contract and `promote`'s poll are `scripts/deploy.sh`'s rollback mode. This file is the record of
+what was decided here, not the shipped design.
+
  closes item 10's second sentence — "in v1 these steps are implemented by `holosmith upgrade <binary>` and
 `holosmith rollback` (see Single binary and CLI), not by a separate script" — with the verb left private
 (`promote::rollback`, the automatic switch-back a failed promotion performs). What the verb needed that nothing
@@ -49,7 +53,7 @@ sets when `Release::write` creates the directory (and refreshes when a re-promot
 (`f2b3886-dirty`, `0.1.0-3-gabc1234`), so sorting by name puts a hash above a version tag, and "one version back"
 would mean "the build that happened to sort next".
 
-** prunes by this list**, which is why the order lives in `release` rather than in a verb: `releases/` keeps the
+**`release::prune` counts by this list**, which is why the order lives in `release` rather than in a verb: `releases/` keeps the
 newest N of `history()`, and the same function answers "which release am I running from". Recording a pointer instead
 is recorded here as the road not taken: it would make the order a file that a `cp -r` of the install tree leaves
 behind, and the month it silently disagrees with the directories is the month a rollback goes somewhere nobody chose.

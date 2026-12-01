@@ -9,6 +9,15 @@
 //! - `start` refuses what it can refuse, starts [`crate::update::start`]'s transient unit, and answers
 //!   `202 {job, since}`. It writes no file: the job owns its report, and a route that seeded one could claim a run it
 //!   did not start.
+//!
+//! # The job is the deploy script, and the route names no verb
+//!
+//! The transient unit runs the **candidate tree's own** `scripts/deploy.sh --with-gate`, so a promotion is one command
+//! a machine can also be handed by hand and the script is the whole lifecycle rather than a caller of it. The route's
+//! argv is then four facts and no verb: the script, `--with-gate` (the phase a press exists for — ADR-0110 D2's gate as
+//! the acknowledgement), the report path this module answers from, the install tree and config `serve` itself was
+//! given, and the commit the press carried. Nothing here composes a command line the script does not take, and the
+//! word `update` is not in it at all.
 //! - `last` answers the **report file and the log** and nothing else, which is why it keeps answering across the
 //!   restart: both are under the data root, and neither is in this process's memory.
 //! - `candidate` answers the checkout a press would build — `{source, commit, tag}` — or the refusal a press would
@@ -53,16 +62,17 @@
 //!
 //! # What the GET answers, and where "running" comes from
 //!
-//! The report file is [`crate::pass::Report`]'s own JSON, written by `holosmith update --report <data>/update.json`,
-//! and the `GET` relays that object — through the file's bytes, not through a second type — and adds the one fact the
-//! report does not hold: the log's last lines. A route that re-typed the report would be a second spelling of one
+//! The report file is `scripts/deploy.sh`'s own shape, written by the script behind
+//! `--report <data>/update.json`, and the `GET` relays that object — through the file's bytes, not through a second
+//! type — and adds the one fact the report does not hold: the log's last lines. A route that re-typed the report would
+//! be a second spelling of one
 //! run, and a report written by an older release's job would stop being readable at exactly the moment an operator is
 //! reading it to find out what happened. The relay has one gap, and it lasts one promotion after an upgrade: `since`
 //! is this release's field, so a report the **previous** release's job wrote carries none, and that `GET` answers a run
 //! with no date until a job of this release writes the file again. A client renders such a run's start as unknown;
 //! parsing the object into a type that could default the field would be the second spelling this paragraph refuses.
 //!
-//! **`running` is the job's own first write.** [`crate::pass::run`] writes the seed before its first step, so "a
+//! **`running` is the job's own first write.** `scripts/deploy.sh` writes the seed before its first phase, so "a
 //! promotion is under way, and it began at `since`" is a question this file answers as soon as a job of this release
 //! has started. **Before that it does not, and the window is not milliseconds**: [`update::start`]'s `systemd-run`
 //! returns when the unit is *queued* rather than when its pass begins, and the job then loads its config and resolves
@@ -91,13 +101,12 @@
 //!
 //! # What this module does not decide
 //!
-//! **The gate, the space it needs and the promotion.** [`crate::pass`] runs the gate and checks the candidate's
-//! filesystem for room before it starts one; this module starts that command and reads what it wrote. **The page's
-//! sentences** are the app's (`web/src/service.ts`): what a disabled button says and how a job's lines are drawn are
-//! the browser's to decide, and nothing here spells a sentence a page shows. Neither does anything here refuse a
-//! candidate whose `Cargo.lock` the running release's image cannot build: today the gate answers `3` and
-//! [`crate::pass::Verdict::StaleCrateSet`] turns it into the host act's sentence, and nothing refuses it before the
-//! unit is spawned.
+//! **The gate, the space it needs and the promotion.** `scripts/deploy.sh` runs the gate — `--with-gate`'s phase,
+//! after its own `df` — and promotes the artifact that gate left; this module starts that command and reads what it
+//! wrote. **The page's sentences** are the app's (`web/src/service.ts`): what a disabled button says and how a job's
+//! lines are drawn are the browser's to decide, and nothing here spells a sentence a page shows. Neither does anything
+//! here refuse a candidate whose `Cargo.lock` the running release's image cannot build: the gate answers `3` and the
+//! script ends the run there with the host act's sentence, and nothing refuses it before the unit is spawned.
 //!
 //! **The page's knowledge of the floor.** `GET /api/update/candidate` asks 2, 3 and 6 and not the floor, so a page on a
 //! machine whose systemd is below [`update::FLOOR`] still draws a button for a press; the press is what answers, with a
@@ -120,16 +129,17 @@ use serde_json::{Value, json};
 use crate::candidate;
 use crate::clock;
 use crate::config::{Config, Role};
-use crate::deploy::{Root, Tools};
 use crate::http::AppState;
 use crate::http::error::{ApiError, internal};
+use crate::paths::Root;
 use crate::update;
+use crate::update::Tools;
 
 /// The file a job's report is written to, under the data root: `<data>/update.json`.
 ///
 /// Beside [`update::LOG`] and named for the same reason: the two files are one job's whole record — one machine
-/// readable, one human readable. The path is the **route's** to choose (nothing in [`crate::update`] or
-/// [`crate::pass`] knows it) because it is what a `GET` reads after the process that started the job has been
+/// readable, one human readable. The path is the **route's** to choose (nothing in [`crate::update`] knows it, and the
+/// script takes it as `--report`) because it is what a `GET` reads after the process that started the job has been
 /// replaced.
 pub const REPORT: &str = "update.json";
 
@@ -203,15 +213,10 @@ impl Promotion {
     /// Start one pass as the transient user unit, and say what became of the start.
     ///
     /// [`update::start`] blocks on two children, so its caller runs it on the blocking pool; this is the argument
-    /// gathering only — the program, the machine's config file, the install root and the report path.
-    fn start(&self, source: &Path) -> Result<update::Answer, String> {
-        let exe = std::env::current_exe().map_err(|error| {
-            format!(
-                "this process cannot name its own binary ({error}), so it cannot start `holosmith update` as a \
-                 unit: a job runs the binary `serve` is running, which on a deployed machine is the live release's"
-            )
-        })?;
-        let command = self.command(&exe);
+    /// gathering only — the candidate's own `scripts/deploy.sh`, the machine's config file, the install root, the
+    /// report path and the commit the press was about.
+    fn start(&self, source: &Path, commit: &str) -> Result<update::Answer, String> {
+        let command = self.command(source, commit);
         update::start(
             &self.tools,
             &self.data_root,
@@ -222,23 +227,32 @@ impl Promotion {
         )
     }
 
-    /// The job's command line: this binary's `update`, the machine's own config file and root, and the report path.
+    /// The job's command line: the candidate tree's `scripts/deploy.sh --with-gate`, the report path, this machine's
+    /// install tree and config file, and the commit the gate has to find on that tree's `master`.
+    ///
+    /// **The program is a path in the candidate tree and not a verb**, because the script is the machine's lifecycle
+    /// and a promotion is one of its runs. `--with-gate` is the phase a press exists for (ADR-0110 D2), `--report` is
+    /// the file [`Promotion::last`] answers, and `--commit` is what makes the script refuse a `master` that moved
+    /// between this route's five `git` reads and the job's own.
     ///
     /// `--config` and `--root` are passed explicitly rather than left to the environment and to `HOLOSMITH_ROOT`,
     /// because a job is a unit of the user manager: it inherits neither this process's flags nor its working
     /// directory, and a promotion that read a different config from the one `serve` is serving would build a
     /// candidate this machine never described.
-    fn command(&self, exe: &Path) -> Vec<OsString> {
-        let mut command = vec![exe.as_os_str().to_owned(), OsString::from("update")];
+    fn command(&self, source: &Path, commit: &str) -> Vec<OsString> {
+        let script = source.join("scripts").join("deploy.sh");
+        let mut command = vec![script.into_os_string(), OsString::from("--with-gate")];
         let arguments: [(&str, PathBuf); 3] = [
-            ("--config", self.root.config_file()),
-            ("--root", self.root.path().to_path_buf()),
             ("--report", self.report()),
+            ("--root", self.root.path().to_path_buf()),
+            ("--config", self.root.config_file()),
         ];
         for (flag, value) in arguments {
             command.push(OsString::from(flag));
             command.push(value.into_os_string());
         }
+        command.push(OsString::from("--commit"));
+        command.push(OsString::from(commit));
         command
     }
 
@@ -311,7 +325,8 @@ pub(crate) async fn start(state: &AppState, body: Result<Bytes, BytesRejection>)
         Err(error) => return error.into_response(),
     };
     // The token, not a vouch: the page rendered `master`'s commit and the request carried it back, so this refuses a
-    // press about a tree that moved while the page was open.
+    // press about a tree that moved while the page was open. It travels to the job as well, because the script's own
+    // gate reads the same `master` minutes later.
     if let Some(stale) = candidate.stale(&commit) {
         return ApiError::stale_candidate(stale.to_string()).into_response();
     }
@@ -319,7 +334,7 @@ pub(crate) async fn start(state: &AppState, body: Result<Bytes, BytesRejection>)
     // press, and the report names when the job's own pass began.
     let since = clock::unix_now();
     let source = candidate.source;
-    let started = tokio::task::spawn_blocking(move || promotion.start(&source)).await;
+    let started = tokio::task::spawn_blocking(move || promotion.start(&source, &commit)).await;
     match started {
         Ok(Ok(update::Answer::Started { unit, .. })) => {
             (StatusCode::ACCEPTED, Json(Accepted { job: unit, since })).into_response()
@@ -487,7 +502,7 @@ fn tail(path: &Path) -> std::io::Result<Vec<String>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     // Lossy rather than strict: a container's output is bytes, and one that is not UTF-8 must not make the whole log
-    // unreadable — the rule `crate::pass` already keeps for the same stream.
+    // unreadable — the rule `scripts/deploy.sh` keeps for the same stream, where a child's bytes go to the log raw.
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if from > 0
         && let Some(boundary) = text.find('\n')
@@ -591,25 +606,35 @@ mod tests {
         );
     }
 
-    /// The job's argv: this binary's `update`, and then the machine's config file, its root and the report path —
-    /// spelled with the state's values, because a unit inherits neither this process's flags nor its directory.
+    /// The job's argv: the candidate tree's own `scripts/deploy.sh --with-gate`, and then the report path this route
+    /// answers, the install tree and config `serve` was given, and the commit the press carried — spelled with the
+    /// state's values, because a unit inherits neither this process's flags nor its directory. The verb word `update`
+    /// is not one of them: a promotion is a run of the script.
     #[test]
-    fn the_job_is_asked_for_this_machines_config_root_and_report() {
+    fn the_job_is_the_candidates_script_with_this_machines_config_root_and_report() {
         let (_directory, promotion) = promotion("update-argv");
-        let exe = Path::new("/opt/holosmith/releases/v1/holosmith");
+        let source = Path::new("/src/checkout");
+        let command = promotion.command(source, "0f1e2d3c");
         assert_eq!(
-            words(&promotion.command(exe)),
+            words(&command),
             vec![
-                exe.display().to_string(),
-                "update".to_string(),
-                "--config".to_string(),
-                promotion.root.config_file().display().to_string(),
-                "--root".to_string(),
-                promotion.root.path().display().to_string(),
+                "/src/checkout/scripts/deploy.sh".to_string(),
+                "--with-gate".to_string(),
                 "--report".to_string(),
                 promotion.report().display().to_string(),
+                "--root".to_string(),
+                promotion.root.path().display().to_string(),
+                "--config".to_string(),
+                promotion.root.config_file().display().to_string(),
+                "--commit".to_string(),
+                "0f1e2d3c".to_string(),
             ],
             "the job's command line is not the one a promotion needs"
+        );
+        assert!(
+            !words(&command).iter().any(|word| word == "update"),
+            "the job still names a verb: {:?}",
+            words(&command)
         );
     }
 
@@ -631,7 +656,7 @@ mod tests {
             refusal.body.message
         );
         assert!(
-            refusal.body.message.contains("holosmith server deploy"),
+            refusal.body.message.contains("scripts/deploy.sh"),
             "the refusal does not name the repair: {}",
             refusal.body.message
         );

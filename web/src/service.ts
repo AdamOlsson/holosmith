@@ -14,8 +14,8 @@
 //
 // Two things are **not** here: the checkout's own refusal sentences (`candidate::Refusal`'s, which the route answers
 // with and which a press would answer with — one spelling of "why there is no candidate", and its repair is a
-// command the operator runs on the machine) and the report's shape (`crate::pass::Report`, which the route relays as
-// the file's own bytes).
+// command the operator runs on the machine) and the report's shape (`scripts/deploy.sh --report`, which the route
+// relays as the file's own bytes).
 //
 // No state, no I/O, no DOM.
 
@@ -44,7 +44,8 @@ export type CandidateFacts =
   | { found: true; candidate: Candidate }
   | { found: false; code: string; sentence: string };
 
-// The gate's own ending, as the report carries it (`crate::pass::GateReport`). `ending` is the report's word —
+// The gate's own ending, as the report carries it (`gate` in `scripts/deploy.sh --report`'s object). `ending` is the
+// report's word —
 // `verified`, `refused`, `stale crate set`, `could not verify` — and `exit_code` is `null` when a signal killed it.
 export type Gate = {
   command: string;

@@ -19,7 +19,7 @@
 # A case that cannot measure what it is about stops the run with **4** and a `UNREACHABLE <case>` line, never with a
 # `FAIL` and never with a `SKIP`: the source a build fetches did not answer (`https://musl.cc/`, for the pinned
 # cross toolchains), so the images were never built and nothing about the tree was measured (ADR-0111). A `SKIP` would
-# be a green run over a build that never happened, and a `FAIL` is what `holosmith update` records as a candidate the
+# be a green run over a build that never happened, and a `FAIL` is what `scripts/deploy.sh --with-gate` records as a candidate the
 # gate refused — in the report and on the app's Service screen, about a tree nobody refused.
 #
 # Nine phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
@@ -47,17 +47,39 @@
 # `interrupted`, the seqs stay unique and the counter is the log's highest), the names a crash leaves behind
 # swept on a real daemon (a leftover container, an orphan network and worktree directory gone, a kept branch
 # and ref kept, the session's container replaced under the same name), a boot over a database from a newer
-# release (which continues and says who refuses), the one-command install in four cases after `case_server_deploy`
-# (`case_install`: a hub installed on a machine of its own in a container — the `--config`/`--root` tree, the deploy's
-# six steps, the `systemctl --user daemon-reload`/`enable --now` argv, the unit's bytes beside the config, the
-# `loginctl` linger reads and apply, and a second run whose every line is `satisfied` while neither apply command runs
-# again; `case_install_terse`: the same install in its **default** rendering, diffed byte for byte against a real run's
-# stdout, with the progress lines on stderr and neither stream carrying the other's; `case_install_group`: an account
-# outside the daemon's group refused before anything is written, with exactly one `usermod` printed;
-# `case_root_refusal`: the shipped artifact run as uid 0 in a container made from its own bytes, answering the one
-# sentence), the service and the keys a deploy writes in a case of their own
-# (`case_server_service`: the unit's bytes, the VAPID pair, the printed commands
-# that are root's and `doctor`'s `perms` arms), the three service commands (`case_status`: one line per fact, with
+# release (which continues and says who refuses), the root refusal (`case_root_refusal`: the shipped artifact run as
+# uid 0 in a container made from its own bytes, answering the one sentence), and the deploy script's own cases —
+# the whole lifecycle, because the script is it (`case_deploy_install`: `scripts/deploy.sh install` on a machine of its own
+# in a container — the mode, the ten phase lines in order and `deploy: live:`, the tree's modes and its log, the unit's
+# own `ExecStart` booted by a `systemctl` stand-in that parses the file, the endpoint that start answers, the installed
+# config diffed against what the binary resolves it to, the release tree's relative link and its digest, and the
+# manager's argv in order;
+# `case_deploy_repair`: a second run of the same tree, which is `deploy: mode: repair` with the three phases
+# `build preflight health` and nothing written, switched, enabled or restarted — a fingerprint of every file a deploy
+# writes, the two manager logs included, identical before and after, the repair's log line as the one file it adds, and
+# the same bytes named by three different `--binary` paths all read as a repair; `case_deploy_upgrade`: the same machine
+# **serving** — a candidate whose first start never answers, so the fixed twenty-second poll puts `current` back with
+# exactly two restarts and one `deploy: failed: health — log:` line, then the upgrade itself (the release, a switch the
+# case samples for a `current` that is never absent and never the same inode, one restart and the prune that keeps the
+# live release and the one behind it out of four), then the same tag with different bytes refused with nothing replaced,
+# then a `docker` whose build cannot reach musl.cc answering **4**; `case_deploy_rollback`: the release behind the live
+# one by the tree's **mtime** and not its tag, `--to` naming a newer release to undo a mistaken rollback, the four
+# refusals that write nothing at all — not even a log section — and drain nothing, and a fingerprint across the two runs
+# whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
+# byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
+# container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
+# thirteen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
+# eight in a table) answered by a stand-in that records its argv, its
+# working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
+# answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
+# runs at all, every ending's `update.json` parsed by
+# python3 (seven keys, the state, the gate's five fields, the `SKIP ` count at column 0, the steps against the run's own
+# phase lines, a detail that is one sentence), a drain socket the case itself probes and then never sees a connection on
+# until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
+# never half-written, and `--report` without a gate writing a repair's and a rollback's steps; the unit's bytes and the
+# VAPID pair are that first case's tree section, and `doctor`'s `perms` arms are `case_doctor_quick`'s), and
+# `case_deploy_ssh`: the transport — four copies over a stand-in `ssh`, four digests read back on the target, and the
+# target's own run of the same script streamed back (ADR-0078). The three service commands (`case_status`: one line per fact, with
 # the uptime read from the endpoint the boot answers; `case_logs`: the journald child's argv through a stand-in and a
 # session's log printed byte for byte; `case_uninstall`: the unit and the three proxies gone, the data kept, a second
 # run saying `nothing`, and a purge refused over a live row until `--force`), the drain in two cases
@@ -71,18 +93,7 @@
 # answer 4, name the fetch and tag nothing), the smoke run in three arms and with
 # no skip (`case_smoke`: the artifact's own `container fake-pi` over two pipes, a `docker` stand-in that refuses the
 # smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose turn is asserted,
-# then deleted, with the machine's three proxies compared by id before and after), the promotion in four arms
-# (`case_upgrade`: the review gate and an older-schema candidate refused before anything is asked, then a real
-# promotion over a `systemctl` stand-in that starts what `current` names and a `docker` stand-in that fakes only the two
-# product images — the step order, the images built from the candidate's digest once and never again, the backup, a
-# session the drain stopped coming back idle, and the last line naming the version and the backup — and a rollback whose
-# first restart serves nothing, so the poll gives up and the symlink goes back), the rollback verb in four arms
-# (`case_rollback`: a tree with no `current`, one with a single release and a `--to` that names nothing refused before the
-# machine is asked anything, a database from a newer release refused before the drain with the link still where it was,
-# then a real rollback over a `systemctl` stand-in that records what `current` names as it restarts — the switch before
-# the restart, one restart, the session the drain stopped `idle` again, and a last arm whose restart serves nothing, so
-# the poll gives up, the sentence names the journal and the way back forward, and the link is **not** moved again; it
-# needs no Docker at all, because a rollback runs no smoke test and builds no image), and a Docker preflight that
+# then deleted, with the machine's three proxies compared by id before and after), and a Docker preflight that
 # refuses to start with one sentence naming the fix, with no CORS header
 # on any answer, and stopping on SIGTERM with exit 0. Each case prints `ok <case>` once it passes — a
 # case that printed SKIP withholds that line, so the log can never call a check that measured nothing a
@@ -267,10 +278,11 @@ cleanup() {
   done
   docker_session_id=""
   docker_second_session_id=""
-  # the image case starts the proxies from the image it built — its own `hs_images_*` pair and the deploy's
-  # `hs_egress`/`hs_key`/`hs_mcp` — so a `fail` in the middle does not leave a container the next run's `--name` would
-  # trip over (and a leftover `hs_egress` would make the *next* run's untag fail, which is how the absent state stops
-  # being absent). Its images stay: every later `serve` boot starts the proxies from them.
+  # the image case starts the machine's proxies from the images it built — `hs_egress`/`hs_key`/`hs_mcp` — so a `fail`
+  # in the middle does not leave a container the next run's `--name` would trip over (and a leftover `hs_egress` would
+  # make the *next* run's untag fail, which is how the absent state stops being absent). Its images stay: every later
+  # `serve` boot starts the proxies from them. `hs_images_` is the pair that case used to run by hand, kept in the
+  # filter because a hit costs one `docker rm` and a miss costs nothing.
   local image_container
   for image_container in $(docker ps -aq --filter 'name=hs_images_' --filter 'name=hs_egress' --filter 'name=hs_key' --filter 'name=hs_mcp' 2>/dev/null || true); do
     docker rm --force "$image_container" >/dev/null 2>&1 || true
@@ -281,8 +293,9 @@ cleanup() {
     docker image rm -f "$root_refusal_image" >/dev/null 2>&1 || true
     root_refusal_image=""
   fi
-  # `case_install`'s and `case_install_terse`'s containers, named `hs_install_<this run's pid>_<case>`, so the sweep is
-  # this run's alone and a `fail` inside a run does not leave one for the next run of the case to fail on by name.
+  # The `scripts/deploy.sh` cases' containers, named
+  # `hs_install_<this run's pid>_<case>`, so the sweep is this run's alone and a `fail` inside a run does not leave one
+  # for the next run of the case to fail on by name.
   local install_container
   for install_container in $(docker ps -aq --filter "name=hs_install_$$_" 2>/dev/null || true); do
     docker rm --force "$install_container" >/dev/null 2>&1 || true
@@ -314,12 +327,12 @@ fail() {
 # unreachable <case> [detail]: a case that could not measure because a source a build fetches did not answer.
 #
 # **4, not 1 and not a `SKIP`.** `fail` would exit 1, which every caller reads as "the tree is not proven" — and
-# `holosmith update` records that as a candidate the gate refused, about a tree no case ever judged. `SKIP` would exit
+# `scripts/deploy.sh --with-gate` records that as a candidate the gate refused, about a tree no case ever judged. `SKIP` would exit
 # 0, which is a green gate over a run that never built the product images. So the line carries one marker token at
 # column 0 — the `SKIP ` line's discipline, a word this script writes and nothing parses out of English — and the run
-# ends with **4**, its own code, which is also the code `holosmith server deploy` answers when step 3's pinned
-# capture did not answer (`deploy::FETCH_UNANSWERED`): one fact, one spelling, from the command to the gate to
-# `holosmith update`'s `could not verify` (ADR-0111).
+# ends with **4**, its own code, which is also the code an image build answers when its pinned capture did not
+# answer (`images::FETCH_UNANSWERED`, and the deploy script's image phase forwards it): one fact, one spelling, from
+# the build to the gate to a promotion's `could not verify` (ADR-0111).
 unreachable() {
   local name="$1" detail="${2:-}"
   printf 'UNREACHABLE %s\n' "$name" >&2
@@ -551,19 +564,6 @@ expect_header() {
   check "$name/$header" "$expected" "$value"
 }
 
-# One step's block from a deploy report: its own line, then the indented action lines under it, up to the blank
-# line that separates the next step.
-#
-# The step's first line carries the count and the word; **what the step would do is on the lines below it**
-# (ADR-0085), so a check on a plan's content reads the block rather than the line. The header is an awk regex, so
-# the caller writes the dots escaped (`'^5\. service: needs: '`).
-#
-# `|| true` is the `grep … || true` this replaced: under `set -e` a report that was never written would otherwise
-# end the run with awk's status instead of the case's own `fail` sentence.
-deploy_block() {
-  awk -v header="$2" '$0 ~ header { inside = 1 } inside && !/^$/ { print; next } inside { exit }' "$1" || true
-}
-
 # The unit a run with this `--config` writes: `<config dir>/systemd/user/holosmith.service`.
 #
 # The unit is the operator's own file, kept in the **user** manager's directory beside the config (ADR-0088), so it is
@@ -629,7 +629,6 @@ serve_cases=(
   case_machine_trust
   case_computers
   case_cross_machine
-  case_hub_deploy
   case_idle_stop
   case_drain
   case_drain_restart
@@ -663,17 +662,16 @@ serve_cases=(
   case_session_build
   case_image_run
   case_smoke
-  case_upgrade
-  case_rollback
   case_web_update
   case_releases
-  case_server_deploy
-  case_install
-  case_install_terse
-  case_install_group
   case_root_refusal
-  case_server_service
   case_deploy_ssh
+  case_deploy_install
+  case_deploy_repair
+  case_deploy_upgrade
+  case_deploy_rollback
+  case_deploy_dry_run
+  case_deploy_with_gate
   case_status
   case_logs
   case_uninstall
@@ -4891,7 +4889,7 @@ case_push() {
   read -r vapid_public vapid_private _ _ < <(python3 "$WORK/sec1.py" "$tls/vapid.der")
   [ -n "$vapid_public" ] && [ -n "$vapid_private" ] ||
     fail "$name/vapid" "the generated pair did not parse"
-  printf '# The machine'"'"'s Web Push key pair. `server deploy` writes this once and never rewrites it.\npublic_key = "%s"\nprivate_key = "%s"\n' \
+  printf '# The machine'"'"'s Web Push key pair. `holosmith key vapid` writes this once and never rewrites it.\npublic_key = "%s"\nprivate_key = "%s"\n' \
     "$vapid_public" "$vapid_private" >"$data/secrets/vapid.toml" ||
     fail "$name/vapid" "could not write $data/secrets/vapid.toml"
   chmod 0600 "$data/secrets/vapid.toml"
@@ -5259,7 +5257,7 @@ case_pwa() {
   mkdir -p "$root/projects" "$data/secrets" || fail "$name/mkdir" "could not create $root"
   chmod 0700 "$data/secrets"
   # The header line `vapid::render` writes, because a reader who opens the file should meet the same sentence.
-  printf '# The machine'"'"'s Web Push key pair. `server deploy` writes this once and never rewrites it.\npublic_key = "%s"\nprivate_key = "%s"\n' \
+  printf '# The machine'"'"'s Web Push key pair. `holosmith key vapid` writes this once and never rewrites it.\npublic_key = "%s"\nprivate_key = "%s"\n' \
     "$vapid_public" "$vapid_private" >"$data/secrets/vapid.toml" ||
     fail "$name/vapid" "could not write the machine's pair"
   chmod 0600 "$data/secrets/vapid.toml"
@@ -5756,390 +5754,6 @@ PY
   stop_serve
   start_serve
 }
-# `hub deploy` and `hub host` (spec item 10 §6, the Commands table, item 4).
-#
-# **The one case in this run that needs no daemon and no image**, which is the story's own headline: "on a Docker-less
-# machine". A hub's five steps ask no Docker question (`doctor::run` skips the daemon and git for `Role::Hub`), build
-# no image and start no container — so nothing here touches `docker` at all, and `tests/deploy.rs`'s
-# `a_hub_deploy_runs_five_steps_and_skips_the_two_a_hub_has_no_work_for` measures the same claim from the inside (it
-# asserts an empty build list and an empty daemon-call list). python3 is the harness's, for the reason `case_hosts`
-# records twice over: `free_port` picks the ports a row naming this machine has to spell before the boot, and one
-# row's field is read out of a JSON answer because this gate has no `jq`. A missing python3 is therefore this case's
-# only SKIP line, and the five arms it would have run are `tests/deploy.rs`'s and `tests/hub_cli.rs`'s.
-#
-# What it measures, in the order a failure reads best:
-#
-# 1. `hub deploy --dry-run`: the six lines in the spec's order with the spec's numbers, three `needs` and two
-#    `skipped` (each naming what a hub has no work for), the tally counting the skips apart, and an install root that
-#    does not appear.
-# 2. the `--root` run of the hub half: steps 2–6 apply, 7 finds the machine serving, the config `--config` names
-#    says `role = "hub"` and is written outside the root, the unit requires no daemon — and the second run is five
-#    `satisfied` and two `skipped`.
-# 3. the union: the same command on a **server** config leaves `role = "both"` and a unit that does require the
-#    daemon, which is acceptance bullet 4's first half. The second half — "the API is unchanged" — is the stub boot
-#    of that tree answering `/api/health` as `both` with `/api/hosts` and `/api/sessions` still there.
-# 4. `hub host add`/`list`/`remove` against that machine's **own** listener: a stored row printed as its own line, the
-#    API's two registration sentences with no code in front, a removal, and the `409 host_busy` a row naming this
-#    machine earns while it has a live session — then `--force`, which removes the row and leaves the session.
-# 5. `holosmith status`: `machines <n>` and one `machine <name>` line per row, and `machines 0` once they are gone —
-#    the acceptance's last bullet, on the machine whose registry it is.
-#
-# What it cannot measure: a real unit (there is no systemd), a real tailnet (a deploy no longer configures one —
-# ADR-0086 — so the `tailscale` stand-in on `PATH` is only there to prove it is never called), a second machine, and
-# `--ssh`/`--binary`.
-case_hub_deploy() {
-  local name=case_hub_deploy root="$repo_root/target/verify-hub-$$"
-  local control preview closed shims log state status line got entry holder_pid id
-  local hub_config server_config seed tree hub_tree
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the ports a registry row has to spell and to read one row field (tests/deploy.rs and tests/hub_cli.rs cover every arm)\n' "$name"
-    return 0
-  fi
-  # The shared boot is `phase_serve`'s and this case's machine is its own; it comes back at the end, for the reason
-  # `case_hosts` gives: the next case's `stop_serve` has to find a pid.
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$root"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  closed="$(free_port)" || fail "$name/port" "could not ask the kernel for a third port"
-  shims="$WORK/$name.shims"
-  log="$WORK/$name.tailscale.log"
-  state="$WORK/$name.tailscale.state"
-  rm -f "$log" "$state"
-  deploy_machine_shims "$shims" "$log" "$state"
-
-  # The machine's own config as `serve`/`status`/`hub host` read it: the data root is the install tree's, because
-  # `status` and `hub host` read **the config**, not `serve`'s flags.
-  hub_config="$WORK/config-hub.toml"
-  server_config="$WORK/config-hub-server.toml"
-  tree="$root/tree"
-  hub_tree="$root/hub"
-  deploy_config "$hub_config" "$control" "$preview" "unix:///var/run/docker.sock" "pi-agent:local" "hub"
-  # The server's config is the same machine with a seed: a registry row naming **this** machine's control origin is
-  # how a local row exists at all, because `POST /api/hosts` refuses loopback (`host_problem`) while the seed is not
-  # filtered by that rule (ADR-0073 D9). It is written before the boot because the boot is what merges it.
-  seed="$root/hosts.toml"
-  printf '[[hosts]]\nname = "thisbox"\nurl = "http://localhost:%s"\n' "$control" >"$seed"
-  deploy_config "$server_config" "$control" "$preview" "unix:///var/run/docker.sock" "pi-agent:local" "server"
-  printf 'hosts_seed = "%s"\n' "$seed" >>"$server_config"
-
-  # ---- 1. the dry run: the hub's plan, and nothing written -----------------------------------------
-  status=0
-  PATH="$shims:$PATH" "$artifact" hub deploy --verbose --dry-run --root "$hub_tree" \
-    --config "$hub_config" >"$WORK/$name.dry.out" 2>&1 || status=$?
-  check "$name/dry/exit" 0 "$status"
-  got="$(sed -n 's/^\([1-7]\)\. .*/\1/p' "$WORK/$name.dry.out" | tr -d '\n')"
-  check "$name/dry/order" "123456" "$got"
-  # Step 1 is a **read** (`doctor --quick`), so a dry run prints its verdict rather than a plan: `satisfied` here
-  # means this machine passed the hub's five checks, which is the acceptance's "without the Docker and git checks".
-  grep -q '^1\. preflight: satisfied: ' "$WORK/$name.dry.out" ||
-    fail "$name/dry/preflight" "the hub's preflight did not pass: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  for entry in files service health; do
-    grep -q "^[1-6]\. $entry: needs: " "$WORK/$name.dry.out" ||
-      fail "$name/dry/$entry" "no $entry plan in the dry run: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-  done
-  # The two a hub has no work for: `skipped` with a reason, never a pass.
-  for pair in "images:builds no images" "proxies:no proxies"; do
-    entry="${pair%%:*}" reason="${pair#*:}"
-    line="$(grep "^[1-6]\. $entry: skipped: " "$WORK/$name.dry.out" || true)"
-    [ -n "$line" ] || fail "$name/dry/$entry" "step $entry is not a skip in a hub deploy: $(cat "$WORK/$name.dry.out")"
-    case "$line" in
-      *"$reason"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/dry/$entry/reason" "the $entry skip does not say why a hub has no work for it: $line" ;;
-    esac
-  done
-  grep -q '^deploy: 6 steps: 1 satisfied, 3 needs, 0 changed, 2 skipped, 0 failed$' "$WORK/$name.dry.out" ||
-    fail "$name/dry/tally" "the tally does not count the two skips apart: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  [ ! -e "$hub_tree" ] || fail "$name/dry/root" "the dry run created $hub_tree"
-  assertions=$((assertions + 1))
-  grep -qx "deploy: role: hub" "$WORK/$name.dry.out" ||
-    fail "$name/dry/role" "the tail does not say the machine is a hub: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  grep -qx 'deploy: next: holosmith hub host add <name> <url>' "$WORK/$name.dry.out" ||
-    fail "$name/dry/next" "a hub is not told to register a machine: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  # A hub has no key proxy, so `key set` is a next step this machine cannot act on.
-  if grep -q '^deploy: next: holosmith key set' "$WORK/$name.dry.out"; then
-    fail "$name/dry/next/key" "a hub-only machine was told to store a provider key: $(cat "$WORK/$name.dry.out")"
-  fi
-  assertions=$((assertions + 1))
-
-  # ---- 2. the install: five steps applied, and a second run that changes nothing -------------------
-  # Step 6 waits for `/api/health` on the config's control port and then runs `doctor --full`, so one responder on
-  # that port is what makes "this machine is serving" a measurement — `case_server_deploy`'s shape, and the same
-  # reason: nothing on this machine starts the unit.
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
-  done
-  status=0
-  PATH="$shims:$PATH" "$artifact" hub deploy --verbose --root "$hub_tree" \
-    --config "$hub_config" >"$WORK/$name.run.out" 2>&1 || status=$?
-  check "$name/run/exit" 0 "$status"
-  while read -r n entry; do
-    grep -q "^$n\. $entry: \(changed\|satisfied\): " "$WORK/$name.run.out" ||
-      fail "$name/run/$n" "step $n is neither changed nor satisfied: $(cat "$WORK/$name.run.out")"
-    assertions=$((assertions + 1))
-  done <<'APPLIED'
-2 files
-5 service
-6 health
-APPLIED
-  grep -q '^2\. files: changed: ' "$WORK/$name.run.out" ||
-    fail "$name/run/files" "step 2 did not create the install tree: $(cat "$WORK/$name.run.out")"
-  assertions=$((assertions + 1))
-  for pair in "3 images" "4 proxies"; do
-    n="${pair%% *}" entry="${pair#* }"
-    grep -q "^$n\. $entry: skipped: " "$WORK/$name.run.out" ||
-      fail "$name/run/$n" "step $n is not a skip: $(cat "$WORK/$name.run.out")"
-    assertions=$((assertions + 1))
-  done
-  # The config is the account's own file, so it is where `--config` named it and **not** inside the root the
-  # deploy wrote: `--root` moves the state and only the state.
-  check "$name/run/mode/config" 644 "$(stat -c '%a' "$hub_config" 2>/dev/null || echo absent)"
-  [ ! -e "$hub_tree/config.toml" ] ||
-    fail "$name/run/config/inside" "step 2 wrote a config inside the root, which is state"
-  assertions=$((assertions + 1))
-  for path in "data 755" \
-    "data/secrets 700" "data/secrets/keys.toml 600" \
-    "data/secrets/vapid.toml 600" ; do
-    entry="${path% *}" want="${path##* }"
-    check "$name/run/mode/$entry" "$want" "$(stat -c '%a' "$hub_tree/$entry" 2>/dev/null || echo absent)"
-  done
-  # The file it wrote is the machine that boots next. The role line alone is not the measurement: the case wrote
-  # `hub` into the input and step 2 installs into that same `--config` path, so a step that wrote no config at all
-  # would still pass it. `data_root` is the deploy's own — nothing else in this case puts `$hub_tree/data` in that
-  # file. And a hub's unit requires no daemon: a `hub deploy` exists for the machine that has none, and a unit that
-  # named `docker.service` there would never start. The unit itself is the user manager's, beside that config, and a
-  # grep for what it must *not* contain passes vacuously against a file that is not there — so the path is proved
-  # first.
-  grep -qx 'role = "hub"' "$hub_config" ||
-    fail "$name/run/config/role" "step 2 did not write the role it installed: $(cat "$hub_config")"
-  assertions=$((assertions + 1))
-  grep -q "^data_root = \"$hub_tree/data\"$" "$hub_config" ||
-    fail "$name/run/config/data_root" "step 2 did not write the data root it installed: $(cat "$hub_config")"
-  assertions=$((assertions + 1))
-  [ -f "$(unit_for "$hub_config")" ] ||
-    fail "$name/run/unit" "the target wrote no unit"
-  assertions=$((assertions + 1))
-  if grep -q 'docker.service' "$(unit_for "$hub_config")"; then
-    fail "$name/run/unit" "a hub's unit requires a daemon this machine does not have: $(cat "$(unit_for "$hub_config")")"
-  fi
-  assertions=$((assertions + 1))
-  grep -q '^Description=Holosmith hub$' "$(unit_for "$hub_config")" ||
-    fail "$name/run/unit/description" "the unit does not describe the machine it boots: $(cat "$(unit_for "$hub_config")")"
-  assertions=$((assertions + 1))
-  status=0
-  "$artifact" config validate --config "$hub_config" >/dev/null 2>&1 || status=$?
-  check "$name/run/config/valid" 0 "$status"
-  # The second run: re-running is the whole recovery procedure, so a run that reaches the end has to be idempotent.
-  status=0
-  PATH="$shims:$PATH" "$artifact" hub deploy --verbose --root "$hub_tree" \
-    --config "$hub_config" >"$WORK/$name.again.out" 2>&1 || status=$?
-  check "$name/again/exit" 0 "$status"
-  while read -r n entry; do
-    grep -q "^$n\. $entry: satisfied: " "$WORK/$name.again.out" ||
-      fail "$name/again/$n" "step $n is not satisfied on the second run: $(cat "$WORK/$name.again.out")"
-    assertions=$((assertions + 1))
-  done <<'AGAIN'
-1 preflight
-2 files
-5 service
-6 health
-AGAIN
-  grep -q '^deploy: 6 steps: 4 satisfied, 0 needs, 0 changed, 2 skipped, 0 failed$' "$WORK/$name.again.out" ||
-    fail "$name/again/tally" "the second run's tally is not four satisfied and two skipped: $(cat "$WORK/$name.again.out")"
-  assertions=$((assertions + 1))
-
-  # ---- 3. the union: a server machine deployed as a hub is `both` ----------------------------------
-  # The run installs the file it read, so a copy of the `server` file is kept for the dry run below: the words that
-  # arm asserts are about a config that still says `server`.
-  cp "$server_config" "$WORK/$name.union-source.toml"
-  status=0
-  PATH="$shims:$PATH" "$artifact" hub deploy --verbose --root "$tree" \
-    --config "$server_config" >"$WORK/$name.union.out" 2>&1 || status=$?
-  check "$name/union/exit" 0 "$status"
-  grep -qx 'role = "both"' "$server_config" ||
-    fail "$name/union/role" "a hub deploy on a server machine did not install both: $(cat "$server_config")"
-  assertions=$((assertions + 1))
-  grep -q '^deploy: role: both (.*server.*hub deploy.*)' "$WORK/$name.union.out" ||
-    fail "$name/union/line" "the run did not say it reached both: $(cat "$WORK/$name.union.out")"
-  assertions=$((assertions + 1))
-  # A **dry run** over the same server config says `would be`: the header above it says `deploy: dry run`, nothing is
-  # written, and a past-tense "added the hub half" over a config that still says `server` would be the report's first
-  # lie (ADR-0056's five words, and ADR-0077 D4's wording).
-  status=0
-  PATH="$shims:$PATH" "$artifact" hub deploy --verbose --dry-run --root "$root/dry-union" \
-    --config "$WORK/$name.union-source.toml" >"$WORK/$name.uniondry.out" 2>&1 || status=$?
-  check "$name/uniondry/exit" 0 "$status"
-  grep -qx 'deploy: dry run' "$WORK/$name.uniondry.out" ||
-    fail "$name/uniondry/header" "the run does not call itself a dry run: $(cat "$WORK/$name.uniondry.out")"
-  assertions=$((assertions + 1))
-  grep -qxF -- 'deploy: role: both (would be: this machine'"'"'s config says `server`, and `hub deploy` adds the hub half)' \
-    "$WORK/$name.uniondry.out" ||
-    fail "$name/uniondry/role" "a dry run claims a role change it did not make: $(cat "$WORK/$name.uniondry.out")"
-  assertions=$((assertions + 1))
-  [ ! -e "$root/dry-union" ] || fail "$name/uniondry/root" "the dry run created $root/dry-union"
-  assertions=$((assertions + 1))
-
-  # A user unit cannot order itself after a system unit (ADR-0088 D2, as amended): this manager does not own the
-  # names `docker.service` or `network-online.target`, `After=`/`Wants=` against them are inert, and `Requires=` is
-  # a job systemd refuses before `ExecStartPre` runs. So the `both` unit names neither, and the daemon is the
-  # preflight's question — the fact a previous rendering got wrong for every role but `hub`.
-  if grep -qE '^(Requires|After|Wants)=.*(docker\.service|network-online\.target)' "$(unit_for "$server_config")"; then
-    fail "$name/union/unit" "a both machine's unit names a system unit this manager cannot resolve: $(cat "$(unit_for "$server_config")")"
-  fi
-  assertions=$((assertions + 1))
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
-
-  # ---- 4. the machine booted for real: its API, and `hub host` against its own listener -------------
-  # `backend = "stub"` in the config the deploy wrote, so `disk::guarded` is false and this boot runs no preflight
-  # and starts no proxy: the only machine in this case that starts anything, and it starts nothing Docker.
-  start_serve "$server_config" "$tree/data" "$control"
-  fetch "${name}_health" GET /api/health "Host: 127.0.0.1" || fail "${name}_health/no_answer" "GET /api/health did not answer"
-  case "$(answer "${name}_health")" in
-    *'"role":"both"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/union/api/role" "the both machine does not report its role: $(answer "${name}_health")" ;;
-  esac
-  fetch "${name}_hosts" GET /api/hosts "Host: 127.0.0.1" || fail "${name}_hosts/no_answer" "GET /api/hosts did not answer"
-  expect_status "${name}_hosts" "$(answer "${name}_hosts")" 200
-  fetch "${name}_sessions" GET /api/sessions "Host: 127.0.0.1" || fail "${name}_sessions/no_answer" "GET /api/sessions did not answer"
-  expect_status "${name}_sessions" "$(answer "${name}_sessions")" 200
-  # The seed's row is this machine's — `hosts::is_local` folds the port and compares the host, and the seed's URL is
-  # the control origin verbatim, so the shortcut stored it reachable without a round trip.
-  case "$(answer "${name}_hosts")" in
-    *'"name":"thisbox","url":"http://localhost:'*'"reach":"reachable"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/union/local-row" "the seed's row is not this machine's own: $(answer "${name}_hosts")" ;;
-  esac
-
-  # `add`: the row is stored and printed as the same `machine <name>` line `status` prints. `attic` is a MagicDNS
-  # name that resolves nowhere, which is item 16's "marked unreachable with the last error, not removed".
-  status=0
-  "$artifact" hub host add attic https://attic.tail1234.ts.net --config "$server_config" \
-    >"$WORK/$name.add.out" 2>&1 || status=$?
-  check "$name/add/exit" 0 "$status"
-  grep -q '^machine attic unreachable, last error: .*attic\.tail1234\.ts\.net' "$WORK/$name.add.out" ||
-    fail "$name/add/row" "add did not print the row the API stored: $(cat "$WORK/$name.add.out")"
-  assertions=$((assertions + 1))
-  # The two registration refusals, with the API's sentence and **no code in front** (ADR-0076 D6): the code names a
-  # value the operator just typed, so the sentence is the answer.
-  status=0
-  "$artifact" hub host add local https://box.tail1234.ts.net --config "$server_config" \
-    >"$WORK/$name.badname.out" 2>&1 || status=$?
-  check "$name/badname/exit" 1 "$status"
-  # The reserved name's own sentence, and the API's: a CLI that spelled its own would be the fork ADR-0076 D6
-  # forbids. `local` rather than `Local` because the alphabet rule fires first on an uppercase spelling.
-  grep -qF -- '`name` must not be "local": that is the name this machine'"'"'s own sessions are reached by' \
-    "$WORK/$name.badname.out" ||
-    fail "$name/badname/sentence" "the CLI did not print the API's own sentence: $(cat "$WORK/$name.badname.out")"
-  assertions=$((assertions + 1))
-  status=0
-  "$artifact" hub host add workshop ftp://box.tail1234.ts.net --config "$server_config" \
-    >"$WORK/$name.badurl.out" 2>&1 || status=$?
-  check "$name/badurl/exit" 1 "$status"
-  got="$(cat "$WORK/$name.badurl.out")"
-  case "$got" in
-    'holosmith: hub host: must start with http:// or https://, not "ftp://box.tail1234.ts.net"') assertions=$((assertions + 1)) ;;
-    *) fail "$name/badurl/sentence" "the URL refusal is not the API's sentence: $got" ;;
-  esac
-  if grep -q '^holosmith: hub host: bad_host_\(name\|url\):' "$WORK/$name.badurl.out"; then
-    fail "$name/badurl/code" "the CLI put a code in front of a sentence about a value the operator typed: $(cat "$WORK/$name.badurl.out")"
-  fi
-  assertions=$((assertions + 1))
-  # `list` answers the table, in the route's own order, through the same client as the other two.
-  status=0
-  "$artifact" hub host list --config "$server_config" >"$WORK/$name.list.out" 2>&1 || status=$?
-  check "$name/list/exit" 0 "$status"
-  grep -qx 'machines 2' "$WORK/$name.list.out" ||
-    fail "$name/list/count" "list does not count the two rows: $(cat "$WORK/$name.list.out")"
-  assertions=$((assertions + 1))
-  for needle in '^machine attic unreachable, ' '^machine thisbox reachable, version '; do
-    grep -q "$needle" "$WORK/$name.list.out" ||
-      fail "$name/list/row" "list is missing $needle: $(cat "$WORK/$name.list.out")"
-    assertions=$((assertions + 1))
-  done
-
-  # ---- 5. `status` reads the same table, and the busy row answers with the API's sentence ------------
-  status=0
-  "$artifact" status --config "$server_config" >"$WORK/$name.status.out" 2>&1 || status=$?
-  check "$name/status/exit" 0 "$status"
-  grep -qx 'machines 2' "$WORK/$name.status.out" ||
-    fail "$name/status/count" "status does not report the registry: $(cat "$WORK/$name.status.out")"
-  assertions=$((assertions + 1))
-  grep -q '^machine attic unreachable, last error: ' "$WORK/$name.status.out" ||
-    fail "$name/status/row" "status has no line for a registered machine: $(cat "$WORK/$name.status.out")"
-  assertions=$((assertions + 1))
-  if grep -q 'NO_REGISTRY\|no hub has registered' "$WORK/$name.status.out"; then
-    fail "$name/status/stale" "status still prints the phase-2 sentence: $(cat "$WORK/$name.status.out")"
-  fi
-  assertions=$((assertions + 1))
-
-  # A remote row goes without a force; the row that names this machine is refused while this machine has a session.
-  status=0
-  "$artifact" hub host remove attic --config "$server_config" \
-    >"$WORK/$name.remove.out" 2>&1 || status=$?
-  check "$name/remove/exit" 0 "$status"
-  grep -qx 'removed attic' "$WORK/$name.remove.out" ||
-    fail "$name/remove/line" "remove did not say what it removed: $(cat "$WORK/$name.remove.out")"
-  assertions=$((assertions + 1))
-  fetch_body "${name}_created" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Idempotency-Key: verify-hub-1" ||
-    fail "${name}_created/no_answer" "POST /api/sessions did not answer"
-  expect_status "${name}_created" "$(answer "${name}_created")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/${name}_created.body")"
-  [ -n "$id" ] || fail "$name/created/id" "the create names no session id: $(cat "$WORK/responses/${name}_created.body")"
-  status=0
-  "$artifact" hub host remove thisbox --config "$server_config" \
-    >"$WORK/$name.busy.out" 2>&1 || status=$?
-  check "$name/busy/exit" 1 "$status"
-  grep -q '^holosmith: hub host: host_busy: "thisbox" is this machine, and it has 1 live session' "$WORK/$name.busy.out" ||
-    fail "$name/busy/sentence" "the busy refusal is not the API's sentence with its code: $(cat "$WORK/$name.busy.out")"
-  assertions=$((assertions + 1))
-  grep -q 'force=true' "$WORK/$name.busy.out" ||
-    fail "$name/busy/flag" "the refusal does not name the override it means: $(cat "$WORK/$name.busy.out")"
-  assertions=$((assertions + 1))
-  status=0
-  "$artifact" hub host remove thisbox --force --config "$server_config" \
-    >"$WORK/$name.forced.out" 2>&1 || status=$?
-  check "$name/forced/exit" 0 "$status"
-  grep -qx 'removed thisbox' "$WORK/$name.forced.out" ||
-    fail "$name/forced/line" "--force did not remove the row: $(cat "$WORK/$name.forced.out")"
-  assertions=$((assertions + 1))
-  # Removing the row does not stop the session, which is what the refusal's sentence says.
-  fetch "${name}_session" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-    fail "${name}_session/no_answer" "GET /api/sessions/$id did not answer"
-  expect_status "${name}_session" "$(answer "${name}_session")" 200
-  "$artifact" status --config "$server_config" >"$WORK/$name.status2.out" 2>&1 ||
-    fail "$name/status2" "status failed after the removals: $(cat "$WORK/$name.status2.out")"
-  grep -qx 'machines 0' "$WORK/$name.status2.out" ||
-    fail "$name/status2/empty" "an emptied registry is not a count of zero: $(cat "$WORK/$name.status2.out")"
-  assertions=$((assertions + 1))
-
-  # A machine that is not serving has no registry to add to, and the CLI says so instead of faking an answer.
-  printf 'role = "hub"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://localhost:%s"\n' \
-    "$closed" "$closed" >"$WORK/$name.closed.toml"
-  status=0
-  "$artifact" hub host list --config "$WORK/$name.closed.toml" >"$WORK/$name.closed.out" 2>&1 || status=$?
-  check "$name/closed/exit" 1 "$status"
-  grep -q "^holosmith: hub host: nothing answered at 127.0.0.1:$closed" "$WORK/$name.closed.out" ||
-    fail "$name/closed/sentence" "the CLI did not name the address it could not reach: $(cat "$WORK/$name.closed.out")"
-  assertions=$((assertions + 1))
-
-  # The whole boot is this case's: the tree goes and the shared boot comes back.
-  rm -rf "$root"
-  stop_serve
-  start_serve
-}
-
 # one origin that reaches every machine (spec item 3, item 16 and `Roles`; ADR-0074).
 #
 # Two artifacts on one box is what "two machines" means here: a `role = "server"` boot on a pinned control port and a
@@ -8896,12 +8510,13 @@ PY
 # loop sees no socket and fails with "the fake daemon socket never appeared"; or a `serve` the case boots, which exits
 # over a socket it could not bind. Either way the sentence blames a missing daemon when the fact is the depth of the
 # path. Every host-to-host stand-in audits its `$WORK` path here, so a `TMPDIR` deep enough to overrun the cap is this
-# SKIP rather than "the fake daemon socket never appeared" — and so does the one socket whose directory is a container
-# mount source, `case_upgrade`'s data root, since `promote` puts the smoke root inside it and a mount source has to be a
-# path the daemon can see: that root stays under the checkout, so its name is the checkout's and this guard is what
-# audits it. (`case_smoke`'s root is the same kind of path and is deliberately unguarded: its smoke run's drain socket
-# only warns when the name does not fit, and the case measures the turn.) A path that does not fit is a machine where
-# the case cannot measure its fact, so it SKIPs naming the depth rather than passing quietly or blaming the daemon.
+# SKIP rather than "the fake daemon socket never appeared" — and so does the one socket that is also a container mount
+# source's sibling, `case_web_update`'s install root: a promotion binds `<data root>/run/drain.sock` and puts its smoke
+# root at `<data root>/smoke`, so the root has to be short *and* a path the daemon sees, which is why it is `$WORK`'s and
+# `daemon_sees_mount` below audits the second half of that (`case_smoke`'s root is the same kind of path and is
+# deliberately unguarded: its smoke run's drain socket only warns when the name does not fit, and the case measures the
+# turn.) A path that does not fit is a machine where the case cannot measure its fact, so it SKIPs naming the depth
+# rather than passing quietly or blaming the daemon.
 unix_socket_fits() {
   local case_name="$1" path="$2"
   if [ "${#path}" -le 107 ]; then
@@ -8909,6 +8524,39 @@ unix_socket_fits() {
   fi
   printf 'SKIP %s: the socket path is %d bytes and AF_UNIX caps one at 107 (%s)\n' \
     "$case_name" "${#path}" "$path"
+  return 1
+}
+
+# daemon_sees_mount <case> <path>: whether a directory a case is about to hand a container as a **bind source** is a path
+# this machine's daemon resolves, printed as the case's SKIP when it is not.
+#
+# A bind source is resolved by the daemon in the *host's* namespace, and one it cannot reach becomes an empty root-owned
+# directory with no error anywhere (ADR-0035). So a case whose subject needs a container to read a scratch tree has to
+# **measure** that the daemon sees the tree rather than assume it, and the two ways a `mktemp -d` fails this are real:
+# a sandbox can put `/tmp` on a tmpfs, and `scripts/verify-in-container.sh` mounts the gate's work root at
+# `/verify-work`, which is a path on the gate's side of a mount and resolves to nothing on this machine. Both are a
+# machine where the case cannot measure its fact.
+#
+# The container is built from the artifact's own bytes — `docker import` of a root holding nothing else — so no image of
+# this machine's is assumed, and the question asked of it is one static binary reading a file the mount carries: exit 0
+# is the file, anything else is a source the daemon could not resolve. The probe image and its root are removed either
+# way.
+daemon_sees_mount() {
+  local case_name="$1" path="$2" image="holosmith-mount-probe-$$" status=0 said
+  mkdir -p "$path/rootfs" || fail "$case_name/probe" "could not create $path"
+  printf 'role = "hub"\n' >"$path/probe.toml"
+  install -m 0755 "$artifact" "$path/rootfs/holosmith" ||
+    fail "$case_name/probe" "could not put the artifact in a root for $image"
+  said="$( { tar -C "$path/rootfs" -cf - . | docker import - "$image" &&
+    docker run --rm --user "$(id -u):$(id -g)" --volume "$path:/probe:ro" "$image" \
+      /holosmith config show --config /probe/probe.toml; } 2>&1 )" || status=$?
+  docker image rm -f "$image" >/dev/null 2>&1 || true
+  rm -rf "$path"
+  if [ "$status" = 0 ]; then
+    return 0
+  fi
+  printf 'SKIP %s: %s is not a bind source this machine'"'"'s daemon resolves, so a container started from under it reads an empty directory instead (%s)\n' \
+    "$case_name" "$path" "$(printf '%s\n' "$said" | tail -1)"
   return 1
 }
 
@@ -8931,8 +8579,9 @@ PY
 # labels it remembers are the `--build-arg` pairs it was given, which is how a *second* promotion reads those images as
 # current: "only when the binary or a pinned version changed", in both directions.
 #
-# A function rather than a heredoc in each case because two cases promote (`case_upgrade` and `case_web_update`) and a
-# second copy of forty lines of shim is a second thing to keep right. The three parameters are the names those cases
+# A function rather than a heredoc in each case because a promotion's images are read by more than one case
+# (`case_deploy_upgrade`'s image phase and `case_web_update`) and a second copy of forty lines of shim is a second thing
+# to keep right. The three parameters are the names those cases
 # already have: the directory the shim is written into, the file it records its argv to, and the directory it keeps the
 # faked label bodies in.
 #
@@ -8998,6 +8647,58 @@ esac
 exec "$(command -v docker)" "\$@"
 SHIM
   chmod 0755 "$bin/docker"
+}
+
+# fake_pinned_fetch <bin dir>: the `docker` a **pinned fetch that did not answer** is measured through — the daemon's
+# architecture this binary builds for, no image on the machine, and a `build` whose output is the shape BuildKit prints
+# when a `RUN` could not reach musl.cc. Every argv is one line of `$HS_FETCH_LOG`, so "which builds were asked for, and
+# which one it stopped at" is a file rather than a claim, and the archive on stdin is drained as a real daemon reads it.
+#
+# A function because two cases measure the same fact from two ends: `case_image_fetch` through `server deploy`'s step 3,
+# and `case_deploy_upgrade` through `scripts/deploy.sh`'s image phase, which must answer the same 4 and name the same
+# fetch. The lines below carry the pre-fallback `RUN curl -fsSL …`, which is what a build of the current recipe prints as
+# `RUN if curl …`: the fallback changed the instruction and not this measurement, which reads the host's name and the
+# build's last exit status and never the instruction's text (ADR-0111, ADR-0116).
+fake_pinned_fetch() {
+  local dir="$1"
+  mkdir -p "$dir" || fail "fake_pinned_fetch/mkdir" "could not create $dir"
+  cat >"$dir/docker" <<'SHIM'
+#!/bin/sh
+if [ "${1:-}" = "-H" ]; then shift 2; fi
+{
+  printf 'docker'
+  for arg in "$@"; do printf ' %s' "$arg"; done
+  printf '\n'
+} >>"$HS_FETCH_LOG"
+case "${1:-} ${2:-}" in
+  "version --format")
+    case "$(uname -m)" in
+      aarch64 | arm64) printf 'arm64\n' ;;
+      *) printf 'amd64\n' ;;
+    esac
+    ;;
+  "image inspect") exit 1 ;;
+  "build -t")
+    cat >/dev/null
+    printf '%s\n' \
+      '#8 [4/9] RUN curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz' \
+      "#8 0.512 curl: (7) Failed to connect to musl.cc port 443 after 0 ms: Couldn't connect to server" \
+      '#8 0.512 Warning: Transient problem: connection refused Will retry in 2 seconds. 4 retries left.' \
+      '------' \
+      ' > [4/9] RUN curl -fsSL -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz:' \
+      '0.512 curl: (28) Connection timed out after 300000 milliseconds' \
+      '------' \
+      'Dockerfile:76' \
+      '--------------------' \
+      '  76 | >>> RUN curl -fsSL -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz' \
+      '--------------------' \
+      'ERROR: failed to build: failed to solve: process "/bin/sh -c curl -fsSL -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz" did not complete successfully: exit code: 28'
+    exit 1
+    ;;
+  *) exit 1 ;;
+esac
+SHIM
+  chmod 0755 "$dir/docker"
 }
 
 # the proof from the artifact: the worktree step is host git, so a create makes `.worktrees/<id>` on
@@ -10764,32 +10465,6 @@ case_docker_preflight() {
 #
 # `tests/doctor.rs` is where every check's arms are driven over shims, including the ones no gate machine can
 # produce (a logged-out Tailscale, a git 2.37, an image running another pi).
-# the `server deploy`, from the shipped artifact. Two halves that skip independently, because the bugs it
-# exists to catch are of two kinds — the framework and the words, which need no daemon, and the install and the
-# three proxies on a real one (ADR-0056).
-#
-# The **offline** half answers `GET /_ping` from a socket it starts, so step 1 passes on a machine with no
-# daemon, and asserts four things: the dry run lists the six steps in the spec's order, step 3 planning a build
-# of every image, steps 5 and 6 planning what they would do (none of them is a skip, and the
-# report has no `incomplete` line), and leaves the install root **absent**; a run whose `docker_host` names a
-# socket that cannot exist stops at step 1 and prints the resume command as its last line; a run that gets past
-# step 1 and then fails step 3 — that same `_ping` socket answers the ping and nothing a build needs — leaves
-# step 2's files on disk, evaluates no later step at all, and prints the same runnable resume command. A dry run
-# **reads** step 6 (`tailscale serve status --json`), so this half puts the shim on PATH; that read and the
-# `/api/health` wait are the two machine facts a plan cannot be made without.
-#
-# The **online** half needs the daemon and an image `base_image` names (today a `docker tag` of the test image,
-# which this case does not build — step 3 builds `holosmith-base:<version>`, and the line says the config's
-# `base_image` names something else): a real install into a root under `target/` — step 2's paths with their
-# modes, step 3's images, step 4's three containers, step 5's unit and step 6's health — and then the same command
-# again, where all six steps say `satisfied`, the tree's listing and the installed config's bytes are identical and
-# `keys.toml` was not rewritten. That is the acceptance's "the second run changes nothing", as a comparison rather
-# than an absence of output. Step 6's answer is `health_responder`'s: this machine has neither a `tailscaled`
-# nor a unit boot, and a case that assumed one would be a gate that only passes on a machine that already serves.
-#
-# Only a failed step exits 1. `tests/deploy.rs` is where the words, the order, the modes and the `sudo` seam are
-# driven over shims.
-
 # The config a fresh host would have, written by the case rather than by the deploy: `data_root` is deliberately
 # left at its default, because `--root` is what prefixes it and a file that already named the prefixed path would
 # be prefixed twice (ADR-0056).
@@ -10842,31 +10517,22 @@ image_container_path() {
   printf '%s\n' "${path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 }
 
-# Every entry under a directory, sorted, each with its mode and size: what "the second run changed nothing" is
-# compared against. A listing rather than a hash so a failure names the entry that moved.
-deploy_listing() {
-  find "$1" -mindepth 1 2>/dev/null | sort | while IFS= read -r entry; do
-    printf '%s %s\n' "$entry" "$(stat -c '%a %s' "$entry")"
-  done
-}
-
 # One `tailscale` for the two questions a deploy run asks it: step 6 **reads** `serve status --json` and
 # applies each origin with `serve --bg --yes --https=<port> <target>`, and `doctor`'s tailscale finding asks
 # `status --json`. One program because both go through the name on PATH, and the state file is the answer a read gets
 # back — one `<port> <target>` line per origin — so a second deploy is `satisfied` for the reason a real one would
 # be, and a run that applied nothing says `needs`. That read is what a plan is made of, so even a `--dry-run` asks
 # it; a machine with no `tailscaled` (this one) cannot answer, which is why every case that reaches step 6 puts this
-# directory first on PATH. `tests/deploy.rs` drives both arms of the same seam over a fake `status`.
+# directory first on PATH.
 #
 # Every invocation is one line in <log>, `tailscale <all args>`, which is how a case asserts what the deploy asked
 # for. The two paths arrive through the environment rather than being written into the script — the shape
 # `case_key_proxy_request`'s fake `openssl` uses — so the body stays a plain `sh` script with no quoting of its own.
 #
-# It writes an `id` too, and for the same reason `tests/deploy.rs` shims one: step 2 asks `id -un` and `id -nG` about
-# the account running the deploy, and a case that left those to the gate host's own answer would assert this machine's
-# group membership rather than the deploy's behaviour — a gate run as root, or on a host whose socket is reachable by
-# a differently-named group, would fail a case that has nothing to do with it. The answer is a machine where the group
-# is right, so a second run's `2. files: satisfied:` is a fact about the fixture.
+# It writes an `id` too, and for that reason: `doctor --quick` asks `id -un`/`id -nG` about the account running it, and
+# a case that left those to the gate host's own answer would assert this machine's group membership rather than the
+# run's behaviour — a gate run as root, or on a host whose socket is reachable by a differently-named group, would fail
+# a case that has nothing to do with it. The answer is a machine where the group is right.
 deploy_machine_shims() {
   local dir="$1" log="$2" state="$3"
   mkdir -p "$dir" || fail "deploy_machine_shims/mkdir" "could not create $dir"
@@ -11112,7 +10778,7 @@ case_doctor_quick() {
   # The honest lines: `serve` by hand is supported without either, so neither may be a failure here.
   line="$(grep '^systemd: ' "$WORK/$name.out" || true)"
   case "$line" in
-    'systemd: pass: '* | 'systemd: unknown: '*"serve"*"server deploy"*) assertions=$((assertions + 1)) ;;
+    'systemd: pass: '* | 'systemd: unknown: '*"serve"*"scripts/deploy.sh"*) assertions=$((assertions + 1)) ;;
     *) fail "$name/systemd" "the systemd line is neither a pass nor an honest unknown: $line" ;;
   esac
   line="$(grep '^tailscale: ' "$WORK/$name.out" || true)"
@@ -11482,6 +11148,24 @@ disk_floor_answer() {
     "$(( $2 * 1024 * 1024 ))" >"$1"
 }
 
+# deploy_room_stand_in <bin> [gb]: the `df` a deploy fixture answers with, so **the room a gate needs is the fixture's
+# fact and not this host's**. Twenty gigabytes unless a caller says otherwise, which is above the ten `pass::NEEDED_GB`
+# names.
+#
+# `scripts/deploy.sh`'s gate phase asks `df -Pk` about the candidate tree and refuses under ten gigabytes free **before**
+# it runs the gate at all, so a fixture that leaves `df` to the machine turns every gate verdict into a measurement of
+# this host's disk: on a host the gate's own run has filled, each arm that expects a gate line instead ends `refused` at
+# the room check, and the case reports a missing word rather than a defect. So the stand-in goes in the fixture's own
+# `$bin`, which is what every deploy case's PATH starts with — and the one arm whose subject *is* the refusal passes its
+# own answer (`case_deploy_with_gate`'s lowroom, `0`).
+deploy_room_stand_in() {
+  local bin="$1" gb="${2:-20}"
+  disk_floor_answer "$bin/df-answer" "$gb"
+  printf '%s\n' '#!/bin/sh' "cat $bin/df-answer" >"$bin/df" ||
+    fail deploy_room_stand_in "could not write the df stand-in in $bin"
+  chmod 0755 "$bin/df"
+}
+
 # the per-session disk soft cap (spec item 14). One pass, over the shipped artifact, with the size a
 # stand-in reports.
 #
@@ -11667,22 +11351,21 @@ case_disk_quota() {
 # The one image-build failure that is not a verdict about the tree, measured with **no daemon and no network**.
 #
 # Both recipes fetch their pinned musl cross toolchains from musl.cc while the image builds, so a minute of that host being
-# away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 — and `holosmith update` turns
-# exit 1 into `Verdict::Refused`/`State::Refused`, so the report and the app's Service screen say the gate refused a
-# candidate nobody refused. The classification lives where the build's log is (`images::fetch_did_not_answer`), the code
-# is `server deploy`'s (`deploy::FETCH_UNANSWERED`, 4), and this case measures the facts that make them worth having
-# through a `docker` stand-in whose `build` prints musl.cc gone:
+# away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 — and `scripts/deploy.sh` turns
+# exit 1 into a run that failed, so the report and the app's Service screen say the gate refused a candidate nobody
+# refused. The classification lives where the build's log is (`images::fetch_did_not_answer`), the code is an image
+# build's (`images::FETCH_UNANSWERED`, 4), and this case measures the facts that make them worth having through a
+# `docker` stand-in whose `build` prints musl.cc gone:
 #
-#   exit      the deploy answers 4, not 1 — the code `unreachable` above and `holosmith update`'s `could not verify` are
-#             about.
-#   sentence  step 3's line names the fetch, says the tree is not what failed, and says no new image was tagged; an
-#             operator reads a host that did not answer rather than a broken recipe.
-#   nothing   exactly one build was asked for — the proxy, which step 4 would need — and the run stopped there, so the
+#   exit      the run answers 4, not 1 — the code `unreachable` above and a promotion's `could not verify` are about.
+#   sentence  the image phase's line names the fetch, says the tree is not what failed, and says no new image was
+#             tagged; an operator reads a host that did not answer rather than a broken recipe.
+#   nothing   exactly one build was asked for — the proxy, which the proxies need — and the run stopped there, so the
 #             two product tags are the absent state `case_server_images` wants rather than one built from a half answer.
 #
 # It needs python3 (one `_ping` socket and two ports), the shipped artifact and nothing else: no daemon answers, nothing
-# is fetched, and the `docker` on `PATH` is the stand-in. `tests/deploy.rs` drives the same classification over its fake,
-# so a machine without python3 prints one SKIP rather than passing quietly.
+# is fetched, and the `docker` on `PATH` is the stand-in. A machine without python3 prints one SKIP rather than
+# passing quietly.
 case_image_fetch() {
   local name=case_image_fetch root="$repo_root/target/verify-fetch-$$"
   # The `_ping` stand-in is a host process talking to a host process, so its socket lives in `$WORK` and its name is
@@ -11690,7 +11373,7 @@ case_image_fetch() {
   local sock="$WORK/docker-fetch.sock"
   local bin="$root/bin" control preview status line asked version
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer `_ping` and pick two ports (tests/deploy.rs covers the classification)\n' "$name"
+    printf 'SKIP %s: no python3 to answer `_ping` and pick two ports\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
@@ -11709,71 +11392,38 @@ case_image_fetch() {
   version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
   [ -n "$version" ] || fail "$name/version" "the artifact does not report a version"
 
-  # The stand-in: the daemon's architecture this binary can build for, no image on the machine, and a `build` whose
-  # output is the shape BuildKit prints when a `RUN` could not reach musl.cc. Every argv is one line of the log, so
-  # "which builds were asked for" is a file rather than a claim. The archive on stdin is drained, as a real daemon
-  # reads it. The lines below carry the pre-fallback `RUN curl -fsSL …`, which is what a build of the current recipe
-  # prints as `RUN if curl …`: the fallback changed the instruction and not this measurement, which reads the host's
-  # name and the build's last exit status and never the instruction's text (ADR-0111, ADR-0116).
-  cat >"$bin/docker" <<'SHIM'
-#!/bin/sh
-if [ "${1:-}" = "-H" ]; then shift 2; fi
-{
-  printf 'docker'
-  for arg in "$@"; do printf ' %s' "$arg"; done
-  printf '\n'
-} >>"$HS_FETCH_LOG"
-case "${1:-} ${2:-}" in
-  "version --format")
-    case "$(uname -m)" in
-      aarch64 | arm64) printf 'arm64\n' ;;
-      *) printf 'amd64\n' ;;
-    esac
-    ;;
-  "image inspect") exit 1 ;;
-  "build -t")
-    cat >/dev/null
-    printf '%s\n' \
-      '#8 [4/9] RUN curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz' \
-      "#8 0.512 curl: (7) Failed to connect to musl.cc port 443 after 0 ms: Couldn't connect to server" \
-      '#8 0.512 Warning: Transient problem: connection refused Will retry in 2 seconds. 4 retries left.' \
-      '------' \
-      ' > [4/9] RUN curl -fsSL -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz:' \
-      '0.512 curl: (28) Connection timed out after 300000 milliseconds' \
-      '------' \
-      'Dockerfile:76' \
-      '--------------------' \
-      '  76 | >>> RUN curl -fsSL -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz' \
-      '--------------------' \
-      'ERROR: failed to build: failed to solve: process "/bin/sh -c curl -fsSL -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz" did not complete successfully: exit code: 28'
-    exit 1
-    ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$bin/docker"
+  # The stand-in `fake_pinned_fetch` writes, and the log this case reads it through.
+  fake_pinned_fetch "$bin"
   asked="$root/docker.argv"
   : >"$asked"
 
+  # The deploy script's **image phase**, which is the code that answers 4: `scripts/deploy.sh` runs
+  # `holosmith image build --product` there and forwards the build's own code rather than inventing a verdict, so the
+  # run ends 4 with the phase line naming the fetch. `--binary`/`--no-build` keep a build of the artifact out of it.
   status=0
-  PATH="$bin:$PATH" HS_FETCH_LOG="$asked" "$artifact" server deploy --verbose --root "$root/install" \
-    --config "$WORK/config-fetch.toml" >"$WORK/$name.deploy.out" 2>&1 || status=$?
+  PATH="$bin:$PATH" HS_FETCH_LOG="$asked" "$repo_root/scripts/deploy.sh" --role server --root "$root/install" \
+    --config "$WORK/config-fetch.toml" --binary "$artifact" --no-build \
+    >"$WORK/$name.deploy.out" 2>&1 || status=$?
   # 1. The code. 4 is the whole point: 1 is a tree that failed the gate, and this one was never judged.
   check "$name/exit" 4 "$status"
 
-  # 2. The step, and the sentence: the fetch, the tree that is not at fault, and the tag that was not made.
-  line="$(grep '^3\. images: failed: ' "$WORK/$name.deploy.out" || true)"
-  [ -n "$line" ] || fail "$name/step3" "step 3 is not the step that failed: $(cat "$WORK/$name.deploy.out")"
+  # 2. The phase, and the sentence: the fetch, the tree that is not at fault, and the tag that was not made. A phase
+  # line's ending is `failed (<sentence>)` — `say` puts the sentence in parentheses — so the grep carries the open
+  # parenthesis and not a colon. The `musl.cc`/`exit code: 28` in that sentence is `fake_pinned_fetch`'s own text: the
+  # **proxy** recipe fetches nothing from that host (the two cross toolchains are this repository's project recipe), so
+  # a line naming it can only be the stand-in's answer, and never a build of a real daemon over a real network.
+  line="$(grep '^deploy: images: failed (' "$WORK/$name.deploy.out" || true)"
+  [ -n "$line" ] || fail "$name/images" "the image phase is not the one that failed: $(cat "$WORK/$name.deploy.out")"
   assertions=$((assertions + 1))
   for needle in 'https://musl.cc/' 'did not answer' 'not a recipe or a tree that is wrong' \
     "no new image was tagged holosmith-proxy:$version"; do
     case "$line" in
       *"$needle"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/sentence" "step 3's failure does not name '$needle': $line" ;;
+      *) fail "$name/sentence" "the image phase's failure does not name '$needle': $line" ;;
     esac
   done
-  if grep -q '^4\. ' "$WORK/$name.deploy.out"; then
-    fail "$name/stop" "a run that failed at step 3 evaluated step 4: $(cat "$WORK/$name.deploy.out")"
+  if grep -q '^deploy: tree: ' "$WORK/$name.deploy.out"; then
+    fail "$name/stop" "a run that failed in the image phase evaluated a later one: $(cat "$WORK/$name.deploy.out")"
   fi
   assertions=$((assertions + 1))
 
@@ -11786,14 +11436,14 @@ SHIM
 
   # Neither tag is on this machine as far as the deploy could tell, and the run says so: a `changed` line over a build
   # that never happened would be the report lying about a machine.
-  if grep -q '^3\. images: \(changed\|satisfied\): ' "$WORK/$name.deploy.out"; then
-    fail "$name/report" "step 3 reports an image it never built: $(cat "$WORK/$name.deploy.out")"
+  if grep -q '^deploy: images: \(changed\|ok\)' "$WORK/$name.deploy.out"; then
+    fail "$name/report" "the run reports an image it never built: $(cat "$WORK/$name.deploy.out")"
   fi
   assertions=$((assertions + 1))
 
   # 4. The helper itself, measured where it costs nothing: a command substitution, so its `exit` is a status this case
   # reads rather than the end of the run. **4 and the marker line are the contract** `scripts/verify-in-container.sh`
-  # forwards untouched and `holosmith update` turns into `could not verify`, so the one case that knows what a fetch
+  # forwards untouched and `scripts/deploy.sh` turns into `could not verify`, so the one case that knows what a fetch
   # that did not answer is, is the place a change to either would show.
   local helper_status=0 helper_said
   helper_said="$(unreachable "$name" "the deploy answered 4" 2>&1)" || helper_status=$?
@@ -11814,32 +11464,40 @@ SHIM
   rm -rf "$root"
 }
 
-# the step 3: the proxy and base images, built from the Dockerfiles embedded in the artifact, and this repository's own
-# project image beside them.
+# the product images and the machine that runs them: the proxy and base recipes built from the Dockerfiles embedded in
+# the artifact, the three proxies a `serve` boot starts from the first of them, and this repository's own project image
+# beside them.
 #
-# Two of the three are **product** images and one is a **project's**, and the difference is the whole of this case:
-# `holosmith-proxy:<version>` is what step 4's proxies run and `holosmith-base:<version>` is the session image a project
-# without a recipe runs in, so both the labels a later deploy compares and the images' own contents are measured here,
+# Two of the three images are **product** images and one is a **project's**, and the difference is most of this case:
+# `holosmith-proxy:<version>` is what the machine's proxies run and `holosmith-base:<version>` is the session image a
+# project without a recipe runs in, so both the labels `doctor` compares and the images' own contents are measured here,
 # against a real daemon. This case owns the **absent** state — it removes every tag it measures first — because a build
 # that only ever ran on a machine that already had the images would prove nothing.
 #
-# The third is `hs-holosmith:<digest>`: this repository's own recipe at `docker/Dockerfile`, which is a session's image
-# in *this* project and the image a gate runs in (ADR-0126). `server deploy` does not build it — a project's recipe
-# arrives after the deploy does, in the project's own history — so what is measured here is the build that does
+# The build half is `holosmith image build --product`: the same `images::outstanding` read and the same `images::ensure`
+# build `scripts/deploy.sh`'s images phase makes, with no deploy between them, so what is measured is the verb a script
+# and an operator both have.
+#
+# The third image is `hs-holosmith:<digest>`: this repository's own recipe at `docker/Dockerfile`, which is a session's
+# image in *this* project and the image a gate runs in (ADR-0126). Nothing builds it on a deploy's behalf — a project's
+# recipe arrives after the install does, in the project's own history — so what is measured here is the build that does
 # (`scripts/project-image.sh ensure`), on this daemon and in the absent state as well.
 #
 # Five measurements, one per claim:
 #
+#   build     `image build --product` builds both product tags in one run and says which, and a second run says there was
+#             nothing to build and leaves both ids untouched — the acceptance's "a second run changes nothing", for the
+#             step that is the most expensive to get wrong.
 #   labels    every product tag carries version, git tag, pinned pi and the binary's digest, and **no** product tag
 #             carries a toolchain label: a recipe's package set is fixed, so there is no list for a label to carry. That
-#             is the read step 3's skip rule and `doctor` make (ADR-0057).
+#             is the read `image build --product` and `doctor` make (ADR-0057).
 #   base      inside the image, as a uid that is neither root nor the image's own user (a session's shape, ADR-0087):
 #             `pi --version` is the pin, git answers, the isolation probe's `node -e` runs, and `command -v cargo`
 #             answers nothing — the absence is the contract, so it is measured rather than asserted.
-#   proxy     the proxy image serves the proxies and runs as a user that is not root: `hs_egress` refuses a host that
-#             is not on its allow-list and `hs_key` refuses a provider path it does not know. Neither question needs TLS
-#             or the internet, and `proxy mcp` — the third mode of the same binary — is `case_mcp_proxy`'s question
-#             against the shipped artifact: what the image is asked here is that a container from it answers at all.
+#   proxy     the machine's three proxies run because a **`serve` boot** starts them, not because a deploy step did:
+#             `hs_egress`, `hs_key` and `hs_mcp` are running and attached to the boot's own `egress` network, the egress
+#             proxy refuses a host that is not on its allow-list, the key proxy refuses a provider path it does not
+#             know, and neither container mounts this tree's binary. No question there needs TLS or the internet.
 #   project   the tag `scripts/project-image.sh tag` composes is absent before this case builds it and present after:
 #             one real `docker build` of the recipe a session here runs. `tests/images.rs` holds that tag's spelling to
 #             `projectimage::resolve`'s, and no Rust test can make the daemon build it. Inside it, the facts only a
@@ -11847,21 +11505,26 @@ SHIM
 #             `git` runs, `dpkg-query` names `python3` and `ripgrep` — the two packages the gate's own `command -v
 #             python3` guards depend on, whose absence would turn a score of cases into `SKIP`s and still print `ok` —
 #             and the image's own user is the invoking uid and not root.
-#   again     the same deploy again says `satisfied` and leaves both product images' ids unchanged — the acceptance's
-#             "a second run changes nothing", for the step that is the most expensive to get wrong.
+#
+# **The `egress` network is asserted here against the boot's own**: `serve` creates it and attaches the three proxies to
+# it, which is the fact this case used to read off a deploy's step 4, and the assertion is kept rather than moved
+# because a boot that stopped creating it would leave every session with no route out and nothing else in this gate
+# would say so. The two ends of the same fact live elsewhere: `case_internet_toggle` measures a session's own network
+# joined to it (or not) by the row's checkbox, and `case_egress_proxy` measures the proxy binary's four refusals on the
+# wire with no daemon at all.
 #
 # It **leaves all three images** and removes only its own containers and its scratch root: every later case's `serve`
 # boot starts the proxies from them, a session in this project runs the third, and removing an image a running container
-# came from would leave that container unable to restart. `case_server_deploy`'s online half removes the proxy tag again
-# because *it* asserts `changed`; the order in `serve_cases` is what makes both honest.
+# came from would leave that container unable to restart. `case_project_image_failure` removes the proxy tag again because
+# *it* asserts a build; the order in `serve_cases` is what makes both honest.
 #
 # A machine with no daemon or no python3 prints one SKIP line: `tests/images.rs` builds a test tag and asserts the same
 # things through the production `Images` path, so a skipped gate is not a silent gap.
 case_server_images() {
   local name=case_server_images root="$repo_root/target/verify-images-$$"
-  local proxy base project version tag pin plain status labels id_before control preview line answer
+  local proxy base project version tag pin plain status labels id_before line answer body
   local base_uid probe_uid invoking_uid image_uid package absent code
-  local egress_ip key_ip binds container shims log state
+  local egress_ip key_ip binds container control preview
   if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1; then
     printf 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag and reads it back)\n' "$name"
     return 0
@@ -11883,8 +11546,8 @@ case_server_images() {
   project="$(project_image)" ||
     fail "$name/project/tag" "this tree's project image tag could not be composed, so the recipe the gate runs in was not measured"
 
-  # This case owns the absent state: the deploy's own proxy containers go first (a running container pins the image
-  # it was started from, so an untag with them up fails and the build that follows would be a no-op), then every tag is
+  # This case owns the absent state: the machine's three proxies go first (a running container pins the image it was
+  # started from, so an untag with them up fails and the build that follows would be a no-op), then every tag is
   # removed — and the removal is *asserted*, because "the image was already there" is exactly the state this case
   # exists to rule out. The removal is nearly free and that is why it stays: it leaves the layer cache alone, so the
   # build after it answers every `RUN` `CACHED` (ADR-0115).
@@ -11897,46 +11560,39 @@ case_server_images() {
     assertions=$((assertions + 1))
   done
   rm -rf "$root"
-  mkdir -p "$root"
-  printf '[providers]\nopencode-go = "sk-opencode-go-verify"\n\n[sessions]\nverify-session = "hs-dummy-verify"\n' \
-    >"$root/keys.toml" || fail "$name/keys" "could not write the key file the key proxy mounts"
-  chmod 600 "$root/keys.toml"
+  # The data root and its secrets are this case's own, at the modes `doctor`'s `perms` compares: `install -d -m` for
+  # `case_doctor_quick`'s reason, because this shell's umask leaves `mkdir -p` at 0775 and the fixture has to be the
+  # tree `scripts/deploy.sh` leaves rather than this shell. The key store inside it is the boot's to make, at the mode
+  # that phase's `install` writes.
+  install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
+  mkdir -p "$root/data-projects" || fail "$name/mkdir" "could not create $root/data-projects"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  # `deploy_config`'s shape with one difference: `base_image` names the image this step is about to build, so a
-  # session's container would run what the deploy installed. `data_root` and `projects_root` stay at their defaults
-  # because `--root` prefixes them, and this case's `--root` is under `target/` (ADR-0035's mount-source rule).
-  images_config "$WORK/config-images.toml" "$control" "$preview" "$version"
-  # Steps 5, 6 and 7 belong to a later change and are real now, so a `--root` deploy reaches them: step 6 **reads**
-  # `tailscale serve status --json`, and step 6 waits for `/api/health` and then runs `doctor --full`. This machine
-  # has no `tailscaled` and nothing serving, so the two stand-ins answer instead — what this case asserts is the
-  # deploy's own reads and the images they leave, not a daemon that happens to be up.
-  shims="$WORK/$name.shims"
-  log="$WORK/$name.tailscale.log"
-  state="$WORK/$name.tailscale.state"
-  rm -f "$log" "$state"
-  deploy_machine_shims "$shims" "$log" "$state"
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
-  done
+  images_config "$WORK/config-images.toml" "$control" "$preview" "$version" "$root/data"
 
+  # ---- the build half: `image build --product`, the verb `scripts/deploy.sh`'s images phase runs ----------------
   status=0
-  PATH="$shims:$PATH" "$artifact" server deploy --verbose --root "$root/install" --config "$WORK/config-images.toml" \
-    >"$WORK/$name.deploy.out" 2>&1 || status=$?
-  # `4` is step 3's own answer for a build whose pinned musl.cc fetch did not answer: nothing was built, so this case
+  "$artifact" --config "$WORK/config-images.toml" image build --product \
+    >"$WORK/$name.build.out" 2>&1 || status=$?
+  # `4` is the build's own answer for a pinned musl.cc fetch that did not answer: nothing was built, so this case
   # measured nothing and says so with its own marker and code instead of failing a tree that is not at fault. The
   # classification itself is measured with no daemon and no network by `case_image_fetch`.
   if [ "$status" -eq 4 ]; then
-    unreachable "$name" "the deploy could not fetch the musl toolchains (exit 4), so no image was built: $(tail -2 "$WORK/$name.deploy.out")"
+    unreachable "$name" "the image build could not fetch the musl toolchains (exit 4), so no image was built: $(tail -2 "$WORK/$name.build.out")"
   fi
   [ "$status" -eq 0 ] ||
-    fail "$name/deploy/exit" "the deploy exited $status: $(tail -20 "$WORK/$name.deploy.out")"
+    fail "$name/build/exit" "image build --product exited $status: $(tail -20 "$WORK/$name.build.out")"
   assertions=$((assertions + 1))
-  grep -q '^3\. images: changed: ' "$WORK/$name.deploy.out" ||
-    fail "$name/deploy/step3" "step 3 did not build the two product images: $(cat "$WORK/$name.deploy.out")"
+  # One sentence for the whole step, naming both tags in the order the pair is built: the proxy first, because the
+  # other two containers run it.
+  grep -qxF "built 2 images: $proxy, $base" "$WORK/$name.build.out" ||
+    fail "$name/build/sentence" "the build did not say it built both product images: $(cat "$WORK/$name.build.out")"
   assertions=$((assertions + 1))
+  for image in "$proxy" "$base"; do
+    docker image inspect "$image" >/dev/null 2>&1 ||
+      fail "$name/build/present" "$image is not on this machine after the build"
+    assertions=$((assertions + 1))
+  done
 
   # The labels, on both product tags: the four facts this binary knows about itself.
   for label in version git-tag pi-version binary-sha256; do
@@ -12030,33 +11686,43 @@ case_server_images() {
     fail "$name/proxy/root" "the proxy image runs as root, so the egress proxy is refused at its first line"
   assertions=$((assertions + 1))
 
-  # The proxy image serves all three proxies, from the one entrypoint and with nothing of the host's mounted.
+  # ---- the machine's three proxies: a `serve` boot starts them, on the boot's own `egress` network -------------
+  #
+  # The boot is what replaced the deploy's step 4, so the process is `serve` and the questions are the boot's own:
+  # `/api/health` answers, `serve` created the `egress` network, and the three proxies are running on it. The shared
+  # boot this case starts from was a `stub` one; `stop_serve` first, exactly as every case that wants a machine of its
+  # own does, and the shared boot is put back at the end of the case for the cases after it.
+  stop_serve
+  start_serve "$WORK/config-images.toml" "$root/data" "$control"
+  fetch "$name" GET /api/health "Host: 127.0.0.1" ||
+    fail "$name/health" "GET /api/health did not answer on the boot's own control port"
+  expect_status "$name" "$(answer "$name")" 200
+  body="$(cat "$WORK/responses/$name.body")"
+  case "$body" in
+    *"\"version\":\"$version\""*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/health/version" "the boot's /api/health does not report this artifact's version: $body" ;;
+  esac
   docker network inspect egress >/dev/null 2>&1 ||
-    fail "$name/network" "the deploy's step 4 did not leave the egress network the proxies attach to"
+    fail "$name/network" "the serve boot did not create the egress network the proxies attach to"
   assertions=$((assertions + 1))
-  timeout 60 docker rm -f "hs_images_egress_$$" "hs_images_key_$$" >/dev/null 2>&1 || true
-  timeout 60 docker run -d --name "hs_images_egress_$$" --network egress \
-    --entrypoint /usr/local/bin/holosmith "$proxy" \
-    proxy egress --listen 0.0.0.0:3128 --allow example.com >/dev/null 2>&1 ||
-    fail "$name/egress/run" "the proxy image did not start an egress proxy"
-  assertions=$((assertions + 1))
-  # The key proxy names the identity its mount requires: this case's key file is 0600 and stays 0600, and
-  # `--cap-drop ALL` takes `DAC_OVERRIDE` with everything else, so uid 0 inside the container cannot read it and
-  # loops on `--restart` — the same rule production follows by taking the owner from the store (`KeyProxy::run_args`).
-  # The egress run above passes no `--user` on purpose: it is the one that starts as the image's own user.
-  timeout 60 docker run -d --name "hs_images_key_$$" --network egress \
-    --user "$(stat -c %u:%g "$root/keys.toml")" \
-    -v "$root/keys.toml:$root/keys.toml:ro" \
-    --entrypoint /usr/local/bin/holosmith "$proxy" \
-    proxy key --listen 0.0.0.0:8080 --keys "$root/keys.toml" >/dev/null 2>&1 ||
-    fail "$name/key/run" "the proxy image did not start a key proxy"
-  assertions=$((assertions + 1))
-  egress_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' "hs_images_egress_$$" 2>/dev/null)"
-  key_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' "hs_images_key_$$" 2>/dev/null)"
+  # The three, by name, running and on that network. `serve` warns rather than refusing when one did not start, so a
+  # boot that lost a proxy would still answer `/api/health` — which is why the containers are asked, not the log.
+  for container in hs_egress hs_key hs_mcp; do
+    [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null | tr -d '\r')" = true ] ||
+      fail "$name/proxy/run" "the serve boot left no running $container"
+    assertions=$((assertions + 1))
+    case "$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$container" 2>/dev/null | tr -d '\r')" in
+      *'"egress"'*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/proxy/network" "$container is not on the egress network the boot created" ;;
+    esac
+  done
+  egress_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' hs_egress 2>/dev/null)"
+  key_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' hs_key 2>/dev/null)"
   [ -n "$egress_ip" ] && [ -n "$key_ip" ] ||
     fail "$name/address" "a proxy container has no address on the egress network"
   assertions=$((assertions + 1))
-  # A host that is not on the allow-list: the refusal spec item 2 names, spoken to the container.
+  # A host that is not on the allow-list: the refusal spec item 2 names, spoken to the container the boot started.
+  # `[egress] allow` names `example.com`, so a 403 here is evidence of a list rather than of an empty one.
   check "$name/egress/refusal" "HTTP/1.1 403 Forbidden" \
     "$(image_proxy_ask "$egress_ip" 3128 "CONNECT not-listed.example:443 HTTP/1.1" \
       "Proxy-Authorization: Basic $(printf 'abcdef0123456789:pw' | base64)")"
@@ -12064,15 +11730,15 @@ case_server_images() {
   check "$name/key/refusal" "HTTP/1.1 403 Forbidden" \
     "$(image_proxy_ask "$key_ip" 8080 "POST /not-a-provider/v1/messages HTTP/1.1" "")"
   # Nothing of the host's binary is mounted into the egress proxy: the binary it runs is the image's own copy.
-  binds="$(docker inspect --format '{{json .HostConfig.Binds}}' "hs_images_egress_$$" 2>/dev/null)"
+  binds="$(docker inspect --format '{{json .HostConfig.Binds}}' hs_egress 2>/dev/null)"
   case "$binds" in
     null | "[]") assertions=$((assertions + 1)) ;;
     *) fail "$name/egress/binds" "the egress proxy binds the host's paths: $binds" ;;
   esac
-  for container in "hs_images_egress_$$" "hs_images_key_$$"; do
+  for container in hs_egress hs_key; do
     binds="$(docker inspect --format '{{json .HostConfig.Binds}}' "$container" 2>/dev/null)"
-    # The artifact itself, not the word "holosmith": the key proxy's own mount lives under this repository's
-    # `target/`, and a check for a substring would refuse the one mount the design keeps.
+    # The artifact itself, not the word "holosmith": the key proxy's own mount lives under this case's tree, which is
+    # itself under this repository's `target/`, and a check for a substring would refuse the one mount the design keeps.
     case "$binds" in
       *"$artifact"*) fail "$name/binds" "$container mounts the host's binary ($artifact): $binds" ;;
       *) assertions=$((assertions + 1)) ;;
@@ -12081,12 +11747,13 @@ case_server_images() {
 
   # ---- this repository's own project image: the third, built by the verb that builds a project's -------------
   #
-  # The deploy above did **not** build it, which is the point rather than an omission: a project's recipe arrives after
-  # the deploy does, so `server deploy` builds two images and a session (or this case) builds the third. The absent
+  # `image build --product` did **not** build it, which is the point rather than an omission: a project's recipe is
+  # not a product image, so the build above made two images and a session (or this case) makes the third. The absent
   # state is the one `docker image rm` above left, so what follows measures the build itself: the tag the resolver
-  # composes, one `docker build` of `docker/Dockerfile` over the base the deploy just made, and the image there after.
+  # composes, one `docker build` of `docker/Dockerfile` over the base the build above just made, and the image there
+  # after.
   if docker image inspect "$project" >/dev/null 2>&1; then
-    fail "$name/project/absent" "$project is on this machine after the deploy, and a project's recipe is not a deploy's to build"
+    fail "$name/project/absent" "$project is on this machine after `image build --product`, and a project's recipe is not that verb's to build"
   fi
   assertions=$((assertions + 1))
   code=0
@@ -12130,28 +11797,29 @@ case_server_images() {
     fail "$name/project/root" "the project image runs as root, so a session's files are root's"
   assertions=$((assertions + 1))
 
-  # The second deploy: `satisfied`, and no product image was rebuilt.
+  # The second `image build --product`: `outstanding` reads both tags as current, so the run builds nothing — which
+  # is the acceptance's "a second run changes nothing" for the step that is the most expensive to get wrong.
   # One `inspect` for both, and the newlines turned into spaces, because the same string has to be *equal* on both
   # sides: a continuation inside the quotes carries its indentation into the value, which is how this assertion read
-  # five spaces where the comparison below had one and failed a second deploy that changed nothing.
+  # five spaces where the comparison below had one and failed a second run that changed nothing.
   id_before="$(docker image inspect --format '{{.Id}}' "$proxy" "$base" | tr '\n' ' ')"
   status=0
-  PATH="$shims:$PATH" "$artifact" server deploy --verbose --root "$root/install" --config "$WORK/config-images.toml" \
+  "$artifact" --config "$WORK/config-images.toml" image build --product \
     >"$WORK/$name.again.out" 2>&1 || status=$?
   [ "$status" -eq 0 ] ||
-    fail "$name/again/exit" "the second deploy exited $status: $(tail -20 "$WORK/$name.again.out")"
+    fail "$name/again/exit" "the second image build exited $status: $(tail -20 "$WORK/$name.again.out")"
   assertions=$((assertions + 1))
-  grep -q '^3\. images: satisfied: ' "$WORK/$name.again.out" ||
-    fail "$name/again/step3" "the second run's step 3 is not satisfied: $(cat "$WORK/$name.again.out")"
+  grep -qxF 'no image needed building' "$WORK/$name.again.out" ||
+    fail "$name/again/nothing" "the second build did not say there was nothing to build: $(cat "$WORK/$name.again.out")"
   assertions=$((assertions + 1))
   check "$name/again/ids" "$id_before" \
     "$(docker image inspect --format '{{.Id}}' "$proxy" "$base" | tr '\n' ' ')"
 
-  # `doctor --full` on the machine the deploy just built: the image line names the version and the tag, which is
-  # the label comparison read back through its other caller — and it runs the self-test, which is the measurement
-  # that the image this config names can be a session's image at all. This one is deliberately **not** given the
-  # shim: a Tailscale that cannot be asked is `unknown` here, which is not a failure, and the deploy above is where
-  # the origins were measured.
+  # `doctor --full` on the machine the build and the boot just made: the image line names the version and the tag,
+  # which is the label comparison read back through its other caller — and it runs the self-test, which is the
+  # measurement that the image this config names can be a session's image at all. The boot above is still up, which is
+  # the depth this is: a held port answering `/api/health` is a pass here. This one is deliberately **not** given a
+  # shim: a Tailscale that cannot be asked is `unknown`, which is not a failure.
   status=0
   "$artifact" doctor --full --config "$WORK/config-images.toml" --root "$root/install" \
     >"$WORK/$name.doctor.out" 2>&1 || status=$?
@@ -12165,16 +11833,16 @@ case_server_images() {
     *) fail "$name/doctor/labels" "the image pass names neither the version nor the git tag: $line" ;;
   esac
 
-  # Its own containers and its scratch go, and so do the ones the deploy's step 4 started: both store readers mount
-  # a directory inside this case's tree, so removing the tree under a running container would leave it crash-looping
-  # on a mount source that is no longer there. **Every image stays** (see this case's comment), which is what a later
-  # `serve` boot needs to start the proxies again and a session in this project needs to run at all. The responder goes
-  # first: it is this case's listener, and the next case picks its own port.
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
-  timeout 60 docker rm -f "hs_images_egress_$$" "hs_images_key_$$" hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
+  # Its own containers and its scratch go: the three proxies the boot started are first, because both store readers
+  # mount a directory inside this case's tree, so removing the tree under a running container would leave it
+  # crash-looping on a mount source that is no longer there. **Every image stays** (see this case's comment), which is
+  # what a later `serve` boot needs to start the proxies again and a session in this project needs to run at all. The
+  # `egress` network stays too: it is the machine's, created by the boot, and the next boot finds it already there.
+  # The case's own boot stops first, and the shared one is put back so the cases after this one have a server.
+  stop_serve
+  timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
   rm -rf "$root"
+  start_serve
 }
 
 # The tag of this repository's own project image, and the build that makes it: `scripts/project-image.sh`'s two verbs.
@@ -13185,639 +12853,31 @@ SHIM
   rm -rf "$root"
 }
 
-# `holosmith upgrade <binary>`, the promotion pipeline (spec item 10, ADR-0082).
+# the update route, end to end, over the artifact, a stand-in `systemd-run` and the **candidate tree's own
+# `scripts/deploy.sh`**: the two routes, the job the route starts **outside** the service it replaces, the promotion that
+# job performs, and the report read back out of the data root by a process that did not start it (ADR-0110, ADR-0134).
 #
-# Four arms. Two need nothing but the artifact — the review gate is a refusal, and a candidate compared against a
-# database one schema newer is a refusal, both **before** anything of the pipeline is asked of the machine (the floor's
-# own `systemctl --version` is the one child they run). Two need the daemon and a serving machine: the real pipeline
-# (a `systemctl` stand-in that starts the release `current` names, a `docker` stand-in that fakes **only** the two
-# product images so the real smoke run still measures the candidate, and a real drain over a real socket), and the
-# rollback — the same promotion with a stand-in whose first restart starts nothing that can serve, so the 20-second
-# poll fails and the symlink goes back by itself.
+# **The job's program is the route's and not this case's.** `POST /api/update` runs the checkout `[update] source` names,
+# so the fixture here carries the tree's real `scripts/deploy.sh` — with the two templates it renders the config and the
+# unit from, which is the shape `--ssh` also copies — a `scripts/build.sh` standing in for the tree's own (the route
+# passes no `--binary` and no `--no-build`, so a promotion of this fixture runs a build phase), and a stand-in gate. The
+# gate is the one thing that must not be real: a pass of `scripts/verify.sh` inside a promotion is three quarters of an
+# hour, and `case_deploy_with_gate` is where the wrapper's nine statuses and their report are measured.
 #
-# What the order is measured by: the printed step lines (each is printed by the step that does the work), the
-# **recorded children** (the two `docker build`s, then the `systemctl --user restart`), and the effects — a session the drain
-# stopped is `idle` again after the restart, and a backup exists before `current` moves. What it cannot measure is a
-# real systemd: there is none on this machine, so the "restart" is the stand-in's own start of the binary `current`
-# names, and this comment is where that is disclosed.
-case_upgrade() {
-  local name=case_upgrade root="$repo_root/target/verify-upgrade-$$"
-  # The whole tree stays under `target/`, data root included, because `promote` puts the smoke run's root at
-  # `<data root>/smoke` and a smoke run's root is a **container mount source** — the smoke session mounts its worktree
-  # and `pi-home` from under it — which has to be a path the daemon can see. The drain socket that follows from it is
-  # the checkout's too: `serve` binds `<data root>/run/drain.sock` and the promotion dials
-  # `admin_dir(&config.data_root)`, with no flag of its own to move it, so the length guard below is what audits that.
-  local data="$root/data" projects="$root/projects" admin="$root/data/run" config="$root/config.toml"
-  local bin="$root/bin" candidate="$root/candidate/holosmith" state="$root/state"
-  local docker_log="$root/docker.argv" systemctl_log="$root/systemctl.argv" serve_log="$root/serve.log"
-  local pid_file="$root/serve.pid" broken="$root/broken" version tag digest status answer port line schema
-  local first second session snapshots unit
-  rm -rf "$root"
-  mkdir -p "$bin" "$data" "$projects" "$admin" "$root/candidate" "$state"
-  # The unit a deploy writes is the user manager's file beside the config (ADR-0088), so it is not in the state tree
-  # this case builds by hand and both arms that write it make its directory first.
-  unit="$(unit_for "$config")"
-  mkdir -p "$(dirname "$unit")"
-
-  # The candidate is this tree's artifact with the two files a release directory holds beside each other, so the
-  # promotion's own ELF check, digest check and `version --json` are all measured over real bytes.
-  cp "$artifact" "$candidate"
-  digest="$(sha256sum "$candidate" | cut -d' ' -f1)"
-  printf '%s  holosmith\n' "$digest" >"$root/candidate/holosmith.sha256"
-  version="$("$artifact" version | sed -n 's/^version //p')"
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  [ -n "$version" ] && [ -n "$tag" ] || fail "$name/version" "the artifact reports no version or tag"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\nprojects_root = "%s"\ndata_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\n' \
-    "$owner" "$projects" "$data" >"$config"
-
-  # ---- 1. the review gate is a refusal, and it happens before anything is asked ---------------------
-  # These two arms run a promotion's own checks, and the first of those is the systemd floor: one `systemctl --version`
-  # child, asked before the review gate and before the schema. The manager a host has is not this arm's subject — a
-  # host under the floor would refuse here and this case would lose both of the sentences it measures — so the two arms
-  # are given a stand-in of their own, answering a version at the floor and nothing else. The stand-in the daemon arms
-  # below write replaces this file, so this is only the manager arms 1 and 2 reach.
-  cat >"$bin/systemctl" <<'SHIM'
-#!/bin/sh
-[ "$1" = "--version" ] && printf 'systemd 255 (255.4-1ubuntu8.18)\n'
-exit 0
-SHIM
-  chmod 0755 "$bin/systemctl"
-
-  status=0
-  answer="$(PATH="$bin:$PATH" "$artifact" --config "$config" upgrade "$candidate" --root "$root" 2>&1)" || status=$?
-  check "$name/review/exit" 1 "$status"
-  case "$answer" in
-    *"review gate"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/review/sentence" "the refusal does not name the gate: $answer" ;;
-  esac
-  [ ! -e "$root/opt" ] ||
-    fail "$name/review/release" "a refused promotion wrote a release tree: $(find "$root" -mindepth 1 -maxdepth 2 | head -3)"
-  [ ! -e "$data/backups" ] ||
-    fail "$name/review/backup" "a refused promotion wrote a backup: $(find "$data/backups" -mindepth 1 | head -3)"
-
-  # ---- 2. a candidate older than the database is refused ------------------------------------------
-  # One more than the schema the **artifact** reports, read from its own `version --json`: a hard-coded number stops
-  # being "newer" the day this build ships that schema, and this arm would then fail for the wrong reason.
-  schema="$("$artifact" version | sed -n 's/^schema_version //p')"
-  if [ -n "$schema" ] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$data/app.db" "$schema" <<'PY'
-import sqlite3, sys
-path, newer = sys.argv[1], int(sys.argv[2]) + 1
-connection = sqlite3.connect(path)
-connection.execute(
-    "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)"
-)
-for version in range(1, newer + 1):
-    connection.execute(
-        "INSERT OR REPLACE INTO schema_version (version, name, applied_at) VALUES (?, 'a release', 0)",
-        (version,),
-    )
-connection.commit()
-PY
-    status=0
-    answer="$(PATH="$bin:$PATH" "$artifact" --config "$config" upgrade "$candidate" --acknowledge-review --root "$root" 2>&1)" ||
-      status=$?
-    check "$name/schema/exit" 1 "$status"
-    case "$answer" in
-      *"older than the database"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/schema/sentence" "the refusal does not name the schema: $answer" ;;
-    esac
-    [ ! -e "$root/opt" ] ||
-      fail "$name/schema/release" "a refused candidate wrote a release tree"
-    [ ! -e "$data/backups" ] ||
-      fail "$name/schema/backup" "a refused candidate wrote a backup"
-    rm -f "$data/app.db"
-  else
-    printf 'note %s: no python3 to make a database from a newer release, so the schema refusal was not measured\n' "$name"
-  fi
-
-  # Everything below starts a server whose port the promotion's health poll reads from the config, so the two have to
-  # agree: `--port 0` is what re-derives a control origin, and a config's port does not (ADR-0007), so the origin is
-  # spelled here as the listener is.
-  if ! command -v docker >/dev/null 2>&1 || ! timeout 60 docker version >/dev/null 2>&1; then
-    printf 'note %s: no Docker daemon answers, so the promotion and its rollback were not measured (the two refusals were)\n' "$name"
-    rm -rf "$root"
-    return 0
-  fi
-  # The length guard, here rather than at the top: the two refusals above dial nothing, so a path the kernel will not
-  # take costs only the arms from this one down. The helper prints the SKIP naming the depth, and the tree is cleaned up
-  # first, in the shape the no-daemon arm above uses, so a skip leaves nothing behind.
-  if ! unix_socket_fits "$name" "$admin/drain.sock"; then
-    rm -rf "$root"
-    return 0
-  fi
-  port="$(free_port)"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\nkeep_releases = 3\ndata_root = "%s"\n' \
-    "$owner" "$port" "$port" "$projects" "$data" >"$config"
-
-  # The stand-ins. `docker` is the one two cases share (`fake_product_images`), and `systemctl` is the manager this
-  # case's own unit answers to.
-  fake_product_images "$bin" "$docker_log" "$state"
-  # `systemctl` is what systemd would be: on `restart` it stops what is running and starts the binary the unit's
-  # `ExecStart` names — read through `current`, which is the whole point of the layout. \`HS_BREAK_FIRST\` is the
-  # failure the rollback arm injects: the first restart starts a `serve` with no config, so nothing answers the
-  # candidate's health poll and the promotion has to put the previous release back by itself. The verbs ask the
-  # **user** manager (ADR-0088 D2), so `--user` is recorded above and dropped here: the manager this stand-in is
-  # already that one, and the flag is the case's own assertion rather than something it has to act on.
-  cat >"$bin/systemctl" <<SHIM
-#!/bin/sh
-{
-  printf 'systemctl'
-  for argument in "\$@"; do printf ' %s' "\$argument"; done
-  printf '\n'
-} >>"$systemctl_log"
-[ "\$1" = "--user" ] && shift
-case "\$1" in
-  daemon-reload) exit 0 ;;
-  restart)
-    if [ -f "$pid_file" ]; then
-      old="\$(cat "$pid_file")"
-      kill "\$old" 2>/dev/null || true
-      for _ in \$(seq 1 100); do kill -0 "\$old" 2>/dev/null || break; sleep 0.05; done
-    fi
-    exe="\$(readlink -f "$root/current")/holosmith"
-    if [ "\${HS_BREAK_FIRST:-0}" = 1 ] && [ ! -f "$broken" ]; then
-      : >"$broken"
-      "\$exe" serve --config /nonexistent/holosmith.toml >>"$serve_log" 2>&1 &
-    else
-      "\$exe" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
-    fi
-    printf '%s\n' "\$!" >"$pid_file"
-    exit 0
-    ;;
-esac
-exit 0
-SHIM
-  # No `sudo` stand-in: the restart is the operator's own `systemctl --user`, so the stand-in above is reached
-  # through this case's PATH with no escalation between the verbs and it. A promotion that started escalating again
-  # would find no `sudo` here to reach, and its restart would not answer.
-  chmod 0755 "$bin/docker" "$bin/systemctl"
-
-  # A machine that has promoted before: one release, `current` pointing at it, and the unit a deploy wrote through it.
-  # That release is the promotion's **previous** one and what a rollback goes back to, so this case starts from the
-  # state a second promotion is in rather than from a machine with no release tree at all.
-  mkdir -p "$root/releases/old"
-  cp "$candidate" "$root/releases/old/holosmith"
-  cp "$root/candidate/holosmith.sha256" "$root/releases/old/holosmith.sha256"
-  ln -s releases/old "$root/current"
-  # the prune arm: two older releases (explicit mtimes, so the tree's order is this case's) and a directory the
-  # tree does not recognise. After the promotion below the tree holds four releases and the config keeps three, so
-  # exactly `ancient1` goes — the live release, the rollback target (`releases/old`) and the newest of the rest stay.
-  for line in ancient1 ancient2; do
-    mkdir -p "$root/releases/$line"
-    cp "$candidate" "$root/releases/$line/holosmith"
-    cp "$root/candidate/holosmith.sha256" "$root/releases/$line/holosmith.sha256"
-  done
-  touch -d @1700000001 "$root/releases/ancient1"
-  touch -d @1700000002 "$root/releases/ancient2"
-  mkdir -p "$root/releases/keepme"
-  printf 'not a release: no holosmith here\n' >"$root/releases/keepme/README"
-  printf '[Unit]\nDescription=Holosmith server\n\n[Service]\nExecStart=%s/current/holosmith serve\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n' \
-    "$root" >"$unit"
-
-  # The machine, serving: the same argv the stand-in replays, so the promotion's drain socket is this run's own.
-  "$artifact" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
-  extra_pid=$!
-  printf '%s\n' "$extra_pid" >"$pid_file"
-  for _ in $(seq 1 200); do
-    (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null && break
-    kill -0 "$extra_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  # One idle session, which the drain stops and the boot after each restart has to bring back.
-  fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-upgrade-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  session="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/${name}_create.body")"
-  [ -n "$session" ] || fail "$name/create/id" "the response names no id: $(cat "$WORK/responses/${name}_create.body")"
-  for _ in $(seq 1 400); do
-    fetch "${name}_idle" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_idle")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_idle")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/idle" "the session never reached idle: $(cat "$WORK/responses/${name}_idle.body")" ;;
-  esac
-
-  # ---- 3. the rollback: a candidate whose new version never answers ---------------------------------
-  status=0
-  HS_BREAK_FIRST=1 PATH="$bin:$PATH" "$artifact" --config "$config" upgrade "$candidate" --acknowledge-review \
-    --root "$root" --wait 30s >"$WORK/$name.rollback.out" 2>&1 || status=$?
-  check "$name/rollback/exit" 1 "$status"
-  if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
-  case "$(cat "$WORK/$name.rollback.out")" in
-    *"rolled back"*"is live again"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/rollback/sentence" "the rollback did not say what is live now: $(tail -5 "$WORK/$name.rollback.out")" ;;
-  esac
-  grep -q '^upgrade: health: no answer with ' "$WORK/$name.rollback.out" ||
-    fail "$name/rollback/health" "the poll did not report giving up: $(tail -5 "$WORK/$name.rollback.out")"
-  [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 2 ] ||
-    fail "$name/rollback/restarts" "the rollback did not restart the service a second time: $(cat "$systemctl_log")"
-  check "$name/rollback/current" "releases/old" "$(readlink "$root/current")"
-  grep -q "^upgrade: live: releases/old ($version, $tag) (the candidate was not made live), backup $data/backups/app-" \
-    "$WORK/$name.rollback.out" ||
-    fail "$name/rollback/live" "the rollback's last line does not name the release and version that are live: $(tail -3 "$WORK/$name.rollback.out")"
-  # The session the drain stopped came back with the release that was switched back to.
-  for _ in $(seq 1 400); do
-    fetch "${name}_resumed" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_resumed")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_resumed")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/resumed" "the session the drain stopped did not come back idle: $(cat "$WORK/responses/${name}_resumed.body")" ;;
-  esac
-  assertions=$((assertions + 2))
-
-  # ---- 4. the promotion, in the spec's order ------------------------------------------------------
-  status=0
-  PATH="$bin:$PATH" "$artifact" --config "$config" upgrade "$candidate" --acknowledge-review \
-    --root "$root" --wait 30s >"$WORK/$name.run.out" 2>&1 || status=$?
-  check "$name/run/exit" 0 "$status"
-  if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
-
-  # The steps, in the spec's order. Each line is printed by the step that does the work, so the order of the lines is
-  # the order of the work; the recorded children below back the three that have one.
-  first=0
-  for line in "smoke: passed" "images: " "drain: drained" "backup: " "release: " "current: " "restart: " "health: " "live: "; do
-    second="$(sed -n "/^upgrade: $line/=" "$WORK/$name.run.out" | head -1)"
-    [ -n "$second" ] || fail "$name/order" "no 'upgrade: $line' line: $(cat "$WORK/$name.run.out")"
-    [ "$second" -gt "$first" ] || fail "$name/order" "'upgrade: $line' is out of order: $(cat "$WORK/$name.run.out")"
-    first="$second"
-    assertions=$((assertions + 1))
-  done
-  # The images were built by the promotion before this one, so this one reads them as current: the acceptance's "only
-  # when the binary or a pinned version changed", measured by a second promotion of the same candidate.
-  grep -q '^upgrade: images: no image needed building$' "$WORK/$name.run.out" ||
-    fail "$name/images/current" "a second promotion rebuilt the images: $(cat "$WORK/$name.run.out")"
-  [ "$(grep -c -- "^docker build -t holosmith-proxy:$version" "$docker_log")" -eq 1 ] ||
-    fail "$name/images/once" "the proxy image was built more than once for one candidate: $(cat "$docker_log")"
-  grep -qF -- "HOLOSMITH_BINARY_SHA256=$digest" "$docker_log" ||
-    fail "$name/images/digest" "the images were not built from the candidate's bytes: $(cat "$docker_log")"
-  grep -q '^systemctl --user restart holosmith.service$' "$systemctl_log" ||
-    fail "$name/restart" "the promotion did not restart the unit: $(cat "$systemctl_log")"
-  # The restart is the **last** child: after the drain and after the images.
-  tail -1 "$systemctl_log" | grep -qx 'systemctl --user restart holosmith.service' ||
-    fail "$name/restart/last" "the restart is not the last child the promotion ran: $(cat "$systemctl_log")"
-  assertions=$((assertions + 3))
-
-  # The effects: the release, the link, the backups, and the session the drain stopped.
-  check "$name/current" "releases/$tag" "$(readlink "$root/current")"
-  cmp -s "$root/releases/$tag/holosmith" "$candidate" ||
-    fail "$name/release" "the release's binary is not the candidate's bytes"
-  snapshots="$(ls "$data"/backups/app-*.db 2>/dev/null | wc -l)"
-  [ "$snapshots" -eq 2 ] ||
-    fail "$name/backup" "two promotions did not write two snapshots: $(ls "$data/backups" 2>/dev/null)"
-  # The newest snapshot is a database, not a note: SQLite's own fifteen-byte header, read from the file.
-  for snapshot in "$data"/backups/app-*.db; do
-    head -c 15 "$snapshot" | grep -q 'SQLite format 3' ||
-      fail "$name/backup/db" "a snapshot is not a database: $snapshot"
-    assertions=$((assertions + 1))
-  done
-  case "$(cat "$WORK/$name.run.out")" in
-    *"stopped: 1 session with reason server_restart"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/drain/session" "the drain did not stop the idle session: $(cat "$WORK/$name.run.out")" ;;
-  esac
-  for _ in $(seq 1 400); do
-    fetch "${name}_back" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_back")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_back")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/back" "the session the drain stopped did not come back idle: $(cat "$WORK/responses/${name}_back.body")" ;;
-  esac
-  # The last line: the version that is now live, and the backup this promotion took.
-  grep -q "^upgrade: live: $version ($tag), backup $data/backups/app-" "$WORK/$name.run.out" ||
-    fail "$name/live" "the last line does not name the version and the backup: $(tail -3 "$WORK/$name.run.out")"
-  assertions=$((assertions + 2))
-
-  # the prune is the promotion's last step, and it is the tree's own order that decides. Four releases, three
-  # kept: the live one and the rollback target (`releases/old`, which the print above names) are reserved, the newest
-  # of the rest stays, and `ancient1` is the one that goes.
-  grep -q '^upgrade: prune: kept 3 of 4 (keep_releases = 3); removed: releases/ancient1$' "$WORK/$name.run.out" ||
-    fail "$name/prune/line" "the promotion did not prune: $(tail -3 "$WORK/$name.run.out")"
-  assertions=$((assertions + 1))
-  # It is the *last* line, which is what "the promotion's last step" means: a prune before the health poll would print
-  # above `live:` and leave a failed promotion with a pruned tree.
-  check "$name/prune/last" "upgrade: prune: kept 3 of 4 (keep_releases = 3); removed: releases/ancient1" \
-    "$(tail -1 "$WORK/$name.run.out")"
-  [ ! -e "$root/releases/ancient1" ] ||
-    fail "$name/prune/removed" "the oldest release survived the prune: $(ls "$root/releases")"
-  assertions=$((assertions + 1))
-  for line in "$tag" old ancient2; do
-    [ -d "$root/releases/$line" ] ||
-      fail "$name/prune/kept" "the prune removed releases/$line: $(ls "$root/releases")"
-    assertions=$((assertions + 1))
-  done
-  # A directory the tree does not recognise is not a release: it is not counted and never deleted.
-  [ -f "$root/releases/keepme/README" ] ||
-    fail "$name/prune/unrecognised" "the prune removed a directory that is not a release"
-  assertions=$((assertions + 1))
-
-  kill "$extra_pid" 2>/dev/null || true
-  extra_pid=""
-  # Nothing of the run's own is left on the machine: the smoke run removed its container, its network and its proxies.
-  [ -z "$(docker ps -aq --filter 'name=smoke_' 2>/dev/null || true)" ] ||
-    fail "$name/smoke/container" "a smoke container outlived the promotion"
-  [ -z "$(docker network ls -q --filter 'name=smoke_' 2>/dev/null || true)" ] ||
-    fail "$name/smoke/network" "a smoke network outlived the promotion"
-  assertions=$((assertions + 2))
-
-  rm -rf "$root"
-}
-
-# the rollback verb. Four arms, and the interesting ones need neither a daemon nor an image: a rollback runs no
-# smoke test, builds nothing and takes no backup, so what is measured here is the *release tree*, the drain, one
-# restart and one health answer. The `systemctl` stand-in does what systemd would (stop what runs, start what
-# `current` names) and records what `current` named at the moment it restarted, which is how "drains first, points
-# `current` at the previous release, restarts" becomes an order the artifact's own output and the tree prove.
-case_rollback() {
-  local name=case_rollback root="$repo_root/target/verify-rollback-$$"
-  # The data root, not merely the admin directory, is `$WORK`'s: the socket is `<data root>/run/drain.sock` and the
-  # verb dials `admin_dir(&config.data_root)` with no flag of its own, so the two only agree when the data root moves.
-  # Nothing here is a mount source — the backend is `stub` and no container starts — so a `mktemp -d` of about 20 bytes
-  # is the right home for it, and the checkout's depth leaves the path; the release trees, the config, the stand-ins and
-  # the unit stay under `target/`.
-  local data="$WORK/$name/data" projects="$root/projects"
-  local admin="$data/run" config="$root/config.toml"
-  local bin="$root/bin" systemctl_log="$root/systemctl.argv" serve_log="$root/serve.log"
-  local pid_file="$root/serve.pid" restart_view="$root/restart.current"
-  local releases="$root/releases" link="$root/current"
-  local unit
-  local version tag digest status answer port line first second session schema
-  rm -rf "$root" "$WORK/$name"
-  mkdir -p "$bin" "$data" "$projects" "$admin"
-  # The unit is the user manager's file beside `--config`, not a file under `--root` (ADR-0088).
-  unit="$(unit_for "$config")"
-  mkdir -p "$(dirname "$unit")"
-
-  # The release every arm moves between: this tree's artifact, because a rollback reads its target's own
-  # `version --json` — the version the poll waits for and the schema the database is compared with.
-  digest="$(sha256sum "$artifact" | cut -d' ' -f1)"
-  version="$("$artifact" version | sed -n 's/^version //p')"
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  [ -n "$version" ] && [ -n "$tag" ] || fail "$name/version" "the artifact reports no version or tag"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\nprojects_root = "%s"\ndata_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\n' \
-    "$owner" "$projects" "$data" >"$config"
-
-  # `systemctl` is what systemd would be for this unit: it records its argv, records what `current` names, stops what
-  # runs and starts the binary the link names. `HS_BREAK_RESTART=1` is the last arm's injection — the service is
-  # stopped and nothing is started, so the rollback's own poll has nothing to find. The verb asks the **user**
-  # manager (ADR-0088 D2), so `--user` is recorded above and dropped here: this stand-in already is that manager.
-  cat >"$bin/systemctl" <<SHIM
-#!/bin/sh
-{
-  printf 'systemctl'
-  for argument in "\$@"; do printf ' %s' "\$argument"; done
-  printf '\n'
-} >>"$systemctl_log"
-[ "\$1" = "--user" ] && shift
-case "\$1" in
-  daemon-reload) exit 0 ;;
-  restart)
-    readlink -f "$link" >"$restart_view"
-    if [ -f "$pid_file" ]; then
-      old="\$(cat "$pid_file")"
-      kill "\$old" 2>/dev/null || true
-      for _ in \$(seq 1 100); do kill -0 "\$old" 2>/dev/null || break; sleep 0.05; done
-    fi
-    [ "\${HS_BREAK_RESTART:-0}" = 1 ] && exit 0
-    exe="\$(readlink -f "$link")/holosmith"
-    "\$exe" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
-    printf '%s\\n' "\$!" >"$pid_file"
-    exit 0
-    ;;
-esac
-exit 0
-SHIM
-  # No `sudo` stand-in: the restart is the operator's own `systemctl --user` and needs no escalation, so the stand-in
-  # above is what the verb reaches through this case's PATH. See `case_upgrade`'s note.
-  chmod 0755 "$bin/systemctl"
-
-  # ---- 1. the trees a rollback cannot go back in, and a `--to` that names nothing --------------------------------
-  # A machine that has never promoted: no `current` at all, so there is no release to go one back from.
-  status=0
-  answer="$(PATH="$bin:$PATH" "$artifact" --config "$config" rollback --root "$root/empty" 2>&1)" || status=$?
-  check "$name/none/exit" 1 "$status"
-  case "$answer" in
-    *"has never promoted"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/none/sentence" "the refusal does not say the machine never promoted: $answer" ;;
-  esac
-  [ ! -e "$root/empty" ] || fail "$name/none/tree" "a refused rollback wrote an install tree"
-
-  # One release, `current` on it: there is nothing behind it, and the sentence names the flag that could ask for one.
-  mkdir -p "$root/single/releases/only"
-  cp "$artifact" "$root/single/releases/only/holosmith"
-  ln -s releases/only "$root/single/current"
-  status=0
-  answer="$(PATH="$bin:$PATH" "$artifact" --config "$config" rollback --root "$root/single" 2>&1)" || status=$?
-  check "$name/only/exit" 1 "$status"
-  case "$answer" in
-    *"oldest release this tree holds"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/only/sentence" "the one-release refusal does not say it is the oldest: $answer" ;;
-  esac
-  check "$name/only/link" "releases/only" "$(readlink "$root/single/current")"
-
-  # The tree the served arms use: three releases, written in the order `one`, `two`, `three`, with `current` on the
-  # newest. The mtimes are set explicitly, because they are the tree's order — a tag is `git describe`'s answer and
-  # does not sort (`f2b3886-dirty` sorts above `v0.1.0`), so a name order would walk into a hash.
-  
-  for line in one two three; do
-    mkdir -p "$releases/$line"
-    cp "$artifact" "$releases/$line/holosmith"
-    printf '%s  holosmith\n' "$digest" >"$releases/$line/holosmith.sha256"
-  done
-  touch -d @1700000001 "$releases/one"
-  touch -d @1700000002 "$releases/two"
-  touch -d @1700000003 "$releases/three"
-  ln -s releases/three "$link"
-  printf '[Unit]\nDescription=Holosmith server\n\n[Service]\nExecStart=%s/current/holosmith serve\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n' \
-    "$root" >"$unit"
-  [ ! -s "$systemctl_log" ] || fail "$name/early/restart" "a refused rollback restarted the service: $(cat "$systemctl_log")"
-
-  # A tag that is not in the tree: the refusal lists the ones that are, so an operator can copy one out of it.
-  status=0
-  answer="$(PATH="$bin:$PATH" "$artifact" --config "$config" rollback --root "$root" --to nowhere 2>&1)" || status=$?
-  check "$name/to/exit" 1 "$status"
-  case "$answer" in
-    *"names no release in this tree"*"three, two, one"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/to/sentence" "the --to refusal does not list the tree in its own order: $answer" ;;
-  esac
-  check "$name/to/link" "releases/three" "$(readlink "$link")"
-
-  # ---- 2. a database from a newer release is refused before the drain, with the link where it was ----------------
-  schema="$("$artifact" version | sed -n 's/^schema_version //p')"
-  if [ -n "$schema" ] && command -v python3 >/dev/null 2>&1; then
-    python3 - "$data/app.db" "$schema" <<'PY'
-import sqlite3, sys
-path, newer = sys.argv[1], int(sys.argv[2]) + 1
-connection = sqlite3.connect(path)
-connection.execute(
-    "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)"
-)
-for version in range(1, newer + 1):
-    connection.execute(
-        "INSERT OR REPLACE INTO schema_version (version, name, applied_at) VALUES (?, 'a release', 0)",
-        (version,),
-    )
-connection.commit()
-PY
-    status=0
-    answer="$(PATH="$bin:$PATH" "$artifact" --config "$config" rollback --root "$root" 2>&1)" || status=$?
-    check "$name/schema/exit" 1 "$status"
-    case "$answer" in
-      *"older than the database"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/schema/sentence" "the refusal does not name the schema: $answer" ;;
-    esac
-    # The acceptance's "with a clear explanation": the pre-line that would refuse it after a restart, and the rule
-    # that makes a rollback safe without a restore.
-    case "$answer" in
-      *"doctor --quick"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/schema/quick" "the refusal does not name the pre-line that would refuse it: $answer" ;;
-    esac
-    check "$name/schema/link" "releases/three" "$(readlink "$link")"
-    [ ! -s "$systemctl_log" ] || fail "$name/schema/restart" "a refused rollback restarted the service: $(cat "$systemctl_log")"
-    [ ! -s "$restart_view" ] || fail "$name/schema/view" "a refused rollback recorded a restart: $(cat "$restart_view")"
-    # The database the served arms use is this build's own: the boot below writes it.
-    rm -f "$data/app.db"
-  else
-    printf 'note %s: no python3 to make a database from a newer release, so the schema refusal was not measured\n' "$name"
-  fi
-
-  # The length guard, here rather than at the top: the three tree refusals above dial nothing, so a path the kernel will
-  # not take costs only the arms from here down. The helper prints the SKIP naming the depth, and the trees are cleaned
-  # up first, in the shape `case_upgrade`'s no-daemon arm uses, so a skip leaves nothing behind.
-  if ! unix_socket_fits "$name" "$admin/drain.sock"; then
-    rm -rf "$root" "$WORK/$name"
-    return 0
-  fi
-  # Everything below needs a machine serving on the port the config names, so the origin is spelled to match it: a
-  # config's port does not re-derive `control_origin` (`--port 0` does).
-  port="$(free_port)"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\ndata_root = "%s"\n' \
-    "$owner" "$port" "$port" "$projects" "$data" >"$config"
-
-  # The machine, serving: the same argv the stand-in replays, so the rollback's drain socket is this run's own.
-  "$artifact" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
-  extra_pid=$!
-  printf '%s\n' "$extra_pid" >"$pid_file"
-  for _ in $(seq 1 200); do
-    (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null && break
-    kill -0 "$extra_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  # One idle session, which the drain stops and the boot after the restart has to bring back.
-  fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-rollback-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  session="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/${name}_create.body")"
-  [ -n "$session" ] || fail "$name/create/id" "the response names no id: $(cat "$WORK/responses/${name}_create.body")"
-  for _ in $(seq 1 400); do
-    fetch "${name}_idle" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_idle")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_idle")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/idle" "the session never reached idle: $(cat "$WORK/responses/${name}_idle.body")" ;;
-  esac
-
-  # ---- 3. the rollback: `current` moves back one release, and the machine serves it ------------------------------
-  status=0
-  PATH="$bin:$PATH" "$artifact" --config "$config" rollback --root "$root" --wait 30s \
-    >"$WORK/$name.rollback.out" 2>&1 || status=$?
-  check "$name/rollback/exit" 0 "$status"
-  if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
-
-  # The steps, in the acceptance's order. Each line is printed by the step that does the work, so the order of the
-  # lines is the order of the work — and the recorded restart below backs the one part of it a line cannot.
-  first=0
-  for line in "target: " "unit: " "drain: drained" "current: " "restart: " "health: " "live: "; do
-    second="$(sed -n "/^rollback: $line/=" "$WORK/$name.rollback.out" | head -1)"
-    [ -n "$second" ] || fail "$name/order" "no 'rollback: $line' line: $(cat "$WORK/$name.rollback.out")"
-    [ "$second" -gt "$first" ] || fail "$name/order" "'rollback: $line' is out of order: $(cat "$WORK/$name.rollback.out")"
-    first="$second"
-    assertions=$((assertions + 1))
-  done
-  # The effects. One restart, and what `current` named when it ran: the switch is *before* the restart, which is what
-  # makes the newly started process the release the rollback chose.
-  check "$name/current" "releases/two" "$(readlink "$link")"
-  [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 1 ] ||
-    fail "$name/restarts" "the rollback did not restart the service exactly once: $(cat "$systemctl_log")"
-  check "$name/switch/before" "$root/releases/two" "$(cat "$restart_view" 2>/dev/null)"
-  # The drain stopped the session, and the boot the restart started brought it back — the acceptance's "sessions survive
-  # the rollback in `idle` or `stopped`, never `error`".
-  case "$(cat "$WORK/$name.rollback.out")" in
-    *"stopped: 1 session with reason server_restart"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/drain/session" "the drain did not stop the idle session: $(cat "$WORK/$name.rollback.out")" ;;
-  esac
-  for _ in $(seq 1 400); do
-    fetch "${name}_back" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_back")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_back")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/back" "the session the drain stopped did not come back idle: $(cat "$WORK/responses/${name}_back.body")" ;;
-  esac
-  grep -q "^rollback: live: releases/two ($version, $tag), serving$" "$WORK/$name.rollback.out" ||
-    fail "$name/live" "the last line does not name the release that is serving: $(tail -3 "$WORK/$name.rollback.out")"
-  assertions=$((assertions + 1))
-
-  # ---- 4. a rollback whose own restart serves nothing says so loudly, and does not move the link again ----------
-  status=0
-  HS_BREAK_RESTART=1 PATH="$bin:$PATH" "$artifact" --config "$config" rollback --root "$root" --wait 30s \
-    >"$WORK/$name.unanswered.out" 2>&1 || status=$?
-  extra_pid=""
-  check "$name/unanswered/exit" 1 "$status"
-  case "$(cat "$WORK/$name.unanswered.out")" in
-    *"systemctl --user status holosmith.service"*"journalctl --user -u holosmith.service"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/unanswered/next" "the failure names no next step: $(tail -4 "$WORK/$name.unanswered.out")" ;;
-  esac
-  # The way back forward is the same switch, and the sentence names the release this one came from (two, which is now
-  # *newer* than the live one and is therefore legal for `--to`).
-  case "$(cat "$WORK/$name.unanswered.out")" in
-    *"--to two"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/unanswered/back" "the failure does not say how to go forward again: $(tail -4 "$WORK/$name.unanswered.out")" ;;
-  esac
-  check "$name/unanswered/current" "releases/one" "$(readlink "$link")"
-  [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 2 ] ||
-    fail "$name/unanswered/restarts" "the failed rollback did not restart the service once: $(cat "$systemctl_log")"
-
-  kill "$extra_pid" 2>/dev/null || true
-  extra_pid=""
-  rm -rf "$root" "$WORK/$name"
-}
-
-# the update route, end to end, over the artifact and a stand-in `systemd-run`: the two routes, the job the route
-# starts **outside** the service it replaces, the restart that job performs, and the report read back out of the data
-# root by a process that did not start it (ADR-0110).
+# **Both arms have a green gate, and what differs is after it.** Arm 1 makes the manager's first restart start a release
+# that never answers, so the script's fixed twenty-second poll runs out, `current` goes back to the release the machine
+# had, and the run ends 1 with a report saying so; arm 2 promotes, and the `GET` that answers afterwards is the one thing
+# this case exists to measure — a `202`, a job in a session of its own, and a report written by a process the restart
+# replaced. A refused gate is `case_deploy_with_gate`'s subject, and a third spelling of it here would be one more thing
+# to keep right.
 #
-# `case_upgrade` already promotes a real release over a real drain socket and watches a candidate that never answers
-# get the previous release back; `case_rollback` measures the verb. What neither can show is the route pair: a `POST`
-# that answers `202` and starts a transient unit, a `GET` that keeps answering *after* the restart the job performs, and
-# a process answering `/api/health` that is the one the promotion switched to. So this case measures only those, and it
-# must not run a real gate: `[update] source` points at a fixture checkout whose `scripts/verify-in-container.sh` records
-# its argv and exits 0, which is the one thing about a promotion's gate that would otherwise cost three quarters of an
-# hour.
+# **The machine's root is `$WORK` and not the checkout.** A promotion's drain socket is `<--root>/data/run/drain.sock` —
+# `serve` binds it and the script dials `--admin-dir <data>/run` from its own root — and `AF_UNIX` caps a name at 107
+# bytes, which a checkout path of this depth plus `data/run/drain.sock` overruns by twenty. The same root is the smoke
+# run's parent (`<data>/smoke`), a **bind source**, so it also has to be a path the daemon resolves;
+# `daemon_sees_mount` is the guard that measures that rather than assuming it, because a mount source is resolved in the
+# host's namespace (ADR-0035) and this `$WORK` is the host's own `mktemp -d` while `scripts/verify-in-container.sh` maps
+# the gate's work root to `/verify-work`, which is not a path this machine's daemon resolves at all.
 #
 # **Both arms promote the same artifact, and no version difference is asserted.** `/api/health`'s `version` is
 # `env!("CARGO_PKG_VERSION")`, a compile-time constant, and both releases this machine holds are one build of one tree —
@@ -13825,23 +12885,19 @@ PY
 # either, and the reason is measured: a release build is thin-LTO'd, so rustc materialises that five-byte constant as
 # split movabs immediates rather than one .rodata blob (`strings -a` finds no `^0\.1\.0$` at all), and a byte
 # substitution cannot reach it. So what this case measures instead is the release **directory** the process answering the
-# port runs from — `readlink /proc/<pid>/exe`, which names `releases/old/holosmith` after a rollback and
+# port runs from — `readlink /proc/<pid>/exe`, which names `releases/old/holosmith` after the switch back and
 # `releases/<tag>/holosmith` after a promotion. That is a stronger fact than comparing two strings, and the version each
 # of them reports is asserted beside it so the pair cannot drift.
 case_web_update() {
-  local name=case_web_update root="$repo_root/target/verify-web-$$"
-  # The data root stays under the checkout because `promote` puts the smoke run's root at `<data root>/smoke`, and a
-  # smoke root is a **container mount source** — the smoke session mounts its worktree and its `pi-home` from under it
-  # — so it has to be a path the daemon can see. The drain socket that follows from it is the checkout's too (`serve`
-  # binds `<data root>/run/drain.sock` and the promotion dials `admin_dir(&config.data_root)` with no flag of its own),
-  # which is why the length guard below audits it; the root's own name is short for that reason — `verify-web-` and the
-  # run's pid, so eleven bytes plus the pid's digits against the 107 an `AF_UNIX` path gets.
-  local data="$root/data" admin="$root/data/run" projects="$root/projects" config="$root/config.toml"
-  local source="$root/source" candidate bin="$root/bin" state="$root/state"
+  local name=case_web_update
+  local root="$WORK/$name"
+  local machine="$root/machine" home="$root/home" source="$root/source"
+  local data="$machine/data" admin="$machine/data/run" projects="$machine/projects"
+  local config="$home/.config/holosmith.toml" candidate resolved bin="$root/bin" state="$root/state"
   local runner_log="$root/systemd-run.argv" systemctl_log="$root/systemctl.argv" docker_log="$root/docker.argv"
   local serve_log="$root/serve.log" pid_file="$root/serve.pid" broken="$root/break"
   local recorder="$root/gate.argv"
-  local version tag digest port session commit report_state live_version uptime pressed_at now
+  local version tag port session commit report_state live_version uptime pressed_at now
   local accepted report_since
 
   # The guards, before anything is written: a machine without one of these cannot measure what this case is about, and a
@@ -13850,50 +12906,68 @@ case_web_update() {
     printf 'SKIP %s: no python3 to pick a free port, and the promotion polls the port its config names (free_port)\n' "$name"
     return 0
   fi
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'SKIP %s: no git, and `[update] source` has to be a checkout whose `master` the promotion is about\n' "$name"
+    return 0
+  fi
   if ! command -v docker >/dev/null 2>&1 || ! timeout 60 docker version >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers, and no promotion skips the smoke run it cannot run (case_upgrade measures the pipeline over a real daemon)\n' \
+    printf 'SKIP %s: no Docker daemon answers, and a promotion'"'"'s smoke run is `failed` rather than skipped when the machine has one and the candidate does not run\n' \
       "$name"
     return 0
   fi
-  unix_socket_fits "$name" "$admin/drain.sock" || return 0
   if ! command -v setsid >/dev/null 2>&1; then
     printf 'SKIP %s: no setsid to start the job outside the service it restarts, which is the whole of what the stand-in launcher measures\n' \
       "$name"
     return 0
   fi
+  unix_socket_fits "$name" "$admin/drain.sock" || return 0
+  # The smoke run's parent directory is a bind source, so this is the one place a `mktemp -d` on `/tmp` is measured as the
+  # daemon's rather than assumed to be: a `TMPDIR` on a tmpfs, and the wrapper's `/verify-work`, both fail here.
+  daemon_sees_mount "$name" "$data/smoke" || return 0
 
   version="$("$artifact" version | sed -n 's/^version //p')"
   tag="$("$artifact" version | sed -n 's/^git_tag //p')"
   [ -n "$version" ] && [ -n "$tag" ] || fail "$name/version" "the artifact reports no version or tag"
 
   rm -rf "$root"
-  mkdir -p "$bin" "$data" "$admin" "$projects" "$state" "$source/scripts" "$source/dist/$host_target"
-  # The two files a green gate's build phase leaves, seeded by hand because no gate runs here: the artifact and the digest
-  # beside it, which is what `pass`'s `built()` reads. A **copy**, because the tree `[update] source` names is the
-  # candidate's and `releases/old` is this machine's, and the two are one build of one tree (see the note above).
+  mkdir -p "$bin" "$data" "$admin" "$projects" "$state" "$machine/releases/old" "$home/.config" \
+    "$source/scripts/deploy" "$source/dist/$host_target"
+
+  # The candidate tree. `scripts/deploy.sh` is this tree's own bytes, so what a press runs here is what an operator's
+  # copy would run; the two templates travel with it because the tree phase renders the config and the unit from them,
+  # and a fixture without them stops a promotion at that phase with `sed: can't read …` rather than measuring a route.
+  cp "$repo_root/scripts/deploy.sh" "$source/scripts/deploy.sh"
+  cp "$repo_root/scripts/deploy/config.toml.in" "$repo_root/scripts/deploy/holosmith.service.in" "$source/scripts/deploy/"
+  chmod 0755 "$source/scripts/deploy.sh"
+  # The build phase, as a copy: *the tree's own* `scripts/build.sh` is `scripts/verify.sh`'s `build` phase and
+  # `case_deploy_install`'s subject, not this case's. The candidate is seeded beside it, because a real promotion's gate
+  # is what leaves that file — and the gate phase runs **before** the build phase, so the script it starts has to find
+  # an artifact where its own build would have put one (the build phase's `install` is then over the same bytes).
   candidate="$source/dist/$host_target/holosmith"
   cp "$artifact" "$candidate"
-  digest="$(sha256sum "$candidate" | cut -d' ' -f1)"
-  printf '%s  holosmith\n' "$digest" >"$candidate.sha256"
-
-  # The fixture checkout `[update] source` names: a real repository on `master` with one commit, and a gate that records
-  # what it was given and exits 0. The recorder is **outside** the tree, so a gate run cannot leave it dirty for the
-  # `candidate::resolve` the route runs before the press and the job runs again.
+  cat >"$source/scripts/build.sh" <<SHIM
+#!/bin/sh
+install -m 0755 "$artifact" "$candidate"
+SHIM
+  chmod 0755 "$source/scripts/build.sh"
+  # The gate's stand-in: it records how it was called — the argv, the working directory and the image variable — and
+  # exits 0, which is the one ending both arms need. The recorder is **outside** the tree, so a gate run cannot leave it
+  # dirty for the `candidate::resolve` the route runs before the press and the script asks again in its own gate phase.
+  # `args []` is the fact that the promotion hands the gate no argument at all — never a `--no-build`, and never a path
+  # it decided instead of the wrapper.
   cat >"$source/scripts/verify-in-container.sh" <<SHIM
 #!/bin/sh
 {
   printf 'image %s\n' "\${HOLOSMITH_VERIFY_IMAGE-<unset>}"
-  printf 'args %s\n' "\$*"
+  printf 'args [%s]\n' "\$*"
   printf 'cwd %s\n' "\$PWD"
 } >>"$recorder"
-printf 'case_fixture: the gate is this stand-in, and every arm here is a green one\n'
-printf 'SKIP case_fixture: the fixture gate measured nothing\n'
+printf 'case_fixture: the gate is this stand-in, and both arms here are green ones\n'
 exit 0
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
-  # `dist/` is ignored, so the artifact a real gate's build phase leaves there cannot make the tree dirty — ADR-0110 D3's
-  # precondition, read from the other side. The candidate above is that artifact, hand-made, and the gate above copies
-  # nothing: what a promotion promotes here is exactly the file this case seeded.
+  # `dist/` and `target/` are ignored, so the artifact a real gate's build phase leaves there cannot make the tree dirty
+  # — ADR-0110 D3's precondition, read from the other side. The candidate above is that artifact, hand-made.
   printf 'dist/\ntarget/\n' >"$source/.gitignore"
   git -C "$source" init --quiet -b master || fail "$name/git" "git init did not work in $source"
   git -C "$source" -c user.name=verify -c user.email="$owner" add -A ||
@@ -13901,29 +12975,57 @@ SHIM
   git -C "$source" -c user.name=verify -c user.email="$owner" commit --quiet -m "the tree and its gate" ||
     fail "$name/git" "git commit did not work in $source"
   commit="$(git -C "$source" rev-parse HEAD)" || fail "$name/git" "git rev-parse did not work in $source"
-
-  # One port, spelled into the config as the listener *and* the origin: a config's port does not re-derive its origin
-  # (`--port 0` does), and both the case's requests and the restarted releases have to agree with it. Nothing here
-  # writes the unit: a promotion does, beside this file (ADR-0088), and it makes the directory it lands in.
-  port="$(free_port)"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\ndata_root = "%s"\n[update]\nenabled = true\nsource = "%s"\n' \
-    "$owner" "$port" "$port" "$projects" "$data" "$source" >"$config"
+  resolved="$(readlink -f -- "$candidate")"
 
   # A machine that has promoted before: one release, `current` on it. It is the promotion's previous release and the
-  # binary `/api/health` answers `$version` with until this case makes the candidate live — and the one a rollback goes
-  # back to.
-  mkdir -p "$root/releases/old"
-  cp "$artifact" "$root/releases/old/holosmith"
-  ln -s releases/old "$root/current"
+  # binary `/api/health` answers `$version` with until this case makes the candidate live — and it is **this artifact
+  # plus a trailer**, because the mode is bytes: a release holding exactly the candidate's bytes is a *repair*, which
+  # writes nothing and restarts nothing, and this case is about a promotion and the restart it performs.
+  cp "$artifact" "$machine/releases/old/holosmith"
+  printf 'release old\n' >>"$machine/releases/old/holosmith"
+  chmod 0755 "$machine/releases/old/holosmith"
+  printf '%s  holosmith\n' "$(sha256sum "$machine/releases/old/holosmith" | cut -d' ' -f1)" \
+    >"$machine/releases/old/holosmith.sha256"
+  ln -s releases/old "$machine/current"
 
+  # One port, spelled into the config as the listener *and* the origin: a config's port does not re-derive its origin
+  # (`--port 0` does), and both the case's requests and the restarted releases have to agree with it. The role is the
+  # server's because a hub refuses this route outright (`promotable`), which is why the images phase below is answered by
+  # a stand-in `docker` rather than skipped the way the `--role hub` deploy cases skip it.
+  port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
+  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\ndata_root = "%s"\n[update]\nenabled = true\nsource = "%s"\n' \
+    "$owner" "$port" "$port" "$projects" "$data" "$source" >"$config"
+  chmod 0644 "$config"
+
+  # The product images, through the shim `case_deploy_upgrade`'s image phase uses: a promotion of a **server** half
+  # builds `holosmith-proxy` and `holosmith-base` before it switches anything, and every other `docker` question — the
+  # smoke run's own image, its session's container and network — is `exec`'d to the real daemon, so the smoke run below is
+  # the real one.
   fake_product_images "$bin" "$docker_log" "$state"
+  # The account's manager directory. `scripts/deploy.sh` resolves the home from the **password entry** (`getent passwd`)
+  # and writes the unit at `<config dir>/systemd/user/holosmith.service`, while the manager's own is
+  # `<account home>/.config/systemd/user/holosmith.service` — so the restart phase commands nothing unless the two are one
+  # file, which is what this stand-in makes true by answering a home inside the fixture (ADR-0091 D4). The binary's own
+  # home comes from `/etc/passwd` and is never read here: every path it opens is a flag's or the config's.
+  cat >"$bin/getent" <<SHIM
+#!/bin/sh
+printf 'operator:x:%s:%s::%s:/bin/sh\n' "$(id -u)" "$(id -g)" "$home"
+SHIM
+  chmod 0755 "$bin/getent"
+  # The gate phase's room. A promotion refuses under ten gigabytes free on the candidate tree, and this case's tree is
+  # `$source` — a `mktemp -d` on whatever filesystem this host's `TMPDIR` is — so a real `df` here would make the case
+  # measure this machine's disk rather than the route: on a host the gate's own run has filled, the run ends `refused` at
+  # the gate and neither arm is measured at all. `case_deploy_with_gate` is where that refusal is the subject, and this
+  # fixture's build is a `cp`, so the answer is the case's own — `deploy_room_stand_in`'s, which the deploy cases' machine
+  # writes too.
+  deploy_room_stand_in "$bin"
   # `systemd-run` is what a transient unit would be: it records its argv, reads the two `--property=` values it needs, and
   # starts the job **in a session of its own**, which is the whole point — a promotion outlives the restart it performs,
   # and a child of the process being restarted would be killed with it (ADR-0110 D4). `>>` on the log is the `append:`
   # the argv asked for, so the job's output is the file `GET /api/update` reads afterwards. The argv's
   # `--property=UMask=0077` is **not** read here and must not be: this shell and not a manager creates the file, under the
-  # gate's own umask, so what this case measures is the property's presence in the argv — the count and tail matches
-  # below — and the mode a real unit gives the file is Fact 2's by-hand measurement.
+  # gate's own umask, so what this case measures is the property's presence in the argv — the tail match below — and the
+  # mode a real unit gives the file is Fact 2's by-hand measurement.
   cat >"$bin/systemd-run" <<SHIM
 #!/bin/sh
 {
@@ -13946,11 +13048,13 @@ cd "\$directory" || exit 1
 setsid "\$@" >>"\$log" 2>&1 </dev/null &
 exit 0
 SHIM
-  # `systemctl` is what systemd would be for this unit: on `restart` it stops what runs and starts the binary `current`
-  # names. The marker file is the rollback arm's injection — while it is there the first restart starts a `serve` with no
-  # config, so nothing answers the candidate's health poll and the promotion has to put the previous release back by
-  # itself — and it removes the marker, so the rollback's own restart is healthy. The verbs ask the **user** manager
-  # (ADR-0088 D2), so `--user` is recorded above and dropped here: this stand-in already is that manager.
+  # `systemctl` is what systemd would be for this manager: `--version` is the floor the route asks about before it starts
+  # anything, `daemon-reload` is the tree phase's write of a unit this manager had not read, and `restart` stops what
+  # runs and starts the binary `current` names. The marker file is the switch-back arm's injection — while it is there
+  # the first restart starts a `serve` with no config, so nothing answers the candidate's health poll and the script has
+  # to put the previous release back by itself — and it removes the marker, so the switch back's own restart is healthy.
+  # The verbs ask the **user** manager, so `--user` is recorded above and dropped here: this stand-in already is that
+  # manager.
   cat >"$bin/systemctl" <<SHIM
 #!/bin/sh
 {
@@ -13958,6 +13062,9 @@ SHIM
   for argument in "\$@"; do printf ' %s' "\$argument"; done
   printf '\n'
 } >>"$systemctl_log"
+case "\$*" in
+  --version) printf 'systemd 255\n'; exit 0 ;;
+esac
 [ "\$1" = "--user" ] && shift
 case "\$1" in
   daemon-reload) exit 0 ;;
@@ -13967,7 +13074,7 @@ case "\$1" in
       kill "\$old" 2>/dev/null || true
       for _ in \$(seq 1 100); do kill -0 "\$old" 2>/dev/null || break; sleep 0.05; done
     fi
-    exe="\$(readlink -f "$root/current")/holosmith"
+    exe="\$(readlink -f "$machine/current")/holosmith"
     if [ -f "$broken" ]; then
       rm -f "$broken"
       "\$exe" serve --config /nonexistent/holosmith.toml >>"$serve_log" 2>&1 &
@@ -13983,10 +13090,12 @@ SHIM
   chmod 0755 "$bin/systemd-run" "$bin/systemctl"
 
   # The machine, serving. `HOLOSMITH_ROOT` is how a `serve` is told which install tree it serves from — it has no
-  # `--root` flag — and this case's `PATH` is what puts the three stand-ins where the route, the job and the restarted
-  # release look for them. Both are inherited by every child below, the restarts included.
-  HOLOSMITH_ROOT="$root" PATH="$bin:$PATH" "$artifact" serve --config "$config" --admin-dir "$admin" \
-    >>"$serve_log" 2>&1 &
+  # `--root` flag — and the route hands that tree and this file to the job as `--root`/`--config`. This case's `PATH` is
+  # what puts the five stand-ins where the route, the job and the restarted release look for them, and
+  # `HOLOSMITH_VERIFY_IMAGE` is exported into that environment so the gate recorder's `<unset>` is the script's own
+  # removal rather than a variable that never had a value.
+  HOLOSMITH_ROOT="$machine" PATH="$bin:$PATH" HOLOSMITH_VERIFY_IMAGE="someone-elses:1.0" \
+    "$artifact" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
   extra_pid=$!
   printf '%s\n' "$extra_pid" >"$pid_file"
   for _ in $(seq 1 200); do
@@ -14003,7 +13112,7 @@ SHIM
   done
   [ -S "$admin/drain.sock" ] ||
     fail "$name/drain_socket" "the server never bound $admin/drain.sock, so a promotion could not ask this machine anything: $(tail -5 "$serve_log")"
-  # One idle session, which the drain stops and the boot after each restart has to bring back.
+  # One idle session, which each arm's drain stops and the boot after each restart has to bring back.
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
     "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
@@ -14024,7 +13133,7 @@ SHIM
     *) fail "$name/idle" "the session never reached idle: $(cat "$WORK/responses/${name}_idle.body")" ;;
   esac
 
-  # ---- 1. the rollback: the candidate never answers, so the previous release comes back ------------------------
+  # ---- 1. the switch back: the candidate never answers, so the previous release comes back ----------------------
   : >"$broken"
   fetch_body "${name}_press_a" POST /api/update "{\"commit\":\"$commit\"}" \
     "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
@@ -14042,8 +13151,8 @@ SHIM
 
   # The job runs in a session of its own and performs the restart it is measured by, so what it came to is read out of
   # the report: `GET /api/update` is polled until the state is one of the endings, and a listener that is not there
-  # between the broken restart and the rollback's is a wait rather than a failure. The budget is ten minutes because the
-  # first arm builds the smoke image for these bytes.
+  # between the broken restart and the switch back's is a wait rather than a failure. The budget is ten minutes because
+  # the job's own health poll is the script's fixed twenty seconds and the phases before it are a real smoke run.
   report_state=""
   for _ in $(seq 1 2400); do
     report_state=""
@@ -14059,60 +13168,59 @@ SHIM
       *) break ;;
     esac
   done
-  check "$name/report_a/state" "failed" "$report_state"
+  # The release the last restart started is the process to take down on a failure, and it is read **before** the checks
+  # below: the poll above may have crossed the restart, so a `fail` here would otherwise kill a pid that is already gone
+  # and leave a serving release behind for the next run to find (the gate's `extra_pid` is the only hook a `fail` has).
   if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
+  check "$name/report_a/state" "failed" "$report_state"
   case "$(cat "$WORK/responses/${name}_report_a.body")" in
-    *"rolled back"*"is live again"*) assertions=$((assertions + 1)) ;;
+    *'put back to releases/old and the manager restarted it'*'the candidate is not live'*) assertions=$((assertions + 1)) ;;
     *) fail "$name/report_a/sentence" "the report does not say the previous release came back: $(cat "$WORK/responses/${name}_report_a.body")" ;;
+  esac
+  # The ending is the report's and not the seed's: `failed` alone would be satisfied by a file that never left `running`
+  # with a state patched in, and the steps are what the seed has none of — this is the run's own last phase, whose
+  # sentence is above. (The step objects are read as one member and not as a shape: the route relays the report through
+  # `serde_json`'s `Value`, which orders a JSON object's keys, and asserting that order would measure the relay.)
+  case "$(cat "$WORK/responses/${name}_report_a.body")" in
+    *'"step":"health"'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/report_a/steps" "the report's steps do not reach the health phase: $(cat "$WORK/responses/${name}_report_a.body")" ;;
   esac
   # The report is the job's own file, and it names what the run was about: the fixture tree's commit and the gate it ran.
   grep -qF "\"commit\":\"$commit\"" "$WORK/responses/${name}_report_a.body" ||
     fail "$name/report_a/commit" "the report's candidate is not the commit the press carried: $(cat "$WORK/responses/${name}_report_a.body")"
   grep -qF "\"command\":\"$source/scripts/verify-in-container.sh\"" "$WORK/responses/${name}_report_a.body" ||
     fail "$name/report_a/command" "the report does not name the fixture tree's own gate: $(cat "$WORK/responses/${name}_report_a.body")"
-  grep -qF "\"path\":\"$candidate\"" "$WORK/responses/${name}_report_a.body" ||
+  grep -qF "\"path\":\"$resolved\"" "$WORK/responses/${name}_report_a.body" ||
     fail "$name/report_a/artifact" "the report does not name the artifact the gate left: $(cat "$WORK/responses/${name}_report_a.body")"
-  # The image the gate ran in is the **fixture tree's** own project image, and this fixture has no `docker/Dockerfile`:
-  # a candidate with no recipe resolves to the base image, which is what the running release deployed (ADR-0126).
-  grep -qF "\"image\":\"holosmith-base:$version\"" "$WORK/responses/${name}_report_a.body" ||
-    fail "$name/report_a/image" "the gate did not run in holosmith-base:$version, the image a candidate with no recipe resolves to: $(cat "$WORK/responses/${name}_report_a.body")"
+  # The image field is the **script's** answer and no longer a tag: `--with-gate` hands the wrapper no image at all so the
+  # wrapper composes the tree's own (ADR-0109, ADR-0126), and the field says what chose it rather than leaving an empty
+  # string to be read as a machine's answer.
+  grep -qF '"image":"the candidate tree'"'"'s own, composed by scripts/verify-in-container.sh"' \
+    "$WORK/responses/${name}_report_a.body" ||
+    fail "$name/report_a/image" "the report does not say what chose the gate's image: $(cat "$WORK/responses/${name}_report_a.body")"
   assertions=$((assertions + 4))
-  # The gate's own record, which is this case's side of "the full gate, and never `--no-build`" (ADR-0110 D2): the
-  # promotion handed the fixture's wrapper `holosmith-base:$version` — the image a candidate tree with no
-  # `docker/Dockerfile` resolves to, the same
-  # fact the report above carries — and no argument that would skip its build phase. Arm 2 runs the gate again and
-  # appends the same lines, so the image is matched line-wise (`-x`, some line of the file) and the flag is counted
-  # rather than sampled: neither becomes a fact about one run, and a third press in a later arm cannot turn a true
-  # assertion red.
-  grep -qx "image holosmith-base:$version" "$recorder" ||
-    fail "$name/gate/image" "the gate was not given holosmith-base:$version, the image a candidate with no recipe resolves to: $(cat "$recorder")"
-  [ "$(grep -c '^args .*--no-build' "$recorder")" -eq 0 ] ||
-    fail "$name/gate/no-build" "the gate was asked to skip its build phase, so the full gate is not what this promotion ran: $(cat "$recorder")"
-  assertions=$((assertions + 2))
   # The link is where it started, and the release `/api/health` answers from is the artifact again.
-  check "$name/report_a/current" "releases/old" "$(readlink "$root/current")"
+  check "$name/report_a/current" "releases/old" "$(readlink "$machine/current")"
   fetch "${name}_health_a" GET /api/health "Host: 127.0.0.1:$port" ||
-    fail "$name/health_a" "the release the rollback switched back to is not answering"
+    fail "$name/health_a" "the release the switch back restored is not answering"
   expect_status "${name}_health_a" "$(answer "${name}_health_a")" 200
   case "$(answer "${name}_health_a")" in
     *"\"version\":\"$version\""*) assertions=$((assertions + 1)) ;;
     *) fail "$name/health_a/version" "the live release does not report $version: $(cat "$WORK/responses/${name}_health_a.body")" ;;
   esac
-  # The process answering that port is the release the rollback switched back to, and it is named by its **path**:
-  # `/proc/<pid>/exe` is what the stand-in's last `restart` started, so a rollback that put the link back without
-  # restarting — leaving the candidate running, or nothing at all — is a different answer here. Both sides are resolved
-  # because `repo_root` is `pwd`'s **logical** path while `/proc` and the stand-in's `readlink -f` are physical: on a
-  # checkout reached through a symlink a raw comparison would fail here for a reason that is not the rollback's. So the
-  # expected side is resolved here, and in the two comparisons below, rather than `repo_root` being computed `pwd -P`:
-  # every case derives its paths from that value, and a physical one would name a different install tree.
-  check "$name/report_a/exe" "$(readlink -f "$root/releases/old/holosmith")" "$(readlink "/proc/$(cat "$pid_file")/exe" 2>/dev/null)"
-  # The candidate's own directory is on the tree with the bytes it never made live, which is what a rollback leaves.
-  [ -f "$root/releases/$tag/holosmith" ] ||
-    fail "$name/report_a/release" "the candidate's release directory is not on the tree: $(ls "$root/releases")"
+  # The process answering that port is the release the switch back restored, and it is named by its **path**:
+  # `/proc/<pid>/exe` is what the stand-in's last `restart` started, so a run that put the link back without restarting —
+  # leaving the candidate running, or nothing at all — is a different answer here. Both sides are resolved because the
+  # case's `$WORK` is `mktemp -d`'s path while `/proc` and the stand-in's `readlink -f` are physical.
+  check "$name/report_a/exe" "$(readlink -f "$machine/releases/old/holosmith")" \
+    "$(readlink "/proc/$(cat "$pid_file")/exe" 2>/dev/null)"
+  # The candidate's own directory is on the tree with the bytes it never made live, which is what a switch back leaves.
+  [ -f "$machine/releases/$tag/holosmith" ] ||
+    fail "$name/report_a/release" "the candidate's release directory is not on the tree: $(ls "$machine/releases")"
   [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 2 ] ||
-    fail "$name/report_a/restarts" "the rollback did not restart the service twice (the broken one and its own): $(cat "$systemctl_log")"
+    fail "$name/report_a/restarts" "the run did not restart the service twice (the broken one and the switch back's): $(cat "$systemctl_log")"
   assertions=$((assertions + 2))
-  # The session the drain stopped came back with the release that was switched back to.
+  # The session the drain stopped came back with the release that was restored.
   for _ in $(seq 1 400); do
     fetch "${name}_resumed" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
     case "$(answer "${name}_resumed")" in
@@ -14136,17 +13244,19 @@ SHIM
   # The launcher was asked for one transient unit, and for this job: the unit's name, the two properties that make the
   # output a file, the `UMask=0077` that file is created under, `--collect`, and the words after `--`. **This arm's own
   # record is the subject**, because the log is appended to and arm 1's press is already in it: that line names the
-  # artifact, since the first `serve` was started from it, while this press is served by the release the rollback's
+  # artifact, since the first `serve` was started from it, while this press is served by the release the switch back's
   # `restart` started — which is what makes "the *restarted* release starts the job" the fact measured here. So the count
   # is exactly two, one per press, and the job's words are read off the **last** line rather than matched anywhere in the
   # file.
   [ "$(grep -c '^systemd-run --user --unit=holosmith-update --collect --property=StandardOutput=append:' "$runner_log")" -eq 2 ] ||
     fail "$name/launch" "the launcher was not asked for a transient unit appending to the log once per press: $(cat "$runner_log")"
-  # The program is `current_exe()`'s, so it is the resolved path of the release `current` named at that restart — the
-  # same both-sides-resolved comparison as `/proc/<pid>/exe` above, for the same reason.
+  # The program is the **candidate tree's** `scripts/deploy.sh` and the words after it are the route's four facts and no
+  # verb (ADR-0134 D1): the gate the press exists for, the report this machine reads, its own root and config, and the
+  # commit the press carried. Both resolved sides are the case's own strings, and the launcher's working directory is the
+  # candidate tree, so a job started anywhere else would fail here.
   tail -n 1 "$runner_log" |
-    grep -qF -- "--property=StandardError=append:$data/update.log --property=WorkingDirectory=$source --property=UMask=0077 -- $(readlink -f "$root/releases/old/holosmith") update --config $config --root $root --report $data/update.json" ||
-    fail "$name/launch/job" "the job the launcher was asked for is not this machine's own update of the fixture tree, started by the release the rollback restarted into: $(cat "$runner_log")"
+    grep -qF -- "--property=StandardError=append:$data/update.log --property=WorkingDirectory=$source --property=UMask=0077 -- $source/scripts/deploy.sh --with-gate --report $data/update.json --root $machine --config $config --commit $commit" ||
+    fail "$name/launch/job" "the job the launcher was asked for is not the candidate tree's deploy of itself, started by the release the switch back restarted into: $(cat "$runner_log")"
   assertions=$((assertions + 2))
 
   report_state=""
@@ -14166,18 +13276,21 @@ SHIM
   done
   # The `GET` above is the answer a **restarted** process gave: the promotion replaced the `serve` that took the press,
   # and the report is read out of the data root either way — which is the one thing this case exists to measure.
-  check "$name/report_b/state" "live" "$report_state"
+  # `extra_pid` again first, for the reason arm 1's refresh gives: a failure on either of the next two lines must take the
+  # restarted release with it.
   if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
-  check "$name/report_b/current" "releases/$tag" "$(readlink "$root/current")"
+  check "$name/report_b/state" "live" "$report_state"
+  check "$name/report_b/current" "releases/$tag" "$(readlink "$machine/current")"
   grep -qF "\"log\":{\"lines\":[" "$WORK/responses/${name}_report_b.body" ||
     fail "$name/report_b/log" "the answer carries no log, so a client has nothing to read while a run is under way: $(cat "$WORK/responses/${name}_report_b.body")"
   # The promotion made the candidate live, so the process answering the port is that release and no other: named by the
   # path `/proc/<pid>/exe` gives, which is what the stand-in's `restart` started through `current`. This is the fact a
   # version comparison would be a proxy for, and it is the **directory** rather than a string inside the binary.
-  check "$name/report_b/exe" "$(readlink -f "$root/releases/$tag/holosmith")" "$(readlink "/proc/$(cat "$pid_file")/exe" 2>/dev/null)"
+  check "$name/report_b/exe" "$(readlink -f "$machine/releases/$tag/holosmith")" \
+    "$(readlink "/proc/$(cat "$pid_file")/exe" 2>/dev/null)"
   # Its version, read from the file `current` names rather than from the artifact: a promotion that switched the link to
   # bytes this case did not seed would show up here before `/api/health` was asked.
-  live_version="$("$root/current/holosmith" version | sed -n 's/^version //p')"
+  live_version="$("$machine/current/holosmith" version | sed -n 's/^version //p')"
   check "$name/report_b/live_version" "$version" "$live_version"
   fetch "${name}_health_b" GET /api/health "Host: 127.0.0.1:$port" ||
     fail "$name/health_b" "the candidate is not answering after the restart it performed"
@@ -14198,6 +13311,14 @@ SHIM
   [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 3 ] ||
     fail "$name/report_b/restarts" "the promotion did not restart the service once more: $(cat "$systemctl_log")"
   assertions=$((assertions + 1))
+  # The gate's own record, once per press, which is this case's side of "the full gate, and never `--no-build`"
+  # (ADR-0110 D2), read the way the script hands it over: **no argument at all**, so the wrapper's own defaults are what
+  # a promotion runs, and no image, so the tag is composed from the tree the wrapper is in rather than from this caller's
+  # environment — which the case exported a value into, so `<unset>` is the script's removal and not an empty environment.
+  # The working directory is the candidate tree, because a pass of the gate is the tree's own.
+  check "$name/gate/args" 2 "$(grep -Fxc 'args []' "$recorder" || true)"
+  check "$name/gate/image" 2 "$(grep -Fxc 'image <unset>' "$recorder" || true)"
+  check "$name/gate/cwd" 2 "$(grep -Fxc "cwd $source" "$recorder" || true)"
 
   kill "$extra_pid" 2>/dev/null || true
   extra_pid=""
@@ -14207,7 +13328,7 @@ SHIM
 # what the release layout *means* once there is more than one release in it. No daemon, no database, no
 # `python3` and no server: a release is "a copy of the artifact in a directory named by a tag", so four of them are
 # four `cp`s and four mtimes, and everything this case measures is a file the artifact itself answers. The tree's own
-# arm — the prune — is `case_upgrade`'s, because a prune only happens inside a promotion.
+# arm — the prune — is `case_deploy_upgrade`'s, because a prune only happens inside a promotion.
 #
 # `role = "hub"` is what keeps the five `doctor` runs free of the daemon: a hub is asked no Docker, git or merge
 # question (item 10 §6), which is why this case needs no `_ping` shim and no `python3` — every other daemon-free case
@@ -14346,23 +13467,32 @@ case_releases() {
   rm -rf "$root"
 }
 
-# The config `case_server_images` deploys: `deploy_config`'s shape with `base_image` naming the tag step 3 builds,
-# `holosmith-base:<version>`. A second function rather than an argument to `deploy_config`, because that case
-# deliberately names an image built by hand — which is what makes its step 3's remark about `base_image` a fact of
-# that machine, and this one's step 3 silent about it.
+# The config `case_server_images` builds and boots: `deploy_config`'s shape with three differences its own subject
+# needs. `base_image` names the tag `image build --product` makes — the image a session's container would run, and the
+# one `doctor --full` compares the labels of. `data_root` and `projects_root` are named here rather than left to the
+# account's defaults, because nothing writes this file's roots for it the way `scripts/deploy.sh`'s tree phase does, and
+# a case that pinned one root and left the other to a default would be measuring this machine's home (ADR-0006).
+# `backend = "docker"` is what makes the boot start the three proxies: a `stub` boot serves the control UI and starts
+# none, so the proxy arm of that case would measure nothing. A second function rather than an argument to
+# `deploy_config`, because that one's callers are the `scripts/deploy.sh` cases and this is not.
 images_config() {
-  local path="$1" control="$2" preview="$3" version="$4"
+  local path="$1" control="$2" preview="$3" version="$4" data="$5"
   cat >"$path" <<EOF
 owner = "$owner"
 role = "server"
-backend = "stub"
+backend = "docker"
 control_listen = "127.0.0.1:$control"
 preview_listen = "127.0.0.1:$preview"
 control_origin = "http://localhost:$control"
 preview_origin = "http://localhost:$preview"
 docker_host = "unix:///var/run/docker.sock"
 base_image = "holosmith-base:$version"
+data_root = "$data"
+projects_root = "$data-projects"
 min_free_gb = 1
+
+[egress]
+allow = ["example.com"]
 EOF
   chmod 0644 "$path"
 }
@@ -14401,394 +13531,47 @@ while True:
 PYASK
 }
 
-case_server_deploy() {
-  local name=case_server_deploy root="$repo_root/target/verify-deploy-$$"
-  # The `_ping` stand-in is a host process talking to a host process, so its socket lives in `$WORK` — a `mktemp -d`,
-  # short enough for `AF_UNIX` whatever the checkout's depth — and everything else stays where it was.
-  local sock="$WORK/docker-deploy.sock"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local control preview status line got entry n version unit
-  local shims log state target count
-
-  # ---- the offline half: step 1 against a `_ping` socket, and the two failures ----------------------
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s/offline: no python3 to answer `_ping` (tests/deploy.rs covers the words, the order and the sudo seam)\n' "$name"
-  elif unix_socket_fits "$name/offline" "$sock"; then
-    rm -rf "$root"
-    mkdir -p "$root"
-    control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-    preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-    socket_pid="$(fake_docker_ping "$sock")"
-    for _ in $(seq 1 100); do
-      [ -S "$sock" ] && break
-      sleep 0.05
-    done
-    [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
-    deploy_config "$WORK/config-deploy-offline.toml" "$control" "$preview" "unix://$sock" "$image"
-    # A dry run reads step 6 (`tailscale serve status --json` is what the plan is made of), so the shim is on PATH
-    # even for a run that installs nothing. Steps 5, 6 and 7 are this story's now, so nothing here is a skip.
-    shims="$WORK/$name.shims"
-    log="$WORK/$name.tailscale.log"
-    state="$WORK/$name.tailscale.state"
-    deploy_machine_shims "$shims" "$log" "$state"
-
-    # 1. The dry run: the six steps in the spec's order, and an install root that does not appear.
-    status=0
-    PATH="$shims:$PATH" "$artifact" server deploy --verbose --dry-run --root "$root/install" \
-      --config "$WORK/config-deploy-offline.toml" >"$WORK/$name.dry.out" 2>&1 || status=$?
-    check "$name/dry/exit" 0 "$status"
-    got="$(sed -n 's/^\([1-7]\)\. .*/\1/p' "$WORK/$name.dry.out" | tr -d '\n')"
-    check "$name/dry/order" "123456" "$got"
-    for entry in preflight files images proxies service health; do
-      grep -q "^[1-6]\. $entry: \(needs\|satisfied\|skipped\|failed\): " "$WORK/$name.dry.out" ||
-        fail "$name/dry/$entry" "no $entry line in the dry run: $(cat "$WORK/$name.dry.out")"
-      assertions=$((assertions + 1))
-    done
-    grep -q '^2\. files: needs: ' "$WORK/$name.dry.out" ||
-      fail "$name/dry/plan" "the dry run does not say what step 2 would do: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-    # Step 3 is that story's, so the dry run plans it: images to build, and none of them is on this machine.
-    grep -q '^3\. images: needs: ' "$WORK/$name.dry.out" ||
-      fail "$name/dry/images" "the dry run does not plan step 3: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-    # Steps 5 and 6 plan what they would do, and the sentence names the thing it would touch — the unit's path and
-    # the two `systemctl --user` commands that enable it, and the wait step 6 is. A plan's content is on the step's own
-    # line and the action lines under it (ADR-0085), so each check reads the whole block. The unit is the user
-    # manager's file beside `--config`, so the path is the config's directory and not the root's.
-    line="$(deploy_block "$WORK/$name.dry.out" '^5\. service: needs: ')"
-    [ -n "$line" ] || fail "$name/dry/service" "the dry run does not plan step 5: $(cat "$WORK/$name.dry.out")"
-    case "$line" in
-      *"$(unit_for "$WORK/config-deploy-offline.toml")"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/dry/service/unit" "step 5 does not name the unit it would write: $line" ;;
-    esac
-    for command in "systemctl --user daemon-reload" "systemctl --user enable --now holosmith.service"; do
-      case "$line" in
-        *"$command"*) assertions=$((assertions + 1)) ;;
-        *) fail "$name/dry/service/command" "step 5 does not name '$command': $line" ;;
-      esac
-    done
-    # A user unit needs no escalation, and the repo's rule is that this program runs no `sudo`: the plan must not name
-    # one, either for the install or for the enable.
-    case "$line" in
-      *sudo*) fail "$name/dry/service/sudo" "step 5's plan escalates: $line" ;;
-      *) assertions=$((assertions + 1)) ;;
-    esac
-    line="$(deploy_block "$WORK/$name.dry.out" '^6\. health: needs: ')"
-    [ -n "$line" ] || fail "$name/dry/health" "the dry run does not plan step 6: $(cat "$WORK/$name.dry.out")"
-    for target in "127.0.0.1:$control" '/api/health' 'doctor --full'; do
-      case "$line" in
-        *"$target"*) assertions=$((assertions + 1)) ;;
-        *) fail "$name/dry/health/sentence" "step 6 does not name '$target': $line" ;;
-      esac
-    done
-    # No step is a skip any more, and no line says another story owns one: `skipped` keeps its word in the five-word
-    # vocabulary and loses its producer (ADR-0056), which is a fact about the report and not about a step's line.
-    if grep -q ': skipped: ' "$WORK/$name.dry.out"; then
-      fail "$name/dry/skipped" "a step is still a skip: $(grep ': skipped: ' "$WORK/$name.dry.out")"
-    fi
-    assertions=$((assertions + 1))
-    if grep -q '^deploy: incomplete: ' "$WORK/$name.dry.out"; then
-      fail "$name/dry/incomplete" "the report says a step belongs to a later story: $(cat "$WORK/$name.dry.out")"
-    fi
-    assertions=$((assertions + 1))
-    [ ! -e "$root/install" ] || fail "$name/dry/root" "the dry run created $root/install"
-    assertions=$((assertions + 1))
-    grep -q '^deploy: 6 steps: ' "$WORK/$name.dry.out" ||
-      fail "$name/dry/summary" "no summary line: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-    grep -q '^deploy: into ' "$WORK/$name.dry.out" ||
-      fail "$name/dry/into" "the report does not say which tree it describes: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-    grep -qx "deploy: url: http://localhost:$control" "$WORK/$name.dry.out" ||
-      fail "$name/dry/url" "the tail names no URL this machine will serve: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-    grep -qx 'deploy: next: holosmith key set <provider>' "$WORK/$name.dry.out" ||
-      fail "$name/dry/next" "the next steps name no key command: $(cat "$WORK/$name.dry.out")"
-    assertions=$((assertions + 1))
-
-    # 2. A daemon that cannot be there: step 1 fails, nothing after it is evaluated, and the last line is the
-    #    resume command — the same command, with the resolved paths, and without `--dry-run`.
-    deploy_config "$WORK/config-deploy-absent.toml" "$control" "$preview" "unix://$root/absent.sock" "$image"
-    status=0
-    "$artifact" server deploy --verbose --root "$root/absent-install" \
-      --config "$WORK/config-deploy-absent.toml" >"$WORK/$name.absent.out" 2>&1 || status=$?
-    check "$name/absent/exit" 1 "$status"
-    grep -q '^1\. preflight: failed: .*absent\.sock' "$WORK/$name.absent.out" ||
-      fail "$name/absent/step1" "step 1 does not name the daemon: $(cat "$WORK/$name.absent.out")"
-    assertions=$((assertions + 1))
-    if grep -q '^2\. ' "$WORK/$name.absent.out"; then
-      fail "$name/absent/stop" "a run that failed at step 1 evaluated step 2: $(cat "$WORK/$name.absent.out")"
-    fi
-    assertions=$((assertions + 1))
-    line="$(tail -n 1 "$WORK/$name.absent.out")"
-    case "$line" in
-      'deploy: resume: holosmith server deploy --config '*config-deploy-absent.toml*' --root '*absent-install) assertions=$((assertions + 1)) ;;
-      *) fail "$name/absent/resume" "the last line is not the runnable resume command: $line" ;;
-    esac
-    case "$line" in
-      *--dry-run*) fail "$name/absent/resume/dry" "the resume command carries --dry-run: $line" ;;
-      *) assertions=$((assertions + 1)) ;;
-    esac
-
-    # 2b. A failed **dry run** resumes as a dry run. The command that just ran changed nothing, so a resume that
-    #     installed step 2 for real would be a different command than the one the operator asked for.
-    status=0
-    "$artifact" server deploy --verbose --dry-run --root "$root/absent-install" \
-      --config "$WORK/config-deploy-absent.toml" >"$WORK/$name.absentdry.out" 2>&1 || status=$?
-    check "$name/absentdry/exit" 1 "$status"
-    line="$(tail -n 1 "$WORK/$name.absentdry.out")"
-    case "$line" in
-      'deploy: resume: holosmith server deploy '*--dry-run) assertions=$((assertions + 1)) ;;
-      *) fail "$name/absentdry/resume" "a failed dry run's resume is not a dry run: $line" ;;
-    esac
-    case "$line" in
-      *config-deploy-absent.toml*absent-install*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/absentdry/paths" "the resume does not name the paths it ran with: $line" ;;
-    esac
-    [ ! -e "$root/absent-install" ] || fail "$name/absentdry/root" "the dry run created $root/absent-install"
-    assertions=$((assertions + 1))
-
-    # 3. A run that gets past step 1 and then fails step 3: that same socket answers `_ping` and nothing a
-    #    build's read needs, so step 2's files are on disk when the run stops and the machine is describable. The
-    #    sentence is the daemon's own — a socket that cannot answer `docker image inspect` is the reason no image
-    #    could be built — and it names the proxy image, which is the one step 4 would have needed.
-    status=0
-    "$artifact" server deploy --verbose --root "$root/partial" \
-      --config "$WORK/config-deploy-offline.toml" >"$WORK/$name.partial.out" 2>&1 || status=$?
-    check "$name/partial/exit" 1 "$status"
-    grep -q '^1\. preflight: satisfied: ' "$WORK/$name.partial.out" ||
-      fail "$name/partial/step1" "step 1 did not pass: $(cat "$WORK/$name.partial.out")"
-    assertions=$((assertions + 1))
-    grep -q '^2\. files: changed: ' "$WORK/$name.partial.out" ||
-      fail "$name/partial/step2" "step 2 did not create the files: $(cat "$WORK/$name.partial.out")"
-    assertions=$((assertions + 1))
-    grep -q '^3\. images: failed: ' "$WORK/$name.partial.out" ||
-      fail "$name/partial/step3" "step 3 did not fail against a `_ping` socket: $(cat "$WORK/$name.partial.out")"
-    assertions=$((assertions + 1))
-    grep -q "^3\. images: failed: .*holosmith-proxy:" "$WORK/$name.partial.out" ||
-      fail "$name/partial/step3/image" "the failure does not name the proxy image: $(cat "$WORK/$name.partial.out")"
-    assertions=$((assertions + 1))
-    if grep -q '^4\. ' "$WORK/$name.partial.out"; then
-      fail "$name/partial/stop" "a run that failed at step 3 evaluated step 4: $(cat "$WORK/$name.partial.out")"
-    fi
-    assertions=$((assertions + 1))
-    # The file step 2 installed is the one `--config` named, and it already describes this tree: a run that stopped
-    # at step 3 leaves a machine an operator can read rather than one with nothing to say what it was.
-    grep -q "^data_root = \"$root/partial/data\"$" "$WORK/config-deploy-offline.toml" ||
-      fail "$name/partial/left" "the failed run left no config naming its tree, so the machine is not describable"
-    assertions=$((assertions + 1))
-    [ -d "$root/partial/data/secrets" ] ||
-      fail "$name/partial/left/secrets" "the failed run left no secrets directory"
-    assertions=$((assertions + 1))
-    line="$(tail -n 1 "$WORK/$name.partial.out")"
-    case "$line" in
-      'deploy: resume: holosmith server deploy --config '*"--root $root/partial") assertions=$((assertions + 1)) ;;
-      *) fail "$name/partial/resume" "the last line is not the runnable resume command: $line" ;;
-    esac
-    if grep -q '^deploy: url: ' "$WORK/$name.partial.out"; then
-      fail "$name/partial/url" "a failed run printed the URL as though it had installed something"
-    fi
-    assertions=$((assertions + 1))
-    kill "$socket_pid" 2>/dev/null || true
-    wait "$socket_pid" 2>/dev/null || true
-    socket_pid=""
-  fi
-
-  # ---- the online half: a real install, and then the same command again ----------------------------
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s/online: no python3 to pick ports and answer `/api/health` (tests/deploy.rs covers the rest)\n' "$name"
-    rm -rf "$root"
-    return 0
-  fi
-  if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1 ||
-    ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s/online: no docker daemon or no %s image (step 4 starts the proxies from the built proxy image; tests/deploy.rs covers the rest)\n' \
-      "$name" "$image"
-    rm -rf "$root"
-    return 0
-  fi
-  # `hs_egress`/`hs_key`/`hs_mcp` are the machine's names: a leftover from an earlier case would make this case's first
-  # run read `satisfied`, so it takes them over and removes its own at the end.
-  timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
-  # Step 3 builds `holosmith-proxy:<version>` and `holosmith-base:<version>`, and this case asserts `changed`: it
-  # removes the proxy tag first, because `case_server_images` deliberately leaves it. The base image stays — the rebuild
-  # is layer-cached either way, and the proxy is the tag that must be absent for `changed` to mean what it says. Nor is
-  # this project's own image touched: step 3 does not build it, so removing it would change nothing this case reads and
-  # cost the next case a build.
-  version="$("$artifact" version | sed -n 's/^version //p')"
-  [ -n "$version" ] || fail "$name/version" "the artifact does not report a version"
-  timeout 120 docker image rm -f "holosmith-proxy:$version" >/dev/null 2>&1 || true
-  rm -rf "$root"
-  mkdir -p "$root"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  # Both runs go through one shim directory, so the second run's step 6 is answered by what the first one wrote —
-  # and its log is what says the second run applied nothing.
-  shims="$WORK/$name.online-shims"
-  log="$WORK/$name.online-tailscale.log"
-  state="$WORK/$name.online-tailscale.state"
-  rm -f "$log" "$state"
-  deploy_machine_shims "$shims" "$log" "$state"
-  # Step 6 waits for `/api/health`, and its in-process `doctor --full` reads a *held* control port as the serving
-  # pass — so one responder on the config's control port is what makes `7. health: satisfied:` a measurement.
-  # Nothing on this machine starts the unit (there is no systemd), and `cleanup()` kills this if a `fail` gets in
-  # first. Step 1 stays `satisfied` with the port held: `preflight` remarks it rather than failing it, because
-  # re-running a deploy on a serving machine is a promise the spec makes.
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
-  done
-  deploy_config "$WORK/config-deploy-online.toml" "$control" "$preview" "unix:///var/run/docker.sock" "$image"
-
-  status=0
-  PATH="$shims:$PATH" "$artifact" server deploy --verbose --root "$root/install" \
-    --config "$WORK/config-deploy-online.toml" >"$WORK/$name.online.out" 2>&1 || status=$?
-  check "$name/online/exit" 0 "$status"
-  grep -q '^2\. files: changed: ' "$WORK/$name.online.out" ||
-    fail "$name/online/step2" "step 2 did not create the files: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  grep -q '^3\. images: changed: ' "$WORK/$name.online.out" ||
-    fail "$name/online/step3" "step 3 did not build the images: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  grep -q '^4\. proxies: changed: ' "$WORK/$name.online.out" ||
-    fail "$name/online/step4" "step 4 did not start the proxies: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  # The unit step, from the run that really wrote it: the file, and the two `systemctl --user` commands as words.
-  grep -q '^5\. service: changed: ' "$WORK/$name.online.out" ||
-    fail "$name/online/step5" "step 5 did not write the unit: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  grep -q '^6\. health: satisfied: ' "$WORK/$name.online.out" ||
-    fail "$name/online/step6" "step 6 did not find the machine serving: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  grep -q '^deploy: 6 steps: ' "$WORK/$name.online.out" ||
-    fail "$name/online/summary" "no tally line: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  # The unit's bytes are the deliverable: `ExecStart` names the release this run planted inside the install tree and
-  # the config the run installed, the file is in the user manager's directory beside that config (ADR-0088), and no
-  # child was run (`Tools` has no `systemctl` field at all, so this is a file's content and a log's silence).
-  unit="$(unit_for "$WORK/config-deploy-online.toml")"
-  grep -q "^ExecStart=$root/install/current/holosmith serve --config $WORK/config-deploy-online.toml$" "$unit" ||
-    fail "$name/online/unit" "the unit does not run the planted release against the config the run installed: $(cat "$unit")"
-  assertions=$((assertions + 1))
-  grep -q '^WantedBy=default.target$' "$unit" ||
-    fail "$name/online/unit/target" "the unit is not enabled by the user manager: $(cat "$unit")"
-  assertions=$((assertions + 1))
-  # A user unit runs as its owner: `User=`/`Group=` would be a second account, and the mount directives that would
-  # carry `PrivateUsers=` into a user manager are gone with them (ADR-0088 D3).
-  for absent in '^User=' '^Group=' '^PrivateTmp=' '^ProtectSystem=' '^ProtectHome=' '^ReadWritePaths='; do
-    if grep -q "$absent" "$unit"; then
-      fail "$name/online/unit/absent" "the unit carries '$absent', which a user unit cannot have: $(cat "$unit")"
-    fi
-    assertions=$((assertions + 1))
-  done
-  if [ -s "$log" ] && grep -q 'serve --bg' "$log"; then
-    fail "$name/online/origins" "the deploy configured Tailscale origins, which left the deploy (ADR-0086): $(cat "$log")"
-  fi
-  assertions=$((assertions + 1))
-  check "$name/online/config/mode" 644 "$(stat -c '%a' "$WORK/config-deploy-online.toml")"
-  check "$name/online/data/mode" 755 "$(stat -c '%a' "$root/install/data")"
-  check "$name/online/secrets/mode" 700 "$(stat -c '%a' "$root/install/data/secrets")"
-  check "$name/online/keys/mode" 600 "$(stat -c '%a' "$root/install/data/secrets/keys.toml")"
-  check "$name/online/root/mode" 700 "$(stat -c '%a' "$root/install")"
-  # The file it wrote is the machine it measured: the prefixed data root, and a file that re-reads clean.
-  grep -q "^data_root = \"$root/install/data\"$" "$WORK/config-deploy-online.toml" ||
-    fail "$name/online/config/data_root" "the written config does not name the prefixed data root: $(cat "$WORK/config-deploy-online.toml")"
-  assertions=$((assertions + 1))
-  status=0
-  "$artifact" config validate --config "$WORK/config-deploy-online.toml" >/dev/null 2>&1 || status=$?
-  check "$name/online/config/valid" 0 "$status"
-  docker ps --format '{{.Names}}' | grep -qx hs_egress ||
-    fail "$name/online/egress" "hs_egress is not running"
-  assertions=$((assertions + 1))
-  docker ps --format '{{.Names}}' | grep -qx hs_key || fail "$name/online/key" "hs_key is not running"
-  assertions=$((assertions + 1))
-  docker ps --format '{{.Names}}' | grep -qx hs_mcp || fail "$name/online/mcp" "hs_mcp is not running"
-  assertions=$((assertions + 1))
-  docker network ls | grep -qw egress || fail "$name/online/network" "the egress network is not there"
-  assertions=$((assertions + 1))
-  grep -qx "deploy: url: http://localhost:$control" "$WORK/$name.online.out" ||
-    fail "$name/online/url" "a completed run printed no URL this machine will serve: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-  grep -qx 'deploy: next: holosmith key set <provider>' "$WORK/$name.online.out" ||
-    fail "$name/online/next" "the tail names no key command: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-
-  # The second run: the acceptance's "changes nothing", as a comparison of the tree, the config's bytes and the
-  # two files the deploy must never rewrite (the provider keys and the VAPID pair).
-  deploy_listing "$root/install" >"$WORK/$name.tree1"
-  cp "$WORK/config-deploy-online.toml" "$WORK/$name.config1"
-  cp "$root/install/data/secrets/keys.toml" "$WORK/$name.keys1"
-  status=0
-  PATH="$shims:$PATH" "$artifact" server deploy --verbose --root "$root/install" \
-    --config "$WORK/config-deploy-online.toml" >"$WORK/$name.again.out" 2>&1 || status=$?
-  check "$name/again/exit" 0 "$status"
-  while read -r n entry; do
-    grep -q "^$n\. $entry: satisfied: " "$WORK/$name.again.out" ||
-      fail "$name/again/$n" "step $n is not satisfied on the second run: $(cat "$WORK/$name.again.out")"
-    assertions=$((assertions + 1))
-  done <<'AGAIN'
-1 preflight
-2 files
-3 images
-4 proxies
-5 service
-6 health
-AGAIN
-  deploy_listing "$root/install" >"$WORK/$name.tree2"
-  cmp -s "$WORK/$name.tree1" "$WORK/$name.tree2" ||
-    fail "$name/again/tree" "the second run changed the tree: $(diff "$WORK/$name.tree1" "$WORK/$name.tree2" 2>&1 | head -5)"
-  assertions=$((assertions + 1))
-  cmp -s "$WORK/$name.config1" "$WORK/config-deploy-online.toml" ||
-    fail "$name/again/config" "the second run rewrote the config file"
-  assertions=$((assertions + 1))
-  cmp -s "$WORK/$name.keys1" "$root/install/data/secrets/keys.toml" ||
-    fail "$name/again/keys" "the second run rewrote keys.toml, which holds every stored provider key"
-  assertions=$((assertions + 1))
-  # Nothing was applied twice, which is what the second run's `satisfied` lines above say — and the deploy asked the
-  # tailscale stand-in nothing at all any more (ADR-0086).
-  if [ -s "$log" ] && grep -q 'serve --bg' "$log"; then
-    fail "$name/again/origins" "the deploy configured Tailscale origins: $(cat "$log")"
-  fi
-  assertions=$((assertions + 1))
-  timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
-  rm -rf "$root"
-}
-
-# the transport: the four `ssh` children, the two refusals that happen before anything is copied, and the
-# target's own deploy report streaming back onto this command's stdout.
+# the transport, over `scripts/deploy.sh --ssh`: the seven `ssh` children, the refusals that happen before anything is
+# copied, and the target's own run of the same script streaming back onto this command's stdout.
 #
-# **There is no ssh key on this machine and no second machine**, so "the target" is a stand-in plus a `--root` tree.
-# The `ssh` here is a `sh` script that records every argv and runs the words after the host through `sh -c` — which
-# is ssh's own contract rather than an approximation of it — with `$HOME` pointed at a directory this case owns, so
-# the copy lands where the case can read it. Everything after that is real: the bytes are the shipped artifact's,
-# the check is the machine's own `sha256sum`, and the deploy that follows is the artifact's own six steps.
+# **The script is the caller now.** A deploy on another machine is `scripts/deploy.sh --ssh USER@HOST --role …`: it
+# copies **itself, its two templates and the artifact** into a tree the script already reads, verifies all four digests
+# there, and runs that same copy on the target — which is the half `server deploy --ssh` used to own (`crate::remote`,
+# ADR-0078, and the ticket's "a machine with an installed release and no checkout upgrades by carrying the script
+# beside the artifact"). `--role` names the half the target installs, `--binary` names the file sent, and
+# `--config`/`--root` are **the target's** paths — this side reads neither.
 #
-# What no arm here can measure is a real ssh, a key and a second machine: `tests/remote.rs` covers all four argvs,
-# every refusal and the `-t` rule, and `tests/deploy.rs` the deploy's own steps. This case measures the transport's
-# *inside*: the copy, the digest, the arch refusal, a copy that does not verify, that the target's lines really are
-# this command's output — and that no child becomes a second account (ADR-0088), which the argv log is the place to
-# read.
+# **There is no ssh key on this machine and no second machine**, so "the target" is a stand-in plus a `--root` tree,
+# and the target's run is the **copied script**, for real, over the copy. The `ssh` here is a `sh` script that records
+# every argv and runs the words after the host through `sh -c` — which is ssh's own contract rather than an
+# approximation of it — with `$HOME` pointed at a directory this case owns, so the copy lands where the case can read
+# it. Everything after that is real: the bytes are the shipped artifact's, the check is the machine's own `sha256sum`,
+# and the lines that follow are the script's own `deploy: mode:` and `deploy: <phase>:` lines, not a report's steps.
 #
-# It needs `python3` (two ports, a `_ping` socket and one `/api/health` responder), the artifact, and the machine's
-# `install`/`chmod`/`df`/`openssl`. It needs **no daemon and no image**: the server arm is a dry run over a `_ping`
-# socket, and a hub builds and starts nothing.
+# Every arm is a **plan** (`--dry-run`) except the refusals: the script's install ends with a `doctor --full` phase,
+# which needs a daemon this case does not have. A plan still runs the copied script and the copied artifact — the
+# preflight phase is `doctor --quick --deploy` in it — so the pair the transport installed is what answers.
+#
+# What no arm here can measure is a real ssh, a key and a second machine. The transport's *inside* is what this case
+# measures: the four copies, the four digests, the arch refusal, a copy that does not verify, that the target's lines
+# really are this command's output — and that no child becomes a second account (ADR-0088), which the argv log is the
+# place to read.
+#
+# It needs `python3` (two ports and a `_ping` socket), the artifact, and the machine's `install`/`chmod`/`df`.
+# It needs **no daemon and no image**.
 case_deploy_ssh() {
   local name=case_deploy_ssh root="$repo_root/target/verify-ssh-$$"
   # The `_ping` stand-in binds in `$WORK`, so the checkout's depth is not part of its budget: this case's own tree
   # stays under `target/`, and the length guard below names the depth if even `$WORK` does not fit.
   local sock="$WORK/docker-ssh.sock"
-  # `socket_pid`/`holder_pid` are assigned up front on purpose: a `local` with no value is **unset** in bash, and
-  # the EXIT trap that runs after a `fail` in this function still sees its locals — so an unset `holder_pid` here
-  # turns any failure into `line N: holder_pid: unbound variable` and buries the sentence that mattered.
-  local control preview status line got shims sshlog log state home
-  local socket_pid="" holder_pid=""
-  local digest copy short hostarch other other_machine corrupt downloader
+  # `socket_pid` is assigned up front on purpose: a `local` with no value is **unset** in bash, and the EXIT trap that
+  # runs after a `fail` in this function still sees its locals — so an unset `socket_pid` here turns any failure into
+  # `line N: socket_pid: unbound variable` and buries the sentence that mattered.
+  local control preview status line shims sshlog log state home
+  local socket_pid=""
+  local digest short hostarch other other_machine corrupt downloader copied script_digest
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports, answer `_ping` and hold the control port (tests/remote.rs covers the four argvs and every refusal)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the two ports, answer `_ping` and hold the control port\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
@@ -14840,56 +13623,73 @@ case_deploy_ssh() {
   done
   export HS_SSH_LOG="$sshlog" HS_SSH_HOME="$home"
 
-  # ---- 1. the demo: a server deploy's dry run, executed on the target ------------------------------
-  # Step 1 is a read, so the dry run performs it — against a `_ping` socket, which is what a machine with no daemon
-  # can answer — and steps 2–6 plan. The six lines below are the **target's own**: they arrive through the fourth
-  # child's inherited stdout, which is the acceptance's "streaming the output" and the demo's "lists steps
-  # remotely" in one measurement.
+  # ---- 1. the demo: a server plan, executed on the target ------------------------------------------
+  #
+  # A **dry run** is the arm a machine with no daemon can run to the end: the target's own `preflight` phase asks the
+  # `_ping` socket this case answers, nothing is built, and `tree`/`release`/`switch` print what they would write while
+  # `$root/tree` stays absent. Every line below is the **target's own**, streamed through the run child's inherited
+  # stdout — the script's `deploy: mode:` and `deploy: <phase>:` lines, not a `server deploy` report's six steps.
   deploy_config "$WORK/config-deploy-ssh.toml" "$control" "$preview" "unix://$sock" "pi-agent:local"
   status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$artifact" server deploy --verbose --ssh me@box --dry-run --root "$root/tree" \
-    --config "$WORK/config-deploy-ssh.toml" >"$WORK/$name.dry.out" 2>&1 || status=$?
+  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
+    --root "$root/tree" --config "$WORK/config-deploy-ssh.toml" --binary "$artifact" \
+    >"$WORK/$name.dry.out" 2>&1 || status=$?
   check "$name/dry/exit" 0 "$status"
   line="$(sed -n '1p' "$WORK/$name.dry.out")"
   case "$line" in
-    "deploy: ssh: me@box is $hostarch; copied "*) assertions=$((assertions + 1)) ;;
+    "deploy: ssh: me@box is $hostarch; copied the script and its two templates "*) assertions=$((assertions + 1)) ;;
     *) fail "$name/dry/sent" "the first line is not what was sent where: $line" ;;
   esac
   case "$line" in
     *"$digest"*) assertions=$((assertions + 1)) ;;
     *) fail "$name/dry/digest" "the line does not carry the artifact's digest: $line" ;;
   esac
-  grep -q 'answered the same digest, so ~/.cache/holosmith/deploy-' "$WORK/$name.dry.out" ||
-    fail "$name/dry/verified" "the copy was not reported as verified: $(cat "$WORK/$name.dry.out")"
+  grep -q 'answered all four digests, so ~/.cache/holosmith/deploy-' "$WORK/$name.dry.out" ||
+    fail "$name/dry/verified" "the copies were not reported as verified: $(cat "$WORK/$name.dry.out")"
   assertions=$((assertions + 1))
-  grep -q '^deploy: ssh: the target will run: ~/.cache/holosmith/deploy-' "$WORK/$name.dry.out" ||
-    fail "$name/dry/command" "the command the target runs is not printed: $(cat "$WORK/$name.dry.out")"
+  grep -q '^deploy: ssh: the target will run: ~/.cache/holosmith/deploy-[0-9a-f]\{12\}/scripts/deploy.sh --role server --binary ' \
+    "$WORK/$name.dry.out" ||
+    fail "$name/dry/command" "the command the target runs is not this script with the copied artifact: $(cat "$WORK/$name.dry.out")"
   assertions=$((assertions + 1))
-  grep -qx 'deploy: dry run' "$WORK/$name.dry.out" ||
-    fail "$name/dry/header" "the target's report does not call itself a dry run: $(cat "$WORK/$name.dry.out")"
+  # The target's report, as this command's own output: the mode, the ten phase lines in the script's order and words,
+  # and the plan's closing line. `--role server` is what makes `images` a build rather than a hub's skip.
+  grep -qx 'deploy: mode: install' "$WORK/$name.dry.out" ||
+    fail "$name/dry/mode" "the target's run does not say which mode it read: $(cat "$WORK/$name.dry.out")"
   assertions=$((assertions + 1))
-  got="$(sed -n 's/^\([1-7]\)\. .*/\1/p' "$WORK/$name.dry.out" | tr -d '\n')"
-  check "$name/dry/order" "123456" "$got"
-  grep -q '^deploy: into ' "$WORK/$name.dry.out" ||
-    fail "$name/dry/into" "the target's report does not name its install tree: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  grep -q '^deploy: 6 steps: ' "$WORK/$name.dry.out" ||
-    fail "$name/dry/tally" "the target's report has no tally: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  grep -qx "deploy: url: http://localhost:$control" "$WORK/$name.dry.out" ||
-    fail "$name/dry/url" "the target's tail names no URL: $(cat "$WORK/$name.dry.out")"
+  check "$name/dry/phases" "build preflight images tree release switch enable linger health full" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$WORK/$name.dry.out" | tr '\n' ' ' |
+      sed 's/ $//')"
+  while read -r phase word; do
+    grep -qE "^deploy: $phase: $word( |$)" "$WORK/$name.dry.out" ||
+      fail "$name/dry/$phase" \
+        "the target's $phase line is not '$word': $(grep "^deploy: $phase:" "$WORK/$name.dry.out" || echo missing)"
+    assertions=$((assertions + 1))
+  done <<'WORDS'
+build skipped
+preflight ok
+images skipped
+tree changed
+release changed
+switch changed
+enable skipped
+linger skipped
+health skipped
+full skipped
+WORDS
+  grep -qx 'deploy: plan: nothing was written' "$WORK/$name.dry.out" ||
+    fail "$name/dry/plan" "the target's plan does not close with its own line: $(tail -3 "$WORK/$name.dry.out")"
   assertions=$((assertions + 1))
   [ ! -e "$root/tree" ] || fail "$name/dry/root" "the dry run created $root/tree on the target"
   assertions=$((assertions + 1))
-  # The four children, as the argv the transport really built: the read, the copy, the check and the run.
-  check "$name/dry/children" 4 "$(grep -c '' "$sshlog")"
+  # The seven children, as the argv the transport really built: the read, the four copies, the check and the run.
+  check "$name/dry/children" 7 "$(grep -c '' "$sshlog")"
   grep -q 'uname -m' "$sshlog" || fail "$name/dry/uname" "no architecture was read: $(cat "$sshlog")"
   assertions=$((assertions + 1))
-  grep -q 'cat >' "$sshlog" || fail "$name/dry/copy" "no copy child ran: $(cat "$sshlog")"
+  check "$name/dry/copies" 4 "$(grep -c 'cat >' "$sshlog")"
+  grep -q 'sha256sum .*scripts/deploy.sh .*config.toml.in .*holosmith.service.in .*dist/' "$sshlog" ||
+    fail "$name/dry/check" "the digest was not read for all four files on the target: $(cat "$sshlog")"
   assertions=$((assertions + 1))
-  grep -q 'sha256sum' "$sshlog" || fail "$name/dry/check" "no digest was taken on the target: $(cat "$sshlog")"
-  assertions=$((assertions + 1))
-  grep -q 'server deploy --config .* --root .*--dry-run' "$sshlog" ||
+  grep -q 'scripts/deploy.sh --role server --binary .*dist/.* --no-build .*--root .*--dry-run' "$sshlog" ||
     fail "$name/dry/run" "the run child does not carry the operator's own flags: $(cat "$sshlog")"
   assertions=$((assertions + 1))
   # No child becomes another account (ADR-0088): the run is the ssh login's own. Every argv is in the log before any
@@ -14898,84 +13698,54 @@ case_deploy_ssh() {
     fail "$name/dry/sudo" "the transport escalated: $(cat "$sshlog")"
   fi
   assertions=$((assertions + 1))
-  # The copy is the artifact's bytes, executable, and named by the digest it was verified against.
-  copy="$(find "$home/.cache/holosmith" -name 'deploy-*' -type f | head -n 1)"
-  [ -n "$copy" ] || fail "$name/dry/copy/file" "the copy is not on the target"
-  cmp -s "$copy" "$artifact" || fail "$name/dry/copy/bytes" "the copy is not the artifact's bytes"
-  assertions=$((assertions + 1))
-  check "$name/dry/copy/mode" 755 "$(stat -c '%a' "$copy")"
+  # The copy is the four files, executable, byte for byte, under a directory named by the artifact's digest — the tree
+  # shape the copied script reads `repo_root` through.
   short="${digest:0:12}"
-  case "$copy" in
-    *"/deploy-$short") assertions=$((assertions + 1)) ;;
-    *) fail "$name/dry/copy/name" "the copy is not named by its digest's first twelve characters: $copy" ;;
-  esac
+  copied="$home/.cache/holosmith/deploy-$short"
+  [ -d "$copied" ] || fail "$name/dry/copy/tree" "the copy is not on the target at $copied"
+  for line in \
+    "scripts/deploy.sh:$repo_root/scripts/deploy.sh" \
+    "scripts/deploy/config.toml.in:$repo_root/scripts/deploy/config.toml.in" \
+    "scripts/deploy/holosmith.service.in:$repo_root/scripts/deploy/holosmith.service.in" \
+    "dist/$hostarch-unknown-linux-musl/holosmith:$artifact"; do
+    cmp -s "$copied/${line%%:*}" "${line#*:}" ||
+      fail "$name/dry/copy/bytes" "$copied/${line%%:*} is not ${line#*:}"
+    assertions=$((assertions + 1))
+    check "$name/dry/copy/mode" 755 "$(stat -c '%a' "$copied/${line%%:*}" 2>/dev/null || echo absent)"
+  done
   [ ! -s "$WORK/$name.downloads.log" ] || fail "$name/dry/download" "the command ran a downloader: $(cat "$WORK/$name.downloads.log")"
   assertions=$((assertions + 1))
 
-  # ---- 2. a real install over the same transport: the hub's six steps, two skipped, and a second run -
-  # A hub is the half that needs no daemon and no image, so this arm applies steps 2, 5 and 6 for real in a
-  # `--root` tree the case owns — and the two skips prove the `Kind` travelled rather than being decided here.
+  # ---- 2. the half travels, and a second run overwrites rather than accumulates ---------------------
+  # A **hub's** plan over the same transport: the role reaches the target, which is what `deploy: images: skipped`
+  # says in the hub's own words, and the second run copies the same four files over the same names.
   deploy_config "$WORK/config-deploy-ssh-hub.toml" "$control" "$preview" "unix:///var/run/docker.sock" "pi-agent:local" hub
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
-  done
   : >"$sshlog"
   status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$artifact" hub deploy --verbose --ssh me@box --root "$root/hub" \
-    --config "$WORK/config-deploy-ssh-hub.toml" >"$WORK/$name.run.out" 2>&1 || status=$?
+  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role hub --verbose --dry-run \
+    --root "$root/hub" --config "$WORK/config-deploy-ssh-hub.toml" --binary "$artifact" \
+    >"$WORK/$name.run.out" 2>&1 || status=$?
   check "$name/run/exit" 0 "$status"
-  grep -q '^2\. files: changed: ' "$WORK/$name.run.out" ||
-    fail "$name/run/files" "the target did not create the install tree: $(cat "$WORK/$name.run.out")"
+  grep -q '^deploy: images: skipped (a hub builds no images' "$WORK/$name.run.out" ||
+    fail "$name/run/role" "the hub's half did not travel: $(cat "$WORK/$name.run.out")"
   assertions=$((assertions + 1))
-  for entry in images proxies; do
-    grep -q "^[0-9]\. $entry: skipped: " "$WORK/$name.run.out" ||
-      fail "$name/run/$entry" "step $entry is not a skip on the target, so the kind did not travel: $(cat "$WORK/$name.run.out")"
-    assertions=$((assertions + 1))
-  done
-  for entry in service; do
-    grep -q "^[0-9]\. $entry: changed: " "$WORK/$name.run.out" ||
-      fail "$name/run/$entry" "step $entry was not applied on the target: $(cat "$WORK/$name.run.out")"
-    assertions=$((assertions + 1))
-  done
-  # Step 6's word depends on whether the target's own `doctor --full` had anything to say *before* the run, so both
-  # words are read: it waited and then measured, or it found the machine already serving.
-  grep -q '^6\. health: \(changed\|satisfied\): ' "$WORK/$name.run.out" ||
-    fail "$name/run/health" "step 6 is neither changed nor satisfied on the target: $(cat "$WORK/$name.run.out")"
+  grep -qx 'deploy: mode: install' "$WORK/$name.run.out" &&
+    grep -qx 'deploy: plan: nothing was written' "$WORK/$name.run.out" ||
+    fail "$name/run/plan" "the target's hub plan is not a plan: $(cat "$WORK/$name.run.out")"
   assertions=$((assertions + 1))
-  # The target's own tail, streamed: its role, its URL and its next step. A hub has no key proxy, so `key set` is
-  # not one of them.
-  grep -qx 'deploy: role: hub' "$WORK/$name.run.out" ||
-    fail "$name/run/role" "the target does not say it is a hub: $(cat "$WORK/$name.run.out")"
+  [ ! -e "$root/hub" ] || fail "$name/run/root" "the hub's plan created $root/hub on the target"
   assertions=$((assertions + 1))
-  grep -qx 'deploy: next: holosmith hub host add <name> <url>' "$WORK/$name.run.out" ||
-    fail "$name/run/next" "the target does not name a hub's next step: $(cat "$WORK/$name.run.out")"
-  assertions=$((assertions + 1))
-  # Exactly one URL line: the target's. This side prints no `deploy: url:` of its own, because it measured none.
-  check "$name/run/url/once" 1 "$(grep -c '^deploy: url: ' "$WORK/$name.run.out")"
-  grep -qx "role = \"hub\"" "$WORK/config-deploy-ssh-hub.toml" ||
-    fail "$name/run/config/role" "the target's config is not the half that was installed: $(cat "$WORK/config-deploy-ssh-hub.toml")"
-  assertions=$((assertions + 1))
-  [ -f "$(unit_for "$WORK/config-deploy-ssh-hub.toml")" ] ||
-    fail "$name/run/unit" "the target wrote no unit"
-  assertions=$((assertions + 1))
-  check "$name/run/children" 4 "$(grep -c '' "$sshlog")"
+  check "$name/run/children" 7 "$(grep -c '' "$sshlog")"
   status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$artifact" hub deploy --verbose --ssh me@box --root "$root/hub" \
-    --config "$WORK/config-deploy-ssh-hub.toml" >"$WORK/$name.again.out" 2>&1 || status=$?
+  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role hub --verbose --dry-run \
+    --root "$root/hub" --config "$WORK/config-deploy-ssh-hub.toml" --binary "$artifact" \
+    >"$WORK/$name.again.out" 2>&1 || status=$?
   check "$name/again/exit" 0 "$status"
-  grep -qx 'deploy: 6 steps: 4 satisfied, 0 needs, 0 changed, 2 skipped, 0 failed' "$WORK/$name.again.out" ||
-    fail "$name/again/tally" "the second run on the target is not idempotent: $(cat "$WORK/$name.again.out")"
-  assertions=$((assertions + 1))
-  # The second run is the same four children, and it copied again — the transport is stateless — but the name is the
-  # digest, so it overwrote the same file rather than leaving a second one behind.
-  check "$name/again/children" 8 "$(grep -c '' "$sshlog")"
-  check "$name/again/copies" 2 "$(grep -c 'cat >' "$sshlog")"
+  # The transport is stateless and copies again; the name is the digest, so the same four files are overwritten rather
+  # than a second tree left behind.
+  check "$name/again/children" 14 "$(grep -c '' "$sshlog")"
+  check "$name/again/copies" 8 "$(grep -c 'cat >' "$sshlog")"
   check "$name/again/names" 1 "$(grep -o 'deploy-[0-9a-f]\{12\}' "$sshlog" | sort -u | grep -c '')"
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
 
   # ---- 3. the architecture: refused before anything is copied, accepted when --binary matches ---------
   # The "other" binary is the one built above with its header rewritten, so it is a real ELF for a machine this one is
@@ -14985,37 +13755,37 @@ case_deploy_ssh() {
   export HS_SSH_HOME="$home"
   : >"$sshlog"
   status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$artifact" server deploy --verbose --ssh me@box --binary "$other" --dry-run \
-    --root "$root/arch" --config "$WORK/config-deploy-ssh.toml" >"$WORK/$name.arch.out" 2>&1 || status=$?
+  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
+    --binary "$other" --root "$root/arch" --config "$WORK/config-deploy-ssh.toml" \
+    >"$WORK/$name.arch.out" 2>&1 || status=$?
   check "$name/arch/exit" 1 "$status"
   grep -q 'cannot run there' "$WORK/$name.arch.out" ||
     fail "$name/arch/sentence" "the refusal does not say why: $(cat "$WORK/$name.arch.out")"
   assertions=$((assertions + 1))
-  grep -q 'deploy: ssh: .*--binary.*' "$WORK/$name.arch.out" ||
+  grep -q -- '--binary' "$WORK/$name.arch.out" ||
     fail "$name/arch/advice" "the refusal names no way forward: $(cat "$WORK/$name.arch.out")"
   assertions=$((assertions + 1))
   # "before anything is copied": the read ran and nothing else did.
   check "$name/arch/children" 1 "$(grep -c '' "$sshlog")"
-  [ ! -e "$home/.cache" ] || fail "$name/arch/copied" "an architecture mismatch copied the binary anyway"
-  assertions=$((assertions + 1))
-  grep -q '^deploy: resume: holosmith server deploy --ssh me@box --binary ' "$WORK/$name.arch.out" ||
-    fail "$name/arch/resume" "the refusal prints no resume command: $(cat "$WORK/$name.arch.out")"
+  [ ! -e "$home/.cache" ] || fail "$name/arch/copied" "an architecture mismatch copied the tree anyway"
   assertions=$((assertions + 1))
   # …and the same target accepts a build for it, which is the acceptance's "unless `--binary` supplies a matching
-  # build": the digest-named copy is this artifact, and the dry run runs from it.
+  # build": the digest-named tree is this artifact, and the target's plan runs from the copy.
   : >"$sshlog"
   status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$artifact" server deploy --verbose --ssh me@box --binary "$artifact" --dry-run \
-    --root "$root/arch-ok" --config "$WORK/config-deploy-ssh.toml" >"$WORK/$name.archok.out" 2>&1 || status=$?
+  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
+    --binary "$artifact" --root "$root/arch-ok" --config "$WORK/config-deploy-ssh.toml" \
+    >"$WORK/$name.archok.out" 2>&1 || status=$?
   check "$name/archok/exit" 0 "$status"
-  grep -q '^deploy: 6 steps: ' "$WORK/$name.archok.out" ||
-    fail "$name/archok/report" "a matching --binary did not run the deploy: $(cat "$WORK/$name.archok.out")"
+  grep -qx 'deploy: plan: nothing was written' "$WORK/$name.archok.out" ||
+    fail "$name/archok/report" "a matching --binary did not run the script: $(cat "$WORK/$name.archok.out")"
   assertions=$((assertions + 1))
-  check "$name/archok/children" 4 "$(grep -c '' "$sshlog")"
+  check "$name/archok/children" 7 "$(grep -c '' "$sshlog")"
 
   # ---- 4. a copy that does not verify aborts before anything executes ------------------------------
-  # One byte more than was sent: the check is still the machine's own `sha256sum`, so the *bytes* are what is
-  # measured rather than the transport's opinion of them.
+  # One byte more than was sent, on every file: the check is still the machine's own `sha256sum`, so the *bytes* are
+  # what is measured rather than the transport's opinion of them — and the first file compared is the script, whose
+  # refusal is the one this arm reads.
   home="$root/home-corrupt"
   corrupt="$WORK/$name.corrupt"
   mkdir -p "$home" "$corrupt"
@@ -15028,40 +13798,42 @@ CAT
   chmod 0755 "$corrupt/cat"
   : >"$sshlog"
   status=0
-  PATH="$corrupt:$shims:$PATH" "$artifact" server deploy --verbose --ssh me@box --dry-run --root "$root/corrupt" \
-    --config "$WORK/config-deploy-ssh.toml" >"$WORK/$name.corrupt.out" 2>&1 || status=$?
+  PATH="$corrupt:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
+    --root "$root/corrupt" --config "$WORK/config-deploy-ssh.toml" --binary "$artifact" \
+    >"$WORK/$name.corrupt.out" 2>&1 || status=$?
   check "$name/corrupt/exit" 1 "$status"
   grep -q 'not the bytes that were sent' "$WORK/$name.corrupt.out" ||
     fail "$name/corrupt/sentence" "the refusal does not say the copy differs: $(cat "$WORK/$name.corrupt.out")"
   assertions=$((assertions + 1))
-  grep -qF "$digest" "$WORK/$name.corrupt.out" ||
+  script_digest="$(sha256sum "$repo_root/scripts/deploy.sh" | cut -d' ' -f1)"
+  grep -qF "$script_digest" "$WORK/$name.corrupt.out" ||
     fail "$name/corrupt/digest" "the refusal does not name the digest it wanted: $(cat "$WORK/$name.corrupt.out")"
   assertions=$((assertions + 1))
-  # The copy and the check ran; the run did not. That is the acceptance's "aborts before executing anything".
-  check "$name/corrupt/children" 3 "$(grep -c '' "$sshlog")"
-  if grep -q 'server deploy' "$sshlog"; then
-    fail "$name/corrupt/ran" "the deploy ran on the target over a copy that did not verify: $(cat "$sshlog")"
+  # The four copies and the check ran; the run did not. That is the acceptance's "aborts before executing anything".
+  check "$name/corrupt/children" 6 "$(grep -c '' "$sshlog")"
+  if grep -q 'scripts/deploy.sh --role' "$sshlog"; then
+    fail "$name/corrupt/ran" "the target's run started over a copy that did not verify: $(cat "$sshlog")"
   fi
   assertions=$((assertions + 1))
-  copy="$(find "$home/.cache/holosmith" -name 'deploy-*' -type f | head -n 1)"
-  [ -n "$copy" ] || fail "$name/corrupt/file" "the corrupted copy is not on the target"
-  check "$name/corrupt/size" "$(( $(stat -c '%s' "$artifact") + 1 ))" "$(stat -c '%s' "$copy")"
-  # A failed transport line is an error, so the sentence is on stderr and the resume command on stdout — the local
-  # deploy's shape for a failed run, one hop out.
-  grep -q '^deploy: resume: holosmith server deploy --ssh me@box --config .* --root .*--dry-run' \
-    "$WORK/$name.corrupt.out" ||
-    fail "$name/corrupt/resume" "a failed remote run prints no local resume: $(cat "$WORK/$name.corrupt.out")"
-  assertions=$((assertions + 1))
+  [ -f "$home/.cache/holosmith/deploy-$short/scripts/deploy.sh" ] ||
+    fail "$name/corrupt/file" "the corrupted copy is not on the target"
+  check "$name/corrupt/size" "$(( $(stat -c '%s' "$repo_root/scripts/deploy.sh") + 1 ))" \
+    "$(stat -c '%s' "$home/.cache/holosmith/deploy-$short/scripts/deploy.sh")"
 
-  # ---- 5. what clap and the host rule refuse, and what never ran ------------------------------------
+  # ---- 5. what the flag and the host rule refuse, and what never ran --------------------------------
   : >"$sshlog"
+  # `--ssh` is a flag with the target as its value, so a bare one is this invocation's misuse — exit 2, the flag's own
+  # sentence, and no child.
   status=0
-  "$artifact" server deploy --binary "$artifact" >"$WORK/$name.nossh.out" 2>&1 || status=$?
+  "$repo_root/scripts/deploy.sh" --role server --ssh >"$WORK/$name.nossh.out" 2>&1 || status=$?
   check "$name/nossh/exit" 2 "$status"
-  grep -q -- '--ssh' "$WORK/$name.nossh.out" || fail "$name/nossh/sentence" "--binary without --ssh names no flag: $(cat "$WORK/$name.nossh.out")"
+  grep -q -- '--ssh needs a value' "$WORK/$name.nossh.out" ||
+    fail "$name/nossh/sentence" "a --ssh with no target is not refused as a flag that needs one: $(cat "$WORK/$name.nossh.out")"
   assertions=$((assertions + 1))
+  # And the host rule: a value ssh would read as one of its own options is refused before any child runs.
   status=0
-  "$artifact" server deploy --ssh=-oProxyCommand=curl --dry-run >"$WORK/$name.host.out" 2>&1 || status=$?
+  "$repo_root/scripts/deploy.sh" --ssh=-oProxyCommand=curl --role server --dry-run \
+    >"$WORK/$name.host.out" 2>&1 || status=$?
   check "$name/host/exit" 1 "$status"
   grep -q 'starts with `-`' "$WORK/$name.host.out" ||
     fail "$name/host/sentence" "an option smuggled through --ssh is not refused: $(cat "$WORK/$name.host.out")"
@@ -15072,35 +13844,1327 @@ CAT
   assertions=$((assertions + 1))
 
   # ---- 6. a run that fails on the target: its exit code, and the two streams kept apart --------------
-  # The local side never reads the config (`--config` names the *target's* file), so a path that does not exist there
+  #
+  # The local side never reads the config (`--config` names the *target's* file), so a config the binary cannot load
   # is the target's own refusal with its own exit code — which is the only way to measure that a child's non-zero
-  # status becomes this command's, that the sentence it earns is on stderr, and that the local resume is the last
-  # line on stdout. Its report has no step line, because the target's config load refuses before step 1.
+  # status becomes this command's, that the sentence it earns is on stderr, and that the local line naming the target's
+  # run is the last thing on stdout.
+  deploy_config "$WORK/$name.bad-config.toml" "$control" "$preview" "unix://$sock" "pi-agent:local"
+  printf 'listen = "127.0.0.1:1"\n' >>"$WORK/$name.bad-config.toml"
   : >"$sshlog"
   status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$artifact" server deploy --verbose --ssh me@box --dry-run \
-    --config "$WORK/$name.no-such-config.toml" >"$WORK/$name.failed.out" 2>"$WORK/$name.failed.err" || status=$?
+  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
+    --binary "$artifact" --config "$WORK/$name.bad-config.toml" --root "$root/failed" \
+    >"$WORK/$name.failed.out" 2>"$WORK/$name.failed.err" || status=$?
   check "$name/failed/exit" 1 "$status"
-  # Four children ran, and the last of them was the deploy itself: the transport did its work and the target said no.
-  check "$name/failed/children" 4 "$(grep -c '' "$sshlog")"
-  grep -qx 'deploy: ssh: `holosmith server deploy` on me@box exited 1' "$WORK/$name.failed.out" ||
+  # Seven children ran, and the last of them was the target's own run of this script: the transport did its work and
+  # the target said no.
+  check "$name/failed/children" 7 "$(grep -c '' "$sshlog")"
+  grep -q '^deploy: ssh: `~/.cache/holosmith/deploy-[0-9a-f]\{12\}/scripts/deploy.sh --role server` on me@box exited 1$' \
+    "$WORK/$name.failed.out" ||
     fail "$name/failed/line" "the local side does not say how the target's run ended: $(cat "$WORK/$name.failed.out")"
   assertions=$((assertions + 1))
-  check "$name/failed/resume" 1 "$(grep -c '^deploy: resume: holosmith server deploy --ssh me@box' "$WORK/$name.failed.out")"
-  check "$name/failed/stderr" 0 "$(grep -c 'deploy: resume: ' "$WORK/$name.failed.err" || true)"
-  # The target's own refusal arrived on stderr — the stream the run child inherited — and not on stdout.
-  grep -q 'holosmith: server deploy:' "$WORK/$name.failed.err" ||
+  # The phase line says where it stopped, and the binary's own sentence is on stderr — the stream the run child
+  # inherited — under `--verbose`, never on stdout.
+  grep -q '^deploy: preflight: failed (' "$WORK/$name.failed.out" ||
+    fail "$name/failed/phase" "the target's run does not name the phase it failed in: $(cat "$WORK/$name.failed.out")"
+  assertions=$((assertions + 1))
+  grep -q 'listen: unknown key' "$WORK/$name.failed.err" ||
     fail "$name/failed/err" "the target's refusal is not on stderr: $(cat "$WORK/$name.failed.err")"
   assertions=$((assertions + 1))
-  if grep -q '^1\. preflight' "$WORK/$name.failed.out"; then
-    fail "$name/failed/report" "a run the target refused printed a step line: $(cat "$WORK/$name.failed.out")"
+  if grep -qx 'deploy: plan: nothing was written' "$WORK/$name.failed.out"; then
+    fail "$name/failed/plan" "a run the target failed printed the plan's closing line: $(cat "$WORK/$name.failed.out")"
   fi
+  assertions=$((assertions + 1))
+  [ ! -e "$root/failed" ] || fail "$name/failed/root" "a failed run wrote $root/failed on the target"
   assertions=$((assertions + 1))
 
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
   unset HS_SSH_LOG HS_SSH_HOME
+  rm -rf "$root"
+}
+
+# ---- the deploy script's own cases -------------------------------------------------------------------
+#
+# `scripts/deploy.sh` is the machine's whole lifecycle in one command, and the cases below measure it the way a
+# machine meets it: a **container**, because the unit a run writes has to be the one this account's user manager loads —
+# which needs a `/etc/passwd` whose home is inside a scratch tree (ADR-0091 D4) — and stand-ins for the programs a
+# deploy cannot own here.
+#
+# The tree and the home live under `target/` (`case_deploy_install`'s rule: a mount source has to be a path the daemon can see,
+# and a `mktemp -d` under a tmpfs `/tmp` is an empty root-owned directory inside the container rather than this case's
+# tree). No case here binds a socket **on this host**: the config names a daemon this container does not have, and a hub
+# is asked no Docker question, so `unix_socket_fits` has nothing to audit and the only thing these cases leave in `$WORK`
+# is the answer a `/dev/tcp` fetch saves. The one socket a machine here *serves* — `<data root>/run/drain.sock` — is
+# bound inside the container, and the tree has a second spelling for it (`deploy_short_tree` below): `AF_UNIX` caps a
+# socket path at 107 bytes, and this checkout's own path is longer than that before a tree is added to it.
+#
+# The `systemctl` stand-in is the point of the fixtures: it **parses the unit file the run wrote** and runs its
+# `ExecStartPre` and then its `ExecStart`, which is what a user manager does with the file. A stand-in that answered a
+# fixed argv would pass a template whose lines name the wrong path, and the failure would arrive at a boot instead of
+# here. A run that **restarts** — an upgrade, a rollback — is served by the same stand-in's `restart`, which stops what
+# is running and starts what `current` names, so "the switch is what the restart picks up" is a fact about the file
+# rather than a claim about the script.
+
+# deploy_stage_machine <case> <root> <image>: the machine every case here runs on, written under <root>.
+#
+# It writes the account's fake password entry — so the home every default path derives from is inside the scratch tree
+# and `--config`'s unit path is the one the manager resolves — the config a fresh host of this shape would have, and the
+# stand-ins: `systemctl` (which boots and restarts the unit it is handed), `loginctl`, `tailscale`/`id` from
+# `deploy_machine_shims`, and `df` from `deploy_room_stand_in` — so a run that reaches the gate phase's room check at
+# all reads a filesystem with room on it rather than this host's free space. The machine is a **hub**: no image, no
+# proxy, no daemon question, and the two phases a hub has no work for say so. The tree is made here at its own mode
+# because it is also a **mount source** (`deploy_run` mounts it twice, the second time at `deploy_short_tree`).
+#
+# The paths are set as globals rather than returned, the file's `start_serve` shape and for its reason — bash has one
+# return channel and it is a status:
+#
+#   deploy_root deploy_home deploy_config_path deploy_tree deploy_unit    where the machine is
+#   deploy_passwd deploy_shims deploy_logs                               the fixture's own files
+#   deploy_image deploy_image_path deploy_uid deploy_gid                 what the container runs as
+#   deploy_control deploy_preview                                        the two listeners its config names
+#
+# `deploy_short_tree` is the tree's **second spelling**, inside the container: `deploy_run` mounts `$deploy_tree` at this
+# short path as well as at its own, because the drain socket a machine serves is `<data root>/run/drain.sock` and
+# `AF_UNIX` caps a socket path at 107 bytes — a checkout path plus a tree plus `/data/run/drain.sock` overruns it, and a
+# bind past the cap is a `serve` that warns and has no admin socket. The mount source is still the tree under `target/`,
+# so the daemon sees it; only the name inside the container is short.
+deploy_short_tree=/hs/tree
+deploy_stage_machine() {
+  local name="$1"
+  deploy_root="$2"
+  deploy_image="$3"
+  deploy_home="$deploy_root/home"
+  deploy_config_path="$deploy_home/.config/holosmith.toml"
+  deploy_tree="$deploy_home/.local/share/holosmith"
+  deploy_unit="$(unit_for "$deploy_config_path")"
+  deploy_passwd="$deploy_root/passwd"
+  deploy_shims="$deploy_root/bin"
+  deploy_logs="$deploy_root/logs"
+  # The uid and gid the binary reads are procfs's, dereferenced, and `--user` makes the container's process the same
+  # account — the password entry below is keyed by that measured value rather than assumed, and a `0` here would mean the
+  # case had become the refusal rather than the run (`case_root_refusal` is the refusal).
+  deploy_uid="$(id -u)"
+  deploy_gid="$(id -g)"
+  case "$deploy_uid:$deploy_gid" in
+    '' | *[!0-9:]*) fail "$name/uid" "this account's uid and gid are not two numbers: $deploy_uid:$deploy_gid" ;;
+  esac
+  [ "$deploy_uid" != 0 ] || fail "$name/uid" "this account is uid 0, which is the refusal and not the run"
+  rm -rf "$deploy_root"
+  mkdir -p "$deploy_home/.config" "$deploy_shims" "$deploy_logs"
+  install -d -m 0700 -- "$deploy_tree"
+  deploy_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
+  deploy_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
+  deploy_image_path="$(image_container_path "$deploy_image")"
+  # The account's own entry: the home the run resolves is this file's, never `$HOME`'s (`identity::home` reads the
+  # password entry of the uid), and `operator` is the name the two manager programs are asked about.
+  {
+    printf 'root:x:0:0:root:/root:/bin/sh\n'
+    printf 'operator:x:%s:%s::%s:/bin/sh\n' "$deploy_uid" "$deploy_gid" "$deploy_home"
+  } >"$deploy_passwd"
+  # `base_image` names the image the runner starts, so the config and the container agree on a machine whose
+  # `HOLOSMITH_TEST_IMAGE` names something that is not the default.
+  deploy_config "$deploy_config_path" "$deploy_control" "$deploy_preview" "unix:///var/run/docker.sock" \
+    "$deploy_image" "hub"
+  deploy_machine_shims "$deploy_shims" "$deploy_logs/tailscale.log" "$deploy_logs/tailscale.state"
+  # The room a gate would need, answered by the fixture rather than by the machine this gate runs on: `df -Pk` is asked
+  # about the candidate tree before the gate runs, and a case whose fixture left it to the host would measure the host.
+  deploy_room_stand_in "$deploy_shims"
+  # The `id` stand-in goes, and it is the one shim this fixture does not want: `deploy_machine_shims` writes it because a
+  # *server* `deploy` asks `id -nG` about the daemon's group, while `scripts/deploy.sh` asks `id -u` — the key into the
+  # password entry the home comes from — and `id -un`, the account `loginctl` is asked about. Inside this container the
+  # machine's own `id` answers both out of the `/etc/passwd` this fixture wrote, which is the answer the fixture means; a
+  # shim would be a second copy of it.
+  rm -f "$deploy_shims/id"
+  cat >"$deploy_shims/systemctl" <<'SHIM'
+#!/bin/sh
+# The user manager, as a **boot**: every argv is one line of the log, and `enable --now` and `restart` do what systemd does
+# with the file this run wrote — the unit's own `ExecStartPre` and then its `ExecStart`, read out of its bytes rather than
+# out of a list of words this stand-in already knows. `restart` stops what is running first, which is what makes it a
+# restart rather than a second start, and `is-active` reads the process that start left behind: that is why template
+# drift fails here rather than at a boot.
+printf 'systemctl %s\n' "$*" >>"$HS_SYSTEMCTL_LOG"
+case "$*" in
+  "--user is-enabled holosmith.service")
+    if [ -f "$HS_UNIT_STATE" ]; then printf 'enabled\n'; exit 0; fi
+    printf 'disabled\n'
+    exit 1
+    ;;
+  "--user is-active holosmith.service")
+    if [ -f "$HS_UNIT_PID" ] && kill -0 "$(cat "$HS_UNIT_PID")" 2>/dev/null; then printf 'active\n'; exit 0; fi
+    printf 'inactive\n'
+    exit 1
+    ;;
+  "--user daemon-reload") exit 0 ;;
+  "--user enable --now holosmith.service" | "--user restart holosmith.service")
+    [ -f "$HS_UNIT_FILE" ] || { printf 'no unit at %s\n' "$HS_UNIT_FILE" >&2; exit 1; }
+    case "$*" in
+      *restart*)
+        if [ -f "$HS_UNIT_PID" ]; then
+          old="$(cat "$HS_UNIT_PID")"
+          kill "$old" 2>/dev/null || true
+          for _ in $(seq 1 200); do kill -0 "$old" 2>/dev/null || break; sleep 0.05; done
+        fi
+        ;;
+    esac
+    pre="$(sed -n 's/^ExecStartPre=//p' "$HS_UNIT_FILE")"
+    start="$(sed -n 's/^ExecStart=//p' "$HS_UNIT_FILE")"
+    [ -n "$start" ] || { printf 'the unit has no ExecStart\n' >&2; exit 1; }
+    # The line split into words and run, which is what a manager does with it — not `sh -c`, which would put a shell
+    # between the unit and its process and make `/proc/<pid>/cmdline` the shell's argv rather than the unit's line.
+    if [ -n "$pre" ]; then
+      set -- $pre
+      "$@" >>"$HS_UNIT_LOG" 2>&1 || { printf 'ExecStartPre failed\n' >&2; exit 1; }
+    fi
+    # The one failure a case injects (`case_deploy_upgrade`): the first start after the switch is the release's own
+    # binary against a config that is not there, so the candidate comes up and never answers. The marker file is what
+    # makes it the **first** start — the switch back's restart finds it and starts the unit's line — and an empty
+    # `HS_BREAK_FIRST` disarms the arm entirely.
+    if [ -n "${HS_BREAK_FIRST:-}" ] && [ ! -f "$HS_BREAK_FIRST" ]; then
+      : >"$HS_BREAK_FIRST"
+      set -- $start
+      "$1" serve --config /nonexistent/holosmith.toml >>"$HS_UNIT_LOG" 2>&1 &
+      printf '%s\n' "$!" >"$HS_UNIT_PID"
+      exit 0
+    fi
+    set -- $start
+    "$@" >>"$HS_UNIT_LOG" 2>&1 &
+    printf '%s\n' "$!" >"$HS_UNIT_PID"
+    : >"$HS_UNIT_STATE"
+    exit 0
+    ;;
+  *) exit 1 ;;
+esac
+SHIM
+  chmod 0755 "$deploy_shims/systemctl"
+  cat >"$deploy_shims/loginctl" <<'SHIM'
+#!/bin/sh
+# `loginctl`: the linger read and the apply, and the flag as a file — so a second run of a tree this run installed reads
+# the answer a real machine would have given it.
+printf 'loginctl %s\n' "$*" >>"$HS_LOGINCTL_LOG"
+case "$*" in
+  "show-user operator --property=Linger --value")
+    if [ -f "$HS_LINGER_STATE" ]; then printf 'yes\n'; else printf 'no\n'; fi
+    exit 0
+    ;;
+  "enable-linger") : >"$HS_LINGER_STATE"; exit 0 ;;
+  *) exit 1 ;;
+esac
+SHIM
+  chmod 0755 "$deploy_shims/loginctl"
+}
+
+# deploy_run <case> <container> <driver>: one container on the machine `deploy_stage_machine` wrote, running <driver>,
+# and back at once — because the container is what keeps the process the unit started alive after the script exits. The
+# caller waits for the file the driver writes last and then kills the container.
+#
+# `--network host` so the two listeners are this machine's own loopback: the run's `status --wait` and this case's
+# `/dev/tcp` fetch are then asking the same endpoint. `--user` is the account the fake password entry describes, every
+# path is mounted at its own absolute path on both sides so the tree the run writes and the unit it composes are the ones
+# this case reads, and `scripts/` is the one directory mounted out of the checkout — the script resolves its own root
+# from its own path, so it runs where it lives and finds `deploy/*.in` beside itself. The tree is mounted a second time at
+# `deploy_short_tree`, which is the spelling a driver passes as `--root` when the machine has to serve a drain socket
+# (`deploy_short_roots` pins the config's two roots to it); the case reads the same files under `$deploy_tree`.
+deploy_run() {
+  local name="$1" container="$2" driver="$3"
+  docker run --detach --rm --name "$container" --network host --user "$deploy_uid:$deploy_gid" \
+    --entrypoint /bin/bash \
+    --volume "$repo_root/scripts:$repo_root/scripts:ro" \
+    --volume "$deploy_root:$deploy_root" \
+    --volume "$deploy_tree:$deploy_short_tree" \
+    --volume "$deploy_passwd:/etc/passwd:ro" \
+    --volume "$artifact:$artifact:ro" \
+    --env "PATH=$deploy_shims:$deploy_image_path" \
+    --env "HS_SCRIPTS=$repo_root/scripts" \
+    --env "HS_TREE=$deploy_tree" \
+    --env "HS_SHORT_TREE=$deploy_short_tree" \
+    --env "HS_CONFIG=$deploy_config_path" \
+    --env "HS_ARTIFACT=$artifact" \
+    --env "HS_CONTROL=$deploy_control" \
+    --env "HS_OUT=$deploy_root" \
+    --env "HS_SYSTEMCTL_LOG=$deploy_logs/systemctl.log" \
+    --env "HS_UNIT_STATE=$deploy_logs/unit.state" \
+    --env "HS_UNIT_PID=$deploy_logs/unit.pid" \
+    --env "HS_UNIT_LOG=$deploy_logs/unit.log" \
+    --env "HS_UNIT_FILE=$deploy_unit" \
+    --env "HS_LOGINCTL_LOG=$deploy_logs/loginctl.log" \
+    --env "HS_LINGER_STATE=$deploy_logs/linger.state" \
+    --env "HS_SHIM_LOG=$deploy_logs/tailscale.log" \
+    --env "HS_SHIM_STATE=$deploy_logs/tailscale.state" \
+    "$deploy_image" "$driver" >/dev/null || fail "$name/container" "$container did not start"
+}
+
+# deploy_await <case> <container> <file>: wait for the sentinel the driver inside the container writes last, and fail
+# with the container's own output when it never gets there — a driver that died before its final line is the one failure
+# whose evidence is `docker logs`. The sentinel is an empty file (`: >` in the driver), so its **existence** is the
+# signal and never its content.
+deploy_await() {
+  local name="$1" container="$2" file="$3" _
+  for _ in $(seq 1 900); do
+    [ -e "$file" ] && return 0
+    sleep 0.1
+  done
+  fail "$name/driver" "$container never wrote $file: $(docker logs "$container" 2>&1 | tail -20)"
+}
+
+# deploy_fingerprint <path>...: one line per path — a file's mode, size, digest and mtime; a symlink's target and mtime;
+# a directory's mode — which is what "a second run changed none of it" is compared against. One line per path so a
+# failure names the entry that moved instead of a digest of the whole tree nobody can read, and a directory's mtime is
+# deliberately not in it: a serving machine writes into its data root while any of this runs, and a mode is the part of a
+# directory a deploy owns.
+deploy_fingerprint() {
+  local path
+  for path in "$@"; do
+    if [ -L "$path" ]; then
+      printf '%s link %s %s\n' "$path" "$(readlink -- "$path" 2>/dev/null)" "$(stat -c '%y' -- "$path" 2>/dev/null)"
+    elif [ -f "$path" ]; then
+      printf '%s file %s %s %s\n' "$path" "$(stat -c '%a %s' -- "$path" 2>/dev/null)" \
+        "$(sha256sum -- "$path" 2>/dev/null | cut -d' ' -f1)" "$(stat -c '%y' -- "$path" 2>/dev/null)"
+    else
+      printf '%s %s\n' "$path" "$(stat -c '%a' -- "$path" 2>/dev/null || echo absent)"
+    fi
+  done
+}
+
+# deploy_short_roots <config>: pin the machine's two roots to the container's own spelling of the tree.
+#
+# A deploy derives its data root and its projects root from `--root`, and a **restart** re-derives the admin socket from
+# the config's `data_root` — so a machine that has to serve a drain socket needs both, the flag and the file, spelled the
+# way only the container can spell them (`deploy_short_tree`). It is the same directory the case reads under
+# `$deploy_tree`; only the name is short. The file is left 0644, the mode a deploy writes it at.
+deploy_short_roots() {
+  printf 'data_root = "%s/data"\nprojects_root = "%s/projects"\n' "$deploy_short_tree" "$deploy_short_tree" >>"$1"
+  chmod 0644 "$1"
+}
+
+# deploy_stage_release <tag> <mtime>: one release directory holding **this artifact plus a trailer**, with its digest
+# beside it and a directory mtime the tree's order reads.
+#
+# The trailer is what makes two releases two byte strings: a gate has one build, so `releases/one` and `releases/two`
+# are one binary and a comment, and `/hs/tree/releases/<tag>/holosmith` is still a program that runs, reports this
+# tree's git tag and serves — which is what a restart needs it to do. The mtime is passed rather than left at "now"
+# because the tree's order is mtime and not tag (`release::history`), and a case that wants the two orders to disagree
+# has to say which is which.
+deploy_stage_release() {
+  local tag="$1" when="$2"
+  install -d -m 0755 -- "$deploy_tree/releases/$tag"
+  cp -- "$artifact" "$deploy_tree/releases/$tag/holosmith"
+  printf 'release %s\n' "$tag" >>"$deploy_tree/releases/$tag/holosmith"
+  chmod 0755 "$deploy_tree/releases/$tag/holosmith"
+  printf '%s  holosmith\n' "$(sha256sum -- "$deploy_tree/releases/$tag/holosmith" | cut -d' ' -f1)" \
+    >"$deploy_tree/releases/$tag/holosmith.sha256"
+  touch -d "@$when" -- "$deploy_tree/releases/$tag"
+}
+
+# deploy_stage_unit: the unit an install of this machine would have written, rendered from **the template the deploy
+# renders it from** — so a fixture unit cannot drift from the real one — with two substitutions this machine's own: the
+# role a hub is, and the tree's container spelling for `ExecStart`'s path, since a manager inside the container runs it.
+#
+# A **rollback** has no tree phase, so the unit is the fixture's: its phases start at the preflight.
+deploy_stage_unit() {
+  install -d -m 0755 -- "$(dirname -- "$deploy_unit")"
+  sed -e 's|@ROLE@|hub|g' \
+    -e "s|@EXEC@|$deploy_short_tree/current/holosmith|g" \
+    -e "s|@CONFIG@|$deploy_config_path|g" \
+    "$repo_root/scripts/deploy/holosmith.service.in" >"$deploy_unit"
+  chmod 0644 "$deploy_unit"
+}
+
+
+# every phase line, every mode, every file and the manager's argv measured on the way.
+#
+# The contract is the script's own header: `deploy: mode: install`, then the ten phases in their order, then
+# `deploy: live: <control origin>`. `--role hub` is what keeps the two product images and the three proxies out of the
+# container's way (a `server` install would build them, and `full` would then want them running); `--binary --no-build`
+# is what makes the artifact the tree built the one installed, rather than a second build inside the case.
+#
+# What the container is for, and why this one outlives the run: the unit a deploy writes has to be **the one this
+# account's user manager loads** (`systemctl --user` resolves the name in that account's search path), so the machine is
+# a `/etc/passwd` whose home is inside the scratch tree. And a container lives while its main process does — which is
+# what keeps the `serve` the unit's own `ExecStart` started alive after the script exits, so this case can ask the
+# endpoint itself, at the machine rather than through the script's poll.
+#
+# Every flag this case once measured as an unlanded phase has landed, and each one's subject is the case that owns it:
+# `--rollback` is a mode (a machine with no `current` refuses it as a **machine**, which is `case_deploy_rollback`'s),
+# `--with-gate`, `--report` and `--commit` are the gate's and the record's, measured by `case_deploy_with_gate`, and
+# `--ssh` is the transport, which is `case_deploy_ssh`'s. So this case has no refusal half left: it is the install
+# itself, and its first measurement is the machine it needs.
+case_deploy_install() {
+  local name=case_deploy_install root="$repo_root/target/verify-deploy-install-$$"
+  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  local container="hs_install_$$_case_deploy_install"
+  local phase word tag
+  # The guards are the harness's, not the command's: a machine with no daemon is a supported machine (AGENTS.md), and
+  # the image and python3 are what hand the run a home of its own and pick the two ports its config names.
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    return 0
+  fi
+
+  deploy_stage_machine "$name" "$root" "$image"
+  docker rm --force "$container" >/dev/null 2>&1 || true
+  # The driver is the machine's own process: the deploy, then a sleep — a container exists while its main process does,
+  # and the process the unit started has to outlive the script for this case to ask it a question of its own.
+  # `unit.cmdline` is the argv of the process the manager's stand-in started, read where a pid is a pid: inside the
+  # container. The sleep is **bounded** (ten minutes) so a gate killed here leaves a container that dies of its own
+  # accord rather than listening on a pinned port until somebody notices.
+  cat >"$root/driver.sh" <<'DRIVER'
+#!/bin/bash
+"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build --role hub \
+  --wait 10s >"$HS_OUT/install.out" 2>"$HS_OUT/install.err"
+printf '%s\n' "$?" >"$HS_OUT/install.status"
+{ tr '\0' ' ' <"/proc/$(cat "$HS_OUT/logs/unit.pid")/cmdline" || true; } >"$HS_OUT/unit.cmdline"
+: >"$HS_OUT/done"
+exec sleep 600
+DRIVER
+  chmod 0755 "$root/driver.sh"
+  deploy_run "$name" "$container" "$root/driver.sh"
+  deploy_await "$name" "$container" "$root/done"
+
+  # ---- 2. the run: the mode, the ten phases in order, and the last word -------------------------------
+  check "$name/run/exit" 0 "$(cat "$root/install.status")"
+  # The phase lines are read back as **words**, so a phase that ran twice, out of order, or not at all fails one
+  # assertion instead of hiding behind a family of greps; the four words are what makes a line a phase line, which is
+  # how `deploy: mode:` and the closing `deploy: live:` are left out of the list.
+  check "$name/run/mode" "deploy: mode: install" "$(sed -n '1p' "$root/install.out")"
+  check "$name/run/phases" "build preflight images tree release switch enable linger health full" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/install.out" | tr '\n' ' ' |
+      sed 's/ $//')"
+  while read -r phase word; do
+    grep -qE "^deploy: $phase: $word( |$)" "$root/install.out" ||
+      fail "$name/run/$phase" \
+        "the $phase line is not '$word': $(grep "^deploy: $phase:" "$root/install.out" || echo missing)"
+    assertions=$((assertions + 1))
+  done <<'WORDS'
+build skipped
+preflight ok
+images skipped
+tree changed
+release changed
+switch changed
+enable changed
+linger changed
+health ok
+full ok
+WORDS
+  check "$name/run/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/install.out")"
+  # Nothing else on stdout, and nothing at all on stderr: the answer is the answer and progress is stderr's (ADR-0092),
+  # and a run without `--verbose` has no progress to print.
+  check "$name/run/lines" 12 "$(grep -c '^deploy' "$root/install.out" || true)"
+  check "$name/run/stderr" 0 "$(grep -c . "$root/install.err" || true)"
+
+  # ---- 3. the tree's modes (ADR-0088 D1) --------------------------------------------------------------
+  check "$name/mode/tree" 700 "$(stat -c '%a' "$deploy_tree" 2>/dev/null || echo absent)"
+  check "$name/mode/data" 755 "$(stat -c '%a' "$deploy_tree/data" 2>/dev/null || echo absent)"
+  check "$name/mode/secrets" 700 "$(stat -c '%a' "$deploy_tree/data/secrets" 2>/dev/null || echo absent)"
+  check "$name/mode/keys" 600 "$(stat -c '%a' "$deploy_tree/data/secrets/keys.toml" 2>/dev/null || echo absent)"
+  check "$name/mode/vapid" 600 "$(stat -c '%a' "$deploy_tree/data/secrets/vapid.toml" 2>/dev/null || echo absent)"
+  check "$name/mode/config" 644 "$(stat -c '%a' "$deploy_config_path" 2>/dev/null || echo absent)"
+  check "$name/mode/unit" 644 "$(stat -c '%a' "$deploy_unit" 2>/dev/null || echo absent)"
+  check "$name/mode/log" 644 "$(stat -c '%a' "$deploy_tree/data/deploy.log" 2>/dev/null || echo absent)"
+  # The log is the record a run nobody watched leaves, and it opens with the one line that says which run it was.
+  grep -qE '^=== .+ \(mode install\)$' "$deploy_tree/data/deploy.log" ||
+    fail "$name/log/header" "the log does not open with the run's mode: $(sed -n '1p' "$deploy_tree/data/deploy.log")"
+  assertions=$((assertions + 1))
+
+  # ---- 4. it boots what it installed ------------------------------------------------------------------
+  #
+  # The stand-in parsed the unit file and ran its two lines, and the driver recorded the **cmdline** of the process
+  # that start left behind: the unit's own `ExecStart`, which is the release tree's binary through `current` and never
+  # the file the run was started from. A fixed-argv stand-in cannot produce this, which is what makes the template the
+  # subject rather than the stand-in.
+  check "$name/boot/cmdline" "$deploy_tree/current/holosmith serve --config $deploy_config_path" \
+    "$(sed -e 's/ $//' "$root/unit.cmdline")"
+  # And the process answers: the endpoint its own `ExecStart` was given, asked by this case, with the artifact's version
+  # — the one fact the run's `status --wait --since` accepted.
+  forward_fetch "$deploy_control" "deploy-install-health" GET /api/health "Host: localhost:$deploy_control" ||
+    fail "$name/boot/health" \
+      "nothing answers /api/health on $deploy_control after the unit's start: $(cat "$root/install.out")"
+  check "$name/boot/version" 1 \
+    "$(grep -c "\"version\":\"$version\"" "$WORK/responses/deploy-install-health.body" || true)"
+
+  # ---- 5. the config, against the renderer the tree phase reads back ---------------------------------
+  #
+  # `scripts/deploy/` holds the config template and the unit template, and the scripts are now the only renderer of
+  # both: a `sed` in the template that drifted from the config's key table would install a file the binary refuses to
+  # load. `config show` *is* the renderer the tree phase compares against — the script renders, then asks the binary to
+  # print the resolved file, and refuses a difference — so this is that comparison read from the outside. The unit is
+  # measured by being installed and started (§4's `boot/cmdline`), which is what the template is for.
+  "$artifact" config show --config "$deploy_config_path" | tail -n +3 >"$root/config.show"
+  diff -u "$root/config.show" "$deploy_config_path" >"$root/config.diff" 2>&1 ||
+    fail "$name/config/drift" "the config is not what the binary renders from it: $(head -20 "$root/config.diff")"
+  assertions=$((assertions + 1))
+
+  # ---- 6. the tree: one release, one relative link, one digest ----------------------------------------
+  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
+  [ -n "$tag" ] || fail "$name/tree/tag" "the artifact reports no git tag, so no release could be named"
+  check "$name/tree/current" "releases/$tag" "$(readlink "$deploy_tree/current" 2>/dev/null)"
+  cmp -s "$artifact" "$deploy_tree/releases/$tag/holosmith" ||
+    fail "$name/tree/release" "releases/$tag/holosmith is not the artifact's bytes"
+  assertions=$((assertions + 1))
+  # The digest file is read by its own reader, from the directory its paths are relative to.
+  (cd "$deploy_tree/releases/$tag" && sha256sum -c holosmith.sha256 >/dev/null) ||
+    fail "$name/tree/digest" \
+      "releases/$tag/holosmith.sha256 does not check: $(cat "$deploy_tree/releases/$tag/holosmith.sha256")"
+  assertions=$((assertions + 1))
+
+  # ---- 7. what it asked the manager, in order ---------------------------------------------------------
+  #
+  # Two reads before the two applies and one after them: `enable --now` exits 0 even when the start it bundles fails, so
+  # the manager is asked once more and its answer is the fact. The list is compared as bytes rather than as a set,
+  # because the order is half of what a manager needs.
+  check "$name/manager/systemctl" \
+    "$(printf '%s\n' 'systemctl --user is-enabled holosmith.service' \
+      'systemctl --user is-active holosmith.service' \
+      'systemctl --user daemon-reload' \
+      'systemctl --user enable --now holosmith.service' \
+      'systemctl --user is-active holosmith.service')" \
+    "$(cat "$deploy_logs/systemctl.log")"
+  check "$name/manager/loginctl" \
+    "$(printf '%s\n' 'loginctl show-user operator --property=Linger --value' 'loginctl enable-linger')" \
+    "$(cat "$deploy_logs/loginctl.log")"
+
+  docker kill "$container" >/dev/null 2>&1 || true
+  unset HS_SHIM_LOG HS_SHIM_STATE
+  rm -rf "$root"
+}
+
+# `scripts/deploy.sh repair`: the same tree, the same bytes, a second run — and the measurement is what it does **not**
+# do. The mode is decided by bytes and by nothing else, so a `current` holding exactly the binary a run would install is
+# a repair, and the promise `install` documents is that a repair writes nothing and restarts nothing.
+#
+# So this case installs first — that is what leaves a tree already holding these bytes — records the tree, repairs it,
+# and records it again: the two records have to be identical down to every file's mtime, and the one file a repair writes
+# is its own log line. The install's container outlives both runs, so the process the unit started is still answering
+# when the repair asks: a repair that restarted anything would be a change in the tree this case compares, not just a
+# line the case could read.
+#
+# The three `--binary` arms are the mode's own rule read three ways: the artifact a build left, the tree's own
+# `current/holosmith`, and a copy that lives nowhere near either. All three are the same bytes, so all three are a
+# repair — and two of them are read through `--dry-run`, because the mode is decided before a plan is and there is
+# nothing left to write either way.
+case_deploy_repair() {
+  local name=case_deploy_repair root="$repo_root/target/verify-deploy-repair-$$"
+  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  local installed="hs_install_$$_${name}_install" again="hs_install_$$_${name}_again"
+  local tag before paths arm health_line
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    return 0
+  fi
+
+  deploy_stage_machine "$name" "$root" "$image"
+  docker rm --force "$installed" >/dev/null 2>&1 || true
+  docker rm --force "$again" >/dev/null 2>&1 || true
+  # The install half: one run of the same command, kept alive afterwards — the process the unit started is what the
+  # repair's health phase is going to find, so it has to outlive this driver's own deploy. What it leaves is the fixture,
+  # and this case asserts nothing about it beyond its exit: the install is `case_deploy_install`'s subject, and a second
+  # set of its assertions here would be a second spelling of them.
+  cat >"$root/install.sh" <<'DRIVER'
+#!/bin/bash
+"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build --role hub \
+  --wait 10s >"$HS_OUT/install.out" 2>"$HS_OUT/install.err"
+printf '%s\n' "$?" >"$HS_OUT/install.status"
+: >"$HS_OUT/installed"
+exec sleep 600
+DRIVER
+  chmod 0755 "$root/install.sh"
+  deploy_run "$name" "$installed" "$root/install.sh"
+  deploy_await "$name" "$installed" "$root/installed"
+  check "$name/install/exit" 0 "$(cat "$root/install.status")"
+
+  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
+  [ -n "$tag" ] || fail "$name/tree/tag" "the artifact reports no git tag, so the tree it installed has no release"
+  check "$name/install/mode" "deploy: mode: install" "$(sed -n '1p' "$root/install.out")"
+  # A copy of the artifact, outside the install tree, for the third `--binary` arm: the mode is bytes, not a path.
+  cp "$artifact" "$root/copy-of-holosmith"
+  # Everything a deploy writes, and nothing a serving machine owns: the two manager logs are in the list because a repair
+  # that enabled, daemon-reloaded or set linger on anything would leave a line in one of them — "no restart" is the
+  # absence of those lines, not the absence of a phase word. The data root's directories are modes only
+  # (`deploy_fingerprint`): a running server writes there by design.
+  paths=(
+    "$deploy_tree" "$deploy_tree/data" "$deploy_tree/data/secrets"
+    "$deploy_tree/current" "$deploy_tree/releases/$tag" "$deploy_tree/releases/$tag/holosmith"
+    "$deploy_tree/releases/$tag/holosmith.sha256" "$deploy_config_path" "$deploy_unit"
+    "$deploy_tree/data/secrets/keys.toml" "$deploy_tree/data/secrets/vapid.toml"
+    "$deploy_logs/systemctl.log" "$deploy_logs/loginctl.log"
+  )
+  before="$(deploy_fingerprint "${paths[@]}")"
+
+  # The repair half: the same command with the same artifact, and then the two `--binary` arms a plan can answer for. The
+  # second container is a second shell on the same machine; the first one still holds the process the unit started.
+  cat >"$root/repair.sh" <<'DRIVER'
+#!/bin/bash
+"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build --role hub \
+  --wait 10s >"$HS_OUT/repair.out" 2>"$HS_OUT/repair.err"
+printf '%s\n' "$?" >"$HS_OUT/repair.status"
+"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_TREE/current/holosmith" --no-build \
+  --role hub --wait 10s --dry-run >"$HS_OUT/mode-current.out" 2>&1
+printf '%s\n' "$?" >"$HS_OUT/mode-current.status"
+"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_OUT/copy-of-holosmith" --no-build \
+  --role hub --wait 10s --dry-run >"$HS_OUT/mode-copy.out" 2>&1
+printf '%s\n' "$?" >"$HS_OUT/mode-copy.status"
+: >"$HS_OUT/repaired"
+exec sleep 600
+DRIVER
+  chmod 0755 "$root/repair.sh"
+  deploy_run "$name" "$again" "$root/repair.sh"
+  deploy_await "$name" "$again" "$root/repaired"
+
+  # ---- the mode, the three phases it has, and the word on each -----------------------------------------
+  check "$name/run/exit" 0 "$(cat "$root/repair.status")"
+  check "$name/run/mode" "deploy: mode: repair" "$(sed -n '1p' "$root/repair.out")"
+  # `build preflight health` and nothing else: the absence of `tree`, `release`, `switch`, `enable` and `linger` is a fact
+  # about the list, so it is asserted as the list rather than as five greps for lines that are not there.
+  check "$name/run/phases" "build preflight health" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/repair.out" | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/run/build" 1 "$(grep -cE '^deploy: build: skipped( |$)' "$root/repair.out" || true)"
+  check "$name/run/preflight" 1 "$(grep -cE '^deploy: preflight: ok( |$)' "$root/repair.out" || true)"
+  # The health line is the repair's one measurement of the machine, and it has to be the binary's own answer: the version
+  # in it is the artifact's, and the uptime is the poll's (`--since 0`, so any process of this version is the process).
+  health_line="$(grep '^deploy: health:' "$root/repair.out" || echo missing)"
+  case "$health_line" in
+    "deploy: health: ok (127.0.0.1:$deploy_control answered /api/health as version $version, uptime "*"s)") ;;
+    *) fail "$name/run/health" "the repair's health line is not this version answering: $health_line" ;;
+  esac
+  check "$name/run/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/repair.out")"
+  check "$name/run/lines" 5 "$(grep -c '^deploy' "$root/repair.out" || true)"
+  check "$name/run/stderr" 0 "$(grep -c . "$root/repair.err" || true)"
+
+  # ---- nothing written, nothing restarted ---------------------------------------------------------------
+  #
+  # The comparison is the whole acceptance: every file a deploy writes, its size, digest and mtime, the two links and the
+  # two manager logs — identical before and after. A repair that re-rendered the config, re-installed the release,
+  # re-pointed `current`, re-enabled the unit or set linger again moves one of these, and the diff names it.
+  if [ "$before" != "$(deploy_fingerprint "${paths[@]}")" ]; then
+    fail "$name/unchanged" \
+      "the repair changed the tree: $(diff <(printf '%s\n' "$before") <(deploy_fingerprint "${paths[@]}") | head -20)"
+  fi
+  assertions=$((assertions + 1))
+  # The log is the one file it writes, and it says which run each of its sections belongs to: the install's is still
+  # there, and the repair's is the second.
+  check "$name/log/runs" "mode install mode repair" \
+    "$(sed -nE 's/^=== .+ \((mode [a-z]+)\)$/\1/p' "$deploy_tree/data/deploy.log" | tr '\n' ' ' | sed 's/ $//')"
+
+  # ---- the same bytes under three names are all a repair ------------------------------------------------
+  #
+  # `--binary` is where a run reads the bytes it would install, and the mode is a comparison of those bytes with the live
+  # release — so the path must not matter, and a mode that looked at the path would call the tree's own link an upgrade.
+  for arm in mode-current mode-copy; do
+    check "$name/$arm/exit" 0 "$(cat "$root/$arm.status")"
+    check "$name/$arm/mode" "deploy: mode: repair" "$(sed -n '1p' "$root/$arm.out")"
+    check "$name/$arm/plan" 1 "$(grep -c '^deploy: plan: nothing was written$' "$root/$arm.out" || true)"
+  done
+
+  docker kill "$installed" >/dev/null 2>&1 || true
+  docker kill "$again" >/dev/null 2>&1 || true
+  unset HS_SHIM_LOG HS_SHIM_STATE
+  rm -rf "$root"
+}
+
+# `scripts/deploy.sh update`: a machine that is **serving**, and the four facts an upgrade owes it.
+#
+# The fixture is a machine that has been running for a while: three release directories, `current` on the newest of them
+# by mtime (`release::history`'s order, not tag order), and a `serve` the driver starts through `current` before the
+# first arm — the way the unit's own `ExecStart` starts it, so every drain below dials the socket a restart finds. Every
+# release directory holds **this artifact plus a trailer** (`deploy_stage_release`), because a gate has one build and two
+# releases have to be two byte strings; the candidate each arm installs is the artifact itself.
+#
+# Four arms, and each one's precondition is the one before it:
+#
+#   1. a candidate that **starts and never answers** — the manager's stand-in starts the release's own binary against a
+#      config that is not there, so the fixed twenty-second poll runs out, `current` goes back to the link it came from,
+#      the manager restarts that, a second poll answers, and the run ends 1 with one `deploy: failed: health — log:` line.
+#   2. the **upgrade** — the release, the switch, one restart, the health poll, and the prune that keeps the live release
+#      and the one behind it out of four.
+#   3. **one tag, one binary** — the same tag with different bytes, refused at the release phase: after the drain and
+#      before anything is switched or replaced.
+#   4. the **pinned fetch** — a `docker` whose `build` prints musl.cc gone, so the image phase answers 4 and the run
+#      forwards that code rather than inventing a verdict about the tree.
+#
+# What the switch's atomicity is measured by, and what it is not: a watcher samples `readlink` and `stat` on `current`
+# with no sleep between samples for the length of the upgrade, recording every target, every inode, and every sample
+# where the link was absent or pointed at nothing. So the facts this case proves are "the inode was replaced rather than
+# the link rewritten", "no sample found `current` missing", "the staged link the rename is made of is not left behind",
+# and how many samples that was. A single `rename(2)` is the kernel's; nothing here watches one happen.
+case_deploy_upgrade() {
+  local name=case_deploy_upgrade root="$repo_root/target/verify-deploy-upgrade-$$"
+  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  local container="hs_install_$$_${name}"
+  local tag version digest line after needles inode_count samples gone kept
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    return 0
+  fi
+
+  deploy_stage_machine "$name" "$root" "$image"
+  docker rm --force "$container" >/dev/null 2>&1 || true
+  # `keep_releases = 2` is the number the prune arm needs, and the two roots are the container's own spelling of the
+  # tree: a restarted `serve` derives its admin socket from `data_root`, and only the short spelling fits in `sun_path`.
+  printf 'keep_releases = 2\n' >>"$deploy_config_path"
+  deploy_short_roots "$deploy_config_path"
+  # The three releases behind the one this case installs, in the tree's own order: `one` is the oldest.
+  deploy_stage_release one 1700000001
+  deploy_stage_release two 1700000002
+  deploy_stage_release three 1700000003
+  ln -s releases/three "$deploy_tree/current"
+  # The second artifact: this artifact's tag with other bytes — a build of the same tag that is not this binary.
+  install -d -m 0755 -- "$root/second"
+  cp -- "$artifact" "$root/second/holosmith"
+  printf 'another build of this tag\n' >>"$root/second/holosmith"
+  chmod 0755 "$root/second/holosmith"
+  # The `docker` the pinned-fetch arm runs: `image build --product`'s three questions answered, and its build the
+  # musl.cc failure `scripts/verify.sh`'s own fetch case uses for the same fact.
+  fake_pinned_fetch "$root/fetch-bin"
+
+  # One driver, four arms — a container exists while its main process does, and the process each arm's restart leaves has
+  # to outlive the arm for the next one to find. `arm` keeps what a single log at the end cannot: the status, both
+  # streams, what `current` named afterwards, the pid the manager left, and the manager's log **as of that arm**.
+  cat >"$root/driver.sh" <<'DRIVER'
+#!/bin/bash
+"$HS_TREE/current/holosmith" serve --config "$HS_CONFIG" >"$HS_OUT/fixture-serve.log" 2>&1 &
+printf '%s\n' "$!" >"$HS_UNIT_PID"
+for _ in $(seq 1 200); do
+  (exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL") 2>/dev/null && break
+  sleep 0.05
+done
+
+deploy() {
+  "$HS_SCRIPTS/deploy.sh" --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --binary "$1" --no-build --role hub \
+    --wait 10s
+}
+
+arm() {
+  local label="$1" status=0
+  shift
+  cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid.before"
+  "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
+  printf '%s\n' "$status" >"$HS_OUT/$label.status"
+  readlink -- "$HS_SHORT_TREE/current" >"$HS_OUT/$label.current"
+  cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid.after"
+  cp "$HS_SYSTEMCTL_LOG" "$HS_OUT/$label.manager" 2>/dev/null || : >"$HS_OUT/$label.manager"
+}
+
+# The case's own question to the process the manager left behind, which no line of the run can answer for it.
+probe() {
+  exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL" || return 1
+  printf 'GET /api/health HTTP/1.1\r\nHost: localhost:%s\r\nConnection: close\r\n\r\n' "$HS_CONTROL" >&3
+  cat <&3 >"$1"
+  exec 3<&-
+}
+
+# 1. The candidate that comes up and never answers. `HS_BREAK_FIRST` names the marker file the manager's stand-in sets
+# when it has broken its first start, so this arm's first restart is the broken one and the switch back's is not; it is
+# unset before the next arm, so no other run in this case can be broken by a variable the fixture left lying about.
+export HS_BREAK_FIRST="$HS_OUT/break-first"
+arm failed-poll deploy "$HS_ARTIFACT"
+probe "$HS_OUT/failed-poll.health"
+
+# 2. The upgrade, with the watcher running for exactly its length.
+watch() {
+  while [ ! -f "$HS_OUT/watch.stop" ]; do
+    if target="$(readlink -- "$HS_SHORT_TREE/current" 2>/dev/null)" && [ -n "$target" ]; then
+      printf '%s\n' "$target" >>"$HS_OUT/watch.targets"
+      if [ -f "$HS_SHORT_TREE/$target/holosmith" ]; then
+        stat -c '%i' -- "$HS_SHORT_TREE/current" >>"$HS_OUT/watch.inodes" 2>/dev/null ||
+          printf 'gone %s\n' "$target" >>"$HS_OUT/watch.absent"
+      else
+        printf 'dangling %s\n' "$target" >>"$HS_OUT/watch.absent"
+      fi
+    else
+      printf 'absent\n' >>"$HS_OUT/watch.absent"
+    fi
+  done
+}
+: >"$HS_OUT/watch.targets"
+: >"$HS_OUT/watch.inodes"
+: >"$HS_OUT/watch.absent"
+watch &
+watcher=$!
+HS_BREAK_FIRST= arm upgrade deploy "$HS_ARTIFACT"
+: >"$HS_OUT/watch.stop"
+wait "$watcher" 2>/dev/null || true
+probe "$HS_OUT/upgrade.health"
+
+# 3. The same tag with other bytes, on a tree that is serving again.
+arm same-tag deploy "$HS_OUT/second/holosmith"
+probe "$HS_OUT/same-tag.health"
+
+# 4. The pinned fetch: a root of its own, a role whose half builds images, and the `docker` above on PATH for this arm
+# only — the other three ask no image question at all, because a hub builds none. `HS_FETCH_LOG` is the file the stand-in
+# records its argv to, the same variable `case_image_fetch` hands it, and `--report` is the file this arm's ending is read
+# back out of: a caller polls a report and not an exit code, so the two are measured together.
+export HS_FETCH_LOG="$HS_OUT/fetch-docker.argv"
+PATH="$HS_OUT/fetch-bin:$PATH" arm pinned-fetch \
+  "$HS_SCRIPTS/deploy.sh" --root "$HS_OUT/fresh" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build \
+  --role server --wait 10s --report "$HS_OUT/pinned-fetch.report"
+: >"$HS_OUT/done"
+exec sleep 600
+DRIVER
+  chmod 0755 "$root/driver.sh"
+  deploy_run "$name" "$container" "$root/driver.sh"
+  deploy_await "$name" "$container" "$root/done"
+
+  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
+  version="$("$artifact" version | sed -n 's/^version //p')"
+  digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
+  [ -n "$tag" ] && [ -n "$version" ] || fail "$name/version" "the artifact reports no version or git tag"
+
+  # ---- 1. a failed poll switches back, exactly once ---------------------------------------------------
+  check "$name/failed-poll/exit" 1 "$(cat "$root/failed-poll.status")"
+  check "$name/failed-poll/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/failed-poll.out")"
+  # The phase list ends at the phase that failed: no `prune` after a poll that put the tree back, because a tree nothing
+  # confirmed live is the tree an operator reads while diagnosing it. Read back as words, so a phase that ran twice or
+  # out of order fails one assertion instead of hiding behind a family of greps.
+  check "$name/failed-poll/phases" "build preflight images smoke drain tree release switch restart health" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/failed-poll.out" | tr '\n' ' ' |
+      sed 's/ $//')"
+  # The candidate's release is written by the arm that wrote it, and the line names the directory and the digest's first
+  # twelve characters — which is how the tag and the bytes below are tied to one run.
+  check "$name/failed-poll/release" 1 \
+    "$(grep -c "^deploy: release: changed (releases/$tag/holosmith, from this artifact (sha256 ${digest:0:12}))$" \
+      "$root/failed-poll.out" || true)"
+  # The smoke run **could not happen here** and says so: `skipped`, with the reason and the admission that nothing was
+  # started. This container has no daemon, so the one honest assertion is the word and the sentence, never a smoke this
+  # case cannot run.
+  check "$name/failed-poll/smoke" 1 "$(grep -c "^deploy: smoke: skipped (this machine's Docker daemon did not answer" \
+    "$root/failed-poll.out" || true)"
+  grep -qF 'so nothing was started' "$root/failed-poll.out" ||
+    fail "$name/failed-poll/smoke-reason" \
+      "the skipped smoke run does not say that nothing was started: $(grep '^deploy: smoke:' "$root/failed-poll.out")"
+  assertions=$((assertions + 1))
+  # The poll that ran out, the restore, and the second poll that answered — one sentence, and a run whose sentence had
+  # only two of the three would be a run that guessed.
+  grep -qF 'deploy: health: failed (no process of the new release answered /api/health within 20s (' \
+    "$root/failed-poll.out" ||
+    fail "$name/failed-poll/poll" \
+      "the poll did not report timing out in twenty seconds: $(grep '^deploy: health:' "$root/failed-poll.out")"
+  assertions=$((assertions + 1))
+  grep -qF "so \`current\` was put back to releases/three and the manager restarted it: 127.0.0.1:$deploy_control answered /api/health as version $version" \
+    "$root/failed-poll.out" ||
+    fail "$name/failed-poll/restore" \
+      "the switch back and the poll that confirmed it are not one sentence: $(grep '^deploy: health:' "$root/failed-poll.out")"
+  assertions=$((assertions + 1))
+  # `current` names the release it came from, and the manager was asked exactly twice: once for the candidate, once for
+  # the switch back — never a second guess at the candidate.
+  check "$name/failed-poll/current" "releases/three" "$(cat "$root/failed-poll.current")"
+  check "$name/failed-poll/manager" \
+    "$(printf '%s\n' 'systemctl --user daemon-reload' 'systemctl --user restart holosmith.service' \
+      'systemctl --user restart holosmith.service')" "$(cat "$root/failed-poll.manager")"
+  # A restart that did not replace the process would satisfy both polls with the old one, so the pid is the fact.
+  [ "$(cat "$root/failed-poll.pid.before")" != "$(cat "$root/failed-poll.pid.after")" ] ||
+    fail "$name/failed-poll/pid" \
+      "the manager's restart left the same process running ($(cat "$root/failed-poll.pid.after"))"
+  assertions=$((assertions + 1))
+  # The one line an operator copies out: the phase, and the log it is in — printed once, and naming this case's file.
+  check "$name/failed-poll/verdict" "deploy: failed: health — log: $deploy_short_tree/data/deploy.log" \
+    "$(tail -1 "$root/failed-poll.out")"
+  check "$name/failed-poll/verdict-count" 1 "$(grep -c '^deploy: failed: health — log: ' "$root/failed-poll.out" || true)"
+  [ -f "$deploy_tree/data/deploy.log" ] ||
+    fail "$name/failed-poll/log" "the log the line names is not this machine's: $deploy_tree/data/deploy.log"
+  assertions=$((assertions + 1))
+  # And the restored release **really answers**: this case's own request, made after the arm, to the process the manager
+  # left behind — not the run's poll, which the sentence above already carries.
+  check "$name/failed-poll/answers" 1 "$(head -1 "$root/failed-poll.health" | grep -c '^HTTP/1.1 200' || true)"
+  grep -qF "\"version\":\"$version\"" "$root/failed-poll.health" ||
+    fail "$name/failed-poll/version" "the restored release does not answer as this version: $(cat "$root/failed-poll.health")"
+  assertions=$((assertions + 1))
+  check "$name/failed-poll/stderr" 0 "$(grep -c . "$root/failed-poll.err" || true)"
+
+  # ---- 2. the upgrade --------------------------------------------------------------------------------
+  check "$name/upgrade/exit" 0 "$(cat "$root/upgrade.status")"
+  check "$name/upgrade/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/upgrade.out")"
+  check "$name/upgrade/phases" "build preflight images smoke drain tree release switch restart health prune" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/upgrade.out" | tr '\n' ' ' | sed 's/ $//')"
+  # The tree phase found every file the first arm wrote, so this arm restarts and switches and writes no file: `release`
+  # is the one phase that says so in its own words, and it is what makes the manager's log below one line.
+  check "$name/upgrade/tree" 1 "$(grep -c "^deploy: tree: ok (" "$root/upgrade.out" || true)"
+  check "$name/upgrade/release" 1 \
+    "$(grep -c "^deploy: release: ok (releases/$tag/holosmith already holds these bytes)$" "$root/upgrade.out" || true)"
+  check "$name/upgrade/switch" 1 "$(grep -c "^deploy: switch: changed (current -> releases/$tag)$" "$root/upgrade.out" || true)"
+  check "$name/upgrade/current" "releases/$tag" "$(cat "$root/upgrade.current")"
+  # The health line is the restarted process answering with this version and a younger-than-the-restart uptime: the
+  # window is the fixed twenty seconds, and the poll's own line is where that is readable.
+  line="$(grep '^deploy: health:' "$root/upgrade.out" || echo missing)"
+  case "$line" in
+    "deploy: health: ok (127.0.0.1:$deploy_control answered /api/health as version $version, uptime "*"s)") ;;
+    *) fail "$name/upgrade/health" "the upgrade's health line is not this version answering: $line" ;;
+  esac
+  check "$name/upgrade/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/upgrade.out")"
+  check "$name/upgrade/stderr" 0 "$(grep -c . "$root/upgrade.err" || true)"
+  # One restart and no `daemon-reload`: the unit did not change, so nothing reloads it. The delta is the manager's log
+  # past the first arm's lines, which is why the driver kept a copy per arm.
+  after="$(grep -c . "$root/failed-poll.manager" || true)"
+  check "$name/upgrade/manager" "systemctl --user restart holosmith.service" \
+    "$(tail -n "+$((after + 1))" "$root/upgrade.manager")"
+
+  # ---- the switch is one rename ----------------------------------------------------------------------
+  #
+  # Two inodes and two targets over the whole upgrade, and no sample in between where `current` was absent or pointed at
+  # a directory without a `holosmith` in it. A link rewritten in place would keep one inode; an unlink-then-link would
+  # leave a window, and the count of samples is printed in the failure so a number too small to mean anything is visible.
+  samples="$(grep -c . "$root/watch.targets" || true)"
+  inode_count="$(sort -u "$root/watch.inodes" | grep -c . || true)"
+  [ "$samples" -ge 10 ] ||
+    fail "$name/switch/samples" "the watcher sampled $samples times, which is too few to say anything about the switch"
+  assertions=$((assertions + 1))
+  check "$name/switch/inodes" 2 "$inode_count"
+  check "$name/switch/targets" \
+    "$(printf 'releases/%s\nreleases/three\n' "$tag" | sort -u | tr '\n' ' ' | sed 's/ $//')" \
+    "$(sort -u "$root/watch.targets" | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/switch/absent" 0 "$(grep -c . "$root/watch.absent" || true)"
+  # The link the rename is made of is staged beside `current` and renamed onto it, so nothing of it survives the switch.
+  check "$name/switch/staged" 0 "$(find "$deploy_tree" -maxdepth 1 -name 'current.*' | wc -l | tr -d ' ')"
+
+  # ---- the prune: the live release and the one behind it, out of four ----------------------------------
+  #
+  # `keep_releases = 2` and four release directories: the live one and the one behind it are reserved, so there is no
+  # room left and both of the older ones go. The line names them in the tree's own order.
+  check "$name/prune/line" 1 \
+    "$(grep -c "^deploy: prune: changed (kept 2 of 4 releases (keep_releases = 2, always including the live release and the one behind it); removed: releases/two, releases/one)$" \
+      "$root/upgrade.out" || true)"
+  check "$name/prune/left" "$(printf '%s\nthree\n' "$tag" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    "$(ls "$deploy_tree/releases" | sort | tr '\n' ' ' | sed 's/ $//')"
+  for gone in one two; do
+    [ ! -e "$deploy_tree/releases/$gone" ] ||
+      fail "$name/prune/removed" "the prune kept releases/$gone, which is neither the live release nor the one behind it"
+    assertions=$((assertions + 1))
+  done
+  # Nothing else under `releases` was touched: the two survivors are the directories this case made and wrote.
+  for kept in "$tag" three; do
+    [ -f "$deploy_tree/releases/$kept/holosmith" ] ||
+      fail "$name/prune/kept" "releases/$kept lost its binary"
+    assertions=$((assertions + 1))
+  done
+
+  # ---- one tag, one binary ---------------------------------------------------------------------------
+  #
+  # The candidate's bytes are the release directory's, and the digest beside it is that file's — read by its own reader,
+  # from the directory its paths are relative to.
+  cmp -s "$artifact" "$deploy_tree/releases/$tag/holosmith" ||
+    fail "$name/release/bytes" "releases/$tag/holosmith is not the candidate's bytes"
+  assertions=$((assertions + 1))
+  (cd "$deploy_tree/releases/$tag" && sha256sum -c holosmith.sha256 >/dev/null) ||
+    fail "$name/release/digest" \
+      "releases/$tag/holosmith.sha256 does not check: $(cat "$deploy_tree/releases/$tag/holosmith.sha256")"
+  assertions=$((assertions + 1))
+
+  # ---- 3. the same tag with other bytes is refused, and nothing is replaced ---------------------------
+  check "$name/same-tag/exit" 1 "$(cat "$root/same-tag.status")"
+  check "$name/same-tag/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/same-tag.out")"
+  # The phase list is the upgrade's own up to the refusal, and the refusal is the last line: the run was past the drain
+  # when it said no, which is the fact the sentence's draining clause carries.
+  check "$name/same-tag/phases" "build preflight images smoke drain tree release" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/same-tag.out" | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/same-tag/release" 1 \
+    "$(grep -c "^deploy: release: failed ($deploy_short_tree/releases/$tag/holosmith already holds a different binary for $tag, and nothing was replaced" \
+      "$root/same-tag.out" || true)"
+  grep -qF 'this machine is draining until it is restarted' "$root/same-tag.out" ||
+    fail "$name/same-tag/draining" \
+      "the refusal does not say the machine is draining: $(grep '^deploy: release: failed' "$root/same-tag.out")"
+  assertions=$((assertions + 1))
+  # Nothing replaced: the link, the release's bytes and its digest are the ones the upgrade left, and the manager was
+  # asked nothing — a release phase that refused cannot have restarted anything.
+  check "$name/same-tag/current" "releases/$tag" "$(cat "$root/same-tag.current")"
+  after="$(grep -c . "$root/upgrade.manager" || true)"
+  check "$name/same-tag/manager" "" "$(tail -n "+$((after + 1))" "$root/same-tag.manager")"
+  cmp -s "$artifact" "$deploy_tree/releases/$tag/holosmith" ||
+    fail "$name/same-tag/bytes" "the refusal replaced releases/$tag/holosmith"
+  assertions=$((assertions + 1))
+  check "$name/same-tag/stderr" 0 "$(grep -c . "$root/same-tag.err" || true)"
+
+  # ---- 4. the pinned fetch that did not answer is 4, not a verdict about the tree ---------------------
+  check "$name/fetch/exit" 4 "$(cat "$root/pinned-fetch.status")"
+  check "$name/fetch/mode" "deploy: mode: install" "$(sed -n '1p' "$root/pinned-fetch.out")"
+  check "$name/fetch/phases" "build preflight images" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/pinned-fetch.out" | tr '\n' ' ' | sed 's/ $//')"
+  # The line names the host, the fact that it did not answer, and the tag nothing was made for: the sentence is the
+  # child's own, and a plan of `first_line` would have printed the tag the build had started on instead.
+  line="$(grep '^deploy: images: failed' "$root/pinned-fetch.out" || true)"
+  for needles in 'musl.cc' 'did not answer' "no new image was tagged holosmith-proxy:$version"; do
+    case "$line" in
+      *"$needles"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/fetch/sentence" "the image line does not name '$needles': $line" ;;
+    esac
+  done
+  # The build it stopped at, and nothing after it: the proxy is the first of the two images, and the base was never
+  # asked for.
+  check "$name/fetch/builds" 1 "$(grep -c ' build -t holosmith-proxy:' "$root/fetch-docker.argv" || true)"
+  # And the ending the file a caller reads carries: a **terminal** word, and the phase's own — `failed`, because the run
+  # stopped on a phase that failed, where `refused` would say nothing was run and `could-not-verify` is the gate's word
+  # for a wrapper that reached no verdict. Exit 4 still says which failure it was; the report says what the run came to.
+  # A report left at its seed is the one lie it can hold: `web/src/service.ts` reads `running` as "a promotion is under
+  # way" and disables the Promote button, for ever, on exactly the host that did not answer.
+  check "$name/fetch/report" "failed" \
+    "$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$root/pinned-fetch.report")"
+  grep -qF '"step":"images","ending":"failed"' "$root/pinned-fetch.report" ||
+    fail "$name/fetch/report/steps" \
+      "the report's steps do not end at the images phase: $(cat "$root/pinned-fetch.report")"
+  assertions=$((assertions + 1))
+
+  docker kill "$container" >/dev/null 2>&1 || true
+  unset HS_SHIM_LOG HS_SHIM_STATE
+  rm -rf "$root"
+}
+
+# `scripts/deploy.sh --rollback`: the machine's way back, and the four refusals that keep it from guessing.
+#
+# The fixture is a tree whose **tag order and mtime order disagree**: `aaa` is the newest by mtime and so the live
+# release, `zzz` is behind it, and `mmm` is the oldest — so a rollback that walked the names would pick `mmm` and this
+# case would see it. The unit is the template's own rendering (`deploy_stage_unit`), because a rollback has no tree
+# phase: its phases start at the preflight.
+#
+# Measured, in order: the four refusals (before anything is drained, each writing nothing — not even a log section, and
+# the machine is still accepting work afterwards), the rollback one release back, and `--to` naming the release this
+# rollback came from, which is *newer* by the tree's order and is how a mistaken rollback is undone. Across the whole
+# run, the only entry in the fingerprint that moves is `current`'s own line.
+case_deploy_rollback() {
+  local name=case_deploy_rollback root="$repo_root/target/verify-deploy-rollback-$$"
+  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  local container="hs_install_$$_${name}"
+  local before after paths rel arm sentence
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    return 0
+  fi
+
+  deploy_stage_machine "$name" "$root" "$image"
+  docker rm --force "$container" >/dev/null 2>&1 || true
+  deploy_short_roots "$deploy_config_path"
+  deploy_stage_release mmm 1700000001
+  deploy_stage_release zzz 1700000002
+  deploy_stage_release aaa 1700000003
+  ln -s releases/aaa "$deploy_tree/current"
+  deploy_stage_unit
+  # A tree with nothing behind the live release, for the fourth refusal: a rollback cannot go back from the oldest. Its
+  # one release is this artifact, because nothing here has to be two byte strings or to run.
+  install -d -m 0755 -- "$root/single/releases/only"
+  cp -- "$artifact" "$root/single/releases/only/holosmith"
+  printf '%s  holosmith\n' "$(sha256sum -- "$artifact" | cut -d' ' -f1)" >"$root/single/releases/only/holosmith.sha256"
+  ln -s releases/only "$root/single/current"
+
+  # Everything a deploy owns, and nothing a serving machine writes: each release's directory, its two files, the link,
+  # the config and the unit. A rollback writes its own log line and one symlink, and the log line is not in this list
+  # because it is the one file the run is supposed to add.
+  paths=("$deploy_tree/releases" "$deploy_tree/current" "$deploy_config_path" "$deploy_unit")
+  for rel in aaa mmm zzz; do
+    paths+=("$deploy_tree/releases/$rel" "$deploy_tree/releases/$rel/holosmith"
+      "$deploy_tree/releases/$rel/holosmith.sha256")
+  done
+  before="$(deploy_fingerprint "${paths[@]}")"
+
+  cat >"$root/driver.sh" <<'DRIVER'
+#!/bin/bash
+"$HS_TREE/current/holosmith" serve --config "$HS_CONFIG" >"$HS_OUT/fixture-serve.log" 2>&1 &
+printf '%s\n' "$!" >"$HS_UNIT_PID"
+for _ in $(seq 1 200); do
+  (exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL") 2>/dev/null && break
+  sleep 0.05
+done
+
+arm() {
+  local label="$1" status=0
+  shift
+  "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
+  printf '%s\n' "$status" >"$HS_OUT/$label.status"
+  readlink -- "$HS_SHORT_TREE/current" >"$HS_OUT/$label.current"
+  cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid"
+  cp "$HS_SYSTEMCTL_LOG" "$HS_OUT/$label.manager" 2>/dev/null || : >"$HS_OUT/$label.manager"
+}
+
+probe() {
+  exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL" || return 1
+  printf 'GET /api/health HTTP/1.1\r\nHost: localhost:%s\r\nConnection: close\r\n\r\n' "$HS_CONTROL" >&3
+  cat <&3 >"$1"
+  exec 3<&-
+}
+
+rollback() {
+  "$HS_SCRIPTS/deploy.sh" --rollback --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --wait 10s "$@"
+}
+
+# The four refusals first: each runs before the drain, and a machine that had been drained would still be refusing new
+# work when the arms below switch under it.
+arm to-nothing rollback --to nowhere
+arm to-live rollback --to aaa
+arm to-path rollback --to a/b
+arm to-oldest "$HS_SCRIPTS/deploy.sh" --rollback --root "$HS_OUT/single" --config "$HS_CONFIG"
+probe "$HS_OUT/refusals.health"
+
+# The rollback, and then the same verb naming the release it came from — a release *newer* than the live one, which only
+# `--to` can ask for.
+arm back rollback
+arm forward rollback --to aaa
+probe "$HS_OUT/final.health"
+: >"$HS_OUT/done"
+exec sleep 600
+DRIVER
+  chmod 0755 "$root/driver.sh"
+  deploy_run "$name" "$container" "$root/driver.sh"
+  deploy_await "$name" "$container" "$root/done"
+
+  # ---- the four refusals ------------------------------------------------------------------------------
+  #
+  # Each is exit 1 with one sentence on stderr and nothing but the mode line on stdout, and the sentence is the one that
+  # names what the tree holds: `--to` a name that is not there, `--to` the release already live, `--to` something that is
+  # not one path segment, and a tree with no release behind the live one.
+  for arm in to-nothing to-live to-path to-oldest; do
+    check "$name/$arm/exit" 1 "$(cat "$root/$arm.status")"
+    check "$name/$arm/stdout" "deploy: mode: rollback" "$(cat "$root/$arm.out")"
+    case "$arm" in
+      to-nothing) sentence='names no release in this tree' ;;
+      to-live) sentence='is the release `current` already names' ;;
+      to-path) sentence='cannot name a release' ;;
+      to-oldest) sentence='is the oldest release this tree holds' ;;
+    esac
+    grep -qF "$sentence" "$root/$arm.err" ||
+      fail "$name/$arm/sentence" "the refusal does not say '$sentence': $(cat "$root/$arm.err")"
+    assertions=$((assertions + 1))
+    grep -qF 'Nothing was drained and nothing was switched' "$root/$arm.err" ||
+      fail "$name/$arm/nothing" "the refusal does not say that nothing happened: $(cat "$root/$arm.err")"
+    assertions=$((assertions + 1))
+    # `current` is where it was after every one of them: a refused rollback does not switch and then put it back.
+    check "$name/$arm/current" "releases/aaa" "$(cat "$root/$arm.current")"
+  done
+  # Nothing written at all, not even a log section: the manager was asked nothing, the tree the refusal with no release
+  # behind it named holds no data root, and the machine's own log has one section per **run**, so the four refusals
+  # would be four sections if any of them had opened it.
+  check "$name/refusals/manager" 0 "$(grep -c . "$root/to-oldest.manager" || true)"
+  [ ! -e "$root/single/data" ] ||
+    fail "$name/refusals/single" "a refused rollback made a data root in the tree it refused: $(find "$root/single" -mindepth 1 | head -5)"
+  assertions=$((assertions + 1))
+  check "$name/refusals/log" "rollback rollback" \
+    "$(sed -nE 's/^=== .+ \(mode ([a-z]+)\)$/\1/p' "$deploy_tree/data/deploy.log" | tr '\n' ' ' | sed 's/ $//')"
+  # And nothing drained: a drain leaves the machine refusing new work until a restart, so a machine that answers as not
+  # draining after all four refusals is one nothing drained.
+  grep -qF '"draining":false' "$root/refusals.health" ||
+    fail "$name/refusals/draining" "the machine is draining after four refused rollbacks: $(tail -1 "$root/refusals.health")"
+  assertions=$((assertions + 1))
+
+  # ---- the release behind the live one, by the tree's own order ---------------------------------------
+  check "$name/back/exit" 0 "$(cat "$root/back.status")"
+  check "$name/back/mode" "deploy: mode: rollback" "$(sed -n '1p' "$root/back.out")"
+  # The rollback's phase list: no build, no tree, no enable and no prune — it installs nothing, writes no release and
+  # deletes none.
+  check "$name/back/phases" "preflight images smoke drain release switch restart health" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/back.out" | tr '\n' ' ' | sed 's/ $//')"
+  # `zzz` and not `mmm`: the order is mtime's, and the two agree with nothing else here.
+  check "$name/back/current" "releases/zzz" "$(cat "$root/back.current")"
+  check "$name/back/release" 1 \
+    "$(grep -c '^deploy: release: ok (releases/zzz/holosmith checks against its own holosmith.sha256, and a rollback writes no release)$' \
+      "$root/back.out" || true)"
+  check "$name/back/switch" 1 "$(grep -c '^deploy: switch: changed (current -> releases/zzz)$' "$root/back.out" || true)"
+  check "$name/back/manager" "systemctl --user restart holosmith.service" "$(cat "$root/back.manager")"
+  check "$name/back/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/back.out")"
+  check "$name/back/stderr" 0 "$(grep -c . "$root/back.err" || true)"
+
+  # ---- `--to` a release this rollback came from: a mistaken rollback undone ---------------------------
+  #
+  # `aaa` is *newer* than `zzz` by the tree's order, so a rollback that only ever went backwards would refuse this. It is
+  # the same verb and the same switch; what it proves is that `--to` names a release and not a direction.
+  check "$name/forward/exit" 0 "$(cat "$root/forward.status")"
+  check "$name/forward/current" "releases/aaa" "$(cat "$root/forward.current")"
+  check "$name/forward/switch" 1 "$(grep -c '^deploy: switch: changed (current -> releases/aaa)$' "$root/forward.out" || true)"
+  after="$(grep -c . "$root/back.manager" || true)"
+  check "$name/forward/manager" "systemctl --user restart holosmith.service" \
+    "$(tail -n "+$((after + 1))" "$root/forward.manager")"
+
+  # ---- nothing is written: only `current`'s own line moves --------------------------------------------
+  #
+  # The fingerprint is taken before the driver starts and after it ends, and the two arms in between each wrote one
+  # symlink and one log line: so the diff of the fingerprint has to be exactly `current`'s line — a new link, because a
+  # rename makes one — and every release directory's mode, size, digest and mtime, the config and the unit are the bytes
+  # they were.
+  after="$(deploy_fingerprint "${paths[@]}")"
+  if [ "$before" != "$after" ]; then
+    moved="$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") |
+      sed -n 's/^[<>] \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+    check "$name/written/paths" "$deploy_tree/current" "$moved"
+  else
+    fail "$name/written" "a rollback wrote nothing at all: current did not move"
+  fi
+  # The log is the one file the two arms added, and it says which run each of its sections belongs to.
+  check "$name/log/runs" "mode rollback mode rollback" \
+    "$(sed -nE 's/^=== .+ \((mode [a-z]+)\)$/\1/p' "$deploy_tree/data/deploy.log" | tr '\n' ' ' | sed 's/ $//')"
+  # And the machine is serving again rather than draining: the switch's restart is what clears a drain.
+  grep -qF '"draining":false' "$root/final.health" ||
+    fail "$name/final/draining" "the machine is still draining after a rollback's restart: $(tail -1 "$root/final.health")"
+  assertions=$((assertions + 1))
+
+  docker kill "$container" >/dev/null 2>&1 || true
+  unset HS_SHIM_LOG HS_SHIM_STATE
+  rm -rf "$root"
+}
+
+# `scripts/deploy.sh --dry-run`: the plan, and nothing but the plan.
+#
+# Three arms on one machine, in the order that keeps each one's subject untouched: a dry `install` on a root that is not
+# there, a dry `upgrade` from a tree holding one release behind the live one, and a dry `--rollback` of that same tree.
+# Each is compared **byte for byte** against a golden text beside this gate (`scripts/golden/deploy-plan-*.txt`), with
+# five values substituted: the artifact's path, the tree's two spellings, the tag this tree builds and the digest of the
+# artifact in it. One line cannot be golden and is normalised instead — the preflight's tally, which is the machine's own
+# answer about its disk, daemon, tailnet and ports — so the golden text holds the word and the line's place, and the
+# case asserts separately that the line it replaced was `ok` **with** a tally. That way the placeholder cannot hide a
+# refusal, and a gate host whose daemon is missing does not fail a case about a plan.
+#
+# "Nothing was written" is measured three ways: the two roots the plans name are absent afterwards, no `deploy.log`
+# exists anywhere under the machine, and the fingerprint of everything a deploy owns is identical before and after — so
+# a plan that opened the log, made a directory or installed a release moves a line.
+case_deploy_dry_run() {
+  local name=case_deploy_dry_run root="$repo_root/target/verify-deploy-dry-run-$$"
+  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  local container="hs_install_$$_${name}"
+  local before after paths plan logs tag digest
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    return 0
+  fi
+
+  deploy_stage_machine "$name" "$root" "$image"
+  docker rm --force "$container" >/dev/null 2>&1 || true
+  deploy_short_roots "$deploy_config_path"
+  # One release behind the live one: enough for the upgrade to have something to upgrade from and for the rollback to
+  # have somewhere to go. No unit: a plan is where the unit it would write is a *line*, and the dry install's count is
+  # the count of a machine that has none.
+  deploy_stage_release two 1700000001
+  deploy_stage_release one 1700000002
+  ln -s releases/one "$deploy_tree/current"
+
+  paths=("$deploy_tree" "$deploy_tree/releases" "$deploy_tree/releases/one" "$deploy_tree/releases/one/holosmith"
+    "$deploy_tree/releases/one/holosmith.sha256" "$deploy_tree/releases/two"
+    "$deploy_tree/releases/two/holosmith" "$deploy_tree/releases/two/holosmith.sha256"
+    "$deploy_tree/current" "$deploy_config_path" "$deploy_unit")
+  before="$(deploy_fingerprint "${paths[@]}")"
+
+  # The dry install's root is *inside* the tree and beside it is not: `/hs` is the container's own directory and only
+  # the tree is writable, so a plan that ever tried to create its root would fail the run rather than this case.
+  cat >"$root/driver.sh" <<'DRIVER'
+#!/bin/bash
+run() {
+  local label="$1" status=0
+  shift
+  "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
+  printf '%s\n' "$status" >"$HS_OUT/$label.status"
+}
+run install "$HS_SCRIPTS/deploy.sh" --root "$HS_SHORT_TREE/new" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" \
+  --no-build --role hub --wait 10s --dry-run
+run upgrade "$HS_SCRIPTS/deploy.sh" --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" \
+  --no-build --role hub --wait 10s --dry-run
+run rollback "$HS_SCRIPTS/deploy.sh" --rollback --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --wait 10s --dry-run
+: >"$HS_OUT/done"
+DRIVER
+  chmod 0755 "$root/driver.sh"
+  deploy_run "$name" "$container" "$root/driver.sh"
+  deploy_await "$name" "$container" "$root/done"
+
+  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
+  digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
+  [ -n "$tag" ] || fail "$name/version" "the artifact reports no git tag, so no plan could name a release"
+
+  # The golden text, with the values no file can hold substituted into it, and the one machine-dependent line normalised
+  # on both sides. `@NEW_TREE@` before `@TREE@` is not needed — the tokens differ at their first character — and the
+  # digest is the twelve characters the plan prints rather than the whole one.
+  render_plan() {
+    sed -e "s|@ARTIFACT@|$artifact|g" \
+      -e "s|@NEW_TREE@|$deploy_short_tree/new|g" \
+      -e "s|@TREE@|$deploy_short_tree|g" \
+      -e "s|@TAG@|$tag|g" \
+      -e "s|@DIGEST@|${digest:0:12}|g" "$1" >"$2"
+  }
+  for plan in install upgrade rollback; do
+    check "$name/$plan/exit" 0 "$(cat "$root/$plan.status")"
+    check "$name/$plan/mode" "deploy: mode: $plan" "$(sed -n '1p' "$root/$plan.out")"
+    render_plan "$repo_root/scripts/golden/deploy-plan-$plan.txt" "$root/$plan.expected"
+    sed -E 's/^deploy: preflight: ok \(.*\)$/deploy: preflight: ok <preflight>/' "$root/$plan.out" >"$root/$plan.actual"
+    diff -u "$root/$plan.expected" "$root/$plan.actual" >"$root/$plan.diff" 2>&1 ||
+      fail "$name/$plan/golden" "the plan is not the golden text: $(head -30 "$root/$plan.diff")"
+    assertions=$((assertions + 1))
+    # The one normalised line was a passing preflight with a tally, so the placeholder cannot be hiding a refusal.
+    grep -qE '^deploy: preflight: ok \([0-9]+ findings: ' "$root/$plan.out" ||
+      fail "$name/$plan/preflight" "the plan's preflight line is not a pass with a tally: $(grep '^deploy: preflight:' "$root/$plan.out")"
+    assertions=$((assertions + 1))
+    # A plan's last word is its own: `live:` would be a claim about a machine this run did not touch.
+    check "$name/$plan/plan" "deploy: plan: nothing was written" "$(tail -1 "$root/$plan.out")"
+    check "$name/$plan/stderr" 0 "$(grep -c . "$root/$plan.err" || true)"
+  done
+
+  # ---- nothing written ------------------------------------------------------------------------------
+  #
+  # Three measurements of one fact: the root a dry install named is not there, no log exists anywhere under the machine
+  # (a plan that opened one would have made its data root to keep it in), and every file a deploy owns is the bytes and
+  # mtime it was — the two release directories and their files, the link, the config and the unit.
+  [ ! -e "$deploy_tree/new" ] ||
+    fail "$name/written/root" "a dry run made the root it planned: $(find "$deploy_tree/new" -mindepth 1 | head -5)"
+  assertions=$((assertions + 1))
+  logs="$(find "$deploy_root" -name deploy.log 2>/dev/null)"
+  [ -z "$logs" ] || fail "$name/written/log" "a dry run wrote a log: $logs"
+  assertions=$((assertions + 1))
+  after="$(deploy_fingerprint "${paths[@]}")"
+  if [ "$before" != "$after" ]; then
+    fail "$name/written/tree" \
+      "a dry run changed the tree: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -20)"
+  fi
+  assertions=$((assertions + 1))
+  # The two manager logs are the one pair **not** in that list, because a plan is allowed to *ask*: it reads
+  # `is-enabled`, `is-active` and the linger flag to know what it would do, and the stand-ins record every argv they are
+  # asked. So the fact here is the other half — the reads happened, and not one command that would change the machine
+  # was among them.
+  plan="$(grep -c '^systemctl --user is-' "$deploy_logs/systemctl.log" 2>/dev/null || true)"
+  [ "${plan:-0}" -ge 2 ] ||
+    fail "$name/written/reads" "the plan asked the manager nothing: $(cat "$deploy_logs/systemctl.log" 2>/dev/null)"
+  assertions=$((assertions + 1))
+  check "$name/written/commands" 0 \
+    "$(cat "$deploy_logs/systemctl.log" "$deploy_logs/loginctl.log" 2>/dev/null |
+      grep -cE '^(systemctl --user (daemon-reload|enable|restart)|loginctl enable-linger)' || true)"
+  # No container, either: the only one this case made is its own, and a plan starts none of the shapes a real run
+  # leaves behind.
+  check "$name/written/containers" 0 \
+    "$(docker ps -aq --filter 'name=smoke_' 2>/dev/null | wc -l | tr -d ' ')"
+
+  docker kill "$container" >/dev/null 2>&1 || true
+  unset HS_SHIM_LOG HS_SHIM_STATE
   rm -rf "$root"
 }
 
@@ -15112,7 +15176,7 @@ CAT
 # cannot.
 #
 # **A tree that is not the manager's** (the spelling every other case here uses) commands nothing, and its two lines
-# are `needs` carrying the operator's own commands — that arm is `case_server_deploy`'s and `case_uninstall`'s.
+# are `needs` carrying the operator's own commands — that arm is `case_uninstall`'s.
 #
 # **The account's own tree** is what a container makes safe to measure without root: a `/etc/passwd` this case wrote
 # names the home it owns, so `identity::home` (the password entry of the uid, never `$HOME`) makes `--config`'s unit
@@ -15127,517 +15191,492 @@ CAT
 # `enable-linger` run again, and the config, unit and key pair byte-identical. That is the acceptance's "re-running
 # changes nothing" at the one verb whose whole promise is one command.
 #
-# A machine without a Docker daemon or the image prints one SKIP line: the home, not the command, is what it cannot
-# hand over, and `tests/install.rs` drives the same lines through install's own seam.
-case_install() {
-  local name=case_install root="$repo_root/target/verify-install-$$"
-  local home="$root/home" config="$root/home/.config/holosmith.toml" tree="$root/home/.local/share/holosmith"
-  local passwd="$root/passwd" shims="$root/bin" logs="$root/logs"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  # The name is this run's, so the EXIT trap's sweep cannot reach a gate run in another worktree.
-  local container="hs_install_$$_$name"
-  local control preview status unit run_uid run_gid log tag image_path
-  # `holder_pid` is assigned up front on purpose: a `local` with no value is **unset** in bash, and the EXIT trap that
-  # runs after a `fail` in this function still sees its locals — so an unset one turns any failure into
-  # `line N: holder_pid: unbound variable` and buries the sentence that mattered (`case_deploy_ssh` says it in full).
-  local holder_pid=""
-  # The guard is the harness, not the command: a machine with no daemon or no image is a supported machine (AGENTS.md
-  # names both optional).
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the binary a home of its own (tests/install.rs drives the same lines)\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the binary a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
+# `scripts/deploy.sh --with-gate --report`: the proof before the promotion, and the file a caller polls (ADR-0110 D2).
+#
+# One machine under `$WORK` and no container. It is a root, a config whose `[update] source` names a checkout carrying a
+# **stand-in gate**, a release already live, recording stand-ins for the account's two manager programs, a `df` that
+# answers above the gate's floor (`deploy_room_stand_in`, overridden by the one arm that measures the floor), and a
+# `docker_host` that names nothing — so the smoke phase answers 2, says so and goes on, exactly as it does on a machine
+# without a daemon (the five deploy cases' container is that machine the expensive way). `$WORK` rather than a `target/`
+# tree because the drain's admin socket is an `AF_UNIX` name and a checkout path plus `/data/run/drain.sock` is past the
+# 107 bytes one gets; that socket is this case's recorder — it accepts, logs the request, answers `result: drained` and
+# closes — and it is probed **once by the case itself**, so "the drain never ran" is a fact about the run and not about a
+# recorder that never worked.
+#
+# Eleven runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
+# `<machine>/gate.exit`, so no arm can be a different gate, and its recorder logs the argv, the cwd and whether
+# `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
+# value that was there. Every arm's report is parsed by python3: the seven keys, the state, `since`, the gate's own five
+# fields, the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one `SKIPPED:` that
+# must not count, so pass.rs's marker rule is measured through the report), the steps against the phase lines the run
+# printed, and the detail as a sentence or `null`.
+#
+# The two facts a promotion must not touch are measured after every refusal — the socket's connection count and what
+# `current` names — and the verified arm is their control: it is the one arm that **does** connect and **does** move the
+# link, which is what makes "it did not" mean something. The report is sampled **while** the verified arm runs: the
+# watcher records every sample's inode and the state it parsed, so a writer that truncated the file in place would be
+# caught mid-object, and the two inodes over the run are the temporary-and-rename — the same shape `case_deploy_upgrade`
+# reads off the `current` swap.
+case_deploy_with_gate() {
+  local name=case_deploy_with_gate root
+  local machine source tree config recorder codefile drainlog drain_socket
+  local report repair_report port preview digest watcher arm_path seen
+  local -a gate_args
+  root="$WORK/$name"
+  machine="$root/machine"
+  source="$machine/source"
+  tree="$machine/tree"
+  config="$machine/config.toml"
+  recorder="$machine/gate.argv"
+  codefile="$machine/gate.exit"
+  drainlog="$machine/drain.log"
+  drain_socket="$tree/data/run/drain.sock"
+  report="$machine/update.json"
+  repair_report="$machine/repair.json"
+  # The guards, before anything is written. python3 is not a convenience here: the report is JSON, the recorder is a
+  # unix socket, and the ports are the kernel's — a case that could not run any of them would measure nothing.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer `/api/health` (tests/install.rs answers the same wait)\n' "$name"
+    printf 'SKIP %s: no python3 to read update.json, to hold the drain socket or to ask for two ports\n' "$name"
     return 0
   fi
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'SKIP %s: no git, and `[update] source` has to be a checkout whose master the gate is about\n' "$name"
+    return 0
+  fi
+  unix_socket_fits "$name" "$drain_socket" || return 0
+  [ -x "$artifact" ] || fail "$name/artifact" "$artifact is not an executable artifact: the gate's green arm installs it"
+
+  # ---- the machine ---------------------------------------------------------------------------------
   rm -rf "$root"
-  mkdir -p "$home/.config" "$shims" "$logs"
-  # A container a killed run left under this name would make the first run fail on the name rather than on the
-  # command, so the sweep is here as well as in the trap.
-  docker rm --force "$container" >/dev/null 2>&1 || true
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
+  mkdir -p "$machine/bin" "$machine/lowroom" "$source/scripts" "$tree/releases/old" "$tree/data/run"
+  digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
+  # The live release is **this artifact plus a trailer**, so the mode is `upgrade` and not `repair` (a release holding
+  # exactly these bytes is what a repair is), and the file still runs and still reports this tree's tag.
+  cp -- "$artifact" "$tree/releases/old/holosmith"
+  printf 'release old\n' >>"$tree/releases/old/holosmith"
+  chmod 0755 "$tree/releases/old/holosmith"
+  printf '%s  holosmith\n' "$(sha256sum -- "$tree/releases/old/holosmith" | cut -d' ' -f1)" \
+    >"$tree/releases/old/holosmith.sha256"
+  ln -s releases/old "$tree/current"
+
+  # The stand-in gate: it records how it was called, prints the three shapes a `SKIP ` count has to tell apart, and
+  # answers whatever status the fixture's file names — with an optional sleep, which is what gives the seed a window wide
+  # enough for the watcher below to sample it.
+  cat >"$source/scripts/verify-in-container.sh" <<SHIM
+#!/bin/bash
+{
+  printf 'argv %s\n' "\$*"
+  printf 'cwd %s\n' "\$PWD"
+  printf 'image %s\n' "\${HOLOSMITH_VERIFY_IMAGE-<unset>}"
+} >>"$recorder"
+printf 'case_fixture: the gate is this stand-in, and the arms are the statuses it is asked for\n'
+printf 'SKIP case_fixture: the fixture gate measured nothing\n'
+printf '  SKIP indented: a case output that quotes the marker\n'
+printf 'SKIPPED: a word that starts with it\n'
+printf 'SKIP case_fixture_again: a second skip, at column 0\n'
+code=0
+[ ! -f "$codefile" ] || code="\$(cat -- "$codefile")"
+[ -z "\${HS_GATE_SLEEP:-}" ] || sleep "\$HS_GATE_SLEEP"
+exit "\$code"
+SHIM
+  chmod 0755 "$source/scripts/verify-in-container.sh"
+  # A repository whose `master` is the commit the gate is about, with the two directories a build writes ignored so the
+  # tree a real gate leaves cannot make this one dirty.
+  printf 'dist/\ntarget/\n' >"$source/.gitignore"
+  git -C "$source" init --quiet -b master || fail "$name/git" "git init did not work in $source"
+  git -C "$source" -c user.name=verify -c user.email="$owner" add -A ||
+    fail "$name/git" "git add did not work in $source"
+  git -C "$source" -c user.name=verify -c user.email="$owner" commit --quiet -m "the tree and its gate" ||
+    fail "$name/git" "git commit did not work in $source"
+  # The two manager programs, recording and refusing: this run's unit is not the one this account's manager loads (the
+  # config is under `$WORK`), so neither is asked — and a run that asked would be visible rather than touching the
+  # operator's own service.
+  for program in systemctl loginctl; do
+    cat >"$machine/bin/$program" <<SHIM
+#!/bin/sh
+printf '$program %s\n' "\$*" >>"$machine/manager.argv"
+exit 1
+SHIM
+    chmod 0755 "$machine/bin/$program"
+  done
+  # The room a gate needs, in both directions and both the fixture's. `$machine/bin` is on every arm's PATH and answers
+  # twenty gigabytes, so no arm here inherits this host's free space; `$machine/lowroom` answers below the floor and the
+  # lowroom arm puts it in front, because that refusal is the one arm it is the subject of.
+  deploy_room_stand_in "$machine/bin"
+  deploy_room_stand_in "$machine/lowroom" 0
+  # The drain recorder: one connection is one line, then the two lines a drain's client reads — and the close, which is
+  # what makes the client's own read end rather than time out.
+  cat >"$machine/drain.py" <<'PY'
+import os, socket, sys
+
+path, log = sys.argv[1], sys.argv[2]
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path)
+server.listen(8)
+while True:
+    conn, _ = server.accept()
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = conn.recv(256)
+        if not chunk:
+            break
+        data += chunk
+    with open(log, "a") as out:
+        out.write("connect request %s\n" % (data.decode().strip() or "<none>"))
+    conn.sendall(b"result: drained\n")
+    conn.close()
+PY
+  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's five fields,
+  # the steps as `step ending` pairs and the detail as a sentence or `null`. A file that is not one object is this
+  # program's raised exception, which is the arm's own failure line.
+  cat >"$machine/read_report.py" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as handle:
+    report = json.load(handle)
+print("keys=" + ",".join(sorted(report.keys())))
+print("state=" + str(report["state"]))
+print("since=%d" % report["since"])
+gate = report["gate"]
+if gate is None:
+    print("gate=null")
+else:
+    print("gate.keys=" + ",".join(sorted(gate.keys())))
+    print("gate.command=" + gate["command"])
+    print("gate.image=" + gate["image"])
+    print("gate.exit_code=%s" % gate["exit_code"])
+    print("gate.ending=" + gate["ending"])
+    print("gate.skips=%d" % gate["skips"])
+for key in ("candidate", "artifact"):
+    value = report[key]
+    print("%s=%s" % (key, "null" if value is None else ",".join(sorted(value.keys()))))
+    if value is not None:
+        for field in sorted(value):
+            print("%s.%s=%s" % (key, field, value[field]))
+print("steps=" + "|".join("%s %s" % (step["step"], step["ending"]) for step in report["steps"]))
+print("detail=%s" % ("null" if report["detail"] is None else "sentence:" + report["detail"]))
+PY
+  port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  # The uid and gid the binary will read are procfs's, dereferenced: `identity::euid` stats `/proc/self`, which is the
-  # process's own entry and therefore the caller's — and `--user` makes the container's process the same account. The
-  # passwd entry is keyed by that measured value rather than assumed, and a `0` here would mean the case had become
-  # the refusal rather than the install, which is the one answer it may not accept.
-  run_uid="$(id -u)"
-  run_gid="$(id -g)"
-  case "$run_uid:$run_gid" in
-    '' | *[!0-9:]*) fail "$name/uid" "this account's uid and gid are not two numbers: $run_uid:$run_gid" ;;
-  esac
-  [ "$run_uid" != 0 ] ||
-    fail "$name/uid" "this account is uid 0, which is the refusal and not the install"
-  # The image's own `PATH` with this case's shims ahead of it.
-  image_path="$(image_container_path "$image")"
-  # The account's own entry: the home the deploy resolves is this file's, not `$HOME`'s. The name the deploy reads is
-  # the `id` shim's, not this file's.
-  {
-    printf 'root:x:0:0:root:/root:/bin/sh\n'
-    printf 'operator:x:%s:%s::%s:/bin/sh\n' "$run_uid" "$run_gid" "$home"
-  } >"$passwd"
-  # The machine's own answers where the deploy asks for a program, so the two manager commands below are the only
-  # children whose argv this case asserts. `base_image` names `$image`, the image the runner starts, so the config and
-  # the container agree on a machine whose `HOLOSMITH_TEST_IMAGE` names an image that is not the default.
-  deploy_config "$config" "$control" "$preview" "unix:///var/run/docker.sock" "$image" "hub"
-  log="$logs/tailscale.log"
-  deploy_machine_shims "$shims" "$log" "$logs/tailscale.state"
-  cat >"$shims/systemctl" <<'SHIM'
-#!/bin/sh
-# The user manager, as a recorder: every argv is one line of the log, and `enable --now` writes the state a second
-# run reads back as `enabled`/`active` (ADR-0091's idempotence).
-printf 'systemctl %s\n' "$*" >>"$HS_SYSTEMCTL_LOG"
-case "$*" in
-  "--user is-enabled holosmith.service")
-    if [ -f "$HS_UNIT_STATE" ]; then printf 'enabled\n'; exit 0; fi
-    printf 'disabled\n'
-    exit 1
-    ;;
-  "--user is-active holosmith.service")
-    if [ -f "$HS_UNIT_STATE" ]; then printf 'active\n'; exit 0; fi
-    printf 'inactive\n'
-    exit 1
-    ;;
-  "--user daemon-reload") exit 0 ;;
-  "--user enable --now holosmith.service") : >"$HS_UNIT_STATE"; exit 0 ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$shims/systemctl"
-  cat >"$shims/loginctl" <<'SHIM'
-#!/bin/sh
-# `loginctl`: the linger read and the apply, and the flag as a file — so the second run is `satisfied` for the
-# reason a real one would be.
-printf 'loginctl %s\n' "$*" >>"$HS_LOGINCTL_LOG"
-case "$*" in
-  "show-user operator --property=Linger --value")
-    if [ -f "$HS_LINGER_STATE" ]; then printf 'yes\n'; else printf 'no\n'; fi
-    exit 0
-    ;;
-  "enable-linger") : >"$HS_LINGER_STATE"; exit 0 ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$shims/loginctl"
-  # One runner for both runs: the fake password database as the container's `/etc/passwd`, this case's shims ahead of
-  # the image's own programs (the deploy's `install`, `chmod`, `df` and `openssl` are the image's), and every path
-  # bound at the same absolute path on both sides — so the home the deploy writes and the unit it composes are the
-  # ones this case reads on the host. `--network host` because the responder answering `/api/health` is this case's own
-  # process on the loopback, `--entrypoint` because the image's is `pi`, and `--rm` so a run leaves no container behind.
-  install_home() {
-    docker run --rm --name "$container" --network host --user "$run_uid:$run_gid" \
-      --entrypoint "$artifact" \
-      --volume "$root:$root" --volume "$passwd:/etc/passwd:ro" --volume "$artifact:$artifact:ro" \
-      --env "PATH=$shims:$image_path" \
-      --env "HS_SHIM_LOG=$logs/tailscale.log" \
-      --env "HS_SHIM_STATE=$logs/tailscale.state" \
-      --env "HS_SYSTEMCTL_LOG=$logs/systemctl.log" \
-      --env "HS_UNIT_STATE=$logs/unit.state" \
-      --env "HS_LOGINCTL_LOG=$logs/loginctl.log" \
-      --env "HS_LINGER_STATE=$logs/linger.state" \
-      "$image" "$@"
-  }
-  # Step 6 waits for `/api/health`, and its `doctor --full` reads a held control port as the serving pass, so one
-  # responder on the config's port is what makes "this machine is serving" a measurement rather than a wait.
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
+  cat >"$config" <<CONFIG
+owner = "$owner"
+role = "hub"
+backend = "stub"
+docker_host = "unix://$machine/holosmith-verify.sock"
+control_listen = "127.0.0.1:$port"
+control_origin = "http://127.0.0.1:$port"
+preview_listen = "127.0.0.1:$preview"
+data_root = "$tree/data"
+projects_root = "$machine/projects"
+min_free_gb = 0
+session_disk_soft_gb = 0
+keep_releases = 2
+[update]
+enabled = true
+source = "$source"
+CONFIG
+  chmod 0644 "$config"
+
+  # The recorder, then the probe that proves it records: one connection the case makes itself, so every "no connection"
+  # below is a fact about a run and not about a listener that was never reached.
+  : >"$drainlog"
+  python3 "$machine/drain.py" "$drain_socket" "$drainlog" >"$machine/drain.err" 2>&1 &
+  extra_pid=$!
+  seen=""
+  for _ in $(seq 1 200); do
+    [ -S "$drain_socket" ] && break
     sleep 0.05
   done
+  [ -S "$drain_socket" ] || fail "$name/drain/socket" "the recorder never bound $drain_socket: $(cat "$machine/drain.err")"
+  python3 - "$drain_socket" <<'PY' || fail "$name/drain/probe" "the recorder's own socket did not answer a connection"
+import socket, sys
 
-  # ---- 1. the first run: the deploy, the two manager commands, the linger flag, the wait -----------------
-  status=0
-  install_home install --verbose --config "$config" --root "$tree" >"$root/first.out" 2>"$root/first.err" ||
-    status=$?
-  check "$name/first/exit" 0 "$status"
-  # The deploy's six steps, verbatim: the two a hub has no work for are skips, and the health line is `satisfied`
-  # because the responder answers — the first-install case where it is `failed` is `tests/install.rs`'s, and it is
-  # the line this command tolerates.
-  for target in '^1\. preflight: satisfied: ' '^2\. files: changed: ' '^3\. images: skipped: ' \
-    '^4\. proxies: skipped: ' '^5\. service: changed: ' '^6\. health: satisfied: '; do
-    grep -qE "$target" "$root/first.out" ||
-      fail "$name/first/steps" "the first run does not say '$target': $(cat "$root/first.out")"
-    assertions=$((assertions + 1))
-  done
-  for target in '^install: unit: changed: ' '^install: linger: changed: ' '^install: health: satisfied: '; do
-    grep -qE "$target" "$root/first.out" ||
-      fail "$name/first/lines" "the first run does not say '$target': $(cat "$root/first.out")"
-    assertions=$((assertions + 1))
-  done
-  # The progress lines are the run's other half, and they are on **stderr**: one begin line per step it evaluated, the
-  # two a hub has no work for absent, and none of the report mixed in. `--verbose` changes the report, not the stream
-  # (ADR-0092).
-  for label in '1/6 preflight' '2/6 files' '5/6 service' '6/6 health' unit linger health; do
-    grep -qF "install: [$label] " "$root/first.err" ||
-      fail "$name/first/progress/$label" "the run announced no '$label': $(cat "$root/first.err")"
-    assertions=$((assertions + 1))
-  done
-  for label in '3/6 images' '4/6 proxies'; do
-    if grep -qF "install: [$label]" "$root/first.err"; then
-      fail "$name/first/progress/skip" "a step this hub skipped announced itself: $(cat "$root/first.err")"
-    fi
-    assertions=$((assertions + 1))
-  done
-  check "$name/first/stdout/progress" 0 "$(grep -c '^install: \[' "$root/first.out" || true)"
-  check "$name/first/stderr/report" 0 "$(grep -cE '^[1-6]\. ' "$root/first.err" || true)"
-  grep -qx "install: url: http://localhost:$control" "$root/first.out" ||
-    fail "$name/first/url" "the run did not print the control URL it earned: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  grep -qx 'install: next: holosmith hub host add <name> <url>' "$root/first.out" ||
-    fail "$name/first/next" "the run did not print the next step its half earns: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  # The two manager commands and the linger flag, as argv: the reads first, then the apply, in the order the command
-  # does them — and the manager asked once more afterwards, because `enable --now`'s exit status is not the fact
-  # (`install.rs`'s `unit`): a start that failed still exits 0, so the run's own line reads `is-active` again and
-  # answers with the manager's word.
-  check "$name/first/systemctl" \
-    "$(printf '%s\n' 'systemctl --user is-enabled holosmith.service' \
-      'systemctl --user is-active holosmith.service' \
-      'systemctl --user daemon-reload' \
-      'systemctl --user enable --now holosmith.service' \
-      'systemctl --user is-active holosmith.service')" \
-    "$(cat "$logs/systemctl.log")"
-  check "$name/first/loginctl" \
-    "$(printf '%s\n' 'loginctl show-user operator --property=Linger --value' 'loginctl enable-linger')" \
-    "$(cat "$logs/loginctl.log")"
-  # The unit is the user manager's file beside the config, 0644, enabled by `default.target`, and it names **the
-  # release this run planted inside the install tree** rather than the file it was started from — which is what makes
-  # where the artifact was downloaded stop mattering — and the config this run installed. It carries no
-  # `User=`/`Group=` or a mount directive, because a user unit runs as its owner and any one of them would make
-  # systemd enable `PrivateUsers=` (ADR-0088 D3).
-  unit="$(unit_for "$config")"
-  [ -f "$unit" ] || fail "$name/unit" "the run wrote no unit at $unit: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  check "$name/unit/mode" 644 "$(stat -c '%a' "$unit")"
-  for target in 'WantedBy=default.target' "ExecStartPre=$tree/current/holosmith doctor --quick" \
-    "ExecStart=$tree/current/holosmith serve --config $config"; do
-    grep -qxF "$target" "$unit" || fail "$name/unit/line" "the unit does not carry '$target': $(cat "$unit")"
-    assertions=$((assertions + 1))
-  done
-  # And the tree behind that path: `current` is a relative link to `releases/<the artifact's own tag>`, the release
-  # holds the artifact's bytes, and its digest file is the digest `sha256sum -c` checks (ADR-0094).
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  [ -n "$tag" ] || fail "$name/tree/tag" "the artifact reports no git tag, so no release could be seeded"
-  check "$name/tree/current" "releases/$tag" "$(readlink "$tree/current" 2>/dev/null)"
-  cmp -s "$artifact" "$tree/releases/$tag/holosmith" ||
-    fail "$name/tree/release" "the planted release is not the artifact's bytes"
-  assertions=$((assertions + 1))
-  printf '%s  holosmith\n' "$(sha256sum "$artifact" | cut -d' ' -f1)" >"$root/digest.expected"
-  cmp -s "$root/digest.expected" "$tree/releases/$tag/holosmith.sha256" ||
-    fail "$name/tree/digest" "the release's digest file is not the artifact's digest"
-  assertions=$((assertions + 1))
-  for absent in '^User=' '^Group=' '^PrivateTmp=' '^ProtectSystem=' '^ProtectHome=' '^ReadWritePaths=' '^PrivateUsers='; do
-    if grep -q "$absent" "$unit"; then
-      fail "$name/unit/absent" "the unit carries '$absent', which a user unit cannot have: $(cat "$unit")"
-    fi
-    assertions=$((assertions + 1))
-  done
-  # The install's modes (ADR-0088 D1): one root at 0700, the data root and secrets, and the two files at 0600.
-  check "$name/tree/root" 700 "$(stat -c '%a' "$tree" 2>/dev/null || echo absent)"
-  check "$name/tree/data" 755 "$(stat -c '%a' "$tree/data" 2>/dev/null || echo absent)"
-  check "$name/tree/secrets" 700 "$(stat -c '%a' "$tree/data/secrets" 2>/dev/null || echo absent)"
-  check "$name/tree/keys" 600 "$(stat -c '%a' "$tree/data/secrets/keys.toml" 2>/dev/null || echo absent)"
-  check "$name/tree/vapid" 600 "$(stat -c '%a' "$tree/data/secrets/vapid.toml" 2>/dev/null || echo absent)"
-  check "$name/config/mode" 644 "$(stat -c '%a' "$config" 2>/dev/null || echo absent)"
+probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+probe.connect(sys.argv[1])
+probe.sendall(b"drain 1000\n")
+probe.settimeout(5)
+seen = b""
+while not seen.endswith(b"\n"):
+    chunk = probe.recv(64)
+    if not chunk:
+        break
+    seen += chunk
+probe.close()
+sys.exit(0 if seen == b"result: drained\n" else 1)
+PY
+  check "$name/drain/probe-recorded" 1 "$(grep -c '^connect ' "$drainlog" || true)"
 
-  # ---- 2. the second run: satisfied, and no command applied twice -----------------------------------------
-  cp "$config" "$root/config1"
-  cp "$unit" "$root/unit1"
-  cp "$tree/data/secrets/keys.toml" "$root/keys1"
-  cp "$tree/data/secrets/vapid.toml" "$root/vapid1"
-  : >"$logs/systemctl.log"
-  : >"$logs/loginctl.log"
-  status=0
-  install_home install --verbose --config "$config" --root "$tree" >"$root/second.out" 2>"$root/second.err" ||
-    status=$?
-  check "$name/second/exit" 0 "$status"
-  for target in '^1\. preflight: satisfied: ' '^2\. files: satisfied: ' '^3\. images: skipped: ' \
-    '^4\. proxies: skipped: ' '^5\. service: satisfied: ' '^6\. health: satisfied: '; do
-    grep -qE "$target" "$root/second.out" ||
-      fail "$name/second/steps" "the second run does not say '$target': $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  done
-  for target in '^install: unit: satisfied: ' '^install: linger: satisfied: ' '^install: health: satisfied: '; do
-    grep -qE "$target" "$root/second.out" ||
-      fail "$name/second/lines" "the second run does not say '$target': $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  done
-  # The second run reads and does not apply: two `is-` queries and one linger read, and neither apply command.
-  check "$name/second/systemctl" \
-    "$(printf '%s\n' 'systemctl --user is-enabled holosmith.service' 'systemctl --user is-active holosmith.service')" \
-    "$(cat "$logs/systemctl.log")"
-  check "$name/second/loginctl" 'loginctl show-user operator --property=Linger --value' \
-    "$(cat "$logs/loginctl.log")"
-  # A re-run changes none of the four files: the config the deploy wrote, the unit, and the two it must never rewrite.
-  cmp -s "$root/config1" "$config" || fail "$name/second/config" "the second run rewrote the config"
-  assertions=$((assertions + 1))
-  cmp -s "$root/unit1" "$unit" || fail "$name/second/unit" "the second run rewrote the unit"
-  assertions=$((assertions + 1))
-  cmp -s "$root/keys1" "$tree/data/secrets/keys.toml" ||
-    fail "$name/second/keys" "the second run rewrote keys.toml, which holds every stored provider key"
-  assertions=$((assertions + 1))
-  cmp -s "$root/vapid1" "$tree/data/secrets/vapid.toml" ||
-    fail "$name/second/vapid" "the second run rewrote the VAPID pair, which invalidates every push subscription"
-  assertions=$((assertions + 1))
-
-  # ---- 3. a plan says nothing while it works ------------------------------------------------------------
-  # `--dry-run` is the reads alone, so its sink is the silent one: nothing about it is slow, and a line announcing a
-  # step would be a line about work the run is not doing (ADR-0092). The report itself is the one `--dry-run` already
-  # printed — a plan, with its header and nothing written.
-  status=0
-  install_home install --dry-run --config "$config" --root "$tree" >"$root/dry.out" 2>"$root/dry.err" || status=$?
-  check "$name/dry/exit" 0 "$status"
-  [ -s "$root/dry.out" ] || fail "$name/dry/out" "a plan printed no report at all"
-  assertions=$((assertions + 1))
-  check "$name/dry/stderr" 0 "$(grep -c '' "$root/dry.err" || true)"
-
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
-  unset HS_SHIM_LOG HS_SHIM_STATE HS_SYSTEMCTL_LOG HS_UNIT_STATE HS_LOGINCTL_LOG HS_LINGER_STATE
-  unset -f install_home
-  rm -rf "$root"
-}
-
-# `holosmith install`'s **default** rendering, byte for byte, on a machine that has never run it — and the two
-# streams that carry it.
-#
-# The report is what an operator reads, so its shape is measured once as bytes rather than as greps: the expected
-# lines are written to a file and `diff -u`d against stdout, which is the only way "one line per step, the mark and
-# the detail" is a fact rather than a family of patterns. What the run says **while** it works is the other half, and
-# it is on stderr: one `install: [<label>] …` line per step it evaluates, `3/6 images` and `4/6 proxies` absent
-# because a hub has no work for them, and nothing at all for a plan (ADR-0092).
-#
-# The fixture is `case_install`'s, cut to what one run needs: a container hands the binary a home of its own so the
-# unit `--config` composes is the one the account's manager resolves (ADR-0091 D4), the two manager programs are
-# recorders, and one responder on the control port makes step 6 and the wait after `enable --now` answer.
-# `tests/install.rs` asserts the same shapes at the layer that builds them; this case is the shipped artifact saying it.
-case_install_terse() {
-  local name=case_install_terse root="$repo_root/target/verify-install-terse-$$"
-  local home="$root/home" config="$root/home/.config/holosmith.toml" tree="$root/home/.local/share/holosmith"
-  local passwd="$root/passwd" shims="$root/bin" logs="$root/logs" expected="$root/expected"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  # The name is this run's, so the EXIT trap's sweep cannot reach a gate run in another worktree.
-  local container="hs_install_$$_$name"
-  local control preview status run_uid run_gid label image_path holder_pid=""
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the binary a home of its own (tests/install.rs renders the same bytes)\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the binary a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer `/api/health` (tests/install.rs answers the same wait)\n' "$name"
-    return 0
-  fi
-  rm -rf "$root"
-  mkdir -p "$home/.config" "$shims" "$logs"
-  # A container a killed run left under this name would make the first run fail on the name rather than on the command.
-  docker rm --force "$container" >/dev/null 2>&1 || true
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  # The uid and gid the binary will read, measured rather than assumed, and `--user` makes the container's process the
-  # same account (ADR-0090): a `0` here would mean the case had become the refusal.
-  run_uid="$(id -u)"
-  run_gid="$(id -g)"
-  case "$run_uid:$run_gid" in
-    '' | *[!0-9:]*) fail "$name/uid" "this account's uid and gid are not two numbers: $run_uid:$run_gid" ;;
-  esac
-  [ "$run_uid" != 0 ] || fail "$name/uid" "this account is uid 0, which is the refusal"
-  image_path="$(image_container_path "$image")"
-  {
-    printf 'root:x:0:0:root:/root:/bin/sh\n'
-    printf 'operator:x:%s:%s::%s:/bin/sh\n' "$run_uid" "$run_gid" "$home"
-  } >"$passwd"
-  # A hub: no image, no proxy, no daemon question — two skips and one line each for what it does do. Its config names
-  # `$image`, the image the runner starts, for the reason `case_install`'s does.
-  deploy_config "$config" "$control" "$preview" "unix:///var/run/docker.sock" "$image" "hub"
-  deploy_machine_shims "$shims" "$logs/tailscale.log" "$logs/tailscale.state"
-  cat >"$shims/systemctl" <<'SHIM'
-#!/bin/sh
-# The user manager, as a recorder: the two reads answer "not loaded yet" until this machine's first `install` has
-# applied them, which is the state a machine that has never run one is in — and `enable --now` writes the state a
-# later read answers back, because the run asks the manager once more after it (`install.rs`'s `unit`: the command's
-# exit status is not the fact).
-printf 'systemctl %s\n' "$*" >>"$HS_SYSTEMCTL_LOG"
-case "$*" in
-  "--user is-enabled holosmith.service")
-    if [ -f "$HS_UNIT_STATE" ]; then printf 'enabled\n'; exit 0; fi
-    printf 'disabled\n'
-    exit 1
-    ;;
-  "--user is-active holosmith.service")
-    if [ -f "$HS_UNIT_STATE" ]; then printf 'active\n'; exit 0; fi
-    printf 'inactive\n'
-    exit 1
-    ;;
-  "--user daemon-reload") exit 0 ;;
-  "--user enable --now holosmith.service") : >"$HS_UNIT_STATE"; exit 0 ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$shims/systemctl"
-  cat >"$shims/loginctl" <<'SHIM'
-#!/bin/sh
-# `loginctl`: the flag is off and setting it is this account's own, which is the `changed` line.
-printf 'loginctl %s\n' "$*" >>"$HS_LOGINCTL_LOG"
-case "$*" in
-  "show-user operator --property=Linger --value") printf 'no\n' ;;
-  "enable-linger") exit 0 ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$shims/loginctl"
-  # One runner for both runs: the fake password database as the container's `/etc/passwd`, this case's shims ahead of
-  # the image's own programs, and every path bound at the same absolute path on both sides.
-  terse_home() {
-    docker run --rm --name "$container" --network host --user "$run_uid:$run_gid" \
-      --entrypoint "$artifact" \
-      --volume "$root:$root" --volume "$passwd:/etc/passwd:ro" --volume "$artifact:$artifact:ro" \
-      --env "PATH=$shims:$image_path" \
-      --env "HS_SHIM_LOG=$logs/tailscale.log" \
-      --env "HS_SHIM_STATE=$logs/tailscale.state" \
-      --env "HS_SYSTEMCTL_LOG=$logs/systemctl.log" \
-      --env "HS_UNIT_STATE=$logs/unit.state" \
-      --env "HS_LOGINCTL_LOG=$logs/loginctl.log" \
-      "$image" "$@"
+  # ---- the fixture's own readers -------------------------------------------------------------------
+  #
+  # One run of the script on this machine. `HOLOSMITH_VERIFY_IMAGE` is exported into every arm, so the recorder's
+  # `<unset>` is the script's own removal and not an environment that never had one.
+  run_arm() {
+    local label="$1" status=0
+    shift
+    PATH="$arm_path:$PATH" HOLOSMITH_VERIFY_IMAGE="someone-elses:1.0" \
+      "$repo_root/scripts/deploy.sh" "$@" >"$machine/$label.out" 2>"$machine/$label.err" || status=$?
+    printf '%s\n' "$status" >"$machine/$label.status"
   }
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
-  done
-
-  # ---- 1. the run: the report on stdout, the progress on stderr ---------------------------------------
-  status=0
-  terse_home install --config "$config" --root "$tree" >"$root/out" 2>"$root/err" || status=$?
-  check "$name/exit" 0 "$status"
-  # The two lines a pipe cannot know: the port the kernel gave this case, and this case's own home, which is the
-  # nearest directory that exists to a data root that does not — the clause a `satisfied` preflight line carries about
-  # which filesystem was measured, and about the port the fixture's own responder holds.
-  cat >"$expected" <<'REPORT'
-1. preflight ✓
-    there is no data root yet, so the filesystem that will hold it (@HOME@) is what was measured; the control port is held — a re-run on a serving machine is not a failure here
-2. files ✓ (7 actions)
-3. images –
-4. proxies –
-5. service ✓ (3 actions)
-    still yours to run: systemctl --user daemon-reload; systemctl --user enable --now holosmith.service
-6. health ✓
-unit ✓
-linger ✓
-health ✓
-url: http://localhost:@PORT@
-next: holosmith hub host add <name> <url>
-REPORT
-  sed -e "s/@PORT@/$control/" -e "s|@HOME@|$home|" "$expected" >"$expected.1" &&
-    mv "$expected.1" "$expected"
-  if ! diff -u "$expected" "$root/out" >"$root/diff"; then
-    fail "$name/report" "the terse report is not the shape an operator reads: $(cat "$root/diff")"
-  fi
-  assertions=$((assertions + 1))
-  # Every step the run evaluated announced itself on **stderr**, and the two a hub skips did not: the label is the
-  # report's own number and word, so a reader can tie the line that arrived to the line that came with the verdict.
-  for label in '1/6 preflight' '2/6 files' '5/6 service' '6/6 health' unit linger health; do
-    grep -qF "install: [$label] " "$root/err" ||
-      fail "$name/progress/$label" "no progress line for '$label': $(cat "$root/err")"
+  # The connections the recorder has seen.
+  connections() {
+    if [ -f "$drainlog" ]; then grep -c '^connect ' "$drainlog" || true; else printf '0\n'; fi
+  }
+  # How many times the stand-in gate ran.
+  gate_runs() {
+    if [ -f "$recorder" ]; then grep -c '^argv ' "$recorder" || true; else printf '0\n'; fi
+  }
+  # One value the report parser printed.
+  fact() {
+    printf '%s\n' "$1" | sed -n "s/^$2=//p"
+  }
+  # The phase lines of a run, as the report's `steps` spells them: `step ending` pairs, in order.
+  phase_steps() {
+    sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1 \2/p' "$1" 2>/dev/null | paste -sd'|' -
+  }
+  # assert_report <label> <path> <state> <gate-ending|null> <exit-code> <skips>: the shape every arm shares.
+  assert_report() {
+    local label="$1" path="$2" state="$3" ending="$4" exit_code="$5" skips="$6" facts
+    [ -f "$path" ] || fail "$name/$label/report" "the run wrote no report at $path: $(cat "$machine/$label.err")"
+    [ ! -e "$path.tmp" ] ||
+      fail "$name/$label/temporary" "the run left $path.tmp beside its report, so the write was not one rename"
     assertions=$((assertions + 1))
-  done
-  for label in '3/6 images' '4/6 proxies'; do
-    if grep -qF "install: [$label]" "$root/err"; then
-      fail "$name/progress/skip" "a step this hub skipped announced itself: $(cat "$root/err")"
-    fi
-    assertions=$((assertions + 1))
-  done
-  # And the two streams do not mix: not one progress line is on stdout, which is the report and nothing else.
-  check "$name/stdout/progress" 0 "$(grep -c '^install: \[' "$root/out" || true)"
-  check "$name/stderr/report" 0 "$(grep -cE '^[1-6]\. ' "$root/err" || true)"
-
-  # ---- 2. a plan says nothing while it works -----------------------------------------------------------
-  status=0
-  terse_home install --dry-run --config "$config" --root "$tree" >"$root/dry.out" 2>"$root/dry.err" || status=$?
-  check "$name/dry/exit" 0 "$status"
-  [ -s "$root/dry.out" ] || fail "$name/dry/out" "a plan printed no report at all"
-  assertions=$((assertions + 1))
-  # Nothing is slow in a read, so nothing is announced — and the plan says once that it is one.
-  check "$name/dry/stderr" 0 "$(grep -c '' "$root/dry.err" || true)"
-  grep -qxF 'install: dry run — nothing is written' "$root/dry.out" ||
-    fail "$name/dry/header" "a plan does not say it is one: $(cat "$root/dry.out")"
-  assertions=$((assertions + 1))
-
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
-  unset HS_SHIM_LOG HS_SHIM_STATE HS_SYSTEMCTL_LOG HS_UNIT_STATE HS_LOGINCTL_LOG
-  unset -f terse_home
-  rm -rf "$root"
-}
-
-# The account that cannot open the daemon's socket: `install` refuses before anything is written, and the refusal is
-# one sentence plus the **one** command that fixes it — `usermod`, which is root's and which the run prints rather than
-# escalating (ADR-0091 D1).
-#
-# No daemon, no systemd and no image: the group question is `id -un`/`id -nG`, so a stand-in answering for an account
-# outside `docker` is the whole fixture, and a `unix://` endpoint is what makes the question be asked at all. A socket
-# that does not exist is enough, because the question is the spelling and not reachability (ADR-0091 D1) — and a path
-# under `target/` means a regression cannot reach this machine's own daemon. The `--config`/`--root` tree is under
-# `target/` too, and "nothing has been written" is asserted rather than read out of the sentence: no root, no rewritten
-# config, no step line.
-case_install_group() {
-  local name=case_install_group root="$repo_root/target/verify-install-group-$$"
-  local shims="$root/bin" config="$WORK/config-install-group.toml" status line
-  rm -rf "$root"
-  mkdir -p "$shims"
-  cat >"$shims/id" <<'SHIM'
-#!/bin/sh
-# The account running the install, outside the daemon's group.
-case "${1:-}" in
-  -un) printf 'operator\n' ;;
-  -nG) printf 'operator users\n' ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$shims/id"
-  # A server, because the question is the server half's: a hub opens no socket, and a `tcp:` daemon is entered through
-  # nobody's group. Port 0 asks the kernel; the preview listener differs so the two origins do.
-  deploy_config "$config" 0 1 "unix://$root/absent.sock" "pi-agent:local" "server"
-  cp "$config" "$root/config-before"
-  status=0
-  PATH="$shims:$PATH" "$artifact" install --config "$config" --root "$root/install" \
-    >"$root/out" 2>"$root/err" || status=$?
-  check "$name/exit" 1 "$status"
-  [ ! -s "$root/out" ] || fail "$name/stdout" "a refusal printed a report: $(cat "$root/out")"
-  assertions=$((assertions + 1))
-  # Two lines and no more — the sentence, then the command — so a warning slipped in between cannot pass.
-  check "$name/lines" 2 "$(wc -l <"$root/err")"
-  # Exactly one printed command, and it is the last line — the thing to paste, unadorned. It spells `$USER` where the
-  # deploy's own sentence spells the account's name (ADR-0091 D1): this line is for the shell the operator is sitting
-  # in, and the two spellings never meet because this refusal happens before the deploy that prints the other.
-  check "$name/command/count" 1 "$(grep -c '^sudo ' "$root/err" || true)"
-  check "$name/command" 'sudo usermod -aG docker $USER' "$(tail -1 "$root/err")"
-  # The sentence says why, so the command is not one out of nowhere, and says nothing was written.
-  line="$(head -1 "$root/err")"
-  for target in 'not in the docker group' 'root:docker' '0660' 'nothing has been written yet'; do
-    case "$line" in
-      *"$target"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/sentence" "the refusal does not carry '$target': $line" ;;
+    facts="$(python3 "$machine/read_report.py" "$path" 2>&1)" ||
+      fail "$name/$label/json" "the report is not one JSON object of the update's shape: $facts"
+    check "$name/$label/keys" "artifact,candidate,detail,gate,since,state,steps" "$(fact "$facts" keys)"
+    check "$name/$label/state" "$state" "$(fact "$facts" state)"
+    # `since` is unix seconds: a number, and not the epoch (a report whose seed never ran).
+    case "$(fact "$facts" since)" in
+      '' | 0 | *[!0-9]*) fail "$name/$label/since" "the report's `since` is not a unix second: $(fact "$facts" since)" ;;
+      *) assertions=$((assertions + 1)) ;;
     esac
-  done
-  [ ! -e "$root/install" ] || fail "$name/tree" "a refused install wrote $root/install"
+    # The steps are the run's own phase lines, in order — the array read back rather than a second account of it.
+    check "$name/$label/steps" "$(phase_steps "$machine/$label.out")" "$(fact "$facts" steps)"
+    if [ "$ending" = null ]; then
+      check "$name/$label/gate" null "$(fact "$facts" gate)"
+      return 0
+    fi
+    check "$name/$label/gate/keys" "command,ending,exit_code,image,skips" "$(fact "$facts" gate.keys)"
+    check "$name/$label/gate/command" "$source/scripts/verify-in-container.sh" "$(fact "$facts" gate.command)"
+    check "$name/$label/gate/exit" "$exit_code" "$(fact "$facts" gate.exit_code)"
+    check "$name/$label/gate/ending" "$ending" "$(fact "$facts" gate.ending)"
+    check "$name/$label/gate/skips" "$skips" "$(fact "$facts" gate.skips)"
+  }
+  # assert_detail <label> <path> <null|sentence>
+  assert_detail() {
+    local value
+    value="$(python3 "$machine/read_report.py" "$2" | sed -n 's/^detail=//p')"
+    case "$3" in
+      null) check "$name/$1/detail" null "$value" ;;
+      sentence)
+        case "$value" in
+          sentence:?*) assertions=$((assertions + 1)) ;;
+          *) fail "$name/$1/detail" "the report's detail is not one composed sentence: $value" ;;
+        esac
+        ;;
+    esac
+  }
+
+  gate_args=(--root "$tree" --config "$config" --binary "$artifact" --role hub --wait 10s --with-gate --report "$report")
+  arm_path="$machine/bin"
+
+  # ---- 1. the room: `df` below the floor refuses before the gate runs --------------------------------
+  #
+  # The gate writes about ten gigabytes into that tree, so the refusal is the number and the sentence `pass.rs` writes —
+  # and the gate's recorder says it never ran, which is the ordering the phase exists for. This is the one arm that
+  # overrides the fixture's own `df` (`deploy_room_stand_in`): every other arm's answer is twenty gigabytes, so what this
+  # arm measures is the floor rather than this host's disk.
+  arm_path="$machine/lowroom:$machine/bin"
+  run_arm lowroom "${gate_args[@]}"
+  arm_path="$machine/bin"
+  check "$name/lowroom/exit" 1 "$(cat "$machine/lowroom.status")"
+  grep -qE "^deploy: gate: failed \($source has 0 GB free on its filesystem and a pass of the gate needs 10 GB there: " \
+    "$machine/lowroom.out" ||
+    fail "$name/lowroom/line" "the refusal is not the ten-gigabyte sentence: $(grep '^deploy: gate:' "$machine/lowroom.out")"
   assertions=$((assertions + 1))
-  cmp -s "$root/config-before" "$config" || fail "$name/config" "a refused install rewrote the config"
+  check "$name/lowroom/gate-runs" 0 "$(gate_runs)"
+  assert_report lowroom "$report" refused null "" ""
+  assert_detail lowroom "$report" sentence
+  check "$name/lowroom/current" "releases/old" "$(readlink "$tree/current")"
+
+  # ---- 2. `--commit`: a master that is another commit is a refusal before the gate --------------------
+  run_arm commit "${gate_args[@]}" --commit=0123456789abcdef0123456789abcdef01234567
+  check "$name/commit/exit" 1 "$(cat "$machine/commit.status")"
+  grep -qF "this press is about commit 0123456789abcdef0123456789abcdef01234567 and $source's master is " \
+    "$machine/commit.out" ||
+    fail "$name/commit/sentence" "the refusal does not name both commits: $(grep '^deploy: gate:' "$machine/commit.out")"
   assertions=$((assertions + 1))
-  if grep -qE '^[1-6]\. ' "$root/err"; then
-    fail "$name/steps" "a refused install ran the deploy: $(cat "$root/err")"
-  fi
+  check "$name/commit/gate-runs" 0 "$(gate_runs)"
+  assert_report commit "$report" refused null "" ""
+  assert_detail commit "$report" sentence
+  # The report names the candidate the press was refused against, so a caller reads *which* commit master moved to.
+  check "$name/commit/candidate" "commit,source,tag" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate=//p')"
+  check "$name/commit/source" "$source" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.source=//p')"
+  check "$name/commit/master" "$(git -C "$source" rev-parse master)" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.commit=//p')"
+
+  # ---- 3. every status but 0, one file apart ----------------------------------------------------------
+  #
+  # Each row is the gate's status, the word it reads as, the run's own exit code and the state the report has to carry;
+  # 0 is the green arm below, so this table and that one are the wrapper's whole header. The sentence each row's line
+  # carries is `pass.rs`'s map in another language, so a row is a fact about both.
+  while IFS='|' read -r label code ending run_exit state; do
+    printf '%s\n' "$code" >"$codefile"
+    run_arm "gate-$label" "${gate_args[@]}"
+    check "$name/gate-$label/exit" "$run_exit" "$(cat "$machine/gate-$label.status")"
+    check "$name/gate-$label/phase" 1 \
+      "$(grep -c "^deploy: gate: " "$machine/gate-$label.out" || true)"
+    check "$name/gate-$label/word" "$ending (exit $code)" \
+      "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/gate-$label.out")"
+    assert_report "gate-$label" "$report" "$state" "$ending" "$code" 2
+    assert_detail "gate-$label" "$report" sentence
+    # The two things a promotion must not touch, after the refusal: the drain's socket and the live release.
+    check "$name/gate-$label/drain" 1 "$(connections)"
+    check "$name/gate-$label/current" "releases/old" "$(readlink "$tree/current")"
+    # Nothing of the run after the gate: no build, no preflight, no drain, nothing written.
+    check "$name/gate-$label/phases" "gate failed" "$(phase_steps "$machine/gate-$label.out")"
+  done <<'ROWS'
+refused|1|refused|1|refused
+stale-crate-set|3|stale crate set|2|could-not-verify
+fetch|4|could not verify|4|could-not-verify
+wrapper|2|could not verify|2|could-not-verify
+docker|125|could not verify|2|could-not-verify
+not-executable|126|could not verify|2|could-not-verify
+not-command|127|could not verify|2|could-not-verify
+killed|137|could not verify|2|could-not-verify
+ROWS
+  # How the stand-in was called, across the eight arms: no argument (a full gate, never `--no-build`), the checkout as the
+  # working directory, and no image named — the value the caller exported never reached it.
+  check "$name/gate/argv" "" \
+    "$(sed -n 's/^argv //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/gate/cwd" "$source" \
+    "$(sed -n 's/^cwd //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/gate/image" "<unset>" \
+    "$(sed -n 's/^image //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/gate/runs" 8 "$(gate_runs)"
+  # And nothing was asked of the account's manager programs: this tree's unit is not the one that manager loads, so the
+  # run says so and commands nothing.
+  check "$name/manager" "" "$(cat "$machine/manager.argv" 2>/dev/null || true)"
+
+  # ---- 4. green: the gate lets the promotion go on, and the record follows it --------------------------
+  #
+  # The one arm that touches the machine, and so the control for every "it did not" above. The watcher samples the report
+  # **while** the run is under way — its inode and the state it parsed — so a write in place would be a sample that is not
+  # one object, and the seed's `running` is one of the states it sees because the stand-in gate sleeps for a second.
+  #
+  # The previous arm's report goes before the watcher starts, and that is not tidying: it is a file **this run has not
+  # written**, so a watcher that sampled it would record a third inode and the two below would stop being a fact about
+  # this run's two writes (the seed's and the ending's). Whether it is still there when the watcher's first sample lands
+  # is a race against python3's startup, which is a measurement of the machine rather than of the write.
+  rm -f "$codefile" "$machine/inodes" "$report"
+  : >"$machine/watch.log"
+  (
+    while [ ! -f "$machine/watch.stop" ]; do
+      if [ -f "$report" ]; then
+        if state="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["state"])' "$report" 2>/dev/null)"; then
+          printf '%s %s\n' "$(stat -c '%i' -- "$report")" "$state" >>"$machine/watch.log"
+        else
+          printf '%s half-written\n' "$(stat -c '%i' -- "$report" 2>/dev/null || printf gone)" >>"$machine/watch.log"
+        fi
+      fi
+      sleep 0.05
+    done
+  ) &
+  watcher=$!
+  export HS_GATE_SLEEP=1
+  run_arm verified "${gate_args[@]}"
+  unset HS_GATE_SLEEP
+  : >"$machine/watch.stop"
+  wait "$watcher" 2>/dev/null || true
+  check "$name/verified/exit" 0 "$(cat "$machine/verified.status")"
+  check "$name/verified/gate-runs" $((8 + 1)) "$(gate_runs)"
+  check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
+    "$(phase_steps "$machine/verified.out")"
+  assert_report verified "$report" live verified 0 2
+  assert_detail verified "$report" null
+  # The candidate is the fixture repository's `master`, named as the fields pass.rs's `Candidate` has.
+  check "$name/verified/candidate" "commit,source,tag" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate=//p')"
+  check "$name/verified/master" "$(git -C "$source" rev-parse master)" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.commit=//p')"
+  check "$name/verified/tag" "$(git -C "$source" describe --tags --always)" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.tag=//p')"
+  # The artifact is the binary this run installed, with the digest beside it.
+  check "$name/verified/artifact" "digest,path" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^artifact=//p')"
+  check "$name/verified/artifact/path" "$(readlink -f -- "$artifact")" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^artifact.path=//p')"
+  check "$name/verified/artifact/digest" "$digest" \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^artifact.digest=//p')"
+  # The promotion went on: the drain connected (a second connection, the probe's being the first) and `current` moved to
+  # the tag this artifact reports.
+  check "$name/verified/drain" 2 "$(connections)"
+  grep -q '^connect request drain 10000$' "$drainlog" ||
+    fail "$name/verified/drain-request" "the drain's request is not the one the script sends: $(cat "$drainlog")"
   assertions=$((assertions + 1))
+  # `releases/<tag>` is named by the **artifact's** own `git_tag` (`release::placement`'s rule), which is the candidate's
+  # tag whenever the checkout `[update] source` names and the tree this script lives in are one tree — the deployment's
+  # case. They are two here on purpose: the report's `candidate.tag` is the checkout's, and the release is the artifact's.
+  check "$name/verified/current" "releases/$("$artifact" version | sed -n 's/^git_tag //p')" \
+    "$(readlink "$tree/current")"
+  # The report was never half-written: every sample parsed as one object, the seed's `running` was among them, and the
+  # seed's file and the ending's are two inodes — a write in place would keep one.
+  check "$name/verified/samples-half" 0 "$(grep -c 'half-written' "$machine/watch.log" || true)"
+  [ "$(grep -c ' running$' "$machine/watch.log" || true)" -ge 1 ] ||
+    fail "$name/verified/samples-running" "the watcher never sampled the seed, so the seed's shape was never read: $(head -5 "$machine/watch.log")"
+  assertions=$((assertions + 1))
+  printf '%s\n' "$(stat -c '%i' -- "$report")" >>"$machine/inodes"
+  sed -n 's/^\([0-9]*\) .*/\1/p' "$machine/watch.log" >>"$machine/inodes"
+  check "$name/verified/inodes" 2 "$(sort -u "$machine/inodes" | grep -c . || true)"
+
+  # ---- 5. `--report` without `--with-gate`: the run's own steps and ending, and no gate ----------------
+  #
+  # The mode here is a **repair** — `current` now holds exactly this artifact's bytes — so the run writes nothing, and its
+  # health poll is the epoch one: nothing serves that port, so the run ends `failed` after `--wait` and the report has to
+  # say so with no gate and no candidate in it.
+  seen="$(gate_runs)"
+  run_arm repair --root "$tree" --config "$config" --binary "$artifact" --wait 1s --report "$repair_report"
+  check "$name/repair/exit" 1 "$(cat "$machine/repair.status")"
+  check "$name/repair/mode" "deploy: mode: repair" "$(sed -n '1p' "$machine/repair.out")"
+  assert_report repair "$repair_report" failed null "" ""
+  assert_detail repair "$repair_report" sentence
+  check "$name/repair/candidate" null \
+    "$(python3 "$machine/read_report.py" "$repair_report" | sed -n 's/^candidate=//p')"
+  check "$name/repair/artifact" null \
+    "$(python3 "$machine/read_report.py" "$repair_report" | sed -n 's/^artifact=//p')"
+  check "$name/repair/phases" "build skipped|preflight ok|health failed" \
+    "$(phase_steps "$machine/repair.out")"
+  # A run that asked no gate asked the stand-in nothing: the count is the one the eight arms and the green one left.
+  check "$name/repair/gate-runs" "$seen" "$(gate_runs)"
+
+  # ---- 6. `--with-gate` on a mode that promotes nothing: the phase says so and goes on ------------------
+  #
+  # A rollback switches to a release the tree already holds, so there is no candidate for a gate to prove — the phase line
+  # is `skipped` with that sentence, the run goes on, and the report has a step for the gate and no gate in it.
+  seen="$(gate_runs)"
+  run_arm rollback --rollback --to old --root "$tree" --config "$config" --wait 10s --with-gate \
+    --report "$machine/rollback.json"
+  check "$name/rollback/exit" 0 "$(cat "$machine/rollback.status")"
+  check "$name/rollback/mode" "deploy: mode: rollback" "$(sed -n '1p' "$machine/rollback.out")"
+  check "$name/rollback/phases" \
+    "gate skipped|preflight ok|images skipped|smoke skipped|drain changed|release ok|switch changed|restart skipped|health skipped" \
+    "$(phase_steps "$machine/rollback.out")"
+  grep -qF 'a rollback promotes nothing' "$machine/rollback.out" ||
+    fail "$name/rollback/sentence" "the skipped gate does not say why: $(grep '^deploy: gate:' "$machine/rollback.out")"
+  assertions=$((assertions + 1))
+  assert_report rollback "$machine/rollback.json" live null "" ""
+  assert_detail rollback "$machine/rollback.json" null
+  check "$name/rollback/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/rollback/gate-runs" "$seen" "$(gate_runs)"
+
+  kill "$extra_pid" 2>/dev/null || true
+  wait "$extra_pid" 2>/dev/null || true
+  extra_pid=""
   rm -rf "$root"
 }
 
@@ -15681,302 +15720,6 @@ case_root_refusal() {
   check "$name/ordinary" 0 "$status"
   docker image rm -f "$root_refusal_image" >/dev/null 2>&1 || true
   root_refusal_image=""
-  rm -rf "$root"
-}
-
-# the machine steps from the shipped artifact: the VAPID pair and the unit `server deploy` renders, the two
-# `systemctl --user` commands that enable it (as words on the step's line), and the `/api/health` wait that turns an
-# install into "this machine is serving" — with `doctor`'s `perms` as the finding that makes a wrong mode a
-# *startup* refusal, because the unit's `ExecStartPre` is `doctor --quick`.
-#
-# Two halves that skip independently:
-#
-#   **offline** builds the install tree by hand (`install -d`/`install -m`, so every mode is this case's own choice
-#   rather than a umask's) and reads `perms` on it three times: a pass, a fail after `chmod 0755` on the secrets
-#   directory — both modes and the fix in one sentence, and an exit code — and a pass once the mode is back. It then
-#   dry-runs the deploy over a `_ping` fake: steps 5 and 6 are real work now, so the report plans what each would do
-#   and nothing says `skipped`. It needs the artifact, `sh`/`install`/`chmod`, python3 and the shim — no daemon, no
-#   image.
-#   **online** applies the same six steps into its own `--root`, with the tailscale shim on PATH and a responder
-#   holding the control port, and then runs the same command again: every step `satisfied`, the VAPID pair and the
-#   unit byte-for-byte identical, and the tailscale shim's log **empty** (the deploy configures no origin any more,
-#   ADR-0086). It needs the daemon and an image.
-#
-# What neither half can measure is recorded where it belongs: nothing here asks systemd to load the unit (there is no
-# systemd on this machine), the origins are the operator's own step now, and the two `systemctl --user` commands are
-# printed rather than run — `tests/deploy.rs`'s arms are what measure the words.
-# `AGENTS.md` is the by-hand procedure for the parts only a real host can show.
-case_server_service() {
-  local name=case_server_service root="$repo_root/target/verify-service-$$"
-  # The `_ping` stand-in is a host process, and so is the `doctor`/`deploy` run it answers, so its socket is `$WORK`'s
-  # (short, whatever the checkout's depth) and the hand-built install tree stays under `target/`.
-  local sock="$WORK/docker-service.sock"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local control preview status line count absent shims log state target vapid unit serve_bg root_key
-
-  # ---- the offline half: `perms` on a hand-built tree, and the dry run's plan ----------------------
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s/offline: no python3 to pick ports and answer `_ping` (tests/doctor.rs owns the `perms` arms)\n' "$name"
-  elif unix_socket_fits "$name/offline" "$sock"; then
-    rm -rf "$root"
-    # The tree `server deploy` writes, made by hand. `perms` reads modes and owners; the two files' *contents* are
-    # `vapid::is_pair`'s business — the deploy's read, not doctor's — so an empty keys.toml describes a deployed
-    # machine as far as this check is concerned.
-    install -d -m 0755 "$root" "$root/data" ||
-      fail "$name/tree" "could not create the install tree under $root"
-    install -d -m 0700 "$root/data/secrets" ||
-      fail "$name/tree/secrets" "could not create the secrets directory"
-    install -m 0600 /dev/null "$root/data/secrets/keys.toml" ||
-      fail "$name/tree/keys" "could not create keys.toml"
-    install -m 0600 /dev/null "$root/data/secrets/vapid.toml" ||
-      fail "$name/tree/vapid" "could not create vapid.toml"
-    control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-    preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-    socket_pid="$(fake_docker_ping "$sock")"
-    for _ in $(seq 1 100); do
-      [ -S "$sock" ] && break
-      sleep 0.05
-    done
-    [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
-    # The shim first: `doctor`'s tailscale finding and the dry run's step 6 both ask through the name on PATH, and a
-    # machine whose own `tailscale` is logged out would otherwise make the pass below a failure that is not this
-    # case's subject.
-    shims="$WORK/$name.shims"
-    log="$WORK/$name.tailscale.log"
-    state="$WORK/$name.tailscale.state"
-    deploy_machine_shims "$shims" "$log" "$state"
-    # `--root "$root"` is the tree this case made: `doctor`'s install paths are the root's (ADR-0088 D1), so a
-    # run given only the file would answer about this machine's own tree. The config still carries both roots,
-    # because `serve` and the dry run below read the file. `deploy_config_roots` is what pairs them: one half alone is
-    # refused on a checkout that lives under the account's default projects root.
-    deploy_config "$WORK/config-service-doctor.toml" "$control" "$preview" "unix://$sock" "$image"
-    deploy_config_roots "$WORK/config-service-doctor.toml" "$root/data"
-    # The fixture's precondition, asserted rather than assumed: a file naming one root is refused before this case's
-    # first `perms` line, and the run would report `expected '0', got '1'` about a mode nothing ever read.
-    for root_key in data_root projects_root; do
-      grep -q "^$root_key = " "$WORK/config-service-doctor.toml" ||
-        fail "$name/fixture/$root_key" "the fixture names no $root_key: $(cat "$WORK/config-service-doctor.toml")"
-      assertions=$((assertions + 1))
-    done
-
-    # 1. The modes the deploy writes: one `perms` line, and the two files this case made are not among the paths the
-    #    pass reports as ones it did not find.
-    status=0
-    PATH="$shims:$PATH" "$artifact" doctor --quick --config "$WORK/config-service-doctor.toml" --root "$root" \
-      >"$WORK/$name.modes.out" 2>&1 || status=$?
-    check "$name/modes/exit" 0 "$status"
-    count="$(grep -c '^perms: pass: ' "$WORK/$name.modes.out" || true)"
-    check "$name/modes/perms" 1 "$count"
-    line="$(grep '^perms: pass: ' "$WORK/$name.modes.out" || true)"
-    absent="$(printf '%s\n' "$line" | sed -n 's/.*not there yet: //p')"
-    case "$absent" in
-      *keys.toml* | *vapid.toml*)
-        fail "$name/modes/made" "the pass reports a file this case made as one it did not find: $line"
-        ;;
-      *) assertions=$((assertions + 1)) ;;
-    esac
-
-    # 2. A wrong mode is the refusal `ExecStartPre=… doctor --quick` exists for: one sentence carrying both modes
-    #    and the command that fixes it, and an exit code a boot would stop on.
-    chmod 0755 "$root/data/secrets"
-    status=0
-    PATH="$shims:$PATH" "$artifact" doctor --quick --config "$WORK/config-service-doctor.toml" --root "$root" \
-      >"$WORK/$name.mode.out" 2>&1 || status=$?
-    check "$name/mode/exit" 1 "$status"
-    line="$(grep '^perms: fail: ' "$WORK/$name.mode.out" || true)"
-    [ -n "$line" ] || fail "$name/mode/perms" "a 0755 secrets directory is not a failure: $(cat "$WORK/$name.mode.out")"
-    assertions=$((assertions + 1))
-    for target in 0700 0755 'chmod 0700'; do
-      case "$line" in
-        *"$target"*) assertions=$((assertions + 1)) ;;
-        *) fail "$name/mode/sentence" "the failure does not carry '$target': $line" ;;
-      esac
-    done
-
-    # 3. The mode back, the answer back.
-    chmod 0700 "$root/data/secrets"
-    PATH="$shims:$PATH" "$artifact" doctor --quick --config "$WORK/config-service-doctor.toml" --root "$root" \
-      >"$WORK/$name.restored.out" 2>&1 ||
-      fail "$name/restored/exit" "doctor --quick still fails once the mode is back: $(cat "$WORK/$name.restored.out")"
-    grep -q '^perms: pass: ' "$WORK/$name.restored.out" ||
-      fail "$name/restored/perms" "the restored mode is not a pass: $(cat "$WORK/$name.restored.out")"
-    assertions=$((assertions + 1))
-
-    # 4. The dry run's plan for the three steps this story made real. Step 6 is a **read**, so a plan asks it: the
-    #    shim is on PATH even for a run that installs nothing. As in `case_server_deploy`, a plan's content is the
-    #    step's block and not its first line alone (ADR-0085).
-    deploy_config "$WORK/config-service-dry.toml" "$control" "$preview" "unix://$sock" "$image"
-    status=0
-    PATH="$shims:$PATH" "$artifact" server deploy --verbose --dry-run --root "$root/install" \
-      --config "$WORK/config-service-dry.toml" >"$WORK/$name.dry.out" 2>&1 || status=$?
-    check "$name/dry/exit" 0 "$status"
-    line="$(deploy_block "$WORK/$name.dry.out" '^5\. service: needs: ')"
-    [ -n "$line" ] || fail "$name/dry/service" "the dry run does not plan step 5: $(cat "$WORK/$name.dry.out")"
-    case "$line" in
-      *"$(unit_for "$WORK/config-service-dry.toml")"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/dry/service/unit" "step 5 does not name the unit it would write: $line" ;;
-    esac
-    line="$(deploy_block "$WORK/$name.dry.out" '^6\. health: needs: ')"
-    [ -n "$line" ] || fail "$name/dry/health" "the dry run does not plan step 6: $(cat "$WORK/$name.dry.out")"
-    for target in "127.0.0.1:$control" '/api/health' 'doctor --full'; do
-      case "$line" in
-        *"$target"*) assertions=$((assertions + 1)) ;;
-        *) fail "$name/dry/health/sentence" "step 6 does not name '$target': $line" ;;
-      esac
-    done
-    # 5. Neither a skip nor a story's remainder: steps 5 and 6 are real now, so a report that says otherwise
-    #    carries the claim this story deleted (`skipped` keeps its word and loses its producer, ADR-0056).
-    if grep -q ': skipped: ' "$WORK/$name.dry.out"; then
-      fail "$name/dry/skipped" "a step is still a skip: $(grep ': skipped: ' "$WORK/$name.dry.out")"
-    fi
-    assertions=$((assertions + 1))
-    if grep -q '^deploy: incomplete: ' "$WORK/$name.dry.out"; then
-      fail "$name/dry/incomplete" "the report says a step belongs to a later story: $(cat "$WORK/$name.dry.out")"
-    fi
-    assertions=$((assertions + 1))
-    # 6. A dry run creates nothing, including the install tree this case would otherwise have to clean up.
-    [ ! -e "$root/install" ] || fail "$name/dry/root" "the dry run created $root/install"
-    assertions=$((assertions + 1))
-
-    kill "$socket_pid" 2>/dev/null || true
-    wait "$socket_pid" 2>/dev/null || true
-    socket_pid=""
-  fi
-
-  # ---- the online half: the six steps applied, and then the same command again --------------------
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s/online: no python3 to pick ports and answer `/api/health` (tests/deploy.rs covers the steps)\n' "$name"
-    rm -rf "$root"
-    return 0
-  fi
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1 ||
-    ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s/online: no docker daemon or no %s image (step 4 starts the proxies from the built proxy image; tests/deploy.rs covers the steps)\n' \
-      "$name" "$image"
-    rm -rf "$root"
-    return 0
-  fi
-  # `hs_egress`/`hs_key`/`hs_mcp` are the machine's names: a leftover from an earlier case would make this case's first run
-  # read `satisfied`, so it takes them over and removes its own at the end.
-  timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
-  rm -rf "$root"
-  mkdir -p "$root"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  shims="$WORK/$name.online-shims"
-  log="$WORK/$name.online-tailscale.log"
-  state="$WORK/$name.online-tailscale.state"
-  rm -f "$log" "$state"
-  deploy_machine_shims "$shims" "$log" "$state"
-  # Step 6 waits for `/api/health`, and its in-process `doctor --full` reads a *held* control port as the serving
-  # pass — so one responder on the config's control port is what makes `7. health: satisfied:` a measurement rather
-  # than a 60-second wait. Nothing here starts the unit (there is no systemd), and `cleanup()` kills this if a `fail`
-  # gets in first. Step 1 stays `satisfied` with the port held: `preflight` remarks a held port instead of failing
-  # it, because re-running a deploy on a serving machine is a promise the spec makes.
-  holder_pid="$(health_responder "$control")"
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
-  done
-  deploy_config "$WORK/config-service-online.toml" "$control" "$preview" "unix:///var/run/docker.sock" "$image"
-
-  status=0
-  PATH="$shims:$PATH" "$artifact" server deploy --verbose --root "$root/install" \
-    --config "$WORK/config-service-online.toml" >"$WORK/$name.online.out" 2>&1 || status=$?
-  check "$name/online/exit" 0 "$status"
-  for target in '^2\. files: changed: ' '^5\. service: changed: ' '^6\. health: satisfied: '; do
-    grep -qE "$target" "$WORK/$name.online.out" ||
-      fail "$name/online/steps" "the first run does not say '$target': $(cat "$WORK/$name.online.out")"
-    assertions=$((assertions + 1))
-  done
-  grep -q '^deploy: 6 steps: ' "$WORK/$name.online.out" ||
-    fail "$name/online/summary" "no tally line: $(cat "$WORK/$name.online.out")"
-  assertions=$((assertions + 1))
-
-  # The VAPID pair: mode 0600, and the two fields' own lengths are the format's proof — 65 bytes of uncompressed
-  # P-256 point and 32 bytes of scalar, unpadded base64url, which is 87 and 43 characters. `vapid.rs`'s unit tests
-  # own the DER walk and its vectors own these two lengths; what is measured here is the file the deploy installed.
-  vapid="$root/install/data/secrets/vapid.toml"
-  check "$name/vapid/mode" 600 "$(stat -c '%a' "$vapid")"
-  grep -qE '^public_key = "[A-Za-z0-9_-]{87}"$' "$vapid" ||
-    fail "$name/vapid/public" "public_key is not 87 base64url characters: $(cat "$vapid")"
-  assertions=$((assertions + 1))
-  grep -qE '^private_key = "[A-Za-z0-9_-]{43}"$' "$vapid" ||
-    fail "$name/vapid/private" "private_key is not 43 base64url characters: $(cat "$vapid")"
-  assertions=$((assertions + 1))
-
-  # The unit: mode 0644 in the **user** manager's directory beside `--config` (ADR-0088), carrying the directives the
-  # measurement found safe in a user unit and none of the ones that make systemd enable `PrivateUsers=` — which would
-  # hand the daemon gid 65534, no supplementary groups (the `docker` group included) and a readable `/etc/shadow`. A
-  # gate with no systemd can check the bytes and not the confinement, which is what the ADR's table says the gate is
-  # for; `deploy::unit_text`'s own unit test is the arm that pins every directive and every absence.
-  unit="$(unit_for "$WORK/config-service-online.toml")"
-  check "$name/unit/mode" 644 "$(stat -c '%a' "$unit")"
-  for target in 'UMask=0077' 'NoNewPrivileges=yes' 'LockPersonality=yes' 'RestrictSUIDSGID=yes' \
-    'RestrictNamespaces=yes' 'RestrictRealtime=yes' 'SystemCallFilter=@system-service' \
-    'Restart=on-failure' "ExecStartPre=$root/install/current/holosmith doctor --quick" 'WantedBy=default.target'; do
-    grep -qxF "$target" "$unit" || fail "$name/unit/line" "the unit does not carry '$target': $(cat "$unit")"
-    assertions=$((assertions + 1))
-  done
-  # The other direction, which is this case's own subject: a user unit runs as its owner, so `User=`/`Group=` are not
-  # there at all, and the mount and namespace directives — with `ReadWritePaths=`, which is `ProtectSystem=`'s
-  # exception — went with them.
-  for absent in '^User=' '^Group=' '^PrivateTmp=' '^ProtectSystem=' '^ProtectHome=' '^ReadWritePaths=' \
-    '^ProtectKernelTunables=' '^ProtectControlGroups=' '^ProtectHostname=' '^PrivateUsers='; do
-    if grep -q "$absent" "$unit"; then
-      fail "$name/unit/absent" "the unit carries '$absent', which a user unit cannot have: $(cat "$unit")"
-    fi
-    assertions=$((assertions + 1))
-  done
-  # The program is the one that wrote the unit (`ExecStart` names it because a `PATH` lookup is not the binary that
-  # ran), and the config is the file `--config` named — so the two are asserted by shape, the way `case_server_deploy`
-  # does.
-  grep -q "^ExecStart=.* serve --config $WORK/config-service-online.toml$" "$unit" ||
-    fail "$name/unit/exec" "the unit does not run this binary against the config the run installed: $(cat "$unit")"
-  assertions=$((assertions + 1))
-
-  # Tailscale left the deploy (ADR-0086): the stand-in on `PATH` is what would have been called, so its log is the
-  # measurement that nothing was.
-  if [ -s "$log" ] && grep -q 'serve --bg' "$log"; then
-    fail "$name/origins" "the deploy configured Tailscale origins: $(cat "$log")"
-  fi
-  assertions=$((assertions + 1))
-
-  # The second run: every step `satisfied`, the two files byte-identical, and no second `serve --bg` — the read
-  # answered, so nothing was applied twice. That is the acceptance's "changes nothing", for the steps that make it
-  # expensive to get wrong.
-  cp "$vapid" "$WORK/$name.vapid1"
-  cp "$unit" "$WORK/$name.unit1"
-  status=0
-  PATH="$shims:$PATH" "$artifact" server deploy --verbose --root "$root/install" \
-    --config "$WORK/config-service-online.toml" >"$WORK/$name.again.out" 2>&1 || status=$?
-  check "$name/again/exit" 0 "$status"
-  while read -r n entry; do
-    grep -q "^$n\. $entry: satisfied: " "$WORK/$name.again.out" ||
-      fail "$name/again/$n" "step $n is not satisfied on the second run: $(cat "$WORK/$name.again.out")"
-    assertions=$((assertions + 1))
-  done <<'AGAIN'
-1 preflight
-2 files
-3 images
-4 proxies
-5 service
-6 health
-AGAIN
-  cmp -s "$WORK/$name.vapid1" "$vapid" ||
-    fail "$name/again/vapid" "the second run rewrote the VAPID pair, which invalidates every existing push subscription"
-  assertions=$((assertions + 1))
-  cmp -s "$WORK/$name.unit1" "$unit" || fail "$name/again/unit" "the second run rewrote the unit"
-  assertions=$((assertions + 1))
-  if [ -s "$log" ] && grep -q 'serve --bg' "$log"; then
-    fail "$name/again/origins" "the second run configured Tailscale origins: $(cat "$log")"
-  fi
-  assertions=$((assertions + 1))
-
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
-  timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
   rm -rf "$root"
 }
 
@@ -16206,7 +15949,7 @@ case_status() {
   done
   # The registry: this boot's data root has no `hosts.toml` and nothing has registered, so the fact is a
   # **count of zero** and not the phase-2 sentence that used to name. The rows themselves are
-  # `case_hub_deploy`'s, against a machine that really has some.
+  # `case_hosts`'s, against a machine that really has some.
   grep -qx 'machines 0' "$WORK/$name.out" ||
     fail "$name/machines" "an empty registry is not a count of zero: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))

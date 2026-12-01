@@ -65,8 +65,8 @@ impl Docker {
 
     /// The same invocation as a line an operator can paste into a shell or a pipeline.
     ///
-    /// `docker`, `-H` when the config named a daemon, then the arguments, each shell-quoted by [`crate::remote::quote`]
-    /// so a path with a space in it stays one word. It is the verb's own output for `holosmith image run`: a pipeline
+    /// `docker`, `-H` when the config named a daemon, then the arguments, each shell-quoted by [`quote`] so a path with
+    /// a space in it stays one word. It is the verb's own output for `holosmith image run`: a pipeline
     /// that cannot have holosmith is handed the line instead, and a line that is not the one that ran is worse than
     /// no line at all — so this renders the same `-H` the spawn uses, from the same field.
     pub fn line(&self, arguments: &[String]) -> String {
@@ -78,7 +78,7 @@ impl Docker {
         words.extend(arguments.iter().cloned());
         words
             .iter()
-            .map(|word| crate::remote::quote(word))
+            .map(|word| quote(word))
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -676,6 +676,31 @@ impl fmt::Display for DockerError {
 }
 
 impl std::error::Error for DockerError {}
+
+/// Shell-quote one word, so a path an operator typed reaches a shell as **one argument** with its own text.
+///
+/// The line [`Docker::line`] prints is one an operator pastes into their own shell, so whatever is not quoted there is
+/// re-parsed: `/srv/a b` becomes two words, `/srv/*` becomes whatever matched, and `;` becomes a second command. A word
+/// made only of characters no shell acts on is returned unchanged — a plain path must read like a plain path — and
+/// anything else is wrapped in single quotes with every `'` written as `'\''`, which is the one form POSIX `sh` reads
+/// back byte for byte.
+///
+/// `~` is deliberately **not** in the safe set: unquoted, the shell would expand it, and this function promises the word
+/// the caller wrote.
+fn quote(text: &str) -> String {
+    let safe = !text.is_empty()
+        && text.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(
+                    character,
+                    '.' | '_' | '/' | '-' | '+' | ':' | '@' | '%' | '=' | ','
+                )
+        });
+    if safe {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,7 +1,8 @@
 //! `doctor`: whether this machine is fit to run sessions (spec item 10 §1 and §7, V2).
 //!
 //! The command is two depths of **one list**, because that is how the spec uses it: `doctor --quick` is what
-//! `server deploy` step 1 runs and what the unit file runs as `ExecStartPre` (item 10 §5), and `doctor --full`
+//! `scripts/deploy.sh`'s preflight phase runs and what the unit file runs as `ExecStartPre` (item 10 §5), and
+//! `doctor --full`
 //! is item 10 §7 — run *after* the deploy, once the machine is already serving — which adds the egress
 //! self-test (whose bare probe **is** the network-off probe, ADR-0044/ADR-0046), the proxies' state, the pi
 //! version and labels of the image `base_image` names, and one line per tool row saying whether the key this
@@ -35,6 +36,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::agent;
 use crate::config::{Config, LinearMcp, Role};
@@ -91,7 +93,7 @@ impl std::fmt::Display for Depth {
 /// points them at what it wrote, because this crate denies `unsafe` and so cannot set `PATH`.
 ///
 /// The last three are the install's own paths, and they are a seam for a different reason: the tree `perms` reads is
-/// the tree the *caller* installed. `server deploy --root DIR` writes under `DIR` and `--config PATH` writes the
+/// the tree the *caller* installed. `scripts/deploy.sh --root DIR` writes under `DIR` and `--config PATH` writes the
 /// config at that path, so a check that spelled the paths itself would compare the host's real install against a
 /// run's own tree and hand the operator a `chmod` on a file the run never wrote.
 #[derive(Debug, Clone)]
@@ -104,14 +106,13 @@ pub struct Tools {
     /// The root the release tree hangs off — `<root>/releases` and `<root>/current` are below it — because
     /// [`crate::release::Release::at`] takes that root and not the `releases` directory.
     pub release_root: PathBuf,
-    /// The unit file `<root>/holosmith.service`, rendered by step 5: where the release finding reads the
-    /// `ExecStart=` that says what systemd runs.
+    /// The unit file, beside the config: where the release finding reads the `ExecStart=` that says what systemd runs.
     pub unit_path: PathBuf,
 }
 
 impl Default for Tools {
     fn default() -> Self {
-        let root = crate::deploy::Root::resolve(None, None);
+        let root = crate::paths::Root::resolve(None, None);
         Self {
             preflight: preflight::Tools::default(),
             tailscale: PathBuf::from("tailscale"),
@@ -138,7 +139,7 @@ pub trait Machine {
 
     /// The `org.holosmith.*` labels an image carries: `Ok(Some(map))` when it is there, `Ok(None)` when it is not.
     ///
-    /// The same read `server deploy`'s step 3 makes, reached through [`crate::images::Images`]'s `Docker` impl
+    /// The same read `holosmith image build --product` makes, reached through [`crate::images::Images`]'s `Docker` impl
     /// rather than through a second copy of the `docker image inspect` call — one reader, so the label step's
     /// skip rule and this check cannot disagree about what an image says.
     fn image_labels(&self, image: &str) -> Result<Option<BTreeMap<String, String>>, String>;
@@ -224,12 +225,129 @@ impl Report {
     }
 }
 
+/// The deploy's reading of the quick list, which is `doctor --quick --deploy`.
+///
+/// **The list is the quick list; the reading is what an install does with it.** Three failures are things the deploy
+/// itself repairs, so they are not refusals there: a held port, because a deploy legitimately runs on a machine that is
+/// already serving and the spec promises re-running is safe; a wrong mode or owner in the install tree, because step 2
+/// is what writes it; and a `current` that does not resolve, because step 5 plants the release and points `current` at
+/// it. Every other failure refuses — a machine with no daemon cannot be installed onto.
+///
+/// It lives here rather than in `deploy` because it is a reading of **these** checks, and the alternative was two
+/// places that decide which finding matters: `doctor`'s own exit code fails all three, on purpose, because
+/// `ExecStartPre` runs before a start where a held port is a refused boot (ADR-0058, ADR-0084).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deploy {
+    /// The quick list, with the disk question re-asked when the data root does not exist yet.
+    pub report: Report,
+    /// The path the disk question was measured on, when it was not the data root — a fresh host's, where the data
+    /// root is the thing the deploy has not created yet.
+    pub measured_disk: Option<PathBuf>,
+}
+
+impl Deploy {
+    /// The finding that refuses the install: the first failure that is not one of the three the deploy repairs.
+    ///
+    /// One finding rather than a count, because a deploy stops at the first and the sentence it prints is that
+    /// finding's own, verbatim (ADR-0028, ADR-0054).
+    pub fn refused(&self) -> Option<&Finding> {
+        self.report
+            .findings
+            .iter()
+            .find(|finding| finding.is_failure() && !is_remark(finding.check))
+    }
+
+    /// The failures the deploy repairs later in its own run, in the order the report prints them.
+    pub fn remarks(&self) -> impl Iterator<Item = &Finding> {
+        self.report
+            .findings
+            .iter()
+            .filter(|finding| finding.is_failure() && is_remark(finding.check))
+    }
+
+    /// The report, then one line naming the checks this reading records rather than refuses.
+    ///
+    /// The line is what makes the exit code readable: the findings above it are `fail` on purpose, and a reader who
+    /// did not know which of them an install repairs would take them for the reason a deploy refused when the reason
+    /// was something else.
+    ///
+    /// A check is named **once**, however many findings it answered: `ports` is two findings on every machine — the
+    /// control port and the preview one — and a reader needs the word that is a remark, not a count of the lines.
+    pub fn render(&self) -> String {
+        let mut text = self.report.render();
+        let mut remarks: Vec<&str> = Vec::new();
+        for finding in self.remarks() {
+            let word = finding.check.as_str();
+            if !remarks.contains(&word) {
+                remarks.push(word);
+            }
+        }
+        if !remarks.is_empty() {
+            // A `String` cannot fail to be written to, which is why this is not a `?`.
+            let _ = writeln!(text, "doctor: deploy: remarks: {}", remarks.join(", "));
+        }
+        text
+    }
+}
+
+/// Whether a failure is one the deploy repairs, so its own step is where it belongs rather than a refusal.
+fn is_remark(check: Check) -> bool {
+    matches!(check, Check::Ports | Check::Perms | Check::Release)
+}
+
+/// The quick list read the way an install reads it: `doctor --quick --deploy`'s report, and `deploy`'s step 1.
+///
+/// Two things happen here that plain `--quick` does not do, and neither is a second check: the disk question is
+/// re-asked against the nearest existing ancestor when the data root does not exist yet, and the three repairable
+/// failures are the caller's to read as remarks ([`Deploy::refused`], [`Deploy::remarks`]).
+pub fn deploy(config: &Config, tools: &Tools, machine: &dyn Machine) -> Deploy {
+    let mut report = run(config, Depth::Quick, tools, machine);
+    let mut measured_disk = None;
+    // `preflight::disk` answers `unknown` for a data root that does not exist yet, which is exactly the **first**
+    // deploy's situation — the run the floor is for. So an unknown disk finding is re-asked against the nearest
+    // existing ancestor: the same check, an honest subject. The line says which path was measured, because a reader
+    // who asked about `/var/lib/holosmith/data` and was told `/` is a different fact from one who was not told.
+    if let Some(index) = report
+        .findings
+        .iter()
+        .position(|finding| finding.check == Check::Disk && finding.outcome == Outcome::Unknown)
+        && let Some((path, finding)) = disk_of_the_nearest_ancestor(config, tools)
+    {
+        report.findings[index] = finding;
+        measured_disk = Some(path);
+    }
+    Deploy {
+        report,
+        measured_disk,
+    }
+}
+
+/// The disk check asked about the nearest directory that exists, and that path.
+///
+/// One ancestor at a time so the answer is the filesystem the data root will land on rather than "somewhere"; a
+/// path with no existing ancestor at all (`/` always exists, so this is unreachable in practice) answers `None`
+/// and the finding stays `unknown`, which is the honest third verdict rather than a guess.
+fn disk_of_the_nearest_ancestor(config: &Config, tools: &Tools) -> Option<(PathBuf, Finding)> {
+    let mut probe = config.data_root.clone();
+    while !probe.exists() {
+        if !probe.pop() {
+            return None;
+        }
+    }
+    let mut asking = config.clone();
+    asking.data_root.clone_from(&probe);
+    preflight::report_with(&asking, &tools.preflight)
+        .into_iter()
+        .find(|finding| finding.check == Check::Disk)
+        .map(|finding| (probe, finding))
+}
+
 /// Run the checks `depth` names, in the order the report prints them.
 ///
 /// The order is the operator's: the machine's init, then the three `serve` refuses on (with V2's merge trial
 /// beside git), then disk, Tailscale, the ports, the database, the release tree, the installed paths' modes and one
 /// finding per project; `--full` appends the container questions. A **hub** is not asked the Docker or git questions
-/// at all — item 10 §6's `hub deploy` runs step 1 "without the Docker and git checks", because a hub runs no
+/// at all — `scripts/deploy.sh --role hub` runs this list "without the Docker and git checks", because a hub runs no
 /// sessions — while disk, Tailscale, ports, the database, the release tree, the permissions and the projects still
 /// belong to it (a hub has a data root, a release tree and a projects root too).
 pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) -> Report {
@@ -522,8 +640,8 @@ fn tool_key_from(
 
 /// Whether this machine has systemd, where "not there" is a fact rather than a failure.
 /// `/run/systemd/system` exists exactly while systemd is the init, and its absence is the supported way to run
-/// `serve` by hand (AGENTS.md says so). A `server deploy` is where systemd becomes a prerequisite,
-/// and that step is where the refusal belongs — refusing here would make `doctor` unrunnable on the machine that
+/// `serve` by hand (AGENTS.md says so). `scripts/deploy.sh`'s install is where systemd becomes a prerequisite,
+/// and that phase is where the refusal belongs — refusing here would make `doctor` unrunnable on the machine that
 /// runs no systemd and serves perfectly well.
 fn systemd(dir: &Path) -> Finding {
     if dir.is_dir() {
@@ -539,7 +657,7 @@ fn systemd(dir: &Path) -> Finding {
         Check::Systemd,
         format!(
             "{} is not there, so this machine has no systemd: `serve` by hand is supported and needs none, and \
-             `server deploy` is where systemd becomes a prerequisite",
+             `scripts/deploy.sh` is where systemd becomes a prerequisite",
             dir.display()
         ),
     )
@@ -814,7 +932,7 @@ fn release_tree(root: &Path, unit_path: &Path) -> Finding {
                 "Point it at a release that exists — `ln -sfn releases/{newest} {}`",
                 tree.current().display()
             ),
-            None => "There is no release to point it at, so `holosmith server deploy` is what restores this machine's \
+            None => "There is no release to point it at, so `scripts/deploy.sh` is what restores this machine's \
                      boot"
                 .to_string(),
         };
@@ -839,7 +957,7 @@ fn release_tree(root: &Path, unit_path: &Path) -> Finding {
             Check::Release,
             format!(
                 "{state}, and {} names no `ExecStart=` ({}): there is no unit file to say what systemd would run, so \
-                 nothing here can be called live — `holosmith server deploy` writes the unit and a promotion writes \
+                 nothing here can be called live — `scripts/deploy.sh` writes the unit and a promotion writes \
                  the tree",
                 unit_path.display(),
                 unit.as_ref()
@@ -876,7 +994,8 @@ fn perms(config: &Config, tools: &Tools) -> Finding {
             return Finding::unknown(
                 Check::Perms,
                 format!(
-                    "{} is not there yet: a machine that has not run `server deploy` has no install tree to check",
+                    "{} is not there yet: a machine that has not run `scripts/deploy.sh` has no install tree to \
+                     check",
                     data.display()
                 ),
             );
@@ -922,7 +1041,7 @@ fn perms(config: &Config, tools: &Tools) -> Finding {
         let found = metadata.permissions().mode() & 0o777;
         if found != mode {
             offenders.push(format!(
-                "{} is {found:04o} where `server deploy` writes {mode:04o}: chmod {mode:04o} {}",
+                "{} is {found:04o} where `scripts/deploy.sh` writes {mode:04o}: chmod {mode:04o} {}",
                 path.display(),
                 path.display()
             ));
@@ -944,7 +1063,7 @@ fn perms(config: &Config, tools: &Tools) -> Finding {
         return Finding::fail(Check::Perms, sentence);
     }
     let mut sentence = format!(
-        "the installed paths have the modes `server deploy` writes and belong to the data root's owner ({owner})"
+        "the installed paths have the modes `scripts/deploy.sh` writes and belong to the data root's owner ({owner})"
     );
     if !absent.is_empty() {
         sentence.push_str(&format!("; not there yet: {}", absent.join(", ")));
@@ -958,12 +1077,32 @@ fn perms(config: &Config, tools: &Tools) -> Finding {
 /// other side that does not — because the only honest answer to "does this git do it" is to ask it. It lives in
 /// `std::env::temp_dir()` and is removed whatever happened: `doctor` leaves no state behind (ADR-0054).
 ///
+/// **The scratch directory is one call's own, and the name says so.** A name made of a constant and the process id is
+/// a directory every caller in this process shares, and `merge` *removes it before and after* the trial — so two calls
+/// at once (the gate's test threads run `doctor`'s whole list more than once in parallel) each delete the tree the
+/// other is filling. It is the same defect `rollback`'s test helper records for its own scratch tree, and the answer is
+/// the same one: a counter, so no two calls can name one path. [`merge_at`] is what a caller that wants to name the
+/// path itself calls, which is how the "could not run" arm is measured without a machwide path to break.
+///
 /// **The trial-merge fallback is not implemented**, and this is the decision ADR-0054 records rather than a gap:
 /// the git check refuses anything older than [`preflight::MIN_GIT`], which is the release `--write-tree` arrived
 /// in, so a git that lacks it never reaches this function at all — [`merge`]'s `git_ok` arm is `unknown`, and the
 /// machine has already failed on `git`. The spec's "if the git version lacks it" therefore cannot happen on a
 /// machine `doctor` would pass, which is the same shape as ADR-0035's unneeded V1 fallback.
 fn merge(git: &Path, git_ok: bool) -> Finding {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let scratch =
+        std::env::temp_dir().join(format!("holosmith-doctor-{}-{seq}", std::process::id()));
+    merge_at(git, git_ok, &scratch)
+}
+
+/// [`merge`]'s body, with the scratch directory the caller names.
+///
+/// The path is a parameter so that the one thing this check needs from the filesystem is the caller's: production
+/// passes the name [`merge`] made for this call, and the test that measures the "cannot run" arm passes a path only
+/// it uses — a file where a directory has to be made — instead of blocking the path every other caller shares.
+fn merge_at(git: &Path, git_ok: bool, scratch: &Path) -> Finding {
     if !git_ok {
         return Finding::unknown(
             Check::Merge,
@@ -976,10 +1115,9 @@ fn merge(git: &Path, git_ok: bool) -> Finding {
             ),
         );
     }
-    let scratch = std::env::temp_dir().join(format!("holosmith-doctor-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    let trial = trial(git, &scratch);
-    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::remove_dir_all(scratch);
+    let trial = trial(git, scratch);
+    let _ = std::fs::remove_dir_all(scratch);
     match trial {
         Ok(None) => Finding::pass(
             Check::Merge,
@@ -1226,8 +1364,8 @@ fn proxy(
 /// The pi question is the same two functions asserts with at a launch — [`agent::version_of`] and
 /// [`agent::version_check`] — asked on demand, so the sentence an operator reads here is the one a session would
 /// fail with. The labels are the second half the pi version cannot answer: an image can run the pinned pi and
-/// still carry a git tag or a digest that this binary did not build, which is why `server deploy`'s step 3
-/// compares the same four keys (ADR-0057).
+/// still carry a git tag or a digest that this binary did not build, which is why `holosmith image build
+/// --product` compares the same four keys (ADR-0057).
 ///
 /// An image with **no** Holosmith labels at all is a pass, on the pi sentence plus a remark saying what could not
 /// be compared: `pi-agent:local` is a supported way to run a session, and a doctor that failed on it would
@@ -1248,8 +1386,8 @@ fn image_check(machine: &dyn Machine, image: &str, docker_ok: bool, because: &st
             return Finding::fail(
                 Check::Image,
                 format!(
-                    "the session image {image} did not run ({said}): build it with `holosmith server deploy`'s \
-                     step 3, or point `base_image` at an image that has pi"
+                    "the session image {image} did not run ({said}): build it with `holosmith image build \
+                     --product`, or point `base_image` at an image that has pi"
                 ),
             );
         }
@@ -1304,8 +1442,8 @@ fn image_check(machine: &dyn Machine, image: &str, docker_ok: bool, because: &st
             Finding::fail(
                 Check::Image,
                 format!(
-                    "the session image {image} is not this binary's build: {} — `holosmith server deploy`'s step 3 \
-                     rebuilds it, or point `base_image` at another image",
+                    "the session image {image} is not this binary's build: {} — `holosmith image build \
+                     --product` rebuilds it, or point `base_image` at another image",
                     mismatches.join("; ")
                 ),
             )
@@ -1316,7 +1454,7 @@ fn image_check(machine: &dyn Machine, image: &str, docker_ok: bool, because: &st
             Check::Image,
             format!(
                 "the session image {image} runs pi {found}, but its labels could not be read ({said}): building it \
-                 with `holosmith server deploy`'s step 3 is the fix a label read that failed points at"
+                 with `holosmith image build --product` is the fix a label read that failed points at"
             ),
         ),
     }
@@ -1506,7 +1644,7 @@ mod tests {
         let missing = systemd(&dir);
         assert_eq!(missing.outcome, Outcome::Unknown);
         assert!(
-            missing.sentence.contains("server deploy"),
+            missing.sentence.contains("scripts/deploy.sh"),
             "{}",
             missing.sentence
         );
@@ -1616,11 +1754,15 @@ mod tests {
     #[test]
     fn a_merge_trial_that_cannot_run_is_not_a_verdict() {
         // The scratch path is a file, so the trial cannot make its directory: "could not measure" is not "this git
-        // cannot merge" (ADR-0044's rule, one check over).
-        let blocker = std::env::temp_dir().join(format!("holosmith-doctor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&blocker);
+        // cannot merge" (ADR-0044's rule, one check over). The path is this test's own — `merge`'s is a counter's, so
+        // no other test can delete it — and it is a file, not a directory, which is what `remove_file` is for.
+        let blocker = std::env::temp_dir().join(format!(
+            "holosmith-doctor-merge-blocker-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&blocker);
         std::fs::write(&blocker, "not a directory").expect("the blocker is writable");
-        let finding = merge(Path::new("git"), true);
+        let finding = merge_at(Path::new("git"), true, &blocker);
         let _ = std::fs::remove_file(&blocker);
         assert_eq!(finding.outcome, Outcome::Unknown, "{}", finding.sentence);
         assert!(
@@ -1731,8 +1873,8 @@ mod tests {
             finding.sentence
         );
         assert!(
-            finding.sentence.contains("server deploy"),
-            "the failure does not name the step that builds one: {}",
+            finding.sentence.contains("holosmith image build --product"),
+            "the failure does not name the command that builds one: {}",
             finding.sentence
         );
     }
@@ -2055,6 +2197,146 @@ mod tests {
             read.sentence.contains("could not be read"),
             "{}",
             read.sentence
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The deploy's reading, as a rule over findings: a hand-built report is the only way to measure it, because no
+    /// fixture makes a real machine hold a port, a wrong mode and a broken `current` at once — and what is being
+    /// measured is which finding refuses, not a machine.
+    fn deploy_report(findings: Vec<Finding>) -> Deploy {
+        Deploy {
+            report: Report {
+                depth: Depth::Quick,
+                findings,
+            },
+            measured_disk: None,
+        }
+    }
+
+    /// **The three repairs are remarks and every other failure refuses.** The deploy's whole divergence from
+    /// `doctor --quick` is this one rule, and it is measured in both directions: a machine whose only failures are the
+    /// three an install repairs can be installed onto, and a machine with any other failure cannot.
+    #[test]
+    fn a_deploy_refuses_every_failure_but_the_three_it_repairs() {
+        let remark = |check: Check| Finding::fail(check, "a finding the install repairs later");
+        let repaired = deploy_report(vec![
+            Finding::pass(Check::Docker, "the daemon answers"),
+            remark(Check::Ports),
+            remark(Check::Perms),
+            remark(Check::Release),
+        ]);
+        assert!(
+            repaired.refused().is_none(),
+            "a machine the install repairs was refused: {:?}",
+            repaired.refused()
+        );
+        assert_eq!(
+            repaired.remarks().count(),
+            3,
+            "the three repairs are not all remarks: {}",
+            repaired.render()
+        );
+        assert_eq!(
+            repaired.render().lines().last(),
+            Some("doctor: deploy: remarks: ports, perms, release"),
+            "the reading is not named under the report: {}",
+            repaired.render()
+        );
+        // The other direction: a finding the install cannot repair refuses, and it refuses with its own sentence.
+        let refused = deploy_report(vec![
+            remark(Check::Ports),
+            Finding::unknown(Check::Tailscale, "this machine has no Tailscale"),
+            Finding::fail(Check::Git, "git is old: upgrade git"),
+        ]);
+        let blocking = refused.refused().expect("a git failure refuses a deploy");
+        assert_eq!(blocking.check, Check::Git);
+        assert_eq!(blocking.sentence, "git is old: upgrade git");
+        // An `unknown` is nobody's refusal, which is ADR-0044's rule one caller further out.
+        assert_eq!(
+            refused
+                .remarks()
+                .map(|finding| finding.check)
+                .collect::<Vec<Check>>(),
+            [Check::Ports]
+        );
+        assert_eq!(
+            refused.render().lines().last(),
+            Some("doctor: deploy: remarks: ports")
+        );
+        // A report with no remark says nothing extra: the exit code and the tally are the whole answer.
+        let clean = deploy_report(vec![Finding::pass(Check::Docker, "the daemon answers")]);
+        assert_eq!(clean.render(), clean.report.render());
+        assert!(clean.refused().is_none());
+    }
+
+    /// A `df` that answers a fixed free space, so the disk question can be measured on a data root that does not
+    /// exist without depending on this machine's own filesystem.
+    fn df_shim(dir: &std::path::Path, available_kb: u64) -> PathBuf {
+        let path = dir.join("df");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n\
+                 /dev/mapper/root 1000000000 1 {available_kb} 1%% /\\n'\n"
+            ),
+        )
+        .expect("the shim is writable");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the shim is executable");
+        path
+    }
+
+    /// The disk question, re-asked where the deploy's first run will land it: the data root does not exist yet, so
+    /// the nearest ancestor that does is what is measured — and the path is handed to the caller, whose line says
+    /// which filesystem it was.
+    #[test]
+    fn a_deploys_disk_question_is_asked_about_the_nearest_ancestor_that_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "holosmith-doctor-deploy-disk-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch directory is creatable");
+        // 1 MiB against the default floor, so the re-asked finding is a real verdict either way: what this measures
+        // is that it was asked at all, and where.
+        let config = Config {
+            data_root: dir.join("data").join("root"),
+            docker_host: Some(format!("unix://{}", dir.join("no-daemon.sock").display())),
+            ..Config::default()
+        };
+        let tools = Tools {
+            preflight: preflight::Tools {
+                df: df_shim(&dir, 1024),
+                ..preflight::Tools::default()
+            },
+            // None of the install tree's paths are the scratch tree, and the report's findings about them are not
+            // this test's subject: only the disk one is.
+            ..Tools::default()
+        };
+        let read = deploy(&config, &tools, &NoDaemon);
+        assert_eq!(
+            read.measured_disk.as_deref(),
+            Some(dir.as_path()),
+            "the disk question was not re-asked about the ancestor that exists: {}",
+            read.render()
+        );
+        let disk = read
+            .report
+            .findings
+            .iter()
+            .find(|finding| finding.check == Check::Disk)
+            .expect("the quick list has a disk finding");
+        assert_ne!(
+            disk.outcome,
+            Outcome::Unknown,
+            "the re-asked finding is still unmeasured: {}",
+            disk.sentence
+        );
+        assert!(
+            disk.sentence.contains("min_free_gb") && !disk.sentence.contains("does not exist"),
+            "the re-asked sentence is not about the filesystem: {}",
+            disk.sentence
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

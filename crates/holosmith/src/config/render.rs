@@ -48,6 +48,44 @@ pub fn render(config: &Config) -> Result<String, RenderError> {
     Ok(out)
 }
 
+/// What one name resolves to, in the three arms `config get` answers.
+///
+/// The third arm is not a fourth: a name the file may not hold and a name the file holds with no value are the two
+/// ways a script's question has no answer, and they are told apart because the sentences a reader needs are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolved {
+    /// The key's value, as `config show` writes it but with a string's quotes left off: one shell word a script
+    /// can take.
+    Value(String),
+    /// A key the file may hold, with nothing resolved: an optional that is unset.
+    Unset,
+    /// Not a key the file may hold at all.
+    Unknown,
+}
+
+/// One key's resolved value — the reader behind `config get`.
+///
+/// **One table and one resolution, not a second resolver.** The name is checked against [`KNOWN_KEYS`], so a name
+/// this answers is a name `config show` writes and the config file may hold, and the value is [`Config`]'s own after
+/// the file and the defaults were merged — which is the value `render` writes, read back rather than re-derived. Only
+/// a string's quotes are dropped, because a script's `$(…)` wants the path and not TOML's spelling of it.
+pub fn resolved(config: &Config, path: &str) -> Result<Resolved, RenderError> {
+    if !KNOWN_KEYS.iter().any(|spec| spec.path == path) {
+        return Ok(Resolved::Unknown);
+    }
+    let value = serde_json::to_value(config).map_err(|_| RenderError::NotUtf8Path)?;
+    Ok(match lookup(&value, path) {
+        Some(serde_json::Value::String(text)) => Resolved::Value(text.clone()),
+        Some(value) => match toml_value(value) {
+            Some(text) => Resolved::Value(text),
+            // An object is a section rather than a key, and `KNOWN_KEYS` never names one; a null is the unset
+            // optional.
+            None => Resolved::Unset,
+        },
+        None => Resolved::Unset,
+    })
+}
+
 /// `config show`: the path and the source, then the resolved config. The comments keep the
 /// output valid TOML, so a `config show` body re-reads as the same value.
 pub fn render_show(loaded: &LoadedConfig) -> Result<String, RenderError> {

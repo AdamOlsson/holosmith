@@ -1282,10 +1282,11 @@ function serviceSection(
           const envelope = (await response.json()) as ErrorEnvelope;
           notice.textContent = `${envelope.code}: ${envelope.message}`;
           notice.hidden = false;
-          // `409 update_running` is the one refusal that names a job this page did not start — a `holosmith update`
-          // in a terminal, a second phone. `last` is still the load's answer, so `underWay()` is false, `draw`
-          // schedules no timer and the button stays offered for a job the screen's own rule says is under way; one
-          // report read puts the job in hand. The refusal's notice stays: it is the sentence the operator pressed for.
+          // `409 update_running` is the one refusal that names a job this page did not start — a second phone's
+          // press, or a job this page's own earlier load started (the transient unit is the lock, and only the route
+          // starts it). `last` is still the load's answer, so `underWay()` is false, `draw` schedules no timer and the
+          // button stays offered for a job the screen's own rule says is under way; one report read puts the job in
+          // hand. The refusal's notice stays: it is the sentence the operator pressed for.
           if (envelope.code === "update_running") {
             await poll();
           }

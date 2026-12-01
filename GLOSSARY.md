@@ -44,24 +44,23 @@ _Avoid_: Mode, type
 A machine that runs sessions. Has Docker, git and a projects root.
 _Avoid_: Worker, agent host, runner
 
-**Install**:
-The one-command first setup: `holosmith install`, which runs the **deploy** for the machine's own half (`server` and
-`both` install the server's, `hub` the hub's), enables `~/.config/systemd/user/holosmith.service` through the
-account's own systemd manager, sets `loginctl enable-linger` so the daemon is a boot service, and waits for
-`/api/health` — all as the operator's own account, because a **machine** is not a service (ADR-0088). The two
-`deploy` commands are the lower-level ones it runs: they write the tree, the config and the unit and **print** the two
-`systemctl --user` commands instead of running them. `--dry-run` is the read alone and re-running is the whole
-recovery, which is what makes one verb enough: there is no account to create, no ownership to hand over and no file
-root has to write. It refuses before writing anything when the account cannot open the daemon's socket, because that
-is the one thing whose fix — `usermod -aG docker` — is root's and reaches a login only at the next one. It is done when
-a user unit answers `/api/health`; **Uninstall** is its inverse.
-_Avoid_: Setup, provisioning, bootstrap, onboarding, install tree (that is the **root** and the **release tree**,
-neither of which is an install)
+**Deploy**:
+The machine's whole lifecycle, as one command: `scripts/deploy.sh`, a **repository script** run from a checkout —
+the binary is the server and never its own installer (ADR-0134). The run decides one of four **modes** from bytes, and
+no flag can force it: a `current` that resolves to nothing **installs**, one holding exactly these bytes **repairs**,
+anything else **upgrades**, and `--rollback` goes back one release without installing anything. Each mode is a list of
+**phases**; it writes the **root**'s tree, the config and the user unit, and it never escalates — the two
+`systemctl --user` commands it prints are the operator's own. `--dry-run` prints the plan and writes nothing (log
+included), and re-running is the whole recovery. A run on another machine is `--ssh` (**Remote deploy**), and the whole
+of what a promotion adds is `--with-gate`. Its machine names are `scripts/deploy.sh` and `paths::Root`, the latter for
+the readers — the script is the tree's only writer.
+_Avoid_: Setup, provisioning, bootstrap, onboarding, install (there is no such verb), deploy half (a run's `--role`
+is the half it installs), install tree (that is the **root** and the **release tree**)
 
 **Service user**:
 Retired. `holosmith` was the system account a machine ran `serve` as and the owner of its **root** (ADR-0086), and
 ADR-0088 deleted it together with every command that made it: a **machine** is the operator's own account — one uid,
-no `useradd`, no `chown` and no `sudo -u`. A sentence that needs one is describing the **install** ADR-0088 replaced.
+no `useradd`, no `chown` and no `sudo -u`. A sentence that needs one is describing the shape ADR-0088 replaced.
 _Avoid_: Service account, holosmith user, deploy user, run-as user
 
 **Root**:
@@ -80,51 +79,45 @@ The single entry point you open in a browser. Forwards requests and previews to 
 _Avoid_: Controller, orchestrator, gateway
 
 **Hub deploy**:
-`holosmith hub deploy`: the deploy's steps **1, 2, 5 and 6**, with 3 and 4 `skipped` — a hub builds no images and
-starts no proxies, because it runs no containers. It is one **deploy half** of the same six-step command, so it has
-`--root` and `--dry-run` with the same meanings a server's has, and re-running it is the whole recovery procedure. Its
-machine names are `deploy::{Kind::Hub, run_as, union}` and `commands::hub::run_deploy`.
+Retired. `holosmith hub deploy` was one **deploy** half of the six-step verb: steps 1, 2, 5 and 6, with the images and
+the proxies `skipped`, because a hub runs no containers. A hub is a `deploy` run whose role is `hub` —
+`scripts/deploy.sh --role hub`, which skips the images phase for the same reason — and there is no second command to
+learn (ADR-0134).
 _Avoid_: Hub install, hub setup, `server deploy --hub`
 
 **Deploy half**:
-Which part of a machine one `deploy` run installs: the **server** half (all six steps, the three proxies) or the
-**hub** half (steps 1, 2, 5 and 6, no proxy). A run **unions** its half with the role the config already carries and writes
-the union into the config file step 2 installs, so `server deploy` then `hub deploy` on one machine — in either order
-— leaves a machine whose config says `both`; nothing is refused over a role. Steps 1 and 6 ask their checks about
-**the half this run installs** rather than the union, which is why a hub deploy asks no Docker and no git question
-even on a `both` machine, while the unit step follows the **union** because a unit describes the machine that will
-boot. Its machine names are `deploy::{Kind, union, run_as}`.
+The part of a machine one `deploy` run installs, and `--role`'s four words: `auto` (the config's own role, which is
+what an install asks for), `server` (**all six**, the three proxies and the two images) or `hub` (no images, because a
+hub runs no containers), and `both`. A run **unions** its half with the role the config already carries and writes the
+union into the config file the tree phase installs, so a `--role hub` run after a `--role server` one — in either
+order — leaves a machine whose config says `both`; nothing is refused over a role. The preflight asks its checks about
+**the half this run installs** rather than the union, which is why a `--role hub` run asks no Docker and no git question
+even on a `both` machine, while the unit follows the **union** because a unit describes the machine that will boot. Its
+machine names are the script's `resolve_half`, `role_after` and `union`'s rule.
 _Avoid_: Partial deploy, role upgrade, half-install (a **Role** is what a machine holds; a deploy half is what one run
 adds to it)
 
-**Report**:
-What one `install`, `server deploy` or `hub deploy` prints at the end: a line per step the run evaluated, in the spec's
-order, with the step's **mark** and, where there is something to know or to run, its detail (ADR-0085). Two renderings,
-one vocabulary: the terse one is the default and prints `2. files ✓ (3 actions)`, and `--verbose` prints every step's
-full sentence with the install tree, a blank line between blocks and a tally — byte for byte what every earlier release
-printed. A **failed** step's line is followed by one `    fix: …` command in the terse rendering, and by the run's
-resume line in the verbose one. install's own three lines are part of its report and are unnumbered, because they are
-not the spec's six steps. Its machine names are `deploy::{Report, Line, render, render_verbose}` and
-`commands::install::{Report, render, render_verbose}`.
-_Avoid_: Output, log, summary (a **report** is one run's verdict, printed once, and it is not the **progress line**
-stream beside it)
+**Deploy report**:
+The JSON object `scripts/deploy.sh --report PATH` writes and `GET /api/update` answers: `state`, `since`, `candidate`,
+`gate`, `artifact`, `steps` and `detail`. It is seeded `running` before the run's first phase and ended with `live`,
+`refused` or `could-not-verify`, written whole to a temporary name and `mv`ed into place, and written on **every**
+ending — because the caller is a page polling a file across a restart and not a terminal. The route relays the file's
+bytes rather than re-typing it, so a report an older release's job wrote stays readable.
+_Avoid_: Report (the old per-step terminal report is gone), run record (that is the gate's), output, log, summary
 
-**Mark**:
-The one character a **report**'s terse line carries for its step's word: `✓` for `satisfied` and `changed`, `–` for
-`skipped`, `!` for `needs`, `✗` for `failed`. One function, `deploy::Word::mark`, so the five words have one short
-spelling wherever they are printed; `satisfied` and `changed` share `✓` because a green step is a green step and what a
-step wrote is in the parentheses beside it.
-_Avoid_: Glyph, icon, symbol
+**Phase line**:
+One line per phase, on **stdout**: `deploy: <phase>: <ok|changed|skipped|failed>`, after `deploy: mode: <mode>` and
+before the closing `deploy: live: <origin>`. The words are four: `ok` a phase that found nothing to do, `changed` one
+that did something, `skipped` one that did not run or could not finish its own work — the sentence says which — and
+`failed` one that stopped the run. Which phases a mode has **is** the contract: a gate case reads the words back in
+order. A phase's own detail — the read's sentence, a tally, the gate's `SKIP` count — is the rest of its line.
+_Avoid_: Step, mark, report line
 
 **Progress line**:
-One line a run prints **while** it works, on **stderr**, before the fact it announces: `install: [3/6 images] building
-holosmith-proxy:0.1.0`. The label is the **report**'s own step number and word — `3/6 images` for one of the spec's
-six, `unit`/`linger`/`health` for one of install's own — so a line that arrived while waiting and the line that comes
-with the verdict are matched by what they say. One line per fact and nothing on a timer: a step's begin line, two notes
-around each image build, and the wait before `/api/health`. `deploy` and a plan print none, and a step the run skips
-prints none (ADR-0092). Its machine names are `progress::{Progress, Silent, Announce}` and `deploy::run_as_with`; the
-report stays on stdout, which is what makes `install > out 2> err` two streams by design.
-_Avoid_: Log line, status line, output (a **progress line** is never part of the **report**)
+What a run says **while** it works, on **stderr**: `--verbose`'s every child's argv and output, and the one sentence
+before a gate that will take three quarters of an hour. Everything a run concludes is on stdout and is a **phase
+line**; a reader who redirects `2>` keeps the record and loses the narration (ADR-0092).
+_Avoid_: Log line, status line, output (a progress line is never part of the run's record)
 
 **Host registry**:
 Every entry point a machine may send a request to: one row per host, keyed by the **name** the operator gives it, which
@@ -163,7 +156,8 @@ comparison. Three arms decide it: an **empty `allowed_hubs`** verifies nobody (T
 control — the spec's documented fallback, and the default), a peer at `127.0.0.1`/`::1` is this machine's **front
 door** (what `tailscale serve` connects from) and costs no whois, and every other address must whois to a listed node.
 An identity that cannot be read is a **refusal**, because an unread identity is not an identity. **What it cannot see,
-it does not claim:** `tailscale serve` (deploy step 6) dials the origin's local target, so a call published that way
+it does not claim:** `tailscale serve` (a deploy's `enable` phase mirrors both origins) dials the origin's local
+target, so a call published that way
 arrives from the front door and the rule there is the tailnet's ACLs plus **Owner** — the whois check governs a machine
 whose control origin is its listener's own tailnet-reachable address (ADR-0075 D10). Its machine names are
 `trust::{Trust, admit, Admitted, Refusal, whois, identity, front_door}`, `Tools::tailscale`, and the shell word
@@ -238,8 +232,9 @@ _Avoid_: Keys config, credentials file
 **VAPID keys**:
 The machine's Web Push key pair at `<data>/secrets/vapid.toml`, mode 0600 inside the 0700 secrets directory: two
 unpadded base64url strings, the 65-byte uncompressed P-256 point with its leading `0x04` (87 characters) and the
-32-byte private scalar (43). `server deploy` step 2 writes it **once** and never regenerates it — absent is the
-only state that generates, and a present file that is not a pair is a failed step, because regenerating would stop
+32-byte private scalar (43). `scripts/deploy.sh`'s tree phase writes it **once** — through `holosmith key vapid`,
+the one writer — and never regenerates it: absent is the
+only state that generates, and a present file that is not a pair is a failed phase, because regenerating would stop
 every push subscription made against the old pair — and it holds no configuration: a JWT's `sub` claim is the
 consumer's. Its machine names are `vapid::Pair` and `vapid::VAPID_FILE`.
 _Avoid_: VAPID credentials, push keys (and not the **secrets file**, which is the provider-key store `key set` owns
@@ -797,8 +792,11 @@ One git bundle of a project repository — every branch and tag, `--all` — tak
 _Avoid_: Snapshot (that is the message snapshot and the WIP snapshot), archive, dump, checkpoint
 
 **DB backup**:
-A copy of the database file taken before a promotion.
-_Avoid_: Snapshot
+Retired. A promotion used to take `VACUUM INTO backups/app-<ts>.db` before the switch and keep five
+(`backup::Snapshots`, ADR-0082 D9); no mode of `scripts/deploy.sh` takes a copy and nothing replaces it, so a machine's
+database has no scheduled recovery point (ADR-0134). Take one by hand — `sqlite3 <data root>/app.db "VACUUM INTO
+'<somewhere>/app.db'"` — on a stopped or drained machine.
+_Avoid_: Snapshot (that is the message snapshot and the WIP snapshot)
 
 **Tool image**:
 One image a tool's result carried, stored as its own file beside the call's text:
@@ -1053,11 +1051,11 @@ machine starts a new one, and `holosmith status` prints `unknown:` with a senten
 guessing from `/proc` or from systemd.
 
 **Uninstall**:
-`holosmith uninstall [--purge]`: the inverse of an **install** (and of the `deploy` it runs). It removes the unit, the
+`holosmith uninstall [--purge]`: the inverse of a **deploy**. It removes the unit, the
 three proxies (`hs_egress`, `hs_key` and `hs_mcp`) and the machine's `egress` network, and **keeps** the data root,
 the projects and every session's own container and network; `--purge` also removes the data root (and the containers
 and networks the rows named), and refuses while a session is live unless `--force`. Its lines carry four words of its
-own — `removed`, `kept`, `nothing`, `failed` — not the deploy's five. Its machine name is `uninstall::Report`.
+own — `removed`, `kept`, `nothing`, `failed` — not the deploy's four. Its machine name is `uninstall::Report`.
 _Avoid_: Teardown, remove, destroy, deploy --reverse
 
 **Session toolchain**:
@@ -1151,91 +1149,84 @@ _Avoid_: Version (that is the crate's semver, not a release), build, deploy
 
 **Release tree**:
 `<root>/releases`, holding `releases/<tag>/` and the **`current`** symlink at `<root>/current`. It is inside the root
-rather than a `/opt` of its own (ADR-0086), which is why `upgrade` and `rollback` write the tree's files as the
-account that owns them, need no privilege for the tree itself, and escalate only the restart. `server deploy` and
-`hub deploy` plant the binary they are running as a release and point `current` at it when no release is live
-(ADR-0094); `holosmith upgrade` plants a candidate, switches and prunes; `holosmith rollback` switches it back one
-release, and its **order** — the order the releases were written onto the machine, newest first — is
-`Release::history`, which is also the order a **prune**
-keeps. A **promotion** prunes it to `keep_releases` when the candidate is live, `holosmith version` reports the
-release directory the running file is in, and `doctor` reports the resolved path and whether the link is intact. Its
-machine names are `release::Release`, `release::ROOT` and `release::running_tag`.
+rather than a `/opt` of its own (ADR-0086), which is why a **deploy** writes the tree's files as the account that owns
+them, needs no privilege for the tree itself, and escalates only the restart. `scripts/deploy.sh` is its **only
+writer** (ADR-0134): an install and an upgrade write one release directory and switch; a repair measures the one it
+already holds; a rollback switches back without writing one. Its **order** — the order the releases were written onto
+the machine, newest first — is `Release::history`, which is also the order a **prune** keeps, and `holosmith version`
+reports the release directory the running file is in while `doctor` reports the resolved path and whether the link is
+intact. Its machine names are `release::Release`, `release::ROOT` and `release::running_tag`.
 _Avoid_: Releases directory, install tree, versions
 
 **`current`**:
 The symlink systemd executes through: `<root>/current`, pointing at `releases/<tag>` **relatively**, so the tree can be
 moved. A switch creates a staged symlink and `rename`s it onto `current`, which replaces the old target
 in one step; a rollback writes back the target it read, verbatim. The unit's `ExecStart` names
-`<root>/current/holosmith`, so a restart picks a switch up — and `server deploy`'s step 5 renders that path, planting
-the binary it is running as a release when none is live and leaving a live tree alone (ADR-0094), so a deploy neither
-leaves a fresh machine naming the file it was downloaded to nor undoes a promotion.
+`<root>/current/holosmith`, so a restart picks a switch up — and it is the bytes a run compares itself against, which
+is what makes "the tree already holds these bytes" a **repair** rather than an install over itself.
 _Avoid_: Pointer, live link, symlink target
 
 **Candidate**:
-One commit a promotion would make live, and the word names two things on user-facing surfaces, one sentence each.
-`holosmith upgrade <binary>` means the **artifact** it was handed and prints it as `candidate: <path>` — that is
-bytes on disk. A promotion's lookup into `[update] source` means the **commit**: that checkout's `master` with
-`master` checked out — a tree left on another branch or on a detached `HEAD` is refused, not promoted — on a clean
-tree, named by `git describe --tags --always` so the release directory is called after the tree it was built from.
-That second sense is `candidate::Candidate`, and why this machine has none is `candidate::Refusal`. A **Release** is
-neither: it exists once the candidate has been built into one.
+One commit a **promotion** would make live: `[update] source`'s `master` with `master` checked out — a tree left on
+another branch or on a detached `HEAD` is refused, not promoted — on a clean tree, named by `git describe --tags
+--always` so the release directory is called after the tree it was built from. That sense only; the old second one
+(`holosmith upgrade <binary>`'s artifact, printed as `candidate: <path>`) went with the verb (ADR-0134). It is
+`candidate::Candidate`, and why this machine has none is `candidate::Refusal`. A **Release** is neither: it exists once
+the candidate has been built into one.
 _Avoid_: Source (that is the key, `[update] source`), target (that is a **merge**'s), pending release (nothing is a
-release until it is built)
+release until it is built), artifact (that is what a build left)
 
 **Promotion**:
-Moving a candidate **release** to live, as `holosmith update` and `holosmith upgrade <binary>` both perform it once
-its gate has passed — a pass of the **gate** for the first, a human's `--acknowledge-review` for the second: a **smoke
-run**, the two **image builds** when their labels say so, a **drain**, a database
-backup (`VACUUM INTO backups/app-<ts>.db`, five kept), the release directory written, **`current`** switched, the unit
-restarted and a twenty-second `/api/health` poll for a process **younger than the restart** — then, if it does not
-answer, the automatic **rollback**, and if it does, one **prune** of the release tree. Every refusal leaves the machine
-as it found it and says so; a failure *after* the drain leaves it draining, which the sentence names.
-_Avoid_: Deploy (that installs a machine), upgrade (the command), rollout, release
+Moving a candidate **release** to live, as a `scripts/deploy.sh` run whose **candidate** is `[update] source`'s clean
+`master`: a pass of the **gate** (`--with-gate`), a **smoke run**, the two **image builds** when their labels say so, a
+**drain**, the release directory written, **`current`** switched, the unit restarted and a twenty-second `/api/health`
+poll for a process **younger than the restart** — then, if it does not answer, one automatic **rollback** and one more
+poll, and if it does, one **prune** of the release tree. Every refusal leaves the machine as it found it and says so; a
+failure *after* the drain leaves it draining, which the sentence names.
+_Avoid_: Deploy (that installs, repairs, upgrades or rolls a machine back), rollout, release
 
 **Update**:
-`holosmith update [--report PATH] [--wait D] [--config PATH] [--root DIR]`: one **promotion**, with a pass of the
-**gate** standing where the **upgrade** verb's `--acknowledge-review` stands. The **candidate** is `[update] source`'s
-clean `master`; the gate is that tree's own `scripts/verify-in-container.sh`, run with `HOLOSMITH_VERIFY_IMAGE` set to
-that tree's **project image** — `hs-holosmith:<digest>` over its `docker/Dockerfile`, composed over the base image the
-running release deployed — and without `--no-build`, so the artifact its `build` phase writes is the artifact promoted;
-then the pipeline runs on
-`<source>/dist/<this machine's triple>/holosmith`. Ten gigabytes of free space on the candidate tree's filesystem are
-asked for before the gate starts, because that is what it writes. It takes no `--acknowledge-review` — the gate is the
-record — and `--report` writes one JSON object for **every** ending, because a job's caller reads that file and not a
-terminal. Exit 0 only for a candidate that is live, 1 for every other ending. Its machine names are `pass::run`,
-`pass::Report`, `pass::Verdict` and `pass::NEEDED_GB`.
-_Avoid_: Self-update (nothing is downloaded: it promotes this machine's own `[update] source`), rebuild (the gate
-builds, the command promotes), promote (that is the step, not the verb)
+The **press**, and not a verb: `POST /api/update` starts one **promotion** from the app's Service screen, whose job is
+the candidate tree's own `scripts/deploy.sh --with-gate` in a transient user unit, and `GET /api/update` answers the
+**deploy report** and the log after the restart the job performs. The route's refusals run in one order — the body's
+two shapes, a hub's `403 update_disabled`, `[update] enabled` false, a machine that never deployed (`409
+not_deployed`), a manager below the systemd floor (`409 systemd_too_old`), no candidate (`404 no_candidate`) and a
+commit `master` has left (`422 stale_candidate`) — and the **candidate** is `[update] source`'s clean `master`. No
+verb is named on the command line the job runs, which is the point: a promotion is a deploy a machine can also be
+handed by hand.
+_Avoid_: Self-update (nothing is downloaded), `holosmith update` (there is no such command), rebuild (the gate builds)
 
 **Could not verify**:
-The word for a gate run that reached **no verdict about the tree** — `pass::Verdict::Unverified`, and the report's
-`state: could-not-verify` — and it is a word with its own next act rather than a synonym for a failure: nothing was
-promoted, and what is wrong is the machine or the run rather than a file to change. The gate's own statuses that end it
-are 2 (the wrapper refused to start), 125 (`docker run` failed), 126 and 127 (a command in the container missing or not
-executable) and 137 (the kernel killed it); and beside those, **4**, which is a build that could not fetch a source it
-pins: the two recipes download the musl cross toolchains from `musl.cc` while the image builds, so that host being away
-is `server deploy`'s step 3 failing with 4, `scripts/verify.sh` printing `UNREACHABLE <case>` and exiting 4, and this
-word here. A `SKIP` is not it: a skipped case leaves the gate green, and this one measured nothing at all (ADR-0111).
+The ending for a gate that reached **no verdict about the tree** — the report's `state: could-not-verify`, and
+`scripts/deploy.sh`'s word for it — and it is an ending with its own next act rather than a synonym for a failure:
+nothing was promoted, and what is wrong is the machine or the run rather than a file to change. The gate's own statuses
+that end it are 2 (the wrapper refused to start), 125 (`docker run` failed), 126 and 127 (a command in the container
+missing or not executable), 137 (the kernel killed it) and any status none of the map names; and beside those, **4**,
+which is a build that could not fetch a source it pins: the two recipes download the musl cross toolchains from
+`musl.cc` while the image builds, so that host being away is an image phase failing with 4, `scripts/verify.sh`
+printing `UNREACHABLE <case>` and exiting 4, and this ending here — the one status the run **forwards** rather than
+folding into 2. A `SKIP` is not it: a skipped case leaves the gate green, and this one measured nothing at all
+(ADR-0111). The other two endings are **verified** (the gate's 0) and **refused** (its 1).
 _Avoid_: Refused (a verdict about the tree), failed, skipped, unverified (the adjective this noun is not)
 
 **Prune**:
-One promotion's last step: `releases/` is kept at `keep_releases` directories, taking the **live** release and
-the one behind it — the **rollback** target — first, then the newest of the rest. It runs only when the candidate is
-live, so a promotion that rolled back removes nothing, and a prune that cannot delete is a warning on stderr rather
-than a failed promotion. Only `Release::history`'s entries are candidates: a directory whose name is not one path
+An **upgrade**'s last phase: `releases/` is kept at `keep_releases` directories, taking the **live** release and
+the one behind it — the **rollback** target — first, then the newest of the rest. It runs only when the release is
+live, so an upgrade that rolled back removes nothing, and a prune that cannot delete is a warning on stderr rather
+than a failed run. Only `Release::history`'s entries are candidates: a directory whose name is not one path
 segment or that holds no `holosmith` is not a release and is never touched, while a hand-seeded directory that *is* one
 is prunable like any other. `keep_releases` is the count, its floor is 2, and `Release::prune` is the rule.
 _Avoid_: Cleanup, rotation, retention (that is the backups'), garbage collection
 
 **Rollback**:
-Pointing **`current`** back one **release**, restarting and polling again — what a **promotion** does by itself when the
-candidate does not answer, and what `holosmith rollback [--to TAG]` does on demand (ADR-0083). "One back" is the
-tree's own order (`Release::history`, newest first by **mtime** — a tag is `git describe`'s answer and does not sort),
-so the target is the newest release **strictly older** than the live one unless `--to` names another; it drains first
-(joining a drain already in progress, where a promotion refuses one), and the switch is followed by `systemctl restart`
-and a `/api/health` poll for a process **younger than the restart**. The database is never restored: the migration rule
-is what makes switching back safe. A rollback whose own health check fails says so with a stated next step and does
-**not** switch again.
+Pointing **`current`** back one **release**, restarting and polling again — what an **upgrade** run does by itself when
+the candidate does not answer, and what `scripts/deploy.sh --rollback [--to TAG]` does on demand (ADR-0134). "One
+back" is the tree's own order (`Release::history`, newest first by **mtime** — a tag is `git describe`'s answer and
+does not sort), so the target is the newest release **strictly older** than the live one unless `--to` names another;
+it drains first (joining a drain already in progress, where an upgrade refuses one), and the switch is followed by
+`systemctl --user restart` and a `/api/health` poll for a process **younger than the restart**. It installs nothing and
+writes no release, and the database is never restored: the migration rule is what makes switching back safe. A
+rollback whose own health check fails says so with a stated next step and does **not** switch again.
 _Avoid_: Revert, downgrade
 
 **Smoke run**:
@@ -1265,7 +1256,7 @@ digest-pinned node base, `COPY holosmith`, and `/usr/local/bin/pi` a wrapper ont
 **fake pi** replays records — and node stays because the boot's network self-test probes `base_image` as `node -e`.
 Labelled `org.holosmith.smoke-recipe-sha256` with the SHA-256 of (recipe ‖ candidate bytes), so a changed recipe or a
 different candidate rebuilds and the same candidate again does not. It is not one of the **image build**'s two: a
-promotion never ships it, and `server deploy` does not build it.
+promotion never ships it, and a deploy's images phase does not build it.
 _Avoid_: Test image, session image (that is the product one), fake image, mock image
 
 **Recorded turn**:
@@ -1279,36 +1270,37 @@ a second test asserts the body is byte-identical to the file.
 _Avoid_: Fixture, test data, sample session, golden transcript
 
 **Remote deploy**:
-A deploy that runs on **another machine**: `holosmith server deploy --ssh user@host` (or `hub deploy`) sends the
-binary this command is running — or the file `--binary` names — to the target over ssh, verifies the copy's SHA-256
-on that side, and runs the same command there, so the six steps, the `kind` and the flags are the target's own and
-nothing about *what* is installed is decided here. The copy lands at
-`$HOME/.cache/holosmith/deploy-<first 12 hex of the digest>`; the architecture is compared **before** it is sent (the
-file's ELF header against the target's `uname -m`), and a run that fails before the fourth child has executed
-nothing on the target. It is not a second kind of deploy: `--binary` names the file to send, never a second binary to
-run. Its machine names are `remote::Remote`, `remote::Plan`, `Binary`, `Sent`, `Machine` and `Tools`.
+A deploy that runs on **another machine**: `scripts/deploy.sh --ssh user@host` copies **four files** — this script, its
+two templates (`scripts/deploy/config.toml.in`, `scripts/deploy/holosmith.service.in`) and the artifact this machine
+already has — to the target, reads all four digests back **there** with one `sha256sum`, compares them with the bytes
+that left, and runs the same script there as the ssh login's own account, so the mode, the phases and the flags are the
+target's own. The copy is a **checkout-shaped tree of four files** at
+`$HOME/.cache/holosmith/deploy-<first 12 hex of the artifact's digest>` — `<dir>/scripts/deploy.sh`,
+`<dir>/scripts/deploy/{config.toml.in,holosmith.service.in}` and `<dir>/dist/<triple>/holosmith` — because `repo_root`
+is derived from `BASH_SOURCE` and every `$repo_root/…` then resolves on the target by the same rule it does on a
+checkout. **The templates travel because the script renders the config and the unit from them**: a copy of the script
+alone would install a machine whose unit nothing could write. The architecture is compared **before** a byte is sent
+(the artifact's `e_machine` against the target's `uname -m`), `--role` is the half the target installs (`auto` is
+refused, because the config that would answer it is the target's), and a run that fails before the fourth child has
+executed nothing there. Its machine names are the script's `remote_deploy`, `ssh_copy`, `verified_copy`, `elf_machine`
+and `remote_line`.
 _Avoid_: Remote install, push, upload, scp
 
-**Deploy step**:
-One of the six parts of a `deploy` run — `holosmith server deploy` or `holosmith hub deploy` — in the spec's
-order: `preflight`, `files`, `images`,
-`proxies`, `service`, `health`. A deploy step is a **state read** and an **apply**: the read says
-whether the step is already satisfied and what is missing, the apply does the missing part, and `--dry-run`
-prints the read alone. Each one reports one of five words — **satisfied**, **needs** (a dry run's plan, or a real
-run whose remaining work is the operator's, printed as exact argv and never run),
-**changed**, **skipped** (carrying the reason, and never a pass) and **failed** (which stops the run and makes the
-resume command the last line). `skipped` has had two reasons in its life and both are "no body to run here": a story
-that still owned the body (nothing since) and a **deploy half** with no work for the step
-(a hub's `images` and `proxies`), which is why a hub run's tally reads
-`4 satisfied, 0 needs, 0 changed, 2 skipped, 0 failed`.
-A step's **apply never escalates**: nothing an install writes is root's, so what a step cannot do it prints as
-exact argv and verifies on the next run (ADR-0086, ADR-0088). Its machine names are `deploy::DeployStep` and
-`DeployStep::ALL`, and `--root` is the **root** the step's paths are built under. It is not `Step`.
-_Avoid_: Install step, deploy phase, stage, deployment
+**Deploy phase**:
+One unit of work a **deploy** run prints and can stop at: a mode's list in order, `install` ten, `upgrade` eleven,
+`rollback` eight, `repair` three, with `gate` in front of whichever a `--with-gate` run has. A phase is a **state
+read** and an **apply** — the read says whether the work is already done, the apply does the missing part, and a plan
+prints the read — and each reports one of four words: `ok` (nothing to do), `changed` (did it), `skipped` (did not run
+or could not finish, and the sentence says which) and `failed` (stops the run). `skipped` has two reasons and both are
+"no work here": a `--role hub` run builds no images and a plan runs nothing. A phase's **apply never escalates**: it
+prints the two `systemctl --user` commands as exact argv and a run whose unit is not that manager's is installed and not
+started. `--root` is the **root** every phase's paths are built under.
+_Avoid_: Deploy step (the numbered six-step report is gone), stage, deployment, install step
 
 **Image build**:
 One `docker build` this program runs, of which there are two shapes. The two **product** images, which
-`server deploy`'s step 3 builds from the Dockerfiles embedded in the binary: `holosmith-proxy:<version>`, the artifact on
+`scripts/deploy.sh`'s images phase builds — through `holosmith image build --product` — from the Dockerfiles embedded
+in the binary: `holosmith-proxy:<version>`, the artifact on
 `alpine` plus openssl, which the three proxies run; and `holosmith-base:<version>`, pi at the pinned version, node, git,
 CA certificates, openssl and `procps` and nothing else, which is the session image for a project that carries no recipe
 of its own, the base a project's recipe extends, and the value `base_image` defaults to (ADR-0114, ADR-0117,
@@ -1341,8 +1333,8 @@ _Avoid_: Agent image (the product image ADR-0126 deleted), base image, custom im
 
 **Image label**:
 One of the four `org.holosmith.*` values a built image carries — version, git tag, pinned pi and the SHA-256 of the
-binary it was built from — written by the Dockerfile from build arguments and read back by `server deploy`'s step 3
-skip rule and by `doctor`'s `image` finding. The digest is what makes a **rebuilt** artifact a rebuild: `git
+binary it was built from — written by the Dockerfile from build arguments and read back by `images::outstanding`'s
+skip rule (what `image build --product` and a deploy's images phase share) and by `doctor`'s `image` finding. The digest is what makes a **rebuilt** artifact a rebuild: `git
 describe` is the same for two builds of the same commit, dirty tree included. A recipe's package set is a literal in
 the recipe, so there is no label for it: an image built by a release whose recipe differed is stale through the
 digest, which moves with the `include_str!`ed recipe. An image with no Holosmith labels is one another tool built

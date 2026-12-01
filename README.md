@@ -10,23 +10,28 @@ Requirements: Linux with systemd (240 or newer for a promotion's job), Docker, g
 ## Quick start
 
 ```bash
-holosmith install                # the tree, the two images, the unit; waits for /api/health
+git clone https://github.com/AdamOlsson/holosmith && cd holosmith
+scripts/deploy.sh                # the tree, the two images, the unit; waits for /api/health
 holosmith key set opencode-go    # paste the key, then Enter
 holosmith project add https://github.com/you/project
 ```
+
+The deploy is a **script in this repository**, not a verb of the binary (ADR-0134): a machine with a checkout is the
+machine that deploys, and a machine without one upgrades by carrying four files to it —
+[troubleshooting](docs/troubleshooting.md) says which.
 
 The last command clones the repository into the projects root and prints the name the new-session form takes
 (`project`). Open <http://localhost:8080>, type that name in **New session**, press **Start session**.
 
 If Docker says permission denied, your account is not in the `docker` group. Run this, log back in, and repeat the
-install:
+deploy:
 
 ```bash
 sudo usermod -aG docker $USER
 ```
 
-No `sudo` is needed for the install itself: it belongs to your own account, and everything lives in
-`~/.local/share/holosmith`.
+No `sudo` is needed for the deploy itself: it belongs to your own account, and everything lives in
+`~/.local/share/holosmith`. Re-running it is safe — a second run of the same tree repairs, and changes nothing.
 
 ## Next steps
 
@@ -44,9 +49,13 @@ No `sudo` is needed for the install itself: it belongs to your own account, and 
 ## Everyday commands
 
 ```bash
+scripts/deploy.sh                    # install, repair, upgrade, roll back; re-running is safe
 holosmith status                     # role, version, uptime, sessions, proxies
 holosmith logs -f                    # journalctl --user -u holosmith.service
 holosmith doctor --full              # every check, including the network self-test
+holosmith doctor --deploy            # would an install go ahead here? the deploy's preflight, alone
+holosmith image build --product      # the two images this binary belongs in, built now
+holosmith key vapid                  # the Web Push pair, once; a deploy's tree phase calls this for you
 holosmith uninstall [--purge]        # unit, proxies, networks; --purge takes the data root too
 ```
 

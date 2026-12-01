@@ -483,11 +483,31 @@ fn every_project_is_one_line_saying_which_image_its_sessions_run() {
 ///
 /// It is the field itself: `release_root` is what `releases/` and `current` hang off, so the root a unit's
 /// `ExecStart` spells is exactly that path, and the unit text below and `Release::at` agree on one spelling.
-fn root_of(tools: &doctor::Tools) -> holosmith::deploy::Root {
-    holosmith::deploy::Root::resolve(
+fn root_of(tools: &doctor::Tools) -> holosmith::paths::Root {
+    holosmith::paths::Root::resolve(
         Some(tools.release_root.clone()),
         Some(tools.config_path.clone()),
     )
+}
+
+/// The unit `scripts/deploy.sh` installs, from the template it renders — the shipped file, substituted the three ways
+/// that script substitutes it, so what this test hands `doctor` is the unit a deploy writes rather than a second
+/// spelling of it.
+fn unit_text(exe: &Path, role: Role, root: &holosmith::paths::Root) -> String {
+    let template = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/deploy/holosmith.service.in"
+    ))
+    .expect("the unit template ships beside the script that renders it");
+    let role = match role {
+        Role::Hub => "hub",
+        Role::Server => "server",
+        Role::Both => "both",
+    };
+    template
+        .replace("@ROLE@", role)
+        .replace("@EXEC@", &exe.display().to_string())
+        .replace("@CONFIG@", &root.config_file().display().to_string())
 }
 
 #[test]
@@ -501,7 +521,7 @@ fn the_release_line_reports_the_resolved_path_and_the_symlink_s_health() {
     let release = holosmith::release::Release::at(&tools.release_root);
     let unit = tools.unit_path.clone();
     std::fs::create_dir_all(unit.parent().expect("a parent")).expect("the unit's directory");
-    let through = holosmith::deploy::unit_text(
+    let through = unit_text(
         &release.current().join(holosmith::release::BINARY),
         Role::Server,
         &root_of(&tools),
@@ -581,7 +601,7 @@ fn the_release_line_reports_the_resolved_path_and_the_symlink_s_health() {
     // link is a remark and not a refusal — the first deploy of every machine is exactly this state.
     std::fs::write(
         &unit,
-        holosmith::deploy::unit_text(
+        unit_text(
             Path::new("/usr/local/bin/holosmith"),
             Role::Server,
             &root_of(&tools),
@@ -1250,7 +1270,7 @@ fn full_compares_the_configured_images_labels_with_this_binarys() {
     for fact in [
         "git-tag".to_string(),
         "v0.0.0-not-this-release".to_string(),
-        "server deploy".to_string(),
+        "holosmith image build --product".to_string(),
     ] {
         assert!(
             says(image).contains(&fact),

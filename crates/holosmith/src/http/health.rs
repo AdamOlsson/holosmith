@@ -33,7 +33,7 @@ const MAX_ANSWER: usize = 8 * 1024;
 ///
 /// `application_server_key` is the sixth (ADR-0072): the Web Push pair's **public** half, which is what
 /// `pushManager.subscribe` needs and what nothing served before. `null` is a machine with no pair, and it is
-/// read at the moment of asking — a `server deploy` between two page loads is answered truthfully by the
+/// read at the moment of asking — a deploy between two page loads is answered truthfully by the
 /// second. The same argument as `preview_origin`'s: the page already asks this question, and a browser needs
 /// the value before it can subscribe.
 ///
@@ -135,6 +135,24 @@ pub struct Answer {
 /// here, but neither may invent a second spelling of "what a health answer is".
 pub fn parse_answer(body: &str) -> Result<Answer, serde_json::Error> {
     serde_json::from_str::<Answer>(body)
+}
+
+/// Whether `answer` is the process a caller is waiting for: a Holosmith of `version` that started no earlier than
+/// `elapsed` ago.
+///
+/// **One rule with two callers** (ADR-0082 D11). A promotion's restart-and-poll compares against a clock started
+/// *before* `systemctl --user restart`; `holosmith status --wait` compares against `--since`, or against the moment
+/// its own wait began when none was given. Both want the same three facts, and the third is why this is not a version
+/// comparison: every build of this tree reports the same `version`, so the version alone would be satisfied by the
+/// **old** process still answering during the restart. A process younger than the clock is the evidence that
+/// something started, and `uptime_s` is the payload's own answer to "how long have you been running" — it does not
+/// say *which* binary started, which is why a promotion between two builds of one crate version is recorded as "a
+/// process started after the restart answered" and nothing more. The second of slack covers a clock that ticks
+/// between the restart and the first answer.
+pub fn fresh(answer: &Answer, version: &str, elapsed: Duration) -> bool {
+    answer.name == NAME
+        && answer.version == version
+        && answer.uptime_s <= elapsed.as_secs().saturating_add(1)
 }
 
 /// Ask `listen` for `GET /api/health` and read the answer back, or say why there is none.
@@ -328,5 +346,47 @@ mod tests {
         let first = runtime.uptime_s();
         let second = runtime.uptime_s();
         assert!(second >= first, "{second} < {first}");
+    }
+
+    /// An answer as a caller waiting for a restart reads it: only the three facts [`fresh`] judges are set.
+    fn answer(name: &str, version: &str, uptime_s: u64) -> Answer {
+        Answer {
+            name: name.to_string(),
+            version: version.to_string(),
+            role: Role::Server,
+            uptime_s,
+            preview_origin: None,
+            draining: false,
+        }
+    }
+
+    /// The three facts, one at a time, because each of them alone has been the bug: a payload of something else, a
+    /// version that is the process the restart replaced, and an uptime older than the clock that was started.
+    #[test]
+    fn a_fresh_answer_is_a_holosmith_of_this_version_younger_than_the_clock() {
+        let clock = Duration::from_secs(5);
+        assert!(fresh(&answer(NAME, "0.1.0", 5), "0.1.0", clock));
+        // The slack second is the rule's, so six is still this process: a clock that ticked between the restart and
+        // the answer would otherwise report a process that started immediately as the one it replaced.
+        assert!(fresh(&answer(NAME, "0.1.0", 6), "0.1.0", clock));
+        // A process that has been up for longer than the clock, slack included, is the one the restart replaced.
+        assert!(!fresh(&answer(NAME, "0.1.0", 7), "0.1.0", clock));
+        // The version alone would be satisfied by the old process, because every build of this tree reports the same
+        // one; a version that is not the one asked for is not this process either.
+        assert!(!fresh(&answer(NAME, "0.0.9", 0), "0.1.0", clock));
+        // And a payload that is not a Holosmith's is nobody's answer, however young and however spelled.
+        assert!(!fresh(
+            &answer("something-else", "0.1.0", 0),
+            "0.1.0",
+            clock
+        ));
+    }
+
+    /// The second of slack is the rule's own, and it is what makes it measurable: a clock that ticks between the
+    /// restart and the first answer would otherwise report a process that started immediately as too old.
+    #[test]
+    fn the_second_of_slack_is_where_the_comparison_flips() {
+        assert!(fresh(&answer(NAME, "0.1.0", 1), "0.1.0", Duration::ZERO));
+        assert!(!fresh(&answer(NAME, "0.1.0", 2), "0.1.0", Duration::ZERO));
     }
 }

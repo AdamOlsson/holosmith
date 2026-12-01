@@ -1,5 +1,10 @@
 # The service, the keys and the origins are three more reads and applies
 
+**Amended by ADR-0134:** the decisions below stand — the VAPID pair written once and never regenerated, the unit's bytes
+as the deliverable, mirroring both origins, and `perms` as the check that catches a tree written by the wrong hand — and
+they are `scripts/deploy.sh`'s tree, enable, linger and preflight phases now. The **step numbers** they were
+written as are gone with the verb, and the run is `scripts/deploy.sh` rather than `server deploy`.
+
 This is spec item 10 §"What `server deploy` does" steps **2**, **5** and **6**, plus step **7**'s body, and its
 acceptance is five sentences about a real host: the service user, its group and the ownership that lets `serve`
 write the tree; the VAPID keys written at first start and **never** regenerated; the unit installed, enabled and

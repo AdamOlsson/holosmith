@@ -1,10 +1,12 @@
-//! `holosmith hub`: deploy a hub, or manage the registry it forwards with.
+//! `holosmith hub`: manage the registry a hub forwards to.
 //!
-//! Two very different commands behind one word because the spec's Commands table puts them there: `hub deploy` is
-//! [`crate::commands::deploy`] with [`crate::deploy::Kind::Hub`] — the same seven-step report, five of the steps and
-//! two honest skips — and it is dispatched there directly (`main`), because there is nothing for a wrapper to decide.
-//! `hub host add|list|remove` is a **client** of this machine's own `/api/hosts` routes
-//! ([`crate::hosts::client`]).
+//! One command, `hub host add|list|remove`, and it is a **client** of this machine's own `/api/hosts` routes
+//! ([`crate::hosts::client`]): the rules, their codes and their sentences are the route's, so the CLI and the app
+//! cannot fork one refusal into two.
+//!
+//! **Deploying a hub is not a verb here.** A hub is a `scripts/deploy.sh` run whose role is `hub` — `--role hub` — and
+//! there is nothing for this module to wrap: the script writes the same tree a server gets, skips the images phase
+//! because a hub runs no containers, and the unit it installs is the machine's own (ADR-0134).
 //!
 //! Three things this module decides, and each is a sentence rather than a mechanism:
 //!

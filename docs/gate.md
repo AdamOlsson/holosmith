@@ -6,7 +6,10 @@ what it runs.
 
 The numbers below are wall-clock from one run on the development host (8 cores, warm `target/`, `dist/` and the
 product images already built) at commit `d0cc274`, 2026-11-28, whose last line was `verify: 2586 assertions, ok`.
-They are one machine's, so read the shape: which item is expensive, and why. A cold worktree with an empty `target/`
+They are one machine's, so read the shape: which item is expensive, and why. The **case names and counts** are this
+tree's rather than that run's, because the deploy's cases were replaced after it (ADR-0134): a cost is that run's for a
+case it measured, and a case that arrived later carries the spend its own body fixes — `case_deploy_upgrade`'s failed
+poll is the script's twenty seconds. A cold worktree with an empty `target/`
 adds the compile — the release build alone, from an empty `target/` in this tree, was 2 m 17 s, a second measurement
 in this tree and not part of the run above — and a machine whose layer cache cannot answer the image cases' recipes
 adds the image build.
@@ -44,7 +47,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
 | `embed` | `scripts/check-embed.sh` | 45 s | app present, app absent (placeholder), app required and absent (red) |
-| `serve` | every case in `serve_cases` (114) against `dist/<host-triple>/holosmith` | 619 s | the shipped artifact serves: the boot, the API, the event log, the container paths, every proxy, the release verbs |
+| `serve` | every case in `serve_cases` (112) against `dist/<host-triple>/holosmith` | 619 s | the shipped artifact serves: the boot, the API, the event log, the container paths, every proxy, the deploy script's four modes |
 
 A full green run on this host is therefore **1149 s, about nineteen minutes**: 405 s of source-level phases, 125 s
 of artifact phases, and 619 s of `serve` — **over half of the gate is the serve phase** — and more than a third of that
@@ -56,7 +59,7 @@ The build phase ends with a check that the artifact's `git_tag` is *this tree's*
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
 commit, and that is where it says so.
 
-## The serve phase: one booted artifact, 114 cases
+## The serve phase: one booted artifact, 112 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
 `backend = "stub"`, `idle_stop_min = 1`, `turn_timeout_min = 1`) and a temp data root, runs `serve_cases` in order, and
@@ -70,33 +73,34 @@ passed, so the log names the check behind every verdict.
 | browser-facing guards | 7 | under 1 s | `bad_host`, `bad_origin`, `bad_client`, `bad_owner`, the pass, the loopback spelling, and `health` exempt |
 | event log and transcript | 10 | 25 s | deltas coalesced, the stream, tool output, a tool result carrying an image, history, compaction, usage across a resume, the token budget, a newer schema, a snapshot |
 | session lifecycle over HTTP | 30 | 98 s | create/202/409/422, idempotence, list, detail, the session screen, a prompt's turn, a timeout that does not fire, bad body, unknown id, abort, steer, the resume refusals, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction and refusal, exit classification |
-| pwa, push and machines | 8 | 34 s | the manifest and the install sentence, one notification per session, `hosts`, forwarding, machine trust, `computers`, a cross-machine read, the hub's deploy |
+| pwa, push and machines | 7 | 34 s | the manifest and the install sentence, one notification per session, `hosts`, forwarding, machine trust, `computers`, a cross-machine read |
 | git and worktree | 11 | 13 s | a real repository: worktree and its refusals, changes, diffs, the screen, merge and its three strategies and guards, publish, backup, and a delete that keeps the work |
 | docker backend | 8 | 35 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch, a resume, a turn, reconcile and its orphan sweep, the isolation selftest |
 | proxies | 7 | 12 s | key, MCP and egress proxies by their bytes (with a stand-in `openssl`), the Internet-access toggle on two real networks, the preview listener |
 | doctor and disk | 5 | 22 s | `--quick`, the tool-key finding, `--full`, the disk floor and the disk quota |
 | images and builds | 8 | 316 s | the two product images and this repository's own project image, an image build's pinned fetch that did not answer classified as exit 4 rather than as a broken recipe, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent, a build in the session's shape on a fixture project, the verb's own `docker run`, and the smoke run |
-| promotion and release | 2 of 4 (`upgrade` and `web_update` skipped here) | 22 s | `upgrade`'s arms, `rollback`'s four arms, a promotion from the app and the update it performs |
-| deploy, install, service | 10 | 37 s | `server deploy`, the three install renderings, the root refusal, the unit and the keys, `deploy --ssh`, `status`, `logs`, `uninstall` |
+| promotion and release | 2 | 22 s | the release tree's order and report, and a promotion pressed from the app: the route pair, the report it polls and the restart it survives |
+| deploy and service | 11 | 37 s | the script's whole lifecycle, one case per mode — install (a machine of its own in a container, the unit booted by a `systemctl` stand-in), repair (nothing written, a fingerprint identical), upgrade (a candidate that never answers, then a real promotion, then a prune), rollback (the tree's own order and four refusals that write nothing), the three plans diffed byte for byte, the gate as a phase in front of the promotion, and the four-file `--ssh` copy — then the root refusal, `status`, `logs` and `uninstall` |
 
 ### Where the time actually is
 
 | Case | Cost | Why |
 | --- | --- | --- |
-| `case_server_images` | 236 s | the one case that empties all three image tags and builds them back: `server deploy` builds `holosmith-proxy` and `holosmith-base` (the generic session image), this case builds this repository's own project image over the base, and then it asks each of the three a dozen container questions. Removing a tag is not what costs this: a removal leaves the layer cache intact, and a build pays only for the steps the cache cannot answer (ADR-0115) — and in this run the cache answered the base's own two `RUN`s and did not answer this repository's project image's, the musl cross-toolchain fetch among them taking about 100 s of the 236 s. A project's image is `FROM` the generic one, so a rebuilt base is every layer of this tree's recipe above it (ADR-0126) |
+| `case_server_images` | 236 s | the one case that empties all three image tags and builds them back: `holosmith image build --product` — the read and the build a deploy's images phase makes — builds `holosmith-proxy` and `holosmith-base` (the generic session image), this case builds this repository's own project image over the base, and then it asks each of the three a dozen container questions. Removing a tag is not what costs this: a removal leaves the layer cache intact, and a build pays only for the steps the cache cannot answer (ADR-0115) — and in this run the cache answered the base's own two `RUN`s and did not answer this repository's project image's, the musl cross-toolchain fetch among them taking about 100 s of the 236 s. A project's image is `FROM` the generic one, so a rebuilt base is every layer of this tree's recipe above it (ADR-0126) |
 | `case_idle_stop` | 66 s | `idle_stop_min` is whole minutes, so the sweeper is measured at its one-minute floor rather than behind a knob |
 | `case_base_image_lazy` | 45 s | `holosmith-base` removed, then put back by a session in a project with no recipe: the base's own two `RUN`s are network work whenever the cache cannot answer them, and in this run they re-ran — about 11 s of it — and the create that asked for the image is the rest |
-| `case_rollback` | 22 s | four arms, each restarting a stand-in and polling health |
+| `case_deploy_upgrade` | a container boot, the script's fixed 20 s poll, and three runs | a machine serving in a container, a candidate whose first start never answers so `current` goes back after exactly one switch-back and one more poll; then a real promotion and its prune, a re-tag with different bytes refused, and an image build that cannot reach musl.cc answering 4 |
+| `case_deploy_with_gate` | a dozen runs on one machine, no container | the gate as a phase: the nine statuses answered by a stand-in that records its argv, cwd and environment, `df` below the floor and a stale `--commit` refusing before the gate runs, every ending's report parsed by python3, and the report sampled while it is written |
 | `case_forward` | 17 s | two boots: a hub forwarding to a server |
 | `case_disk_quota` | 15 s | the soft limit measured on a real worktree |
 | `case_project_image` | 14 s | a project's first session builds `hs-<project>:<digest>`, and the next two find it current |
-| `case_server_deploy` | 13 s | the six steps over a `--root` tree, with real `install`, `chmod` and `openssl` children |
+| `case_deploy_install` | one container boot, ten phases | the artifact run as a machine of its own in a container, with real `install`, `chmod` and `openssl` children and a `systemctl` stand-in that parses the unit it booted |
 | `case_internet_toggle` | 11 s | the Internet-access toggle, on two real networks compared by endpoint count |
 | `case_stopped_expiry`, `case_reconcile_orphans` | 10 s each | an aged row swept; containers and networks swept |
 | `case_history`, `case_project_image_failure` | 9 s each | a page of a long transcript; a recipe whose `RUN` exits non-zero, leaving its tail on the row and its whole log on disk |
 
-Everything else is at or under 8 s, and **69 of the 112 cases measured here are at or under 1 s** — they are HTTP and
-file facts about an artifact that is already running.
+Everything else is at or under 8 s, and most of the `serve` cases are at or under 1 s — they are HTTP and file facts
+about an artifact that is already running.
 
 The gate no longer compiles this tree in a container, and the rule the arrangement rests on is unchanged: nothing is
 fetched at a session's build time — every crate and every npm package comes from the image the session was started from
@@ -130,37 +134,38 @@ measure a `docker build` this program started *on a session's behalf* rather tha
 ## What a case needs, and what a SKIP means
 
 A `SKIP` with its reason is a fact about *this machine*, never a defect in the tree: the case measured nothing, and its
-`ok` line is withheld, so the run's last line counts them (`SKIP 2 of 114 cases measured nothing`, both of them this
+`ok` line is withheld, so the run's last line counts them (`SKIP 2 of 112 cases measured nothing`, both of them this
 worktree's socket paths, below).
 
 | Needs | Which cases |
 | --- | --- |
 | nothing beyond the artifact | the boot, guard, event-log, session-lifecycle, git and deploy cases — this is the cheap majority |
-| a Docker daemon | the container, isolation, image and build cases, the install cases in their container, and `case_docker_preflight` |
-| `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the mount and reconcile cases, and the two install cases |
+| a Docker daemon | the container, isolation, image and build cases, five of the seven deploy cases in their container, and `case_docker_preflight` |
+| `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the mount and reconcile cases, and the five deploy cases that boot a machine in a container |
 | python3 | the cases that read a database or speak a socket by hand, and `case_web_update` (it needs `free_port`) |
 | a network for one pinned base | the two product images and the project image: a host that cannot fetch is red here, not quiet |
-| a path short enough for `AF_UNIX` | `case_upgrade` and `case_web_update`, which bind a socket under the checkout and print `SKIP … the socket path is <n> bytes and AF_UNIX caps one at 107` instead |
+| a path short enough for `AF_UNIX` | `case_web_update`, whose drain socket is under the checkout, and `case_deploy_ssh` and `case_deploy_with_gate`, whose own sockets are under `$WORK`: each prints `SKIP … the socket path is <n> bytes and AF_UNIX caps one at 107` rather than failing. The five other deploy cases bind inside a container, where the tree is mounted a second time at a short path (`deploy_short_tree`) |
 
 ## Four traps, in the order they bite
 
-1. **A stale `dist/` makes `cargo test` red before any build phase has rebuilt it.** `tests/rollback.rs`,
-   `tests/images.rs` and `tests/upgrade.rs` use the shipped artifact as the release they switch to, and read its
-   `version --json`. An artifact built before the newest migration reports schema 7 while the database is at 8, so
-   seven rollback tests fail with `reports schema 7 and the database … records 8`. The phase order is `test` then
-   `build`, so the repair is `scripts/build.sh` by hand, not a code change.
+1. **`--no-build` measures whatever is already in `dist/`.** The `serve` cases are facts about that file — the deploy
+   cases install it, switch to it, and read its `version --json` — so an artifact built before the newest migration
+   reports one schema while the database records another, and cases fail about the artifact rather than about the tree.
+   The full gate's phase order is `test` then `build`, which is what keeps a green run honest; a `--no-build` run after
+   a migration is repaired by `scripts/build.sh` by hand, not by a code change.
 2. **The build phase is red on a dirty tree** — by design: the artifact's `git_tag` must be this tree's, and a
    `-dirty` describe is not.
-3. **`case_server_service` fails on a checkout that lives under the default `projects_root`.** The config pass refuses
-   a `data_root` inside `projects_root` ("deleting data must never touch a repository"), and the case puts its data
-   root under `target/`. On this machine the repository is at `~/.local/share/holosmith/projects/holosmith`, which *is*
-   inside the default projects root, so a run started from that checkout exits 1 there and stops. This run was a worktree
-   under `~/.local/share/holosmith/worktrees/…`, outside the default projects root — so is a checkout whose config
-   carries a `projects_root` line — and the case measured 8 s and passed.
-4. **A deep checkout path costs `case_upgrade` and `case_web_update`, the two cases that bind a socket under the
-   checkout.** This run's path is 132 bytes at `target/verify-upgrade-<pid>/data/run/drain.sock` and 128 at
-   `target/verify-web-<pid>/data/run/drain.sock`, both against `AF_UNIX`'s cap of 107, so both cases printed the `SKIP`
-   above and the promotion was not measured here.
+3. **The deploy cases want a container, not a daemon-facing boot.** A run's unit has to be the one the account's user
+   manager loads, which needs a `/etc/passwd` whose home is inside a scratch tree, so five of the seven run the artifact
+   as a machine of its own in a container — `SKIP` on a host with no daemon or no `$HOLOSMITH_TEST_IMAGE`, and each
+   `SKIP` sentence names which. Their tree must also be a path the daemon can see: theirs is under `target/`, never a
+   `mktemp -d` under a tmpfs `/tmp`, which the daemon turns into an empty root-owned directory.
+4. **A deep checkout path costs `case_web_update`, the one case that binds a socket under it.** This run's path was
+   128 bytes at `target/verify-web-<pid>/data/run/drain.sock`, against `AF_UNIX`'s cap of 107, so it printed the `SKIP`
+   above and the route pair was not measured here. The deploy cases are unaffected: `case_deploy_with_gate` and
+   `case_deploy_ssh` put their own sockets under `$WORK`, and the five that boot a machine do it in a **container**,
+   where the tree is mounted a second time at `deploy_short_tree` — a mount source must be the path the daemon can see,
+   and the name inside the container can be short.
 
 ## Re-measuring
 

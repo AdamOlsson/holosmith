@@ -538,7 +538,7 @@ impl Store {
     ///
     /// [`load`](Self::load) already **reads** such a file correctly — the row is a tool key in memory and never a
     /// provider — so nothing refuses it; this is what makes the file itself carry the shape this build renders, which
-    /// is what `server deploy`'s "kept" file and an operator reading it by hand both see. Only those rows move: a
+    /// is what the deploy's `keys.toml` and an operator reading it by hand both see. Only those rows move: a
     /// file without one is left byte for byte alone, whatever its whitespace or table order.
     pub fn normalize(&self) -> Result<bool, KeyError> {
         let _guard = lock();
@@ -617,7 +617,11 @@ impl Store {
 /// report a mode nothing in the product chose. `create_dir_all` is what reaches the data root here — the
 /// store lives one level below it — so the mode is set only when the parent did not exist, and an operator's own
 /// mode is left alone.
-fn create_directories(directory: &Path) -> io::Result<()> {
+///
+/// `pub(crate)` because the VAPID pair lives in this directory too: [`crate::vapid::ensure`] creates it through this
+/// function and writes it through [`write_file`], so the two secrets cannot end up with two modes or two answers to
+/// "what may the directory be".
+pub(crate) fn create_directories(directory: &Path) -> io::Result<()> {
     let data_root = directory.parent();
     let created = data_root.is_some_and(|root| !root.exists());
     fs::create_dir_all(directory)?;
@@ -635,7 +639,7 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The empty store, which is what `ensure_file` creates and what `server deploy` stages.
+/// The empty store, which is what `ensure_file` creates and what a deploy's tree phase stages.
 ///
 /// `pub(crate)` rather than private because the deploy writes this file's *creation* from its own step: the one
 /// spelling of "an empty key store" has to be the one `key list` reads, or a deploy would create a file the key
@@ -646,7 +650,13 @@ pub(crate) fn empty_text() -> String {
     render(&Secrets::default())
 }
 
-fn write_file(path: &Path, text: &str) -> Result<(), KeyError> {
+/// One secret written, mode 0600, through a temporary file in the same directory and one rename.
+///
+/// Every writer of a file under `secrets/` goes through this: the key store's own writes, and the VAPID pair's single
+/// generation ([`crate::vapid::ensure`]). The temporary file is created 0600 and the final mode is set again after the
+/// rename, so there is no window in which a secret is world-readable — and a reader watching the directory sees
+/// either nothing or a whole file.
+pub(crate) fn write_file(path: &Path, text: &str) -> Result<(), KeyError> {
     let temporary = path.with_extension("tmp");
     let mut file = OpenOptions::new()
         .create(true)
@@ -929,7 +939,7 @@ mod tests {
 
     /// `key set` is the documented step after a deploy, and it can be the *first* thing that makes the data root.
     ///
-    /// Three creators write that directory's mode — `serve`'s boot, this store, and `server deploy`'s step 2 — and
+    /// Three creators write that directory's mode — `serve`'s boot, this store, and the deploy's tree phase — and
     /// `doctor`'s `perms` finding compares it with the deploy's 0755. `create_dir_all` would give the umask's 0775,
     /// which is the mode this machine's umask produces, so a permissive-umask machine is the one this test bites on
     ///
