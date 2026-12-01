@@ -12,7 +12,7 @@
 //!   never ran `server deploy` — or whose tags a `docker rmi`, a failed deploy or the gate's own image case removed —
 //!   meets a missing base before it meets a missing project image. The base is the cheaper build and the one a recipe
 //!   depends on, so ensuring it first is what makes a project's build a single attempt rather than one that fails
-//!   inside `FROM`. Its build is `server deploy`'s step 3: the same [`crate::images::ensure`] over the same embedded
+//!   inside `FROM`. Its build is the deploy's images phase: the same [`crate::images::ensure`] over the same embedded
 //!   bytes with the same [`crate::images::Expectation`], so a machine cannot end up with a base whose labels came from
 //!   a different path than a deploy's.
 //! - **Two locks, both files under the data root, and the machine's is the one that excludes.** The machine's lock is
@@ -164,7 +164,7 @@ pub fn ensure(
     let mut built = Vec::new();
     // The base only when this machine's sessions actually run it: a `base_image` naming another image — a hand-built
     // one, or a project's own tag an operator pointed the key at — is not the recipe Holosmith embedded, so a build here
-    // would be this program guessing what an image it has never seen should be. `server deploy`'s step 3 builds the
+    // would be this program guessing what an image it has never seen should be. the deploy's images phase builds the
     // two it owns.
     if settings.image == images::base_image() {
         // `Currency::Missing` and not the caller's: `--force` names the subject it was given, and the base is this
@@ -242,7 +242,7 @@ pub fn ensure_base(
 /// The read is the tag's existence and nothing else: the base carries this binary's labels, so a deploy's skip rule
 /// compares four of them, but a session only has to *run* it — and a tag that is there was built by something, which
 /// is the same answer `projectimage::resolve` gives a project's own image. A base whose labels are another release's
-/// is `server deploy`'s question, and it is asked by a deploy.
+/// is a deploy's question, and it is asked by a deploy.
 fn base(
     docker: &Docker,
     settings: &ContainerSettings,

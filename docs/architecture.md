@@ -65,12 +65,13 @@ the project's tag after, one build at a time per machine, with the whole log und
 
 **Release and self-development.** The binary embeds the web app, migrations and the Docker build recipes. A release
 artifact is built by the tree's own `scripts/build.sh`, which leaves `dist/<triple>/holosmith` and its digest beside it;
-`smoke` proves a candidate against the real daemon with a
-recorded turn; `upgrade` runs the review gate, smoke, image builds, drain, backup, release switch and health poll;
-`rollback` walks the release tree one step back. Migrations are expand/contract, so switching back is safe. Nothing
-on the wire promotes a release today, and the decision for when one does — a transient unit running the whole
-container gate in place of the review flag, with the tailnet as the authority that presses — is
-[ADR-0110](adr/0110-a-promotion-is-a-pass-of-the-gate-in-a-transient-unit.md).
+`smoke` proves a candidate against the real daemon with a recorded turn; and the machine's lifecycle is
+**`scripts/deploy.sh`**, a repository script rather than a verb — the binary is the server (ADR-0134). One run decides
+its mode from bytes and walks that mode's phases: an **upgrade** is the candidate's gate (`--with-gate`), smoke, the
+image builds, a drain, the release directory, the switch, a restart and a twenty-second poll, then the prune; a
+**rollback** walks the release tree one step back. Migrations are expand/contract, so switching back is safe. A
+promotion can also be pressed from the app: `POST /api/update` starts the candidate tree's own script in a transient
+unit, and the tailnet is the authority that presses — [ADR-0110](adr/0110-a-promotion-is-a-pass-of-the-gate-in-a-transient-unit.md).
 
 **A project is a repository directly inside `projects_root`** with a real `.git` directory; submodules and
 `extensions.worktreeConfig` are refused with `422 git_not_directory`, because those are the shapes that cannot be

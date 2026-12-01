@@ -2,8 +2,10 @@
 
 Read this when one browser tab should drive sessions on more than one machine. [Back to README](../README.md).
 
-One page, several machines: `holosmith install` on a `role = "hub"` config on the always-on box, then `holosmith hub
-host add <name> <url>` there and `allowed_hubs = ["<hub node name>"]` on this one. A hub runs no containers, so it
+One page, several machines: an always-on box whose config says `role = "hub"`, then `scripts/deploy.sh` on it, then
+`holosmith hub host add <name> <url>` there and `allowed_hubs = ["<hub node name>"]` on this one. **The config file comes
+first**: `--role hub` is the half a run installs and not a machine's role, so on a box with no config — whose default is
+`both` — it builds no images and its preflight still asks the Docker and git questions. A hub runs no containers, so it
 needs neither Docker nor a provider key.
 
 ## The registry

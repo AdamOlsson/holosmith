@@ -9,7 +9,7 @@
 //! - **A refusal is one sentence on stderr and exit 1, with no report and no resume command.** `--purge` over live
 //!   sessions is an argument the command cannot honour, not a step that failed — running it again would be refused
 //!   the same way, and the sentence already names the `--force` that overrides it.
-//! - **A failed step prints the resume command**, `server deploy`'s shape: the command that just ran, with the same
+//! - **A failed step prints the resume command**, a deploy's shape: the command that just ran, with the same
 //!   `--config` and `--root` made absolute, and `--purge`/`--force` only when this run had them. Every step reads
 //!   before it applies, so re-running *is* the recovery.
 
@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::config::{Config, LoadError};
-use crate::deploy::Root;
 use crate::docker::Docker;
+use crate::paths::Root;
 use crate::uninstall::{self, Args};
 
 /// What the command line asked for: the config every command reads, the install tree, and the two flags.
@@ -43,8 +43,8 @@ pub fn run(args: UninstallArgs) -> ExitCode {
         }
     };
     let root = Root::resolve(args.root.clone(), args.config.clone());
-    // The one config the steps see: the two roots moved under the root, and every machine fact untouched — the same
-    // contract `server deploy` hands its steps (see `deploy::run`).
+    // The one config the steps see: the two roots moved under the root, and every machine fact untouched — the move
+    // `Root::config` states, which is the one `scripts/deploy.sh`'s tree phase renders into the file it writes.
     let deployed = root.config(&loaded.config);
     let tools = uninstall::Tools::default();
     let machine = Docker::new(deployed.docker_host.clone());
@@ -76,13 +76,13 @@ fn resume(args: &UninstallArgs) -> String {
     if let Some(config) = &args.config {
         command.push_str(&format!(
             " --config {}",
-            crate::deploy::absolute(config).display()
+            crate::paths::absolute(config).display()
         ));
     }
     if let Some(root) = &args.root {
         command.push_str(&format!(
             " --root {}",
-            crate::deploy::absolute(root).display()
+            crate::paths::absolute(root).display()
         ));
     }
     if args.purge {

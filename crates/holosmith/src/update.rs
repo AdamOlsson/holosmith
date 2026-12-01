@@ -1,12 +1,12 @@
 //! A promotion's launcher: one transient user unit, started from inside `serve`.
 //!
-//! A promotion started from a request cannot be a child of the process it restarts. [`crate::deploy::unit_text`]
-//! renders `KillMode=mixed` with `TimeoutStopSec=30s`, so the `systemctl --user restart` a promotion performs sends
-//! `SIGKILL` to every process in `holosmith.service`'s cgroup as soon as the main one exits — and the promotion's
-//! whole promise lives *after* that restart: the twenty-second `/api/health` poll ([`crate::promote::WINDOW`]) and
-//! the switch back to the previous release when the candidate does not answer. So the job is started as a
-//! **transient user unit** of the operator's own user manager (ADR-0110 D4): a unit of its own is outside the
-//! service's cgroup, and it outlives the restart it performs.
+//! A promotion started from a request cannot be a child of the process it restarts. The unit `scripts/deploy.sh`
+//! installs from `scripts/deploy/holosmith.service.in` renders `KillMode=mixed` with `TimeoutStopSec=30s`, so the
+//! `systemctl --user restart` a promotion performs sends `SIGKILL` to every process in `holosmith.service`'s cgroup as
+//! soon as the main one exits — and the promotion's whole promise lives *after* that restart: the twenty-second
+//! `/api/health` poll the script's restart phase makes, and the switch back to the previous release when the
+//! candidate does not answer. So the job is started as a **transient user unit** of the operator's own user manager
+//! (ADR-0110 D4): a unit of its own is outside the service's cgroup, and it outlives the restart it performs.
 //!
 //! One start is
 //!
@@ -26,7 +26,7 @@
 //!   the gate's `FAIL` lines on stdout and the sentence a program that could not be run leaves on stderr — is what an
 //!   operator reads after the restart. `append:` is what lets a second run's output sit beside the first's rather
 //!   than replace it.
-//! - **The log's mode is the machine's, not the manager's.** `UMask=0077` is the property [`crate::deploy::unit_text`]
+//! - **The log's mode is the machine's, not the manager's.** `UMask=0077` is the property the service unit
 //!   already renders for the service, so the job's file is created the way every other file the machine writes under the
 //!   data root is: `0666 & ~0077 = 0600`. Left to itself the job inherits the **user manager's** default umask — `0002`
 //!   on the machine this was measured on — and the file a promotion writes most of would be `-rw-rw-r--` while the rest
@@ -65,7 +65,30 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::deploy::Tools;
+/// The two programs a promotion's launch runs, as a seam.
+///
+/// [`crate::preflight::Tools`]' idea applied to the one manager both jobs share: `systemd-run` starts the job outside
+/// the service's cgroup, and `systemctl` is asked two questions about the same manager — `is-active` about a unit that
+/// a refused start may name, and `--version` about the floor the job's properties need. They are `PathBuf`s for that
+/// seam's reason: this crate denies `unsafe` and so cannot set `PATH`, which leaves naming the program as the only way
+/// a test can point a start at a script it wrote.
+#[derive(Debug, Clone)]
+pub struct Tools {
+    /// `systemctl`: the manager's questions — `is-active` and `--version`.
+    pub systemctl: PathBuf,
+    /// `systemd-run`: the transient unit that is one job.
+    pub systemd_run: PathBuf,
+}
+
+impl Default for Tools {
+    /// The programs from `PATH`, which is what a machine has.
+    fn default() -> Self {
+        Self {
+            systemctl: PathBuf::from("systemctl"),
+            systemd_run: PathBuf::from("systemd-run"),
+        }
+    }
+}
 
 /// The transient unit's name, which is also the lock and the name both children spell.
 ///
@@ -118,7 +141,7 @@ pub enum Answer {
 
 /// The file a machine's job writes under its data root: `<data>/update.log`.
 ///
-/// A function of the data root rather than of a [`crate::deploy::Root`], because the root a machine *serves* from is
+/// A function of the data root rather than of a [`crate::paths::Root`], because the root a machine *serves* from is
 /// its config's `data_root` — `[storage] data_dir` may move it — and that is the directory the API reads the log out
 /// of after the restart.
 pub fn log_path(data_root: &Path) -> PathBuf {
@@ -193,8 +216,8 @@ pub fn below_floor(tools: &Tools) -> Option<String> {
 /// systemd's sentence: `already exists` is prose, and a route's `409` has to be a measurement. `Err` is one sentence
 /// naming the child that failed and what that means.
 ///
-/// A machine with no `systemd-run` is that `Err`, in these words: it cannot promote at all today, because the
-/// pipeline's restart is `systemctl --user restart` ([`crate::promote`]) and a promotion started as a child of the
+/// A machine with no `systemd-run` is that `Err`, in these words: it cannot promote at all today, because the run's
+/// restart is `systemctl --user restart` (a phase of `scripts/deploy.sh`) and a promotion started as a child of the
 /// service that restart stops would be killed before its health poll. That is the attempt's refusal and not the
 /// boot's — `serve` asks nothing about it.
 pub fn start(tools: &Tools, data_root: &Path, job: &Job<'_>) -> Result<Answer, String> {
@@ -326,8 +349,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use super::{Answer, FLOOR, Job, LOG, UNIT_NAME, below_floor, log_path, major, start};
-    use crate::deploy;
+    use super::{Answer, FLOOR, Job, LOG, Tools, UNIT_NAME, below_floor, log_path, major, start};
 
     /// A directory of this test's own, emptied first: the stand-ins and the argv each one records go here, and no
     /// two tests share it.
@@ -408,10 +430,9 @@ mod tests {
         // A stand-in that would answer "active" if it were asked: a start that succeeded must not ask, and the empty
         // record is the assertion.
         let (manager, asked) = stand_in(&dir, "systemctl", 0, "");
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemd_run: runner,
             systemctl: manager,
-            ..deploy::Tools::default()
         };
         let data_root = dir.join("data");
         let source = dir.join("source");
@@ -476,10 +497,9 @@ mod tests {
             "Unit holosmith-update.service already exists.",
         );
         let (manager, asked) = stand_in(&dir, "systemctl", 0, "");
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemd_run: runner,
             systemctl: manager,
-            ..deploy::Tools::default()
         };
         let data_root = dir.join("data");
         let source = dir.join("source");
@@ -529,10 +549,9 @@ mod tests {
         );
         // `is-active`'s non-zero exit for an inactive unit.
         let (manager, _) = stand_in(&dir, "systemctl", 3, "");
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemd_run: runner,
             systemctl: manager,
-            ..deploy::Tools::default()
         };
         let data_root = dir.join("data");
         let source = dir.join("source");
@@ -569,10 +588,9 @@ mod tests {
     fn a_machine_without_systemd_run_is_one_sentence_and_no_second_child() {
         let dir = scratch("no-runner");
         let (manager, asked) = stand_in(&dir, "systemctl", 0, "");
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemd_run: dir.join("no-systemd-run-here"),
             systemctl: manager,
-            ..deploy::Tools::default()
         };
         let data_root = dir.join("data");
         let source = dir.join("source");
@@ -621,10 +639,9 @@ mod tests {
             1,
             "Unit holosmith-update.service already exists.",
         );
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemd_run: runner,
             systemctl: dir.join("no-systemctl-here"),
-            ..deploy::Tools::default()
         };
         let data_root = dir.join("data");
         let source = dir.join("source");
@@ -668,10 +685,9 @@ mod tests {
             1,
             "Failed to connect to bus: No medium found",
         );
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemd_run: runner,
             systemctl: manager,
-            ..deploy::Tools::default()
         };
         let data_root = dir.join("data");
         let source = dir.join("source");
@@ -727,9 +743,9 @@ mod tests {
         let dir = scratch("version-argv");
         let (manager, asked) =
             answering(&dir, "systemctl", 0, "systemd 255 (255.4-1ubuntu8.18)", "");
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemctl: manager,
-            ..deploy::Tools::default()
+            ..Tools::default()
         };
 
         assert_eq!(
@@ -754,9 +770,9 @@ mod tests {
             ("newer", "systemd 255 (255.4-1ubuntu8.18)"),
         ] {
             let (manager, _) = answering(&dir, &format!("systemctl-{label}"), 0, said, "");
-            let tools = deploy::Tools {
+            let tools = Tools {
                 systemctl: manager,
-                ..deploy::Tools::default()
+                ..Tools::default()
             };
             assert_eq!(below_floor(&tools), None, "{said} is not below the floor");
         }
@@ -768,9 +784,9 @@ mod tests {
     fn a_manager_below_the_floor_is_one_sentence_naming_both_numbers() {
         let dir = scratch("version-below");
         let (manager, _) = answering(&dir, "systemctl", 0, "systemd 239 (239-1)", "");
-        let tools = deploy::Tools {
+        let tools = Tools {
             systemctl: manager,
-            ..deploy::Tools::default()
+            ..Tools::default()
         };
 
         let said = below_floor(&tools).expect("239 is below the floor");
@@ -800,9 +816,9 @@ mod tests {
     fn a_version_that_could_not_be_measured_refuses_nothing() {
         let dir = scratch("version-unmeasured");
         // A manager that is not there at all: a container, or a `serve` on a machine with no systemd.
-        let missing = deploy::Tools {
+        let missing = Tools {
             systemctl: dir.join("no-systemctl-here"),
-            ..deploy::Tools::default()
+            ..Tools::default()
         };
         assert_eq!(below_floor(&missing), None);
 
@@ -812,9 +828,9 @@ mod tests {
             ("unparsable", 0, "something else entirely"),
         ] {
             let (manager, _) = answering(&dir, &format!("systemctl-{label}"), status, stdout, "");
-            let tools = deploy::Tools {
+            let tools = Tools {
                 systemctl: manager,
-                ..deploy::Tools::default()
+                ..Tools::default()
             };
             assert_eq!(
                 below_floor(&tools),

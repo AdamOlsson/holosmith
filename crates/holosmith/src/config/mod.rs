@@ -21,7 +21,7 @@ use toml_edit::Document;
 pub use duration::Duration;
 pub use editor::{Editor, EditorError};
 pub use problem::Problems;
-pub use render::{RenderError, render, render_show};
+pub use render::{RenderError, Resolved, render, render_show, resolved};
 
 use problem::{Position, Problem};
 
@@ -65,7 +65,7 @@ pub const RUN_DIR: &str = "run";
 /// `--config` names another file.
 pub fn root() -> PathBuf {
     std::env::var_os(ROOT_ENV).map_or_else(default_root, |root| {
-        crate::deploy::absolute(&PathBuf::from(root))
+        crate::paths::absolute(&PathBuf::from(root))
     })
 }
 
@@ -444,7 +444,7 @@ pub struct Config {
     pub data_root: PathBuf,
     pub projects_root: PathBuf,
     /// The image Holosmith owns and a project extends: what a session runs when its project carries no recipe of
-    /// its own, the base a project's own recipe builds on, and the one `server deploy`'s step 3 builds
+    /// its own, the base a project's own recipe builds on, and the one the deploy's images phase builds
     /// ([`crate::projectimage::resolve`]).
     ///
     /// The default names the image a deployed machine already has: `holosmith-base:<this binary's version>` —

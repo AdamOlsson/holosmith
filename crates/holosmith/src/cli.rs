@@ -59,6 +59,15 @@ pub enum Cmd {
         /// Everything `--quick` has, plus the network self-test, the proxies and the agent image's pi version.
         #[arg(long)]
         full: bool,
+        /// Read the quick list the way `scripts/deploy.sh`'s preflight phase reads it: a held port, a wrong mode in
+        /// the install tree and a `current` that does not resolve are what that run repairs, so they are remarks here
+        /// and the exit code answers only the findings it cannot repair.
+        ///
+        /// It implies `--quick`, which is already this verb's default, and it means nothing with `--full` — that
+        /// depth is the machine *after* a start, where a held port is the pass. A caller reads the exit code, so
+        /// this mode answers one: 0 when an install could go ahead on this machine, 1 when it could not.
+        #[arg(long, conflicts_with = "full")]
+        deploy: bool,
         /// The root to examine instead of `HOLOSMITH_ROOT`'s — the directory the data root, the release tree and
         /// the unit live under. The config is `--config`'s, because it is not part of the root.
         #[arg(long, value_name = "DIR")]
@@ -68,78 +77,6 @@ pub enum Cmd {
     Key {
         #[command(subcommand)]
         action: KeyAction,
-    },
-    /// Update this machine: the whole gate as the verification, then the promotion, as one command.
-    ///
-    /// The candidate is the `master` of the clean checkout `[update] source` names. The verification is that tree's
-    /// own `scripts/verify-in-container.sh`, run in the image the running release deployed, which builds the artifact
-    /// and the candidate's own product images; a green gate is the acknowledgement, so there is no
-    /// `--acknowledge-review` here. The promotion is then `upgrade`'s pipeline run on the artifact the gate left, one
-    /// printed line per step. A gate that fails asks the machine nothing — no smoke run, no drain, no backup.
-    ///
-    /// Exit 0 only when the candidate is live, 1 for every other ending, and `--report` writes one JSON object saying
-    /// which: the candidate, the gate's command and exit code, the artifact and its digest, each step's ending and
-    /// the final state. It is written for every ending, because a job's caller reads that file and not a terminal.
-    Update {
-        /// The file the run's report is written to, as one JSON object, whatever the ending. Absent means nothing is
-        /// written.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// How long the drain may wait for the turns that are running (`10m`, `500ms`).
-        #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_wait)]
-        wait: std::time::Duration,
-        /// Promote into this root instead of `HOLOSMITH_ROOT`'s.
-        ///
-        /// The same meaning as `upgrade --root`: the releases and `current` live under it.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
-    },
-    /// Promote a new version: the whole pipeline, one printed line per step.
-    ///
-    /// The review gate acknowledged, the host smoke test, the images when they changed, the drain, a database
-    /// backup, the release directory, the `current` symlink, `systemctl --user restart` and a 20-second health poll
-    /// that puts the previous release back when the candidate does not answer. Every refusal leaves the machine as it
-    /// found it, and says so — except that a failure after the drain leaves it draining, which the sentence names.
-    ///
-    /// The promotion on its own: `holosmith update` is the same pipeline with the gate in front of it and no
-    /// acknowledgement to give.
-    Upgrade {
-        /// The candidate: the file a promotion is about to make live.
-        #[arg(value_name = "BINARY")]
-        binary: PathBuf,
-        /// Item 12's diff review, acknowledged. A promotion without it is refused: that review is the real gate.
-        #[arg(long)]
-        acknowledge_review: bool,
-        /// How long the drain may wait for the turns that are running (`10m`, `500ms`).
-        #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_wait)]
-        wait: std::time::Duration,
-        /// Promote into this root instead of `HOLOSMITH_ROOT`'s.
-        ///
-        /// The same meaning as `server deploy --root`: the releases and `current` live under it. The restart goes
-        /// through the operator's own `systemctl --user`, so it is the same user manager whichever root this run
-        /// writes — the unit beside the config, not a file under the root.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
-    },
-    /// Go back one release: switch `current` to the release before the live one, drain, restart and verify.
-    ///
-    /// The emergency brake for a promotion that passed its health check but turned out to be wrong. It drains first,
-    /// switches `current` **back one release in the tree's own order**, restarts the unit and polls `/api/health` for
-    /// a process younger than that restart. There is no review acknowledgement: the review is a pre-promotion
-    /// gate, and a rollback is the command that undoes a promotion. The database is never restored — the migration
-    /// rule (expand/contract) is what makes switching back safe.
-    Rollback {
-        /// The release to switch to, by tag. Absent means the release the live one replaced.
-        #[arg(long, value_name = "TAG")]
-        to: Option<String>,
-        /// How long the drain may wait for the turns that are running (`10m`, `500ms`).
-        #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = parse_wait)]
-        wait: std::time::Duration,
-        /// Roll back into this root instead of `HOLOSMITH_ROOT`'s.
-        ///
-        /// The same meaning as `upgrade --root`: the releases and `current` live under it.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
     },
     /// Container helpers, used inside a session's container.
     Container {
@@ -163,7 +100,21 @@ pub enum Cmd {
     },
     /// What this machine is and what it is doing: role, version, uptime, session counts, the proxies, and the
     /// health of the machines registered with it.
-    Status,
+    ///
+    /// With `--wait` it does one job instead: it polls `/api/health` until a process that started after `--since`
+    /// answers, so a script that has just restarted the unit can ask one question and read one exit code.
+    Status {
+        /// Wait this long for a process younger than `--since` to answer `/api/health` (`30s`, `2m`).
+        #[arg(long, value_name = "DURATION", value_parser = parse_wait)]
+        wait: Option<std::time::Duration>,
+        /// The unix second the answering process must have started after — when the restart was asked for.
+        ///
+        /// Absent means the moment the wait began. A process started after it is the only evidence that something
+        /// new is serving: every build of this program reports the same version, so the version alone would be
+        /// satisfied by the process the restart replaced.
+        #[arg(long, value_name = "UNIX", requires = "wait")]
+        since: Option<u64>,
+    },
     /// The server's log from journald, or one session's log (`-f` follows either).
     Logs {
         /// Keep printing what arrives.
@@ -199,44 +150,19 @@ pub enum Cmd {
         #[arg(long, value_name = "PATH")]
         admin_dir: Option<PathBuf>,
     },
-    /// Install this machine's own half and start it: one command from nothing to a serving machine.
-    ///
-    /// It checks the daemon's group first, runs the deploy for the half this machine's config asks for (`hub`
-    /// installs the hub's, `server` and `both` the server's), enables the unit through this account's own systemd
-    /// manager, sets linger so the daemon starts at boot, and waits for `/api/health`. It runs no `sudo` and asks
-    /// no questions: anything that needs root is printed for you to run. Re-running is safe and changes nothing.
-    Install {
-        /// Print what each step would do and change nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Print every step's full sentence, the install tree and the tally, as earlier releases did.
-        #[arg(long)]
-        verbose: bool,
-        /// Install into this directory instead of `HOLOSMITH_ROOT`'s (default `~/.local/share/holosmith`).
-        ///
-        /// The root is one directory: the data root, the release tree and the projects. It moves the state and
-        /// only the state — the config is `--config`'s, `~/.config/holosmith.toml` by default.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
-    },
-    /// Install and start a server on this machine.
-    Server {
-        #[command(subcommand)]
-        action: ServerAction,
-    },
-    /// Install and start a hub on this machine, and manage the machines it forwards to.
+    /// Manage the machines this hub forwards to.
     Hub {
         #[command(subcommand)]
         action: HubAction,
     },
-    /// Build a project's image, or the base image, without waiting for a session to need it — or run one command
-    /// in a project's image, in a session's shape.
+    /// Build a project's image, the base image, or both images this binary belongs in, without waiting for a session
+    /// to need them — or run one command in a project's image, in a session's shape.
     ///
     /// A project's sessions run `hs-<project>:<digest>`, a content address over its `docker/Dockerfile` and the base
     /// image's tag, and the first session that needs one builds it — under a lock, so two creates do not run one
     /// build. `build` is that build on its own: a fresh machine should not pay six minutes of it inside somebody's
-    /// first turn. `run` is the same image with one command in it, so a project's CI can check the image its
-    /// sessions will run.
+    /// first turn, and `build --product` is the same verb for the two product images a machine runs. `run` is
+    /// the same image with one command in it, so a project's CI can check the image its sessions will run.
     Image {
         #[command(subcommand)]
         action: ImageAction,
@@ -254,76 +180,9 @@ pub enum Cmd {
     },
 }
 
-/// What `server` does.
-#[derive(Debug, Subcommand)]
-pub enum ServerAction {
-    /// Run the deploy's seven steps in order, each checking the current state first. Re-running is safe.
-    ///
-    /// On a machine whose config says `hub` this installs the **server half** and leaves the config `both`: a role
-    /// is not a reason to refuse a deploy.
-    Deploy {
-        /// Print each step's plan and change nothing. A broken machine still exits non-zero.
-        #[arg(long)]
-        dry_run: bool,
-        /// Print every step's full sentence, the install tree and the tally, as earlier releases did.
-        ///
-        /// Without it a report is one line per step: the mark for its word, and the commands a step leaves to you.
-        #[arg(long)]
-        verbose: bool,
-        /// Install into this directory instead of `HOLOSMITH_ROOT`'s (default `~/.local/share/holosmith`).
-        ///
-        /// The root is one directory: the data root, the release tree and the projects. It moves the state and
-        /// only the state — the config is `--config`'s, `~/.config/holosmith.toml` by default.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
-        /// Install on another machine: copy this binary there over ssh, verify the copy, and run the same deploy
-        /// there as the login's own account, because a machine is the account that runs it (the deploy escalates
-        /// nothing).
-        #[arg(long, value_name = "USER@HOST")]
-        ssh: Option<String>,
-        /// Send this file instead of the binary this command is running. It must be built for the target's
-        /// architecture: a mismatch is refused before anything is copied, and this flag is how a matching build is
-        /// supplied.
-        #[arg(long, requires = "ssh", value_name = "PATH")]
-        binary: Option<PathBuf>,
-    },
-}
-
-/// What `hub` does: install this machine as a hub, or manage the registry it forwards with.
+/// What `hub` does: manage the registry it forwards with.
 #[derive(Debug, Subcommand)]
 pub enum HubAction {
-    /// Steps 1, 2, 5, 6 and 7 of the deploy, each checking the current state first. No image is built and no proxy is
-    /// started, because a hub runs no containers. Re-running is safe.
-    ///
-    /// On a machine whose config says `server` this installs the **hub half** and leaves the config `both`.
-    Deploy {
-        /// Print each step's plan and change nothing. A broken machine still exits non-zero.
-        #[arg(long)]
-        dry_run: bool,
-        /// Print every step's full sentence, the install tree and the tally, as earlier releases did.
-        ///
-        /// Without it a report is one line per step: the mark for its word, and the commands a step leaves to you.
-        #[arg(long)]
-        verbose: bool,
-        /// Install into this root instead of `HOLOSMITH_ROOT`'s (default `~/.local/share/holosmith`).
-        ///
-        /// The root is one directory: the data root, the release tree and the projects. It moves the state and
-        /// only the state — the config is `--config`'s, `~/.config/holosmith.toml` by default. The deploy never
-        /// escalates, so what it needs is a root this user can write, which is the tree a test or a by-hand
-        /// install owns.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
-        /// Install on another machine: copy this binary there over ssh, verify the copy, and run the same deploy
-        /// there as the login's own account, because a machine is the account that runs it (the deploy escalates
-        /// nothing).
-        #[arg(long, value_name = "USER@HOST")]
-        ssh: Option<String>,
-        /// Send this file instead of the binary this command is running. It must be built for the target's
-        /// architecture: a mismatch is refused before anything is copied, and this flag is how a matching build is
-        /// supplied.
-        #[arg(long, requires = "ssh", value_name = "PATH")]
-        binary: Option<PathBuf>,
-    },
     /// Manage this machine's host registry — the machines it forwards to — with the API's own checks.
     Host {
         #[command(subcommand)]
@@ -357,7 +216,7 @@ pub enum HostAction {
 /// What `image` does: build what a session's `docker run` would otherwise have to build itself.
 #[derive(Debug, Subcommand)]
 pub enum ImageAction {
-    /// Build one project's image from its own recipe, and the base image it builds `FROM` first.
+    /// Build one project's image from its own recipe, the base image, or both product images for this binary.
     ///
     /// Nothing is rebuilt when the tag is already there: the tag is a digest over the recipe and the base image's
     /// tag, so "it exists" is the whole currency question. Re-running is therefore free, and `--force` is the one way
@@ -368,19 +227,31 @@ pub enum ImageAction {
     ///
     /// Exit 1 is a build that failed, with the tail of what the daemon said on stderr and the path of the whole log
     /// beside it. Exit 4 is a build whose pinned fetch did not answer — musl.cc unreachable while the image builds —
-    /// which is this machine's network rather than the recipe, and the same code `server deploy`'s image step answers.
+    /// which is this machine's network rather than the recipe, and the same code `scripts/deploy.sh`'s image phase
+    /// forwards.
     Build {
-        /// The project whose image to build. Absent with `--base`.
+        /// The project whose image to build. Absent with `--base` or `--product`.
         #[arg(
             value_name = "PROJECT",
-            required_unless_present = "base",
-            conflicts_with = "base"
+            required_unless_present_any = ["base", "product"],
+            conflicts_with_all = ["base", "product"]
         )]
         project: Option<String>,
         /// Build the base image instead — `holosmith-base:<version>`, from the recipe embedded in this binary.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "product")]
         base: bool,
+        /// Build both product images for this binary — `holosmith-proxy:<version>` and `holosmith-base:<version>` —
+        /// and build nothing whose labels already say it is this binary's.
+        ///
+        /// The same read and the same build `scripts/deploy.sh`'s images phase and a promotion's image step share,
+        /// so a script that has just put a new binary on a machine can make its images before anything starts.
+        #[arg(long)]
+        product: bool,
         /// Rebuild even when the tag is already there.
+        ///
+        /// A project's content address, the base image, or both product images with `--product`: those two tags are
+        /// the version's rather than a digest, so a rebuild is what a label that disagrees with the bytes beside it
+        /// needs, and the label read is exactly what a forced run does not do.
         #[arg(long)]
         force: bool,
     },
@@ -482,7 +353,7 @@ pub enum ContainerAction {
     },
 }
 
-/// The four key subcommands.
+/// The five key subcommands.
 #[derive(Debug, Subcommand)]
 pub enum KeyAction {
     /// Read one provider's or one tool's key from stdin and store it, mode 0600.
@@ -506,15 +377,28 @@ pub enum KeyAction {
         /// The tool id (`linear`).
         tool: String,
     },
+    /// Make the machine's Web Push key pair, once: `<data>/secrets/vapid.toml`, mode 0600.
+    ///
+    /// A pair that is already there and valid is left alone, byte for byte — regenerating it would stop every push
+    /// subscription made against it — and a file that is there and is not a pair is refused rather than replaced.
+    Vapid,
 }
 
-/// The three config subcommands.
+/// The four config subcommands.
 #[derive(Debug, Subcommand)]
 pub enum ConfigAction {
     /// Report every problem in the config file.
     Validate,
     /// Print the resolved config, defaults and all, as TOML.
     Show,
+    /// Print one key's resolved value — defaults and the file's own lines together, as `show` resolves them.
+    ///
+    /// One value on stdout and nothing else, so `root=$(holosmith config get data_root)` works; a name the file
+    /// may not hold is exit 2, which is what makes a mistyped name a mistake rather than an empty string.
+    Get {
+        /// The key's name, as `config show` writes it: `role`, `data_root`, `keep_releases`, `merge.targets`.
+        key: String,
+    },
     /// Open the config file in $VISUAL or $EDITOR, then validate what was saved.
     Edit,
 }
@@ -528,4 +412,112 @@ pub enum ConfigAction {
 fn parse_wait(text: &str) -> Result<std::time::Duration, String> {
     text.parse::<crate::config::Duration>()
         .map(std::time::Duration::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command line one test typed, or clap's refusal as the sentence it would print.
+    fn parsed(arguments: &[&str]) -> Result<Cmd, String> {
+        Cli::try_parse_from(std::iter::once("holosmith").chain(arguments.iter().copied()))
+            .map(|cli| cli.cmd)
+            .map_err(|error| error.to_string())
+    }
+
+    /// One subject per `image build`: a project, `--base` or `--product`.
+    ///
+    /// The three are one question, and a call that named two of them would have to choose silently between a
+    /// project's recipe, the base's and the pair an install needs — which is the reading this group refuses.
+    #[test]
+    fn image_build_names_exactly_one_subject() {
+        for (arguments, subject) in [
+            (vec!["image", "build", "app"], "project"),
+            (vec!["image", "build", "--base"], "base"),
+            (vec!["image", "build", "--product"], "product"),
+        ] {
+            assert!(
+                parsed(&arguments).is_ok(),
+                "`{subject}` alone was refused: {:?}",
+                parsed(&arguments)
+            );
+        }
+        // Neither: clap's own refusal, which has to name the argument that is missing.
+        let neither = parsed(&["image", "build"]).expect_err("no subject was accepted");
+        assert!(neither.contains("PROJECT"), "{neither}");
+        for both in [
+            vec!["image", "build", "app", "--base"],
+            vec!["image", "build", "app", "--product"],
+            vec!["image", "build", "--base", "--product"],
+        ] {
+            assert!(
+                parsed(&both).is_err(),
+                "two subjects were accepted together: {both:?}"
+            );
+        }
+    }
+
+    /// `--deploy` is a reading of `--quick`, which is already the default, so it implies it — and `--full` is the
+    /// machine after a start, where a held port is the pass, so the two cannot be asked at once.
+    #[test]
+    fn doctor_takes_deploy_as_the_quick_lists_reading_and_never_with_full() {
+        let Cmd::Doctor {
+            quick,
+            full,
+            deploy,
+            ..
+        } = parsed(&["doctor", "--deploy"]).expect("`doctor --deploy` is a command")
+        else {
+            panic!("`doctor --deploy` did not parse as doctor");
+        };
+        assert!(deploy);
+        // `--quick`'s own flag stays false: it is the default, and `--deploy` is what makes the default readable as
+        // the install's list rather than the boot's.
+        assert!(!quick && !full);
+        assert!(parsed(&["doctor", "--quick", "--deploy"]).is_ok());
+        assert!(parsed(&["doctor", "--full", "--deploy"]).is_err());
+    }
+
+    /// A wait is a window and the instant a process must have started after; `--since` alone has no window to be
+    /// read in, so it is a usage error rather than a wait nobody asked for.
+    #[test]
+    fn status_waits_for_a_window_and_a_since_only_beside_one() {
+        let Cmd::Status { wait, since } =
+            parsed(&["status", "--wait", "30s", "--since", "1700000000"])
+                .expect("a wait with a since is a command")
+        else {
+            panic!("`status --wait` did not parse as status");
+        };
+        assert_eq!(wait, Some(std::time::Duration::from_secs(30)));
+        assert_eq!(since, Some(1_700_000_000));
+        let Cmd::Status { wait, since } =
+            parsed(&["status", "--wait", "2m"]).expect("a wait with no since is a command")
+        else {
+            panic!("`status --wait` did not parse as status");
+        };
+        assert_eq!(wait, Some(std::time::Duration::from_secs(120)));
+        assert_eq!(since, None);
+        assert!(parsed(&["status"]).is_ok());
+        // A bare number has no unit, which is the config's own refusal of the same mistake.
+        assert!(parsed(&["status", "--wait", "30"]).is_err());
+        assert!(parsed(&["status", "--since", "1700000000"]).is_err());
+    }
+
+    /// The two new leaves are one name each, and `config get` takes the key a script would spell.
+    #[test]
+    fn the_leaves_take_their_own_arguments() {
+        assert!(matches!(
+            parsed(&["config", "get", "data_root"]),
+            Ok(Cmd::Config {
+                action: ConfigAction::Get { key }
+            }) if key == "data_root"
+        ));
+        assert!(matches!(
+            parsed(&["key", "vapid"]),
+            Ok(Cmd::Key {
+                action: KeyAction::Vapid
+            })
+        ));
+        assert!(parsed(&["config", "get"]).is_err());
+    }
 }

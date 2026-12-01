@@ -14,14 +14,15 @@ use holosmith::backend::{Backends, StubBackend};
 use holosmith::clock;
 use holosmith::config::Config;
 use holosmith::db::{self, Database, OpenOptions};
-use holosmith::deploy;
 use holosmith::drain::Control;
 use holosmith::events::{self, EventWriter, StreamRegistry, WriterOptions};
 use holosmith::http::{App, AppState, Guards, RequestCounter, Routes};
 use holosmith::merge::Merges;
+use holosmith::paths;
 use holosmith::preflight;
 use holosmith::runtime::{Backend, Runtime};
 use holosmith::serve::{self, ServeOptions};
+use holosmith::update;
 use holosmith::version::VersionInfo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -109,11 +110,11 @@ pub fn state() -> AppState {
         // the fixture for the same reason: a job is told `--config` explicitly, so leaving it to the default would name
         // the developer's own `~/.config/holosmith.toml` in the argv a test reads. Nothing in this state's tests starts
         // a job, which is why the programs are the names a machine resolves and not recorders.
-        root: deploy::Root::resolve(
+        root: paths::Root::resolve(
             Some(dir.path().to_path_buf()),
             Some(dir.path().join("holosmith.toml")),
         ),
-        deploy: deploy::Tools::default(),
+        update: update::Tools::default(),
         forwarding: holosmith::forward::Forwarding::default(),
     }
 }
@@ -164,8 +165,8 @@ pub fn state_with_writer(dir: &TempDir, config: Config, options: WriterOptions) 
         drain: Control::new(),
         merges: Merges::new(),
         tools: preflight::Tools::default(),
-        root: deploy::Root::resolve(Some(dir.path().to_path_buf()), None),
-        deploy: deploy::Tools::default(),
+        root: paths::Root::resolve(Some(dir.path().to_path_buf()), None),
+        update: update::Tools::default(),
         forwarding: holosmith::forward::Forwarding::default(),
     }
 }

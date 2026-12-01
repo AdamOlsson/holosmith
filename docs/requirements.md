@@ -1,14 +1,16 @@
 # Requirements
 
-What a machine needs before it runs sessions, and what an install writes. Read this if you are preparing a machine,
+What a machine needs before it runs sessions, and what a deploy writes. Read this if you are preparing a machine,
 or wondering why one dependency is there. [Back to README](../README.md).
 
-What a **server** needs. A hub runs no sessions: it needs systemd and space for its own database, and `holosmith
-install` on a `role = "hub"` config asks neither Docker nor git question.
+What a **server** needs. A hub runs no sessions: it needs systemd and space for its own database, and
+`scripts/deploy.sh` on a machine whose config says `role = "hub"` asks neither Docker nor git question. The file comes
+first: `--role hub` is the half a run installs, the role a machine ends with is that half's union with the config's own,
+and a fresh machine's default is `both` — so `--role hub` on one builds no images and still asks both questions.
 
 | Dependency | Why |
 | --- | --- |
-| Linux with systemd (a promotion's job needs **240 or newer**) | `holosmith install` enables `holosmith.service` in your user manager, and linger is what starts it at boot; a promotion's job asks for `StandardOutput=append:` and `StandardError=append:`, which is systemd 240's spelling — a 239 does everything else, sessions included, and a press on one is refused with the version it reports (ADR-0125) |
+| Linux with systemd (a promotion's job needs **240 or newer**) | `scripts/deploy.sh` enables `holosmith.service` in your user manager, and linger is what starts it at boot; a promotion's job asks for `StandardOutput=append:` and `StandardError=append:`, which is systemd 240's spelling — a 239 does everything else, sessions included, and a press on one is refused with the version it reports (ADR-0125) |
 | Docker Engine | every session is a container on its own `--internal` network, with three proxies beside it: `hs_egress`, `hs_key` and `hs_mcp` |
 | git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree` |
 | a provider key | `opencode-go` (the default), `anthropic`, `openai` and nine more — a name it does not know is refused with the full list |
@@ -23,27 +25,28 @@ Optional, for reaching the machine from other devices:
 
 Nothing else is required: no Python or Node runtime, no database server, no reverse proxy for the local path.
 
-## What an install does
+## What a deploy does
 
-`holosmith install` is the whole first run, and it is the command to know:
+`scripts/deploy.sh` is the whole lifecycle, and it is the command to know. It is a **repository script** — run from a
+checkout of this tree, which is what carries it — and it decides one of four **modes** from the machine's bytes rather
+than from a flag: nothing at `current` **installs**, exactly these bytes **repair**, anything else **upgrades**, and
+`--rollback` goes back one release. An install is the first run:
 
-- **refuses before writing anything** when the account is not in the `docker` group, with the `usermod` as the last
-  line — a machine whose account cannot open the socket could not run a session, so it is a refusal and not a
-  half-finished install;
-- runs the deploy for the half the config's `role` asks for: `server` and `both` install the server's, `hub` the
-  hub's. The defaults — `role = "both"`, both listeners on loopback, `http://localhost:8080` as the control
-  origin — need no config file at all;
+- **probes before writing anything**: `doctor --quick --deploy` answers whether this machine could run an install,
+  and a held port or a wrong mode in the tree is a remark rather than a refusal because the run is about to fix it;
+- writes the tree under `~/.local/share/holosmith`, the config at `~/.config/holosmith.toml` and the user unit
+  beside it, and builds the two product images from the embedded recipes — minutes on a fresh machine, a read on any
+  later one;
 - enables `~/.config/systemd/user/holosmith.service` through **your own** systemd manager and starts it;
 - sets `loginctl enable-linger`, so the daemon starts at boot rather than only while you are logged in. On a machine
   whose polkit refuses that, the run says so, prints `sudo loginctl enable-linger $USER`, and carries on — the
   machine serves either way;
 - waits for `/api/health`, then prints the control URL and the one next step.
 
-Re-running changes nothing, and `holosmith install --dry-run` prints each step's plan and writes nothing. The first
-real run builds `holosmith-proxy` and `holosmith-base` from the embedded recipes, which takes minutes; every later run
-is a read. The run copies the binary it is running into the install tree's release directory and points the unit at
-that copy, so where the download landed stops mattering — when this binary's tag can name a release directory; the
-step's line says why, and names the file it ran instead, when it cannot.
+Re-running changes nothing: a second run of the same tree is a **repair**, three phases that measure the machine and
+write nothing. `--dry-run` prints each phase's plan and writes nothing at all, and the phase lists are in
+`scripts/deploy.sh`'s header. The unit executes `<root>/current/holosmith`, so where the artifact was built or
+downloaded to stops mattering.
 
 The state is one directory, `~/.local/share/holosmith`, and the config is one file,
 `~/.config/holosmith.toml`. `holosmith config show` prints the resolved config with every default,
@@ -69,11 +72,17 @@ network only when that session allows Internet access, so a tool's host is never
 (ADR-0098, ADR-0099). [Rotating a tool key](keys.md) is the runbook for that credential, including the
 `doctor --full` line that says whether the host accepts the stored one.
 
-## Install versus deploy
+## Deploy, and what is not a verb
 
-`install` is `server deploy` (or `hub deploy`) plus the start: the deploy writes the tree, config, unit and proxies and
-*prints* the two `systemctl --user` commands instead of running them. Use it for the steps without the start —
-`--dry-run` plans the six, `--ssh user@host` runs it on another machine.
+There is no `holosmith install`, `holosmith deploy` or `holosmith upgrade`: the lifecycle is the script, and the
+artifact is the server (ADR-0134). Read the script's own header for the modes, the phase lists, what a run writes and
+its four exit codes; the three flags that matter from a shell are `--dry-run` (a plan, writing nothing), `--root DIR`
+(an install tree you own, which is how the gate and a demo drive the whole thing) and `--ssh user@host` (the same run
+on another machine, carrying the script, its two templates and the artifact).
+
+A machine whose account can already open the Docker socket and which has no config file needs nothing else. The one
+action that is still yours is `sudo usermod -aG docker $USER`: the preflight fails on a socket it cannot open, so the
+run refuses before it writes anything rather than installing half a machine.
 
 ## Building from source
 

@@ -1,6 +1,6 @@
 # Holosmith
 
-Holosmith runs coding agents in containers on machines you own, and lets you drive them from a browser or phone. One static `holosmith` binary is the server, the hub, the proxies and the deploy tool; `web/` is the app it embeds.
+Holosmith runs coding agents in containers on machines you own, and lets you drive them from a browser or phone. One static `holosmith` binary is the server, the hub and the proxies, and `scripts/deploy.sh` is the machine's lifecycle; `web/` is the app the binary embeds.
 
 The README is the human overview. This file is what an agent needs before changing code.
 
@@ -30,7 +30,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 
 | Path | What lives there |
 |---|---|
-| `crates/holosmith/src/` | The binary: CLI, HTTP, sessions, events, Docker backend, proxies, deploy/release |
+| `crates/holosmith/src/` | The binary: CLI, HTTP, sessions, events, Docker backend, proxies, the release tree the script writes and this crate reads |
 | `crates/holosmith/tests/` | Integration tests; `tests/support/` and `tests/fixtures/` hold shared helpers and real pi recordings |
 | `crates/holosmith/migrations/` | Embedded, forward-only SQL migrations |
 | `crates/holosmith/images/` | Embedded Dockerfiles for the proxy, base and smoke images |
@@ -101,8 +101,8 @@ no other project's image — it reads no project's lock, writes no label for one
 (ADR-0127). A project that vendors content copies the recipe's `sha256sum` clause and writes a script of its own.
 `scripts/verify.sh` also exits 4 when a case could not measure because a build
 could not fetch a source it pins — the case prints `UNREACHABLE <case>` at column 0 and stops the run (ADR-0111). That
-one is a host that did not answer and not a red tree: a `FAIL` there would make `holosmith update` record a gate
-refusal nobody made, which is why `server deploy`'s image step answers 4 as well.
+one is a host that did not answer and not a red tree: a `FAIL` there would make a promotion record a gate refusal
+nobody made, which is why `scripts/deploy.sh`'s images phase answers 4 as well (ADR-0134).
 
 `scripts/verify.sh` runs those three, then `scripts/build.sh` (which builds the web app and checks what
 the artifact ships), `scripts/check-embed.sh`, and a boot of `dist/<host-triple>/holosmith` — the
@@ -134,9 +134,9 @@ Run it detached with the output going to `target/verify.log`, and poll that file
 not block on the command's own stdout. That one fixed name is deliberate — the poller has to find the
 log — and the honesty about the rest of `target/` is worth stating: `$WORK` is a `mktemp -d` and is the
 only place a failed run's evidence lives, while every scratch tree a *case* makes is
-`target/verify-<case>-$$` and carries the run's pid — except the few that have to be short, the `$WORK` socket
-gardens and `case_rollback`'s data root, which a killed run leaves behind under `/tmp`, where the sweep does not
-look. So a run that is killed leaves its scratch behind under a pid that is gone, and `target/verify.log` from it
+`target/verify-<case>-$$` and carries the run's pid — except the few that have to be short, the `$WORK` trees a
+case builds its machine under (`case_deploy_with_gate`'s whole machine among them) and the socket gardens, which a
+killed run leaves behind under `/tmp`, where the sweep does not look. So a run that is killed leaves its scratch behind under a pid that is gone, and `target/verify.log` from it
 stays where a poller would read it: check the file's mtime against the run you started before trusting a sentinel.
 
 A failed case says where its evidence is: the `work dir kept:` line under the `FAIL` names `$WORK`, the tree
@@ -149,14 +149,16 @@ built under the checkout is `$repo_root` plus 38 to 56 bytes — `target/verify-
 depending on the case's name and the pid's digits — so a case binding there would need `$repo_root` itself
 under 51 bytes (107 − 56), and the 83-byte worktree that made one fail built names of 122 to 139. No case
 binds a host-to-host socket there any more: every `fake_docker_ping` stand-in is in `$WORK`, a `mktemp -d` of
-about 20 bytes, as are the boots' `--admin-dir`s except `case_upgrade`'s and `case_web_update`'s, so no segment
-of those names is the checkout's. The exceptions are the sockets whose directory is also a container mount source,
-since a mount source has to be a path the daemon can see: `case_smoke`'s smoke root, and `case_upgrade`'s and
-`case_web_update`'s data roots because `promote` puts the smoke root at `<data root>/smoke`. Those roots stay
-under the checkout; `case_upgrade` and `case_web_update` audit their names with `scripts/verify.sh`'s
-`unix_socket_fits` — a checkout too deep for one is a `SKIP` naming the depth rather than a `FAIL` naming a
-missing socket, which is why `case_web_update`'s root is `verify-web-` and the pid, eleven bytes before the
-digits — and `case_smoke`'s drain socket is the one binder a long path costs nothing, because `serve` warns
+about 20 bytes, as are the boots' `--admin-dir`s except `case_web_update`'s, so no segment of those names is the
+checkout's. The exceptions are the sockets whose directory is also a container mount source, since a mount source
+has to be a path the daemon can see: `case_smoke`'s smoke root, and `case_web_update`'s data root because a
+promotion puts the smoke root at `<data root>/smoke`. Those roots stay under the checkout; `case_web_update` audits
+its name with `scripts/verify.sh`'s `unix_socket_fits` — a checkout too deep for one is a `SKIP` naming the depth
+rather than a `FAIL` naming a missing socket, which is why its root is `verify-web-` and the pid, eleven bytes
+before the digits. The five deploy cases that boot a machine bind their socket **inside** a container, where the
+tree is mounted a second time at `deploy_short_tree`, so `AF_UNIX`'s cap is the container path's business and not
+the checkout's; the two that do not boot one (`case_deploy_ssh`, `case_deploy_with_gate`) keep their sockets under
+`$WORK` and audit them. `case_smoke`'s drain socket is the one binder a long path costs nothing, because `serve` warns
 rather than refusing and the case measures the turn, not the drain. Every socket a case binds for itself except
 that one is audited by the same helper, so a `TMPDIR` deep enough to overrun the cap is a `SKIP` naming the byte
 count and the cap: the bind raises in a python child whose stderr the gate discards, and a missing socket is
@@ -211,9 +213,9 @@ there by hand — and they are **user-scoped**, so they apply to every project o
 end-of-turn drain of a `pi -p` run. A new value takes effect in a new Pi session.
 
 One thing this gate teaches the hard way: `doctor`'s `perms` check reads the file `--config` names and
-compares it against the 0644 `server deploy` writes, so a fixture that writes a config with a redirect
-under the shell's umask (0664) fails a case that has nothing to do with modes — write fixture configs
-with `chmod 0644`, as `deploy_config` does.
+compares it against the **0644** `scripts/deploy.sh`'s tree phase installs, so a fixture that writes a config with a
+redirect under the shell's umask (0664) fails a case that has nothing to do with modes — write fixture configs with
+`chmod 0644`, as `deploy_config` does.
 
 The web app has its own gate:
 
@@ -253,15 +255,17 @@ no visible reason is usually one of them missing:
   proxy, never a silent fallback; and on the host, because web push signs, derives and delivers through four
   `openssl` children per message (ADR-0071), which `doctor --full` reports as `Check::Openssl` rather than
   something `serve` refuses to start over.
-- **`install`, `chmod`, `id`, `openssl`** for `server deploy` (ADR-0056): every file action is one child, and the
-  programs `tests/deploy.rs` hands a script are `df`, `tailscale` and `id` — with `systemd` pointed at a path it leaves
-  absent, because this host has no init to ask. `install`, `chmod` and `openssl` run for real there, since a shim
-  cannot show that `install -m 0600` produces a 0600 file. It spawns no `sudo`, and the product escalates nothing: the
-  one command a deploy prints for the account — a `usermod` — is never run, and the two `systemctl --user` commands
-  step 5 prints are the operator's own. `--root DIR` builds an unprivileged install tree, which is what every gate case
-  uses — no test needs `sudo`.
-- **tailscale and systemd** as `doctor` questions only: a LAN-only machine and a hand-run `serve` are supported,
-  and since ADR-0086 a deploy installs no unit and asks systemd nothing.
+- **`install`, `chmod`, `openssl`, `df`, `sha256sum`** for `scripts/deploy.sh`: every file action is one child, and
+  the script's tree, gate and `--ssh` phases run those for real in the gate's cases, since a shim cannot show that
+  `install -m 0600` produces a 0600 file. The programs the cases *do* stand in for are the ones a deploy cannot own
+  here — `systemctl` (which parses the unit file a run wrote and runs its `ExecStartPre` and `ExecStart`), `loginctl`,
+  `tailscale`, `docker` and `ssh` — because this host has no init to ask and no second machine to copy to. The script
+  spawns no `sudo` and escalates nothing: the two `systemctl --user` commands a run prints when its unit is not the
+  one your manager loads are yours to type, and `--root DIR` builds an unprivileged install tree, which is what every
+  gate case uses — no case needs `sudo`.
+- **systemd and tailscale** as `doctor` questions only: a LAN-only machine and a hand-run `serve` are supported. A
+  deploy writes the **user** unit (`enable`), enables linger (`linger`) and only commands the manager when the unit it
+  wrote is the one that manager loads, so a `--root` tree is installed and not started.
 
 Optional, and each one is a `SKIP` with a reason rather than a failure — a machine without it is supported:
 
@@ -490,39 +494,72 @@ a rollback across a schema-migrating release cannot start its `serve`.
 Compaction (ADR-0032) rewrites the delta rows of messages older than 24 hours into one `message.snapshot` each,
 so a seq is **strictly increasing with gaps** and the next one is `last_seq + 1`, never `MAX(seq) + 1`.
 
-## The release path: build, smoke, upgrade, rollback
+## The release path: build, then one script
 
 A release artifact is built by **the tree's own** `scripts/build.sh`, and where that runs is the caller's business: a
-worker builds with the toolchain its turn has (the project image's, or a host's own on `PATH`),
-`scripts/verify-in-container.sh` runs the whole gate in that image on this machine's daemon (ADR-0109), and
-`holosmith update` verifies the candidate tree by running that gate in the image the running release deployed
-(ADR-0109) and promotes the artifact the gate left. The artifact is `dist/<triple>/holosmith` with
-`holosmith.sha256` beside it, and a directory already holding a *different* binary for the same tag is refused.
-**The container bounds what build code can reach; it does not judge what it does** — the diff review is the gate.
-There is no verb that starts a builder container: a recipe compiled into binary N−1 building release N meant a recipe
-fix landed one release late, with nothing in the output saying so (ADR-0121).
+worker builds with the toolchain its turn has (the project image's, or a host's own on `PATH`), and
+`scripts/verify-in-container.sh` runs the whole gate in that image on this machine's daemon (ADR-0109). The artifact is
+`dist/<triple>/holosmith` with `holosmith.sha256` beside it, and a directory already holding a *different* binary for
+the same tag is refused. **The container bounds what build code can reach; it does not judge what it does** — the diff
+review is the gate. There is no verb that starts a builder container: a recipe compiled into binary N−1 building
+release N meant a recipe fix landed one release late, with nothing in the output saying so (ADR-0121).
 
-`holosmith smoke --binary <artifact> --root <dir>` is the only automated evidence that a candidate can serve a
-session at all (ADR-0081). Its `pi` is `holosmith container fake-pi` replaying `crates/holosmith/fixtures/
-smoke-turn.jsonl`, so **no provider call is made** and the key proxy is never exercised. Exit **0** passed,
-**1** a measurement failed — including the smoke image build, so a promotion must refuse it — and **2** could not
-run here (no daemon, no `git`, a `--binary` that is missing, not executable, or for another CPU).
-`HOLOSMITH_KEEP_SCRATCH=1` keeps the root. **A story that changes the container, git or proxy paths owes this
-command a green exit**; a `--backend stub` dev run does not cover those paths. A machine with no network for the
-smoke image's base is a **red** smoke test, not a quiet `SKIP`.
+**The lifecycle is `scripts/deploy.sh`, a repository script, and the binary is the server** (ADR-0134). There is no
+`holosmith install`, `deploy`, `upgrade`, `rollback` or `update`: a script is not shipped in the artifact, so the
+machine that deploys is the machine with a checkout — and a promotion started from the browser has one too, because
+the job runs the *candidate* tree's own script. Read the script's header before changing it; it is the specification.
 
-`holosmith upgrade <artifact> --acknowledge-review [--root DIR]` promotes: review acknowledged, smoke, the two
-product images when their labels say they changed, the drain, a database backup, the release directory, the
-`current` symlink, `systemctl --user restart`, and a twenty-second health poll that puts the previous release back by
-itself (ADR-0082, ADR-0084). `--acknowledge-review` is not a formality: a promotion without it is refused before
-anything is asked of the machine. Every refusal leaves the machine as it found it and says so — **except a refusal
-after the drain**, which leaves the machine draining and says the restart is what clears it.
+- **The mode is bytes and no flag can force it.** `current` resolving to nothing **installs**, `current` holding
+  exactly `--binary`'s (or `dist/`'s) bytes **repairs**, anything else **upgrades**; `--rollback` is the one override.
+  A second run of the same tree is therefore a repair — three phases that write nothing and restart nothing — which is
+  the whole recovery procedure.
+- **The four phase lists are the contract**, and `case_deploy_install` reads them back as words:
+  `install` = `build preflight images tree release switch enable linger health full`; `upgrade` = `build preflight
+  images smoke drain tree release switch restart health prune`; `repair` = `build preflight health`; `rollback` =
+  `preflight images smoke drain release switch restart health`. `--with-gate` puts `gate` in front of any of them.
+- **`--with-gate` is the promotion's proof**: the candidate tree's own `scripts/verify-in-container.sh`, run in that
+  tree's directory after `df -Pk` answers ten gigabytes free, with `HOLOSMITH_VERIFY_IMAGE` and
+  `HOLOSMITH_BASE_IMAGE` removed so the wrapper composes its own tag. A gate that ends `refused`, `stale crate set` or
+  `could not verify` ends the run **before** anything touches the machine. There is no `--acknowledge-review` any more:
+  a measurement is the record, and the flag that stood for a human's word is gone (ADR-0110 D2, ADR-0134 D5).
+- **A restarted release is polled for twenty seconds**, not for `--wait`. An upgrade puts `current` back once,
+  restarts, polls once more and then ends wherever the tree is; a rollback does not guess a second time. The poll's
+  answer counts only when `name` is `holosmith`, `version` is the release's **and** `uptime_s` is younger than the
+  restart — every build of this program reports the same version, so the third fact is what makes it falsifiable.
+- **Four exit codes**: 0 the machine is live (or installed and switched with the commands that finish it named), 1 a
+  phase failed, 2 this run could not happen here, 4 an image build's pinned fetch did not answer (ADR-0111). A gate's
+  status maps onto those and never adds a fifth: 0 **verified**, 1 **refused**, 3 **stale crate set** → 2, and 2, 125,
+  126, 127, 137 or anything else → **could not verify** → 2, with 4 forwarded as 4.
+- **Every refusal leaves the machine as it found it and says so** — **except a refusal after the drain**, which leaves
+  the machine draining and says the restart is what clears it. **No database backup is taken**: the promotion's
+  `VACUUM INTO backups/app-<ts>.db` went with the verb, `backup::Snapshots` is deleted, and `db::Reader::snapshot` has
+  no caller. Do not describe one in a sentence, a refusal or a doc (ADR-0134 D7).
+- **One writer.** The script writes the release tree, the config and the unit; `paths::Root` is how the binary *reads*
+  them, and nothing in the artifact writes any of the three. `ExecStartPre=<current/holosmith> doctor --quick` and
+  `case_deploy_install`'s boot of the unit through a `systemctl` stand-in are what keep the two honest.
+- **A machine with no checkout** carries the script and its two templates: `scripts/deploy.sh --ssh user@host` copies
+  four files (`scripts/deploy.sh`, `scripts/deploy/config.toml.in`, `scripts/deploy/holosmith.service.in`,
+  `dist/<triple>/holosmith`), verifies all four digests **there**, and runs the same script as the login's own account
+  (ADR-0078). The templates travel because the script renders the config and the unit from them.
+- **A promotion from the app** is `POST /api/update`: `update::start` runs the candidate tree's script `--with-gate` in
+  a transient user unit (ADR-0110 D4 — it must outlive the restart it performs), and `GET /api/update` answers the
+  report file the script writes and the log. The route names no verb.
 
-`holosmith rollback [--root DIR] [--to TAG]` is the emergency brake: drain, switch `current` one release back,
-restart, health-poll (ADR-0083). "One back" is the order the releases were **written** onto the tree (mtime),
-not tag order; `--to` may name a newer release, which is how a mistaken rollback is undone. It has no
-`--acknowledge-review`, and every refusal happens **before** the drain so nothing moves. It does not back up,
-restore a database, or touch a row or container — the drain stops idle sessions with `server_restart` and the
+`holosmith smoke --binary <artifact> --root <dir>` is the deploy's own candidate check and the only automated evidence
+that a candidate can serve a session at all (ADR-0081). Its `pi` is `holosmith container fake-pi` replaying
+`crates/holosmith/fixtures/smoke-turn.jsonl`, so **no provider call is made** and the key proxy is never exercised.
+Exit **0** passed, **1** a measurement failed — including the smoke image build, so a promotion must refuse it — and
+**2** could not run here (no daemon, no `git`, a `--binary` that is missing, not executable, or for another CPU). The
+script's `smoke` phase maps those three onto its line: 0 `ok`, 1 `failed`, and **2 `skipped` with the child's own
+sentence, and the run goes on**. `HOLOSMITH_KEEP_SCRATCH=1` keeps the root. **A story that changes the container, git
+or proxy paths owes this command a green exit**; a `--backend stub` dev run does not cover those paths. A machine with
+no network for the smoke image's base is a **red** smoke test, not a quiet `SKIP`.
+
+Rollback is `scripts/deploy.sh --rollback [--to TAG]`, the emergency brake, and it is a **mode**: nothing is installed
+or compared. "One back" is the order the releases were **written** onto the tree (mtime), not tag order; `--to` may
+name a newer release, which is how a mistaken rollback is undone. It drains first — joining a drain already in
+progress, where an upgrade refuses one — and every refusal happens **before** the drain so nothing moves. It does not
+back up, restore a database, or touch a row or container — the drain stops idle sessions with `server_restart` and the
 next boot resumes them.
 
 ## Build settings that bite

@@ -299,7 +299,7 @@ for target in "${targets[@]}"; do
     fail "$bin carries the placeholder page: it was built without web/dist (run scripts/build.sh)"
   fi
 
-  # Every Dockerfile is `include_str!`ed into the binary, because a deploy runs on a machine that has
+  # Every Dockerfile is `include_str!`ed into the binary, because an `image build` runs on a machine that has
   # the artifact and nothing else. Each file's marker comment is the evidence: read from the source, for the
   # placeholder marker's reason — a reworded marker must fail here loudly rather than leave this grep looking for
   # a string no file carries any more.
@@ -311,7 +311,7 @@ for target in "${targets[@]}"; do
     [ "$marker" = "$dockerfile" ] ||
       fail "cannot read the $dockerfile marker from crates/holosmith/images/$dockerfile.Dockerfile"
     grep -q "holosmith: embedded $marker image" "$bin_abs" ||
-      fail "$bin does not carry the $marker Dockerfile: server deploy's step 3 would have no recipe to build"
+      fail "$bin does not carry the $marker Dockerfile: `holosmith image build --product` would have no recipe to build"
   done
 
   # The migrations are compiled in (ADR-0009): a string literal survives strip and LTO, so its

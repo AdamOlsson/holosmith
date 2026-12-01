@@ -1,5 +1,10 @@
 # The release tree keeps a count, and says which release is running
 
+**Amended by ADR-0134:** everything below stands — `keep_releases`, its floor of 2, the live release and the one behind
+it reserved first, `Release::history`, and a prune that cannot delete being a warning — except who runs it and where it
+lives: the prune is `scripts/deploy.sh`'s last upgrade phase rather than a verb's step 8, and `Release::prune` went with
+the verb, so the phase reads the order `Release::history` gives and keeps the rule below in bash.
+
  closes item 10's layout paragraph — "releases live in `releases/<tag>/` with a `current` symlink that systemd
 runs" — for the state the paragraph is *about*: **two releases at once**. built the tree and the switch,
 gave it an order; what was still missing is what the layout means once there is more than one directory in it — which

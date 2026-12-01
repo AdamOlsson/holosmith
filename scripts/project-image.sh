@@ -17,7 +17,7 @@
 # the same tree, so a digest written differently here fails a test rather than a session.
 #
 # **`HOLOSMITH_BASE_IMAGE` names the base the tag is composed over**, and it is how a caller hands this tree the base
-# its own release deployed: `holosmith update` resolves the candidate tree's recipe against the base image the running
+# its own release deployed: `scripts/deploy.sh --with-gate` resolves the candidate tree's recipe against the base image the running
 # release has, and passes that here so the tag it names and the tag this script would build are one string. Unset, the
 # base is `holosmith-base:<the version in VERSION>` — the image a `server deploy` on this tree builds.
 #

@@ -3,8 +3,8 @@
 //! Two sources, and they are read in two different ways on purpose:
 //!
 //! - **The server's log is journald's, in the account's own journal.** The spec says so ("Server log from
-//!   journald"), the unit systemd loads is named by [`crate::deploy::UNIT_NAME`], and it is the operator's **user**
-//!   unit ([`crate::deploy::Root::unit`], ADR-0088) — so the read is `journalctl --user -u holosmith.service`,
+//!   journald"), the unit systemd loads is named by [`crate::paths::UNIT_NAME`], and it is the operator's **user**
+//!   unit ([`crate::paths::Root::unit`], ADR-0088) — so the read is `journalctl --user -u holosmith.service`,
 //!   with `-f` appended when the operator asked to follow. The `--user` is what the unit type decided: a user unit
 //!   writes to that account's journal, which the account reads as itself, where the **system** journal needs
 //!   membership in `systemd-journal` — a group no other part of this build asks for, and one an operator who
@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::deploy::UNIT_NAME;
 use crate::exit::SessionLog;
+use crate::paths::UNIT_NAME;
 use crate::sessions::is_id;
 
 /// How often a followed session log is re-read: five times a second is what a terminal reads as "live" and what
@@ -63,7 +63,7 @@ impl Default for Tools {
 
 /// The child's arguments: the user manager's journal for the unit, and `-f` when the operator wants to follow.
 ///
-/// `--user` first, because the unit is the account's own ([`crate::deploy::Root::unit`]) and so is its log; the
+/// `--user` first, because the unit is the account's own ([`crate::paths::Root::unit`]) and so is its log; the
 /// module docs say why that is what decides this argv.
 ///
 /// A function rather than a `match` inside the spawn, so the argv the gate asserts and the argv the command runs

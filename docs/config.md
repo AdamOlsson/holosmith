@@ -1,7 +1,7 @@
 # Configuring Holosmith
 
-One TOML file per machine, `~/.config/holosmith.toml`, read by every verb (`serve`, `install`, `doctor`, `deploy`,
-`status`, `build`, `hub host`, …). `~` is the home **of the account the command runs as**, read from the password
+One TOML file per machine, `~/.config/holosmith.toml`, read by every verb (`serve`, `doctor`, `status`, `image build`,
+`hub host`, …) and by `scripts/deploy.sh`, which is the machine's only writer of it (ADR-0134). `~` is the home **of the account the command runs as**, read from the password
 database rather than from `HOME` — which is why a `sudo` cannot quietly point a command at another account's file:
 a root invocation is refused before anything is read. Your state is the root — `HOLOSMITH_ROOT`, default
 `~/.local/share/holosmith` — one directory holding the data root, the release tree and the projects; the config
@@ -41,8 +41,11 @@ The sections below are the keys by what they decide. Types are TOML types; *dura
 | `role` | string | `"both"` | `hub`, `server` or `both`. A **server** runs sessions (Docker, git, a projects root). A **hub** forwards to servers and runs no containers. Every role answers the same paths. |
 | `backend` | string | `"docker"` | `docker` or `stub`. What `serve` runs unless `--backend` names another for this run. `stub` provisions nothing outside the process, so it needs no daemon and no repository. |
 
-A deploy adds its half to the role: `server deploy` on a `hub` machine leaves it `both`, and the reverse. Nothing is
-refused over a role.
+A deploy adds its half to the role: `scripts/deploy.sh --role server` on a `hub` machine leaves it `both`, and the
+reverse — and a fresh machine, whose config is the defaults' `both`, ends at `both` whatever half its run installs. So a
+**hub** is a machine whose config says `role = "hub"` before the deploy runs: `--role hub` alone keeps a fresh install's
+images off, and the preflight still asks its Docker and git questions with the role the file holds. Nothing is refused
+over a role.
 
 ## Where it listens, and what it answers to
 
@@ -80,13 +83,13 @@ the table is written only while it holds a key, because the release before this 
 table existed: it is read as a tool key, and the next write of the file — any `key set`, or a boot that starts the key
 proxy, which prepares the file it mounts — moves it into `[tools]`.
 `<data_root>/secrets/vapid.toml` holds the push keys, written once by the first
-deploy and never regenerated (ADR-0058).
+deploy — its tree phase, through `holosmith key vapid` — and never regenerated (ADR-0058).
 
 ## What a session's container is
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `base_image` | string | `holosmith-base:<version>` | The image Holosmith owns and projects extend: what a session runs **when its project carries no recipe of its own**, the base a project's own recipe builds on, and what `server deploy`'s step 3 builds. Non-empty. **A session has no network, so what it can run is exactly what its image installed and cached at build time** — an image build has internet and a session does not — which is why a toolchain a project needs goes in that project's image rather than in a key. A project with `<project root>/docker/Dockerfile` runs `hs-<project>:<digest>` instead, where the digest covers the recipe's bytes and this key's tag; Holosmith reads that recipe, names that tag, says in `doctor --quick` whether the image is built, and **builds it on the first session that needs it** — the base first, the project's tag after, one build at a time per machine, with the whole log under `<data>/images` and the failure's tail on the row (ADR-0123, ADR-0124). `holosmith image build <project>` is that build on its own, and `holosmith image build --base` pre-warms this image so a fresh machine does not pay for it inside somebody's first turn. The default is the generic image at this binary's version, which is what a deployed machine already has and which carries pi, git, node and certificates and **no compiler**. Point it at an image built by hand — `pi-agent:local`, or one you built and tagged yourself — and step 3's line says the image it built is not the one a session will use. |
+| `base_image` | string | `holosmith-base:<version>` | The image Holosmith owns and projects extend: what a session runs **when its project carries no recipe of its own**, the base a project's own recipe builds on, and what a deploy's images phase builds (`holosmith image build --product`, one call). Non-empty. **A session has no network, so what it can run is exactly what its image installed and cached at build time** — an image build has internet and a session does not — which is why a toolchain a project needs goes in that project's image rather than in a key. A project with `<project root>/docker/Dockerfile` runs `hs-<project>:<digest>` instead, where the digest covers the recipe's bytes and this key's tag; Holosmith reads that recipe, names that tag, says in `doctor --quick` whether the image is built, and **builds it on the first session that needs it** — the base first, the project's tag after, one build at a time per machine, with the whole log under `<data>/images` and the failure's tail on the row (ADR-0123, ADR-0124). `holosmith image build <project>` is that build on its own, and `holosmith image build --base` pre-warms this image so a fresh machine does not pay for it inside somebody's first turn. The default is the generic image at this binary's version, which is what a deployed machine already has and which carries pi, git, node and certificates and **no compiler**. Point it at an image built by hand — `pi-agent:local`, or one you built and tagged yourself — and the images phase and `doctor --quick` both say the image this binary built is not the one a session will use. |
 | `container_cpus` | integer | `2` | Whole CPUs per session container. Docker reads `0` as unlimited, so the floor is 1. |
 | `container_memory_mb` | integer | `4096` | MiB of memory per session container. At least 1. |
 | `container_pids` | integer | `512` | Process count per session container. At least 1. |
@@ -174,9 +177,9 @@ seed. A row's `url` must be `http(s)` with a MagicDNS name or an address in `100
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `keep_releases` | integer | `5` | How many release directories a promotion leaves behind. At least **2**, because a prune always keeps the live release and the one behind it — the rollback target — and those two count towards the number. `0` is not "keep everything" (ADR-0084). |
+| `keep_releases` | integer | `5` | How many release directories an upgrade leaves behind. At least **2**, because a prune always keeps the live release and the one behind it — the rollback target — and those two count towards the number. `0` is not "keep everything" (ADR-0084). |
 | `[update] enabled` | boolean | `true` | Whether a promotion may be started from a request on this machine: `POST /api/update` starts it, and `GET /api/update/candidate` — the page's read of what a press would make live — is refused with the same sentence while this is `false`. **`true` is the default: the key is a kill switch, not an opt-in** (ADR-0112). A promotion runs the gate and restarts this machine's own service, and the authority it spends is the one the route already has — the tailnet's ACLs through `tailscale serve` (ADR-0110 D1) — so a machine answers the route unless its operator wrote `false`. It is **not** the same question as `[update] source`: an unset `source` is a machine with no candidate (`404 no_candidate`, one sentence per shape, each naming the repair), where `false` here is a machine that would refuse even a checkout it could name. The two keys are therefore not cross-checked: `enabled = true` with no `source` is a valid file. A `hub` answers the route with a `403` whatever this says — it has no release tree and no Docker for the gate's container. |
-| `[update] source` | path | unset | The checkout a promotion reads before it runs, to name what it would make live. The candidate is that checkout's `master`, which has to be the branch checked out — a tree left on another branch or on a detached `HEAD` is refused rather than promoted — and the tree must be clean, untracked files included, because a build from a tree holding files the commit does not have is one nobody can reproduce. Absolute, and it must name an existing directory; a relative path would mean whatever directory `serve` was started in. `holosmith update` is what reads it: the candidate is what that command's gate proves and then promotes, and the same value is the one that command's report speaks in, and the one a promotion's route and page speak in (ADR-0110 D3). **Unset means this machine has no candidate at all** — there is nothing to promote, rather than a promotion that is switched off (ADR-0110 D3). |
+| `[update] source` | path | unset | The checkout a promotion reads before it runs, to name what it would make live. The candidate is that checkout's `master`, which has to be the branch checked out — a tree left on another branch or on a detached `HEAD` is refused rather than promoted — and the tree must be clean, untracked files included, because a build from a tree holding files the commit does not have is one nobody can reproduce. Absolute, and it must name an existing directory; a relative path would mean whatever directory `serve` was started in. A promotion's job is the one that reads it: the candidate is `master`'s commit, the tree's own `scripts/deploy.sh --with-gate` runs in it, and the same value is the one the deploy report speaks in (ADR-0110 D3, ADR-0134). **Unset means this machine has no candidate at all** — there is nothing to promote, rather than a promotion that is switched off (ADR-0110 D3). |
 
 ## Rules that span two keys
 
@@ -262,15 +265,15 @@ allowed_hubs = ["hub"]
 
 ## What a deploy writes, and what it does not
 
-`server deploy` and `hub deploy` render this file from the config **they loaded** and rewrite it when that rendering
-differs, so hand edits survive a re-run. A file with a problem in it is a refusal **before** any step runs, never a
+`scripts/deploy.sh`'s tree phase renders this file from the config **the binary it installs loaded** (`config show`,
+three lines changed) and rewrites it when that rendering differs, so hand edits survive a re-run. A file with a problem in it is a refusal **before** any step runs, never a
 silent fallback; only a missing file at the default path means the built-in defaults are used and written. Two files
 in the same step are treated differently on purpose: `secrets/keys.toml` is created when absent and never written
 over, and `secrets/vapid.toml` is generated once. The deploy never edits either.
 
-The order that works on a fresh machine: run `deploy --dry-run`, run the deploy, edit the config (deploy's own
-defaults are `localhost` origins and an empty allow-list), then run the deploy again. Everything else about the
-install path is in `AGENTS.md`.
+The order that works on a fresh machine: run `scripts/deploy.sh --dry-run`, run the deploy, edit the config (the
+deploy's own defaults are `localhost` origins and an empty allow-list), then run the deploy again — the second run is a
+repair, and it is the whole of the recovery. Everything else about the install path is in `AGENTS.md`.
 
 ## Keys that are gone
 
@@ -282,7 +285,7 @@ still carries finds the answer.
 | Gone | What to write instead |
 |---|---|
 | `agent_toolchains` | Nothing. A recipe's package set is fixed, and a session has no network unless its operator gives it one, so a package a project needs goes in that project's own `docker/Dockerfile`: its sessions then run `hs-<project>:<digest>`, built from that file over the project root (ADR-0123). A project that vendors a lock file into its image **checks that image itself**: the digest the recipe writes beside its crates is compared with the tree's lock by a script in the project's own CI, and this repository's `docker/Dockerfile` plus `scripts/check-crate-set.sh` are the pair to copy — Holosmith checks no project's crate set (ADR-0127). A project with no recipe runs `base_image`, which has no compiler. This project's own recipe carries `python3` — which the gate's `command -v python3` guards measure with, so an image without it would turn those cases into `SKIP`s — and `ripgrep` beside it. |
-| `agent_image` | The same value under the name `base_image`: the image Holosmith owns and projects extend, defaulting to `holosmith-base:<version>`, which is what `server deploy` builds and what a session runs when its project has no recipe (ADR-0117, ADR-0123). A project that needs more writes `<project root>/docker/Dockerfile` instead, and its sessions run `hs-<project>:<digest>` (ADR-0126). |
+| `agent_image` | The same value under the name `base_image`: the image Holosmith owns and projects extend, defaulting to `holosmith-base:<version>`, which is what a deploy's images phase builds and what a session runs when its project has no recipe (ADR-0117, ADR-0123). A project that needs more writes `<project root>/docker/Dockerfile` instead, and its sessions run `hs-<project>:<digest>` (ADR-0126). |
 
 ## Where the reasons are
 

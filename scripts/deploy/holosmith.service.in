@@ -1,0 +1,22 @@
+[Unit]
+Description=Holosmith @ROLE@
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallFilter=@system-service
+ExecStartPre=@EXEC@ doctor --quick
+ExecStart=@EXEC@ serve --config @CONFIG@
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target

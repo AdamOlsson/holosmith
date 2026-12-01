@@ -6,15 +6,15 @@
 //!
 //! - **Where it lands.** [`place`] states the rule a release directory obeys: a build's bytes move in under
 //!   [`BINARY`], a *different* binary under that name is refused rather than replaced, and [`DIGEST`] is written beside
-//!   it. The one **writer** of a release directory is [`crate::release::Release::write`], which implements the same
+//!   it. The one **writer** of a release directory is `scripts/deploy.sh`'s release phase, which implements the same
 //!   three outcomes — [`Placement`] names them — so [`place`] is that rule stated and not a step anything calls: its
-//!   only callers are `tests/build.rs`. [`BINARY`], [`DIGEST`] and [`PENDING`] are the names `crate::pass`,
-//!   [`crate::promote`] and `crate::release` read.
+//!   only callers are `tests/build.rs`. [`BINARY`] and [`DIGEST`] are the names `crate::release` and the deploy
+//!   script's release phase read; [`PENDING`] is a build's own.
 //! - **What it must be.** [`artifact_problem`] reads an ELF header for the machine it is for and the interpreter it
 //!   must not name — `e_machine` for the triple that was asked for, `ET_EXEC`, and no `PT_INTERP`, the three
 //!   properties `scripts/check-static.sh` asserts with `file` and `readelf` — and [`default_target`] names the triple
 //!   this binary was built for. `holosmith smoke` asks both of the `--binary` a promotion is about to make live, and
-//!   `promote` asks [`artifact_problem`] of the candidate it is handing the daemon.
+//!   `scripts/deploy.sh`'s `--ssh` asks `e_machine` of the artifact it is about to copy.
 //!
 //! Two container helpers sit here because `holosmith smoke` needs them: [`daemon_problem`], the one sentence for a
 //! machine whose daemon did not answer, and [`tail`], the end of a child's output rather than its head.
@@ -26,10 +26,9 @@ use std::path::Path;
 
 use crate::docker::Docker;
 use crate::images;
-use crate::remote::Machine;
 
 /// The artifact's name inside the output directory, and its digest's — item 10's `releases/<tag>/` holds these two
-/// and `holosmith upgrade` reads them. The directory *layout* and the `current` symlink are that story's.
+/// and `scripts/deploy.sh`'s release phase reads them. The directory *layout* and the `current` symlink are that story's.
 pub const BINARY: &str = "holosmith";
 pub const DIGEST: &str = "holosmith.sha256";
 
@@ -46,6 +45,50 @@ pub const AARCH64: &str = "aarch64-unknown-linux-musl";
 /// and the layer it came from, and short enough to read on a phone. `holosmith smoke` passes [`tail`] its own, smaller
 /// count, because a candidate's log is not a build's.
 pub const TAIL_LINES: usize = 40;
+
+/// The CPU a Linux binary is built for, which is the only thing an artifact's architecture check compares.
+///
+/// Read from two places, both of them bytes rather than a name: the ELF header's `e_machine`
+/// ([`Machine::of_elf`], which is what the file **is**) and this process's own target triple ([`default_target`],
+/// which is the only machine a build here can produce).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Machine {
+    X86_64,
+    Aarch64,
+}
+
+impl Machine {
+    /// The word `uname -m` may answer, mapped to the one this build uses. `None` for a machine this build cannot
+    /// name: x86_64 and aarch64 are the two an artifact can be described as, and the second of them arrives by hand
+    /// until `scripts/build.sh` carries a second release target again (ADR-0119).
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "x86_64" | "amd64" => Some(Self::X86_64),
+            "aarch64" | "arm64" => Some(Self::Aarch64),
+            _ => None,
+        }
+    }
+
+    /// The word this build's own sentences use, which is the ELF target triple's first field.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::X86_64 => "x86_64",
+            Self::Aarch64 => "aarch64",
+        }
+    }
+
+    /// The ELF header's `e_machine`, which is what a file *is* rather than what a name says about it.
+    ///
+    /// 62 and 183 are the only two machines a release is built for, and keeping the mapping in one place is what makes
+    /// that the same statement here and in `scripts/deploy.sh`'s `elf_machine`.
+    pub(crate) fn of_elf(machine: u16) -> Option<Self> {
+        match machine {
+            62 => Some(Self::X86_64),
+            183 => Some(Self::Aarch64),
+            _ => None,
+        }
+    }
+}
 
 /// The last `lines` lines of a child's output, without the trailing blank ones.
 ///
@@ -74,13 +117,13 @@ pub enum Placement {
     Different { existing: String, built: String },
 }
 
-/// Put the built artifact where `holosmith upgrade` will look for it, or say why not.
+/// Put the built artifact where the release phase looks for it, or say why not.
 ///
 /// `out` holds [`PENDING`] (what the build wrote) and may hold [`BINARY`] (what a previous run placed). The
 /// three outcomes are [`Placement`]'s, and the pending file never survives: a refusal that left it behind would
 /// make the next run's question "is this the build I just made" unanswerable.
 ///
-/// The rule rather than the producer: [`crate::release::Release::write`] is what writes a release directory in this
+/// The rule rather than the producer: `scripts/deploy.sh`'s release phase is what writes a release directory in this
 /// tree, and it implements these three outcomes. This function is the statement of them, and `tests/build.rs` is what
 /// runs it.
 pub fn place(out: &Path, built: &str) -> Result<Placement, String> {
@@ -226,7 +269,8 @@ pub fn target_of(word: &str) -> Option<&'static str> {
 
 /// The triple this binary was built for, which is the machine it runs on — the one a candidate has to be.
 ///
-/// `crate::pass`'s candidate read and `crate::promote`'s artifact check are the callers. `HOLOSMITH_TARGET`'s first
+/// `scripts/deploy.sh`'s `--ssh` is the caller (the target's `uname -m` against the artifact's `e_machine`).
+/// `HOLOSMITH_TARGET`'s first
 /// field is `build.rs`'s `TARGET`, so a debug build (`…-unknown-linux-gnu`) answers the same word a release build
 /// does — the architecture, not the libc, which is what the target triple's first field is. A binary built for
 /// something else entirely is refused rather than guessed at.

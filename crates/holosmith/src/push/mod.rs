@@ -437,7 +437,7 @@ impl Pusher {
             tracing::warn!(
                 target: "holosmith::push",
                 path = %path.display(),
-                "this machine has no Web Push key pair, so nothing was pushed (`server deploy` writes it)"
+                "this machine has no Web Push key pair, so nothing was pushed (`holosmith key vapid` writes it)"
             );
         }
         pair

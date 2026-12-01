@@ -10,15 +10,57 @@ curl -fsS http://127.0.0.1:8080/api/health
 ```
 
 `active (running)` and a JSON body is the machine working. `activating (auto-restart)` means the preflight refused:
-`holosmith doctor --quick` and `journalctl --user -u holosmith -n 30` say why, and so does a failed deploy step.
+`holosmith doctor --quick` and `journalctl --user -u holosmith -n 30` say why, and so does a failed deploy phase.
 
-A report is one line per step: `1. preflight ✓` … `6. health ✓`, then `url:` and
-`next:`. The mark is the verdict — `✓` done or nothing to do, `–` this half has no work for the step, `!` still
-yours to run, `✗` failed — a step that needs something keeps the commands you run, and a failed one adds a `fix:` line
-with the command that puts it right. Add `--verbose` to `install`, `server deploy` or `hub deploy` for every step's
-full sentence, the findings it counted, the install tree and the tally; that is the shape to read when you are
-diagnosing the machine rather than setting it up. What a run prints *while* it works — `install: [3/6 images] …` — goes
-to stderr, so `holosmith install > out` keeps the report alone.
+A deploy prints `deploy: mode: <mode>` and then one line per phase,
+`deploy: <phase>: <ok|changed|skipped|failed>` — the mode's list in order, and the first `failed` ends the run. `ok`
+found nothing to do, `changed` did something, `skipped` did not run (its sentence says why — a plan, a hub's images, a
+tree whose unit is not the one your manager loads) and `failed` stopped the run. A failed phase's line has the log path
+under it when the failure belongs to a switch (`deploy: failed: health — log: <data>/deploy.log`), and every phase
+line is in that log either way. The rest of the line is the phase's own detail: the preflight's tally and
+what it repairs, the gate's `SKIP` count, the release it wrote. `--verbose` adds every child's argv and output on
+**stderr**, so `scripts/deploy.sh > out` keeps the record and throws the narration away. `--dry-run` prints the same
+lines as a plan and writes nothing at all.
+
+## Deploying a machine that has no checkout
+
+The deploy is a script, and `--ssh` carries it: from a checkout, `scripts/deploy.sh --ssh user@host` copies **four
+files** to the target and runs them there. By hand, the same four files are the tree, which is the shape the script's
+own `repo_root` derives from `BASH_SOURCE`:
+
+```text
+<dir>/scripts/deploy.sh
+<dir>/scripts/deploy/config.toml.in
+<dir>/scripts/deploy/holosmith.service.in
+<dir>/dist/<triple>/holosmith
+```
+
+Keep them together and run `<dir>/scripts/deploy.sh --no-build` — `--binary <dir>/dist/<triple>/holosmith` names the
+artifact explicitly if you put it elsewhere. **The two templates are not optional**: the config and the unit are
+rendered from them, so a copy of the script alone installs a machine whose unit nothing can write, and the run refuses
+before it writes anything when one is missing. `/tmp` is a bad home for the copy, because a temporary directory is
+commonly mounted `noexec`.
+
+## When a deploy refuses
+
+Every ending names the phase, the file or the fact. A **refusal** is one `deploy.sh: …` sentence on stderr and the
+report ending `refused`; a **failed phase** is its line in `<data>/deploy.log` as well. Read in this order:
+
+- **the mode** — `deploy: mode: install|repair|upgrade|rollback` is decided from bytes and no flag forces it. A
+  `--binary` you meant as an upgrade that reads `repair` is the *same bytes* the tree already holds, which is nothing
+  to fix; one that reads `install` on a machine you know is deployed means `current` does not resolve, and
+  `holosmith doctor --deploy` says so.
+- **`preflight`** — `holosmith doctor --quick` is the same list without the deploy's three remarks, and its failing
+  finding carries the command that fixes it.
+- **`gate`** — a `--with-gate` run that ends `refused`, `stale crate set` or `could not verify` stopped **before**
+  anything was asked of the machine: nothing was drained, nothing was switched, nothing was written. The gate's own
+  last lines say which, and `stale crate set` is a host act — `cargo fetch --locked` in the candidate tree and a
+  rebuild of its image.
+- **`health`** — a restarted release that did not answer in twenty seconds. An upgrade puts `current` back once and
+  polls again; a rollback does not guess. `journalctl --user -u holosmith.service` says what it printed, and the line
+  names the log.
+- **after a drain** — the machine stays **draining** (reads answer, creates and prompts refuse `503 draining`) and the
+  line says so: `systemctl --user restart holosmith.service` is the one thing that clears it.
 
 ## When something refuses
 

@@ -1,7 +1,7 @@
 //! Diagnostics: `tracing` to stderr, with the filter taken from `HOLOSMITH_LOG` (ADR-0007).
 //!
 //! The filter is not a config key: it belongs to the invocation — a systemd unit, a debug
-//! session — rather than to the machine's settings that `server deploy` writes. No log file
+//! session — rather than to the machine's settings a deploy writes. No log file
 //! is written either: `holosmith logs` reads journald, and a session's durable events are
 //! data, never diagnostics.
 

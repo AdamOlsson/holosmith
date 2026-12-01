@@ -1,5 +1,11 @@
 # A promotion is a pass of the gate in a transient unit, and the tailnet is the authority that presses it
 
+**Superseded by ADR-0134:** the verb and D2's requirement, and D5's image argument. D1 (the tailnet is the authority),
+D3 (the candidate is a clean `master`) and D4 (the transient user unit, its `--collect` lock and its `UMask`) stand
+unchanged, and so does the correctness-not-safety section: what the route starts is now the candidate tree's own
+`scripts/deploy.sh --with-gate`, so the gate is a phase of the run rather than the requirement in front of it. This
+file is the record of what was decided here, and D1, D3 and D4 are still the shipped design.
+
 The web app can create a session, prompt it, merge its branch and publish it, and it can do nothing else that touches
 the machine: no route rebuilds, promotes or restarts anything, and `POST /api/sessions/{id}/merge` is the furthest any
 request goes with the host's own git — it moves a target ref and stops there. That is a decision, not an omission, and

@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use holosmith::cli::{Cli, Cmd, ContainerAction, HubAction, ProxyAction, ServerAction};
+use holosmith::cli::{Cli, Cmd, ContainerAction, HubAction, ProxyAction};
 use holosmith::commands;
 use holosmith::config::Overrides;
 use holosmith::identity;
@@ -71,41 +71,18 @@ fn main() -> ExitCode {
             }
         },
         Cmd::Key { action } => commands::key::run(action, cli.config),
-        Cmd::Doctor { full, root, .. } => commands::doctor::run(commands::doctor::DoctorArgs {
+        Cmd::Doctor {
+            full, deploy, root, ..
+        } => commands::doctor::run(commands::doctor::DoctorArgs {
             config: cli.config,
             depth: if full {
                 holosmith::doctor::Depth::Full
             } else {
                 holosmith::doctor::Depth::Quick
             },
+            deploy,
             root,
         }),
-        Cmd::Update { report, wait, root } => commands::update::run(commands::update::UpdateArgs {
-            config: cli.config,
-            report,
-            wait,
-            root,
-        }),
-        Cmd::Upgrade {
-            binary,
-            acknowledge_review,
-            wait,
-            root,
-        } => commands::upgrade::run(commands::upgrade::UpgradeArgs {
-            config: cli.config,
-            binary,
-            acknowledge_review,
-            wait,
-            root,
-        }),
-        Cmd::Rollback { to, wait, root } => {
-            commands::rollback::run(commands::rollback::RollbackArgs {
-                config: cli.config,
-                to,
-                wait,
-                root,
-            })
-        }
         Cmd::Container { action } => match action {
             ContainerAction::Snapshot => commands::container::run_snapshot(),
             ContainerAction::FakePi { pi_args } => commands::container::run_fake_pi(&pi_args),
@@ -115,7 +92,13 @@ fn main() -> ExitCode {
             binary,
             root,
         }),
-        Cmd::Status => commands::status::run(commands::status::StatusArgs { config: cli.config }),
+        Cmd::Status { wait, since } => {
+            commands::status::run(commands::status::StatusArgs {
+                config: cli.config,
+                // `--since` without `--wait` is clap's own refusal, so the two arrive together or not at all.
+                wait: wait.map(|window| holosmith::status::Wait { window, since }),
+            })
+        }
         Cmd::Logs { follow, session } => commands::logs::run(commands::logs::LogsArgs {
             config: cli.config,
             follow,
@@ -132,49 +115,7 @@ fn main() -> ExitCode {
         Cmd::Drain { wait, admin_dir } => {
             commands::drain::run(commands::drain::DrainArgs { wait, admin_dir })
         }
-        Cmd::Install {
-            dry_run,
-            root,
-            verbose,
-        } => commands::install::run(commands::install::InstallArgs {
-            config: cli.config,
-            root,
-            dry_run,
-            verbose,
-        }),
-        Cmd::Server { action } => match action {
-            ServerAction::Deploy {
-                dry_run,
-                root,
-                ssh,
-                binary,
-                verbose,
-            } => commands::deploy::run(commands::deploy::DeployArgs {
-                config: cli.config,
-                kind: holosmith::deploy::Kind::Server,
-                dry_run,
-                root,
-                ssh,
-                binary,
-                verbose,
-            }),
-        },
         Cmd::Hub { action } => match action {
-            HubAction::Deploy {
-                dry_run,
-                root,
-                ssh,
-                binary,
-                verbose,
-            } => commands::deploy::run(commands::deploy::DeployArgs {
-                config: cli.config,
-                kind: holosmith::deploy::Kind::Hub,
-                dry_run,
-                root,
-                ssh,
-                binary,
-                verbose,
-            }),
             HubAction::Host { action } => commands::hub::run_host(action, cli.config),
         },
         Cmd::Image { action } => commands::image::run(action, cli.config),

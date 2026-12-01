@@ -3,7 +3,7 @@
 //! `pi_version`, and `deploy --ssh` refuses on a `target` mismatch.
 //!
 //! **One shape, two directions**: `holosmith version --json` writes it, and a promotion reads it back out of
-//! a *candidate* binary it has not installed yet (`holosmith upgrade` runs `<binary> version --json`), because a
+//! a *candidate* binary it has not installed yet (the deploy's release phase runs `<binary> version --json`), because a
 //! release's version, git tag, pin and schema are facts only that binary can answer. Deserialising the same struct
 //! rather than a second reader struct is what keeps the two ends of one line from drifting.
 
@@ -23,7 +23,7 @@ pub struct VersionInfo {
     /// hand-seeded directory (a copy of any binary) is exactly where they do not — which is why the release tree's
     /// name, not the build's, is the one a switch, `current` and a rollback all speak in.
     ///
-    /// `Option` with a **default**, because the other direction of this one line is a promotion: `promote::ask_version`
+    /// `Option` with a **default**, because the other direction of this one line is a promotion: the candidate read
     /// deserialises a *candidate's* output, and a candidate built before this key existed has no `release` in it. A
     /// missing key is `None`; a required one would make every older binary unpromotable.
     #[serde(default)]

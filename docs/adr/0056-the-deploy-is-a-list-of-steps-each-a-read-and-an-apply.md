@@ -1,5 +1,10 @@
 # The deploy is a list of steps, each a read and an apply
 
+**Amended by ADR-0134:** the run is `scripts/deploy.sh` and its parts are **phases**, not the spec's seven numbered
+steps: the step/read/apply split and its "re-running is the whole recovery" argument are the script's phase lists and
+the four words `ok`, `changed`, `skipped`, `failed`. The numbered steps, the `satisfied`/`needs` vocabulary and the
+`Report` type are gone with the verb, and `--root` is the script's flag.
+
 This is spec §"What `server deploy` does" and the CLI's `holosmith server deploy [--ssh user@host]
 [--binary PATH] [--dry-run]` row, and the slice's acceptance says four things about behaviour: it "runs
 steps 1–7 from the spec in order, each checking current state first"; `--dry-run` "lists the steps and their

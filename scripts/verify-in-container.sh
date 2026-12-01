@@ -9,7 +9,7 @@
 # that could not be built, an image a caller named and the daemon does not have, a tree the daemon cannot see), or
 # `scripts/verify.sh`'s own unknown argument. No operator may read a 2 as a red tree, and **a recipe no daemon could
 # build is that same 2**, deliberately: this script's job is to say it could not run the gate, not to judge the tree,
-# and a `docker/Dockerfile` that does not build leaves nothing to run the gate in — `holosmith update` reads that 2 as
+# and a `docker/Dockerfile` that does not build leaves nothing to run the gate in — `scripts/deploy.sh --with-gate` reads that 2 as
 # `could not verify` rather than as a refusal of the tree. And 3 is `scripts/check-crate-set.sh`'s answer, reached
 # through `scripts/verify.sh`'s preflight before its first phase and passed through this script unchanged: the image
 # vendored another `Cargo.lock`, so a crate this tree needs is missing from it and the repair is a rebuilt project
@@ -29,14 +29,14 @@
 #   between bridges; in the host's namespace the same fetch answers `HTTP/1.1 200 OK`.
 # * `--group-add`, with the socket's own group. Without it every `docker` call in there answers `permission denied
 #   while trying to connect to the docker API`. The group is read from the socket rather than named, because it is
-#   the socket's mode that decides it. A gid is only a number, so the machine's **group file** is the next fact: the
-#   name that gid has is what `server deploy` reads.
-# * the machine's `/etc/group` at its own path. `id -nG` names the groups of the process, and an image whose group file
-#   has no entry for the socket's gid prints `node 984` with `id: cannot find name for group ID 984` and exits **1** —
-#   measured: `server deploy`'s step 2 then fails naming no groups, because that step compares the words
-#   against `docker` (`Account::may_open`) and its `ask()` treats a non-zero status as no answer at all. Measured in a
-#   full run as `FAIL case_server_deploy/partial/step2`. Mounted, the same call answers `adamolsson docker` and exits
-#   0. `/etc/passwd` stays the image's, and the paragraph at the mount says what mounting it was measured to cost.
+#   the socket's mode that decides it. A gid is only a number, so the machine's **group file** comes next — the
+#   paragraph at that mount says what it is for, and that no step of this tree reads a group's name any more.
+# * the machine's `/etc/group` at its own path. An image whose group file has no entry for the socket's gid prints
+#   `node 984` with `id: cannot find name for group ID 984` and exits **1**, so a run in there that asks `id -nG`
+#   gets a `permission denied`-shaped answer; mounted, the same call answers `adamolsson docker` and exits 0. The
+#   step that was measured failing on it was the deleted deploy's, and `scripts/deploy.sh` — which is what writes a
+#   machine's tree now — asks `id -u` and `id -un`; the mount's own paragraph says what that leaves it meaning.
+#   `/etc/passwd` stays the image's, and the paragraph at the mount says what mounting it was measured to cost.
 # * the `docker` CLI and its CLI-plugin directory, each at its own path. No image ships either, and `docker build` —
 #   which `case_smoke` and `case_server_images` both run — needs the buildx plugin.
 # * the tree at **its own absolute path**, the git dirs and the common dir at theirs, and **every root the gate's cleanup
@@ -74,9 +74,9 @@
 # **The image this runs the gate in is this tree's own project image** — `hs-holosmith:<digest>` over
 # `docker/Dockerfile`, which is the same image a session in this project runs (ADR-0126). Two knobs are this script's
 # own: `HOLOSMITH_VERIFY_IMAGE` names the image, defaulting to `scripts/project-image.sh tag`'s answer, and
-# `HOLOSMITH_BASE_IMAGE` names the base that tag is composed over, which is how `holosmith update` hands a candidate
-# tree the base its own release deployed. **A named image is taken as it is**: `holosmith update` hands the candidate's
-# *resolved* image, and a candidate tree with no recipe resolves to the base image (ADR-0126 D2), so composing this
+# `HOLOSMITH_BASE_IMAGE` names the base that tag is composed over. **A named image is taken as it is**: a caller that
+# names one has already resolved the candidate's image, and a candidate tree with no recipe resolves to the base image
+# (ADR-0126 D2), so composing this
 # tree's tag first would refuse a tree the resolver had already answered for. The default tag is built by
 # `scripts/project-image.sh ensure` when it is absent — one `docker build`, because the gate cannot run before its
 # image exists and the tag is a fresh digest on every recipe edit. And `DOCKER_HOST` is the one way the
@@ -122,13 +122,14 @@ docker info >/dev/null 2>&1 ||
 # no artifact, no daemon and no `holosmith`, which is why it is the default rather than a name read from one. `VERSION`
 # is still the base tag's source, and `pins/rust.txt` the rust stage's; both live in that script.
 #
-# **The tag is composed only when no image was named.** `HOLOSMITH_VERIFY_IMAGE` is `holosmith update`'s, and what it
-# hands is the candidate tree's *resolved* image: a candidate with no `docker/Dockerfile` of its own resolves to the
+# **The tag is composed only when no image was named.** `HOLOSMITH_VERIFY_IMAGE` is a caller's, and a named image is
+# the candidate tree's *resolved* one: a candidate with no `docker/Dockerfile` of its own resolves to the
 # base image (ADR-0126 D2), which `scripts/project-image.sh tag` refuses for a reason that has nothing to do with this
-# run — so composing first would refuse a tree the resolver had already answered for.
+# run — so composing first would refuse a tree the resolver had already answered for. A promotion's gate names no
+# image and removes both variables, so what it runs is this script's own composition (`scripts/deploy.sh`).
 #
 # **An absent default image is built rather than refused**, because this script cannot run the gate without it and the
-# tag is a fresh digest on every recipe edit: a refusal would make this script and `holosmith update` ask an operator
+# tag is a fresh digest on every recipe edit: a refusal would make this script and a promotion's gate ask an operator
 # for a build they have no separate verb for. The ensure is one `docker build` under the same refusals as everything
 # below (no CLI, no daemon, a tree the daemon cannot see), and its own sentence when it fails.
 project_tag=""
@@ -238,27 +239,30 @@ if git_dir="$(git -C "$repo_root" rev-parse --absolute-git-dir 2>/dev/null)" &&
   done
 fi
 
-# The machine's group file, because `--group-add` below hands the container's process a **gid** and `server deploy`'s
-# step 2 asks what that gid is *called*: `id -nG` names gid 984 only if `/etc/group` has an entry for it, and without
-# one it prints `node 984` with `id: cannot find name for group ID 984` and exits 1 — which `ask()` reads as no answer,
-# so step 2 fails `named no groups` and the run stops there. Measured in a full in-container run: `FAIL
-# case_server_deploy/partial/step2`, on a host whose socket is gid 984 and whose group file is the only place that gid
-# has a name. With this mount the same call answers `adamolsson docker` and exits 0, so `may_open` sees `docker` and the
-# status is the machine's. Read-only because nothing here writes it.
+# The machine's group file, because `--group-add` below hands the container's process a **gid** and a gid is only a
+# number. Nothing in this tree reads what that gid is *called*: `server deploy`'s step 2 compared the name against
+# `docker`, that verb is deleted, and `scripts/deploy.sh` — the thing that writes a machine's tree now — asks only
+# `id -u` and `id -un`, while `doctor` asks the daemon. What the mount keeps is the container's own answer: an image
+# with no entry for the socket's gid prints `node 984` with `id: cannot find name for group ID 984` and exits 1 —
+# measured in a full in-container run against a deploy step that then compared the names (`FAIL
+# case_server_deploy/partial/step2`) — and with this mount the same call answers `adamolsson docker` and exits 0. So
+# a run in there that asks meets this machine's answer rather than an image's, and the deploy case that is measured
+# today (`case_deploy_install`) needs nothing of it. Read-only because nothing here writes it.
 #
 # `/etc/passwd` is deliberately **not** mounted, and that is measured rather than assumed. It is the file
 # `identity::home` reads — "the password entry of the uid, never `$HOME`" (`src/identity.rs`) — so mounting it moves the
 # home under every default path from the image's `/home/node` to this operator's `/home/adamolsson`, which is a
-# directory docker creates root-owned here as part of the tree's own mount path: `server deploy` with no `--root` then
-# answers `install: cannot change permissions of '/home/adamolsson/.local/share/holosmith': Operation not permitted`,
-# where the image's passwd gives `/home/node/.local/share/holosmith` and step 2 `changed: 7 actions`. What it would buy
-# is `id -un`'s spelling, which only the one printed `usermod` uses (`Account::command`) — and that line is not printed
-# on a machine this run can measure, because the container's account is in the socket's group by `--group-add` whether
-# the passwd names it or not. Nor does it leave the account read alone: `read_name` asks `id -un` and `ask()` treats a
-# non-zero status as no answer, so an invoking uid the image's passwd does not name fails `server deploy`'s step 2
-# `named no account` — and `case_server_deploy`'s partial deploy is unshimmed, so such a run prints
-# `FAIL case_server_deploy/partial/step2` rather than a SKIP. The image names only `node` (uid 1000), so that is a
-# **precondition** of this shape rather than a defect in it, and ADR-0109's "What is not measured" says so.
+# directory docker creates root-owned here as part of the tree's own mount path: `scripts/deploy.sh` with no `--root`
+# then answers `install: cannot change permissions of '/home/adamolsson/.local/share/holosmith': Operation not
+# permitted`, where the image's passwd gives `/home/node/.local/share/holosmith` and the tree phase `changed: 7
+# actions`. What it would buy is `id -un`'s spelling, which only the one printed `usermod` used (the deleted deploy's
+# `Account::command`) and which `scripts/deploy.sh` asks of the account it is running as by `id -un` directly — and
+# that line is not printed on a machine this run can measure, because the container's account is in the socket's group
+# by `--group-add` whether the passwd names it or not. Nor does it leave the account read alone: `scripts/deploy.sh`'s
+# linger phase asks `id -un`, so an invoking uid the image's passwd does not name would have no name to ask `loginctl`
+# about — and `case_deploy_install` runs the script unshimmed, so such a run prints `FAIL` there rather than a SKIP. The
+# image names only `node` (uid 1000), so that is a **precondition** of this shape rather than a defect in it, and
+# ADR-0109's "What is not measured" says so.
 if [ -f /etc/group ]; then
   mounts+=(--volume /etc/group:/etc/group:ro)
 fi

@@ -1,10 +1,8 @@
-//! The machine's three proxies, started by one recipe (spec item 2 and item 10 step 4).
+//! The machine's three proxies, started by one recipe (spec item 2).
 //!
-//! Two callers have to end with one `hs_egress`, one `hs_key` and one `hs_mcp` running on the machine's `egress`
-//! network: `serve`'s boot, and `server deploy`'s step 4. ADR-0056 records why the recipe lives here rather than in
-//! either of them — the two entry points must start **the same containers the same way**, and a deployed machine's
-//! proxies drifting from a hand-run `serve`'s is the kind of difference nobody would think to compare. Every piece
-//! of the recipe is load-bearing and each has its own doc comment below:
+//! One caller ends with one `hs_egress`, one `hs_key` and one `hs_mcp` running on the machine's `egress` network:
+//! `serve`'s boot, which is the only thing that starts them now. Every piece of the recipe is load-bearing and each
+//! has its own doc comment below:
 //!
 //! - **`rm -f` first.** `--restart unless-stopped` means a stopped proxy keeps its name, and a name in use is a
 //!   start that fails for a reason about Docker rather than about this machine.
@@ -13,20 +11,19 @@
 //! - **The `is_file` checks.** `-v` of a path the daemon cannot see creates an empty root-owned *directory*, so a
 //!   key file that is not a file is a start that cannot work — said in the words of what is actually
 //!   wrong rather than about the container it turned into (ADR-0035's measurement).
-//! - **The image is checked first.** All three containers run `holosmith-proxy:<version>`, built by `server deploy`'s
-//!   step 3 from the Dockerfile embedded in this binary, and a machine that has never deployed has no
-//!   such image: `docker run` would then try to *pull* a name that is not in any registry, which fails with a
-//!   sentence about a registry rather than about the step that has not run (ADR-0057).
+//! - **The image is checked first.** All three containers run `holosmith-proxy:<version>`, built by
+//!   `holosmith image build --product` from the Dockerfile embedded in this binary, and a machine that has never
+//!   built it has no such image: `docker run` would then try to *pull* a name that is not in any registry, which
+//!   fails with a sentence about a registry rather than about the build that has not run (ADR-0057).
 //! - **The key file is prepared before the directory holding it is mounted**
 //!   ([`crate::key::Store::ensure_file`]): a mount source that is not there yet becomes a directory, which the
 //!   proxy would then read as TOML.
 //!
-//! **The two callers disagree about what a failure means, which is why this answers a sentence instead of
+//! **A failure is a sentence the caller turns into its own policy, which is why this answers a sentence instead of
 //! logging one.** `serve` warns and carries on — a machine without a proxy still serves its control UI, and taking
-//! that screen down over a container is the one thing an operator needs not to happen — while `deploy` fails its
-//! step, because a deploy reporting `satisfied` over a proxy that never started is exactly the lie its
-//! read-then-apply order exists to prevent. One sentence, two policies, and the policy belongs to the caller
-//! (ADR-0028's one-spelling rule, applied to a container instead of a check).
+//! that screen down over a container is the one thing an operator needs not to happen. A caller that needs a proxy
+//! to be there reads [`running`] afterwards and decides; the recipe does not decide it for them (ADR-0028's
+//! one-spelling rule, applied to a container instead of a check).
 //!
 //! **A [`Containers`] seam rather than a `Docker`.** Four of the five things a start does are daemon questions, and
 //! a test drives the real `docker run` argument vector through a fake that records it — the
@@ -89,11 +86,11 @@ pub trait Containers {
     /// Whether an image is on this machine, which is what a proxy container has to run.
     ///
     /// Asked before either start because the tag is this binary's own (`holosmith-proxy:<version>`) and exists
-    /// only once `server deploy`'s step 3 has built it — the alternative is `docker run` attempting a pull of a
-    /// repository nobody publishes.
+    /// only once `holosmith image build --product` has built it — the alternative is `docker run` attempting a pull
+    /// of a repository nobody publishes.
     fn image_exists(&self, image: &str) -> bool;
 
-    /// The names on networks matching `filter`, under `bound` — the question step 4's read asks about `egress`.
+    /// The names on networks matching `filter`, under `bound` — the question `serve`'s boot asks about `egress`.
     ///
     /// A daemon that cannot answer is an `Err` carrying its sentence: on this path that is a failure, because an
     /// unreadable network is not the same fact as a missing one.
@@ -270,9 +267,9 @@ fn store_for(config: &Config, what: &str) -> Result<key::Store, String> {
 
 /// `[egress, key, mcp]`, in that order: whether each proxy's container is running.
 ///
-/// The read half of the starters above, and the whole of `server deploy` step 4's state read: a container that is
-/// running is what makes a second deploy honestly `satisfied` rather than a re-application. `serve` never asks
-/// (its boot always replaces them), which is why the answer is a plain three of booleans.
+/// The read half of the starters above, and what `status` prints: a container that is running is what a machine
+/// with a working route out looks like. `serve` never asks (its boot always replaces them), which is why the answer
+/// is a plain three of booleans.
 ///
 /// The config is the value the starters are handed, and it is what the three names are composed from ([`names`]).
 pub fn running(config: &Config, containers: &dyn Containers) -> [bool; 3] {
@@ -300,7 +297,7 @@ fn image_there(
     }
     Err(format!(
         "no {proxy} was started: the image {image} was not found on this machine (either it is not there or the \
-         daemon did not answer), so the container would have nothing to run — `holosmith server deploy`'s step 3 \
+         daemon did not answer), so the container would have nothing to run — `holosmith image build --product` \
          builds it from the Dockerfile embedded in this binary, and {without}"
     ))
 }
@@ -378,7 +375,7 @@ mod tests {
             for fact in [
                 what,
                 crate::images::proxy_image().as_str(),
-                "holosmith server deploy",
+                "holosmith image build --product",
                 "was not found on this machine",
             ] {
                 assert!(

@@ -4,40 +4,37 @@
 //! symlink that systemd runs". Three facts follow, and each is a decision this file owns:
 //!
 //! * **Where.** The release tree is `<root>/releases`, inside the one directory a machine has (ADR-0086): the
-//!   service user owns it, so `upgrade` and `rollback` write plain files and need no privilege for the tree.
+//!   service user owns it, so a run of `scripts/deploy.sh` writes plain files and needs no privilege for the tree.
 //! * **What a release is.** Two files, `holosmith` and `holosmith.sha256`, which are exactly the two files a
 //!   build leaves side by side ([`crate::builder::BINARY`] and [`crate::builder::DIGEST`]). The directory's
 //!   name is the tag the binary itself reports (`version`'s `git_tag`), so a release directory cannot be named
 //!   after a different build than the one inside it — and one tag holding two binaries is refused rather than
 //!   overwritten ([`crate::builder::Placement`]'s rule, one level out).
 //! * **How it is switched.** `current` is a **relative** symlink (`releases/<tag>`), so the tree stays relocatable,
-//!   created beside the link and `rename`d onto it — the atomic replace, never an edit in place and never a
+//!   and the switch is one `rename` of a link created beside it — never an edit in place and never a
 //!   remove-then-create (acceptance bullet for, and the reason a promotion's switch is one syscall).
 //!
 //! # What the layout means
 //!
-//! Three facts follow from "releases side by side with one live pointer", and they are all here because they are all
+//! Two facts follow from "releases side by side with one live pointer", and they are all here because they are all
 //! statements about the tree:
 //!
-//! * **Which ones are kept.** [`Release::prune`] keeps `keep_releases` directories — always the live release and the
-//!   one behind it (the rollback target), then the newest of the rest — by [`history`](Release::history), and never
-//!   touches a directory the tree does not recognise as a release.
 //! * **Which one is running.** [`running_tag`] answers, from the *path of the running file*, which release directory it
 //!   came out of; `holosmith version` reports it as `release`, and `std::env::current_exe` resolves the `current`
 //!   symlink, so a binary systemd started through the link reports the release it is really in.
 //! * **Whether the unit can start.** `doctor`'s release finding asks [`Release::live`] and [`unit_executable`] together,
 //!   because a `current` the unit executes through and that resolves to nothing is a machine systemd cannot start.
 //!
-//! What needed is also here: the tree's creation (a first promotion seeds the previous release out of the binary
-//! the unit runs, and a deploy with no live release seeds one out of the binary it is running), the switch, and the
-//! answer "what does the unit execute" ([`Release::live`]), which `deploy`'s step 5 reads so that a later
-//! `server deploy` neither undoes a promotion nor rewrites a correct unit.
+//! **Nothing here writes.** The tree, its releases, the prune and the switch are `scripts/deploy.sh`'s phases — the
+//! script is the machine's whole lifecycle and the one writer of this layout — so what survives here is the reading
+//! half: [`Release::live`], [`Release::history`] and [`running_tag`], which `doctor`, the update route and `version` ask
+//! through it.
 //!
 //! Nothing here starts a process or reads a database: a release tree is directories, two files and one symlink.
 
 use std::path::{Path, PathBuf};
 
-use crate::deploy::Root;
+use crate::paths::Root;
 
 /// The directory the releases live in, under the root: `<root>/releases`.
 pub const RELEASES: &str = "releases";
@@ -49,30 +46,6 @@ pub const CURRENT: &str = "current";
 /// files a build produces side by side.
 pub const BINARY: &str = crate::builder::BINARY;
 pub const DIGEST: &str = crate::builder::DIGEST;
-
-/// The file a release's binary is written under before it is renamed into place.
-const PENDING: &str = crate::builder::PENDING;
-
-/// What [`Release::prune`] did.
-///
-/// Both lists are in [`history`](Release::history)'s order (newest first), so a caller's line reads the same way the
-/// tree does.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Pruned {
-    /// Every release the tree still holds: the protected two and the newest of the rest.
-    pub kept: Vec<String>,
-    /// The release directories this call removed.
-    pub removed: Vec<String>,
-}
-
-/// What [`Release::write`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Written {
-    /// The binary was not there, and is now.
-    Fresh,
-    /// The directory already held these exact bytes: nothing was written.
-    Current,
-}
 
 /// One machine's release tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,8 +101,8 @@ impl Release {
     /// The tag a link target names, when it is one of this tree's own.
     ///
     /// The only shape accepted is [`RELEASES`]`/<tag>` (or the same through an absolute path): a link to anywhere
-    /// else is an operator's, and a promotion refuses rather than guessing what "the previous release" means — see
-    /// [`crate::promote`].
+    /// else is an operator's, and `scripts/deploy.sh`'s rollback mode refuses rather than guessing what "the previous
+    /// release" means.
     pub fn tag_of(&self, link: &Path) -> Option<String> {
         let rest = if link.is_absolute() {
             link.strip_prefix(&self.root).ok()?.to_path_buf()
@@ -144,17 +117,19 @@ impl Release {
     /// Every release this tree holds, **newest first**.
     ///
     /// This is the tree's one *order*, and it is the order the releases were **written onto this machine**: a
-    /// directory's modification time, which the kernel sets when [`write`](Self::write) creates it (and refreshes when
-    /// a re-promotion rewrites the same bytes' digest). A directory whose name is not one path segment, or that holds
-    /// no `holosmith` binary, is not a release and is skipped — a release a rollback cannot start is not a place to go
-    /// back to.
+    /// directory's modification time, which the kernel sets when `scripts/deploy.sh`'s release phase creates it (and
+    /// refreshes when a re-promotion rewrites the same bytes' digest). A directory whose name is not one path segment,
+    /// or that holds no `holosmith` binary, is not a release and is skipped — a release a rollback cannot start is not a
+    /// place to go back to.
     ///
     /// It is deliberately **not** a name order. A release directory is named after `git describe`'s answer
     /// (`f2b3886-dirty`, `0.1.0-3-gabc1234`), so sorting by name would put a hash above a version tag and a rollback
     /// would walk into whichever build happened to sort next. Two entries written in the same instant are ordered by
     /// tag, so the order is total and two runs of this function agree about it.
     ///
-    /// the pruning keeps the newest N of this list; that is why the order lives here rather than in a verb.
+    /// The pruning keeps the newest N of this list, and it is `scripts/deploy.sh`'s prune phase that does it: the order
+    /// lives here rather than in a verb because a reader of the tree is what a reader asks, and the script reads this
+    /// one through `doctor` and through its own `release_order`.
     pub fn history(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.releases()) else {
             return Vec::new();
@@ -180,84 +155,6 @@ impl Release {
         found.into_iter().map(|(_, tag)| tag).collect()
     }
 
-    /// The release one step back from `tag`: the newest one **strictly older** than it in [`history`](Self::history).
-    ///
-    /// `None` when `tag` is the oldest release the tree holds, or is not in the tree at all, or the tree holds one
-    /// release — each is a tree a rollback has nowhere to go back to in, and each is a different sentence at the
-    /// caller.
-    pub fn older_than(&self, tag: &str) -> Option<String> {
-        let history = self.history();
-        let at = history.iter().position(|known| known == tag)?;
-        history.get(at + 1).cloned()
-    }
-
-    /// The tags a prune may never remove: the one `current` names, and the one [`older_than`](Self::older_than) it.
-    ///
-    /// Two tags, and both are a rollback's: a tree that cannot go back has lost the property the layout exists for.
-    /// Empty when `current` is missing or names something which is not one of this tree's releases — there is nothing
-    /// to protect then, and the history's own order is all a prune has to go on.
-    fn protected(&self) -> Vec<String> {
-        let Some(tag) = self.link().and_then(|link| self.tag_of(&link)) else {
-            return Vec::new();
-        };
-        let mut tags = vec![tag.clone()];
-        tags.extend(self.older_than(&tag));
-        tags
-    }
-
-    /// Keep the tree at `keep` releases, newest first, and never the live one or the rollback target.
-    ///
-    /// The rule, in one paragraph: the **protected** two (see [`protected`](Self::protected)) are reserved first and
-    /// count towards `keep`; the remaining room is filled with the newest entries of [`history`](Self::history); every
-    /// other release directory is removed. So a tree of exactly `keep` releases is left alone, a larger tree is pruned
-    /// to `keep`, and a count smaller than the protected set (which the config refuses) still keeps both — this
-    /// function's own floor, so a caller that passed `0` cannot delete the machine's way back.
-    ///
-    /// **Which directories may be deleted: only `history()`'s.** A directory whose name is not one path segment
-    /// (`tag_problem`) or that holds no `holosmith` is not a release — it is never counted and never touched, so an
-    /// operator's `releases/notes/` survives. A directory that *is* a release is a release however it got there: a
-    /// hand-seeded `releases/old` is in the order and may be pruned like any other, which is what "pruned to a
-    /// configured count" means for a tree somebody copied into.
-    ///
-    /// The error carries what was removed before it stopped: a prune deletes in order and stops at the first directory
-    /// it cannot delete, because continuing past a failure would report a tree it did not measure.
-    pub fn prune(&self, keep: u32) -> Result<Pruned, String> {
-        let history = self.history();
-        let protected = self.protected();
-        let reserved = history.iter().filter(|tag| protected.contains(tag)).count();
-        let mut room = (keep as usize).saturating_sub(reserved);
-        let mut kept: Vec<String> = Vec::new();
-        for tag in &history {
-            if protected.contains(tag) {
-                kept.push(tag.clone());
-            } else if room > 0 {
-                room -= 1;
-                kept.push(tag.clone());
-            }
-        }
-        let mut removed: Vec<String> = Vec::new();
-        for tag in &history {
-            if kept.contains(tag) {
-                continue;
-            }
-            let dir = self.dir_of(tag);
-            std::fs::remove_dir_all(&dir).map_err(|error| {
-                let removed = if removed.is_empty() {
-                    "nothing was removed".to_string()
-                } else {
-                    format!("releases/{} was removed", removed.join(", releases/"))
-                };
-                format!(
-                    "releases/{tag} could not be removed ({error}): a prune keeps the newest `keep_releases` and \
-                     never the live release or the one behind it, and it stops at the first directory it cannot \
-                     delete — {removed} and whatever else the tree holds is untouched"
-                )
-            })?;
-            removed.push(tag.clone());
-        }
-        Ok(Pruned { kept, removed })
-    }
-
     /// The binary systemd executes: `<root>/current/holosmith`, when the tree is live.
     ///
     /// The **path through the link**, not the directory it resolves to, because that is the whole point of the
@@ -269,115 +166,6 @@ impl Release {
         self.binary(&tag)
             .is_file()
             .then(|| self.current().join(BINARY))
-    }
-
-    /// What [`write`](Self::write) would do with `digest` for `tag`, without writing anything.
-    ///
-    /// The question a caller that must **read** before it writes asks — a dry run's plan, and a deploy deciding
-    /// whether it can plant this tree at all — and it is the write's own question, so the two cannot disagree:
-    /// [`Written::Fresh`] when the directory holds no binary, [`Written::Current`] when it holds exactly these bytes,
-    /// and the write's refusal when it holds a different binary for this tag.
-    pub fn placement(&self, tag: &str, digest: &str) -> Result<Written, String> {
-        if let Some(problem) = tag_problem(tag) {
-            return Err(problem);
-        }
-        let artifact = self.binary(tag);
-        if !artifact.is_file() {
-            return Ok(Written::Fresh);
-        }
-        let existing = crate::images::digest(&artifact)?;
-        match existing == digest {
-            true => Ok(Written::Current),
-            false => Err(format!(
-                "{} already holds a different binary for {tag} (sha256 {existing}, and this binary is \
-                 {digest}): nothing was replaced, because one release directory holding two binaries is the \
-                 ambiguity a rollback cannot resolve — build the binary under its own tag, or move that \
-                 directory away",
-                artifact.display()
-            )),
-        }
-    }
-
-    /// Write one release's two files, or refuse a directory that already holds a different binary for this tag.
-    ///
-    /// The bytes are written aside (`builder::PENDING`, the name a candidate's own directory uses too) and renamed
-    /// into place, so the file that exists under `holosmith` is always a whole binary. A directory holding the *same*
-    /// bytes is [`Written::Current`] and writes only the digest when that is missing — the idempotent re-run
-    /// [`builder::place`] is.
-    pub fn write(&self, tag: &str, bytes: &[u8], digest: &str) -> Result<Written, String> {
-        let placement = self.placement(tag, digest)?;
-        let dir = self.dir_of(tag);
-        std::fs::create_dir_all(&dir).map_err(|error| {
-            format!(
-                "the release directory {} could not be created ({error})",
-                dir.display()
-            )
-        })?;
-        if placement == Written::Current {
-            write_digest(&dir, digest)?;
-            return Ok(Written::Current);
-        }
-        let artifact = dir.join(BINARY);
-        let pending = dir.join(PENDING);
-        write_binary(&pending, bytes)?;
-        std::fs::rename(&pending, &artifact).map_err(|error| {
-            let _ = std::fs::remove_file(&pending);
-            format!(
-                "the candidate could not be moved into place at {} ({error})",
-                artifact.display()
-            )
-        })?;
-        write_digest(&dir, digest)?;
-        Ok(Written::Fresh)
-    }
-
-    /// Point `current` at `releases/<tag>`, atomically.
-    ///
-    /// A symlink is created beside the link and `rename`d onto it: `rename(2)` replaces the old link in one step,
-    /// so a reader (systemd, a shell, the next promotion) sees either the old target or the new one and never a
-    /// moment with no `current` at all. The target is written **relative** so the tree can be moved or renamed as
-    /// a whole.
-    pub fn switch(&self, tag: &str) -> Result<PathBuf, String> {
-        if let Some(problem) = tag_problem(tag) {
-            return Err(problem);
-        }
-        let target = Path::new(RELEASES).join(tag);
-        self.restore(&target)?;
-        Ok(target)
-    }
-
-    /// Point `current` at `target` **verbatim**, atomically.
-    ///
-    /// [`switch`](Self::switch) is this function with a relative `releases/<tag>`; a rollback is this function with
-    /// the link target it read before the switch, whatever that was. Verbatim because the link was an operator's or a
-    /// previous promotion's, and putting back a *different* spelling of it would be a change nobody asked for.
-    pub fn restore(&self, target: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(self.releases()).map_err(|error| {
-            format!(
-                "{} could not be created ({error}): a promotion writes the release it is promoting there",
-                self.releases().display()
-            )
-        })?;
-        let staged = self
-            .root
-            .join(format!("{CURRENT}.{}.tmp", std::process::id()));
-        let _ = std::fs::remove_file(&staged);
-        std::os::unix::fs::symlink(target, &staged).map_err(|error| {
-            format!(
-                "the symlink {} could not be created ({error})",
-                staged.display()
-            )
-        })?;
-        if let Err(error) = std::fs::rename(&staged, self.current()) {
-            let _ = std::fs::remove_file(&staged);
-            return Err(format!(
-                "{} could not be replaced by a symlink to {} ({error}): the switch is a rename, so a failure here \
-                 leaves the previous release live",
-                self.current().display(),
-                target.display()
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -444,9 +232,9 @@ pub fn tag_problem(tag: &str) -> Option<String> {
 
 /// The program a unit file's `ExecStart=` names.
 ///
-/// One reader with two callers that must agree about one fact — what is systemd actually running — and the unit is
-/// where that fact lives: [`crate::deploy::unit_text`] writes `ExecStart=<exe> serve`, so a promotion that has no
-/// `current` yet learns the previous release from the binary named here.
+/// One reader whose callers must agree about one fact — what is systemd actually running — and the unit is where
+/// that fact lives: `scripts/deploy.sh`'s `unit_text` renders `ExecStart=<root>/current/holosmith serve` from
+/// `scripts/deploy/holosmith.service.in`, so a reader of the unit and a writer of it are talking about the same path.
 ///
 /// The first word after the key, which is systemd's own rule (the rest are arguments). A leading `-`, `@`, `+` or
 /// `!` is systemd's "ignore failure"/"argv[0]"/"privileged"/"credentials" marker and is stripped, because a unit an
@@ -460,43 +248,6 @@ pub fn unit_executable(text: &str) -> Option<PathBuf> {
     let program = value.trim_start_matches(['-', '@', '+', '!']).trim();
     let first = program.split_whitespace().next()?;
     (!first.is_empty()).then(|| PathBuf::from(first))
-}
-
-/// Write a release's digest file in `sha256sum`'s own format, so an operator's `sha256sum -c` reads it.
-fn write_digest(dir: &Path, digest: &str) -> Result<(), String> {
-    let path = dir.join(DIGEST);
-    std::fs::write(&path, format!("{digest}  {BINARY}\n")).map_err(|error| {
-        format!(
-            "the release's binary is in place but its digest could not be written to {} ({error})",
-            path.display()
-        )
-    })
-}
-
-/// Write `bytes` to `path` as an executable file, created fresh.
-fn write_binary(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let _ = std::fs::remove_file(path);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(path)
-        .map_err(|error| {
-            format!(
-                "{} could not be created ({error}): a release's binary is written beside its name and renamed \
-                 into place",
-                path.display()
-            )
-        })?;
-    file.write_all(bytes)
-        .map_err(|error| format!("{} could not be written ({error})", path.display()))?;
-    // The mode is set at `open`, but the umask may have cleared bits a second run then finds missing: an
-    // executable a service can start is the one property a release's binary cannot lose.
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .map_err(|error| format!("{} could not be made executable ({error})", path.display()))
 }
 
 #[cfg(test)]
@@ -521,35 +272,22 @@ mod tests {
 
     #[test]
     fn the_exec_start_is_read_and_the_pre_line_is_not() {
-        let unit = crate::deploy::unit_text(
-            Path::new("/usr/local/bin/holosmith"),
-            crate::config::Role::Server,
-            &crate::deploy::Root::resolve(
-                Some(PathBuf::from("/var/lib/holosmith")),
-                Some(PathBuf::from("/etc/holosmith/holosmith.toml")),
-            ),
-        );
+        // The shape `scripts/deploy/`'s template renders: `ExecStart=<root>/current/holosmith serve --config <file>`.
+        let unit = "[Unit]\nDescription=Holosmith\n\n[Service]\nExecStart=/var/lib/holosmith/current/holosmith serve \
+                     --config /etc/holosmith/holosmith.toml\n";
         assert_eq!(
-            unit_executable(&unit),
-            Some(PathBuf::from("/usr/local/bin/holosmith")),
-            "the unit `unit_text` writes must be the unit this reader reads"
-        );
-        // The same rendering for a tree under its own root: the same ExecStart, that root's paths.
-        let rooted = crate::deploy::unit_text(
-            Path::new("/tree/bin/holosmith"),
-            crate::config::Role::Server,
-            &crate::deploy::Root::resolve(
-                Some(PathBuf::from("/tree")),
-                Some(PathBuf::from("/etc/holosmith/holosmith.toml")),
-            ),
-        );
-        assert_eq!(
-            unit_executable(&rooted),
-            Some(PathBuf::from("/tree/bin/holosmith"))
+            unit_executable(unit),
+            Some(PathBuf::from("/var/lib/holosmith/current/holosmith")),
+            "the path through `current` is what the unit names and what a promotion reads back"
         );
         assert_eq!(
             unit_executable("[Service]\nExecStart=/opt/holosmith/current/holosmith serve\n"),
             Some(PathBuf::from("/opt/holosmith/current/holosmith"))
+        );
+        assert_eq!(
+            unit_executable("ExecStartPre=/usr/local/bin/holosmith doctor --quick\n"),
+            None,
+            "`ExecStartPre=` is a different key"
         );
         // systemd's four prefixes, and a unit with no ExecStart at all.
         assert_eq!(
@@ -576,22 +314,16 @@ mod tests {
             Release::at(&self.0)
         }
 
-        /// Write one release with an explicit mtime, so the order is the test's and not the clock's.
+        /// Put one release in the tree with an explicit mtime, so the order is the test's and not the clock's — the
+        /// two files a deploy's release phase writes, by hand: this module reads them and writes neither.
         fn write(&self, tag: &str, seconds: u64) {
             let release = self.release();
-            let digest = "0".repeat(64);
-            release
-                .write(tag, b"not a real binary", &digest)
-                .expect("the release is written");
-            set_mtime(&release.dir_of(tag), seconds);
-        }
-
-        /// Point `current` at `tag`, relatively, the way a promotion's switch does.
-        fn link(&self, tag: &str) {
-            let release = self.release();
-            let _ = std::fs::remove_file(release.current());
-            std::os::unix::fs::symlink(Path::new(RELEASES).join(tag), release.current())
-                .expect("the link is created");
+            let dir = release.dir_of(tag);
+            std::fs::create_dir_all(&dir).expect("the release directory");
+            std::fs::write(dir.join(BINARY), b"not a real binary").expect("the release's binary");
+            std::fs::write(dir.join(DIGEST), format!("{}  {BINARY}\n", "0".repeat(64)))
+                .expect("the release's digest");
+            set_mtime(&dir, seconds);
         }
     }
 
@@ -624,21 +356,6 @@ mod tests {
                 "v0.1.0".to_string()
             ]
         );
-        // One step back, from each place: this is what the verb's default target is.
-        assert_eq!(
-            tree.release().older_than("f2b3886-dirty"),
-            Some("0.1.0-3-gabc1234".to_string())
-        );
-        assert_eq!(
-            tree.release().older_than("0.1.0-3-gabc1234"),
-            Some("v0.1.0".to_string())
-        );
-        assert_eq!(
-            tree.release().older_than("v0.1.0"),
-            None,
-            "the oldest has nothing behind it"
-        );
-        assert_eq!(tree.release().older_than("not-a-release"), None);
     }
 
     #[test]
@@ -650,7 +367,6 @@ mod tests {
         std::fs::create_dir_all(tree.release().releases().join("empty")).expect("a directory");
         std::fs::write(tree.release().releases().join("stray.txt"), b"").expect("a file");
         assert_eq!(tree.release().history(), vec!["real".to_string()]);
-        assert_eq!(tree.release().older_than("real"), None);
     }
 
     #[test]
@@ -714,81 +430,5 @@ mod tests {
         ] {
             assert_eq!(running_tag(other), None, "{}", other.display());
         }
-    }
-
-    #[test]
-    fn a_prune_keeps_the_count_and_never_the_live_release_or_the_rollback_target() {
-        let tree = Tree::new("prune");
-        for (tag, seconds) in [
-            ("one", 1_000),
-            ("two", 2_000),
-            ("three", 3_000),
-            ("four", 4_000),
-        ] {
-            tree.write(tag, seconds);
-        }
-        // A directory the tree does not recognise — no binary in it — and one whose name cannot be a tag.
-        std::fs::create_dir_all(tree.release().releases().join("notes")).expect("a directory");
-        std::fs::create_dir_all(tree.release().releases().join("a b")).expect("a directory");
-        tree.link("four");
-
-        // Four releases, keep 2: the live one and the rollback target are the two newest, so the two oldest go.
-        let pruned = tree.release().prune(2).expect("the tree is prunable");
-        assert_eq!(pruned.kept, vec!["four".to_string(), "three".to_string()]);
-        assert_eq!(pruned.removed, vec!["two".to_string(), "one".to_string()]);
-        assert_eq!(tree.release().history(), pruned.kept);
-        // What it did not recognise is still there: a prune deletes only what `history` calls a release.
-        assert!(tree.release().releases().join("notes").is_dir());
-        assert!(tree.release().releases().join("a b").is_dir());
-        // A second prune with nothing to do removes nothing — the promotion that runs twice cannot fail on its own
-        // tree.
-        assert_eq!(
-            tree.release().prune(2).expect("a second prune is fine"),
-            Pruned {
-                kept: vec!["four".to_string(), "three".to_string()],
-                removed: Vec::new(),
-            }
-        );
-        // Raising the count prunes nothing either.
-        assert!(
-            tree.release()
-                .prune(9)
-                .expect("a large count is fine")
-                .removed
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_prune_reserves_the_live_release_even_when_it_is_not_the_newest() {
-        // An operator's switch, or a hand-seeded tree: `current` on the oldest release. "The newest N" alone would
-        // delete the release the machine is running, which is exactly what the acceptance forbids.
-        let tree = Tree::new("prune-oldest");
-        for (tag, seconds) in [("one", 1_000), ("two", 2_000), ("three", 3_000)] {
-            tree.write(tag, seconds);
-        }
-        tree.link("one");
-        let pruned = tree.release().prune(2).expect("the tree is prunable");
-        assert_eq!(pruned.kept, vec!["three".to_string(), "one".to_string()]);
-        assert_eq!(pruned.removed, vec!["two".to_string()]);
-        assert_eq!(
-            tree.release().link().as_deref(),
-            Some(Path::new("releases/one"))
-        );
-        assert!(tree.release().binary("one").is_file());
-    }
-
-    #[test]
-    fn a_prune_keeps_both_protected_releases_when_the_count_cannot_hold_them() {
-        // The config refuses a count below 2, so this is the function's own floor: a caller that passed 0 must not be
-        // able to delete the machine's way back.
-        let tree = Tree::new("prune-floor");
-        for (tag, seconds) in [("one", 1_000), ("two", 2_000), ("three", 3_000)] {
-            tree.write(tag, seconds);
-        }
-        tree.link("three");
-        let pruned = tree.release().prune(0).expect("the tree is prunable");
-        assert_eq!(pruned.kept, vec!["three".to_string(), "two".to_string()]);
-        assert_eq!(pruned.removed, vec!["one".to_string()]);
     }
 }

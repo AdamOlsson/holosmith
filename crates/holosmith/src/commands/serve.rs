@@ -61,7 +61,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
     // this story creates it (ADR-0009), and a database that cannot be opened or migrated is a
     // startup failure before any port exists.
     //
-    // The **mode** is `server deploy`'s: 0755. `create_dir_all` uses the process's umask, which is 0775 on a
+    // The **mode** is a deploy's: 0755. `create_dir_all` uses the process's umask, which is 0775 on a
     // machine whose umask is 0002, and `doctor`'s `perms` finding compares the tree with the modes the deploy
     // writes — so a root this process made would make the *next* boot's `ExecStartPre` fail a finding
     // nothing changed. Only a directory this call created is reset: an operator's own mode is theirs.
@@ -366,12 +366,12 @@ pub fn run(args: ServeArgs) -> ExitCode {
             // DIR` gets a unit with no `Environment=HOLOSMITH_ROOT` and no `--root` on its `ExecStart`, so a `serve`
             // from that unit resolves the *account's* root here and this route's `409 not_deployed` names
             // `<home>/.local/share/holosmith/releases` on a machine whose releases are under `DIR` — and its repair,
-            // `holosmith server deploy`, does not move them. It is the same mismatch the unit's `doctor --quick` has,
+            // `scripts/deploy.sh`, does not move them. It is the same mismatch the unit's `doctor --quick` has,
             // so it belongs to whatever change gives a custom-root install a unit that carries its root, and not to
             // the resolution: a `serve` that read the deploy's root from anywhere but its own environment would be a
             // second source of truth for a fact the unit is supposed to state.
-            root: crate::deploy::Root::resolve(None, Some(loaded.path.clone())),
-            deploy: crate::deploy::Tools::default(),
+            root: crate::paths::Root::resolve(None, Some(loaded.path.clone())),
+            update: crate::update::Tools::default(),
             forwarding: crate::forward::Forwarding::default(),
         };
         // The **startup reconcile** (V9): what a `kill -9` left behind, put right **before any
@@ -635,9 +635,9 @@ fn unavailable(config: &Config, error: &std::io::Error) {
 ///
 /// Called once per Docker boot, after the `egress` network exists, from [`run`]'s startup path — so it is
 /// synchronous, and every failure is a `warn` rather than a refusal (see the call site for why). The recipe
-/// itself is [`crate::proxies::start_egress`], shared with `server deploy`'s step 4 (ADR-0056), which is why
-/// what is left here is the policy that is the boot's own: a `debug` line when it worked and one `warn` naming
-/// what this run loses when it did not.
+/// itself is [`crate::proxies::start_egress`], and the boot is its one caller, which is why what is left here is
+/// the policy that is the boot's own: a `debug` line when it worked and one `warn` naming what this run loses when
+/// it did not.
 fn start_egress_proxy(config: &Config) {
     let docker = Docker::new(config.docker_host.clone());
     match crate::proxies::start_egress(config, &docker) {
@@ -658,7 +658,7 @@ fn start_egress_proxy(config: &Config) {
 
 /// Start the machine's key proxy container, replacing one an earlier run left behind.
 ///
-/// [`crate::proxies::start_key`] is the recipe, and it is the same one `server deploy`'s step 4 runs (ADR-0056).
+/// [`crate::proxies::start_key`] is the recipe, and the boot is its one caller.
 /// The policy here is the boot's: a proxy that did not start costs its own `warn` and this run still serves its
 /// control UI, and its sessions fail a model call with a sentence rather than refusing to exist.
 fn start_key_proxy(config: &Config) {
@@ -679,7 +679,7 @@ fn start_key_proxy(config: &Config) {
 
 /// Start the machine's MCP proxy container, replacing one an earlier run left behind.
 ///
-/// [`crate::proxies::start_mcp`] is the recipe, and it is the same one `server deploy`'s step 4 runs (ADR-0056).
+/// [`crate::proxies::start_mcp`] is the recipe, and the boot is its one caller.
 /// The policy here is the boot's, for [`start_key_proxy`]'s reason: a proxy that did not start costs its own `warn`
 /// and this run still serves its control UI.
 fn start_mcp_proxy(config: &Config) {

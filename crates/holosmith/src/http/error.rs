@@ -158,7 +158,7 @@ pub const UPDATE_RUNNING: &str = "update_running";
 /// A promotion was asked of a machine with no release tree.
 ///
 /// `409` and not `404`: the route exists and the machine could take the request on any other day — what is missing is
-/// the tree a promotion switches and the unit it restarts, which is one `holosmith server deploy` away.
+/// the tree a promotion switches and the unit it restarts, which is one `scripts/deploy.sh` away.
 pub const NOT_DEPLOYED: &str = "not_deployed";
 
 /// A promotion request's `commit` is not `master`'s any more (ADR-0110 D3).
@@ -792,7 +792,7 @@ impl ApiError {
             NOT_DEPLOYED,
             format!(
                 "this machine has no release tree: {} is not there, so there is no `current` for a promotion to \
-                 switch and no release the unit runs. Run `holosmith server deploy` on this machine first, and then \
+                 switch and no release the unit runs. Install this machine with `scripts/deploy.sh` first, and then
                  press promote again",
                 releases.display()
             ),
