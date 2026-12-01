@@ -94,3 +94,28 @@ this runs as you, drop the sudo: holosmith status
 - The proxies start as non-root for two different reasons — the image's `USER` for the egress one, the key store's
   owner for the two that read it (`hs_key` and `hs_mcp`) — and each is pinned where it can fail: the image by a gate
   assertion, the flag by a unit test that compares it with the file's owner.
+
+## Amendment: the terminal's helper is the one verb uid 0 may reach
+
+"Every verb, and no exemption" is amended by one verb, and by nothing else. `holosmith pty` is a session container's
+main process, and a session container's `--user` is the **data root's owner** (ADR-0087) — an operator whose account
+is root, or a container handed a uid the image has no entry for, is a legitimate uid-0 container. The helper was
+written one release before the launch line that runs it (ADR-0136 left the decision here), and this is the decision.
+
+**Why this one and not another.** Every other verb writes a file of this machine's as its own uid: the config, the
+database, a stored key, a rendered unit. That is exactly what the refusal exists to prevent, because the damage is
+"the file is root's now". The helper writes none of them: it allocates a pty, runs the one program it was given on it,
+copies bytes in both directions and exits with that program's status. The container's `--rm` ends it, and a helper that
+escaped its container would hold no more than a pty — the program it launches is the container's own.
+
+**The exemption is the typed command's first word, and only that.** `identity::HELPER_VERB` names it and
+`identity::root_refusal` compares one word — no flag, no argument and no `--` is read, so `holosmith --config x pty …`
+puts a flag where the verb belongs and is refused like any other run. That is the shape the launch line has
+(`holosmith pty --protocol 1 -- pi …`), which is why a narrower rule is enough: a rule that parsed the command line
+would be the exemption ADR-0090's original argument ruled out, and a rule that trusted a word anywhere in the line
+would exempt a misspelled invocation.
+
+**What is unchanged.** The refusal still runs before `Cli::parse`; a uid that cannot be read is still not refused; the
+sentence still names the command to type; and `tests/root_refusal.rs` still enumerates clap's own verbs, now with the
+helper's excluded by the constant the decision reads and two cases saying what the exemption does and does not cover:
+the first word `pty` in any of its argument shapes is allowed, and a `pty` in any other position is not.

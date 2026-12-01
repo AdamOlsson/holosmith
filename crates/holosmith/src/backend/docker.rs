@@ -2,12 +2,14 @@
 //!
 //! It exists so the trait has the implementation the product actually ships with, and so `--backend
 //! docker` — which is the default (ADR-0001) — answers honestly instead of pretending a session is
-//! provisioned. **All four provisioning steps are real:** the worktree, the session's private
-//! network, the container and the agent inside it, and so are the
-//! turn's operations: a prompt reaches pi over its RPC mode and every record pi prints becomes a frame on the
-//! writer ([`crate::rpc`]). The WIP snapshot is real (ADR-0049): the delete flow's
-//! `SessionBackend::snapshot` call is its `409 unsaved_work` guard, and the turn runner and `Stopper` take one
-//! before the work can be lost.
+//! provisioned. **All four provisioning steps are real:** the worktree, the session's private network, the container
+//! and the agent inside it. The WIP snapshot is real (ADR-0049): the delete flow's `SessionBackend::snapshot` call is
+//! its `409 unsaved_work` guard, and the turn runner and `Stopper` take one before the work can be lost.
+//!
+//! **A turn has no channel, and that is a decision rather than an omission.** pi runs on the session's terminal and
+//! there is nothing to write a prompt to, so the four turn operations answer [`NO_PROMPT_CHANNEL`]: a prompt typed at a
+//! docker session ends it in `error` with that sentence until typing reaches the terminal (ADR-0135 D6, ADR-0137). The
+//! stub backend still drives turns, which is what the transcript's own tests use.
 //!
 //! Whether the machine *can* run Docker sessions at all is not this file's question: [`crate::preflight`]
 //! answers it once, at startup, and `serve` refuses to bring up a Docker run that fails it. A
@@ -19,25 +21,24 @@
 //! container needs — an **internal** network of its own, which is the isolation — and a later change owns the rest of
 //! the network's story.
 //!
-//! **The container is the agent.** `docker run` is attached (`-i`), its command is `pi --mode rpc`,
-//! and this module holds the spawned process (`crate::agent::Agent`) in a registry with a per-session
-//! **generation**. Two things follow from that and are worth knowing before reading `delete` and
-//! `supervise`: a launch replaces the registry entry, so an exit from a container a newer launch replaced is
-//! not news; and a delete *forgets* the launch before it removes the container, so the exit its own removal
-//! provokes is not recorded against a row that is going away (ADR-0039).
+//! **The container is the agent.** `docker run` is attached (`-i`), its main process is `holosmith pty --protocol 1 --
+//! pi …` — the helper, with pi on the terminal it owns — and this module holds the spawned process
+//! (`crate::agent::Agent`) in a registry with a per-session **generation**. Two things follow from that and are worth
+//! knowing before reading `delete` and `supervise`: a launch replaces the registry entry, so an exit from a container a
+//! newer launch replaced is not news; and a delete *forgets* the launch before it removes the container, so the exit its
+//! own removal provokes is not recorded against a row that is going away (ADR-0039). The container lives exactly as
+//! long as the helper, and the helper exits with pi's status — which is why `--rm` and the exit classifier keep
+//! meaning what they meant (ADR-0137).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
-use serde_json::json;
 
 use super::{
     BackendError, ExitWatcher, ProcessEnd, Provisioned, SessionBackend, Step, StepNotes, TurnEnd,
 };
-use crate::agent::{self, Agent, AgentError, Ended};
+use crate::agent::{self, Agent, Ended};
 use crate::config::LinearMcp;
 use crate::container::{
     ContainerSettings, GIT_CONFIG_FILE, SessionContainer, container_name, network_name,
@@ -47,26 +48,9 @@ use crate::events::EventWriter;
 use crate::exit::SessionLog;
 use crate::key::{self, Store as KeyStore};
 use crate::mcpproxy;
-use crate::rpc::{self, Mapping};
 use crate::sessions::Session;
 use crate::snapshot;
-use crate::tool::Store;
 use crate::worktree::{Refusal, Retained, Worktree, refuse, repository_of};
-
-/// How long pi may take to answer a command that only accepts or queues it.
-///
-/// These are the cheap ones — `prompt` answers once the message is accepted, `steer` once it is queued,
-/// `clear_queue` once the queue is returned — so a bound of ten seconds is generous for a process that is
-/// already running and short enough that a wedged agent is a failed call rather than a hung request.
-pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long `abort` may take to answer.
-///
-/// Longer than the other commands because pi's `abort` waits for the session to become idle before it
-/// answers (`docs/rpc-commands.md`), and an agent in the middle of a tool call can take a while to stop. The
-/// abort ladder bounds this further with whatever is left of `abort_grace` (ADR-0020), which is why this can
-/// be a comfortable number rather than a tight one.
-pub const ABORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The Docker backend: one machine's container settings.
 ///
@@ -112,14 +96,18 @@ pub struct DockerBackend {
     /// about the other's. A `tokio` mutex because the answer arrives through `spawn_blocking` and the wait is an
     /// `await`.
     version: Arc<tokio::sync::Mutex<HashMap<String, Result<String, String>>>>,
-    /// `<data>/sessions/<id>/session.log`: the session's stderr and the launch line (spec item 15).
+    /// `<data>/sessions/<id>/session.log`: the launch line and the terminal's bytes (spec item 15).
     log: SessionLog,
-    /// How many RPC commands this process has written, which is what makes a command's id unique.
-    ///
-    /// The ready handshake is one constant id because it is one per agent; a turn's commands are not:
-    /// a steer, a `clear_queue` and an abort can be in flight together, and pi correlates an answer by id, so
-    /// two live commands sharing one would hand each other's replies to the wrong caller.
+    /// How many names this process has made unique: a snapshot's index file, which two turns of one session must not
+    /// share. A counter rather than a clock, so two snapshots in one millisecond are still two files.
     commands: Arc<AtomicU64>,
+    /// The binary a session's container mounts as its helper, when it is not this process's own file.
+    ///
+    /// `None` in production, and `None` means [`crate::pty::binary_path`] — the release's own file, which is what a
+    /// session mounts (ADR-0136). It is `Some` only for a test that launches a real session: a test process's
+    /// `current_exe` is the test harness, so the file the container should run has to be named. See
+    /// [`Self::with_helper`].
+    helper: Option<PathBuf>,
 }
 
 /// One machine-wide proxy that joins a session's network only while its row says the session may reach the internet.
@@ -166,15 +154,29 @@ impl DockerBackend {
             agents: Arc::new(Mutex::new(HashMap::new())),
             version: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             commands: Arc::new(AtomicU64::new(1)),
+            helper: None,
         }
+    }
+
+    /// The backend whose sessions mount `helper` as the terminal's helper instead of this process's own file.
+    ///
+    /// **For a test, and only for a test.** A session's container runs the release's binary as its main process
+    /// (ADR-0136, ADR-0137), and this process names that file with [`crate::pty::binary_path`] — `current_exe`. Inside
+    /// `cargo test` that is the *test harness*, which is not this program and cannot be one, so a test that provisions
+    /// a real session has to say which binary the container should run: the artifact `scripts/build.sh` writes, or a
+    /// stand-in that keeps the container alive for the assertions about its shape. A backend built with [`Self::new`]
+    /// never asks, so production has one derivation of the path and no environment variable to disagree with it.
+    pub fn with_helper(mut self, helper: impl Into<PathBuf>) -> Self {
+        self.helper = Some(helper.into());
+        self
     }
 
     /// This session's current agent, if one is running.
     ///
-    /// Public because a test that wants to ask the process something — the ready handshake is the pi step's,
-    /// but "did the project's own resources load" is a question only the live agent can answer — has no
-    /// other way in. the turn methods will use it from inside this module.
-    pub fn agent(&self, session_id: &str) -> Option<Arc<Agent>> {
+    /// The pi step is its caller: readiness is [`Agent::first_bytes`], so the step needs the process the container
+    /// step launched, and the registry is where it keeps it. Private because nothing outside this module asks — the
+    /// turn operations cannot use it either, since a session has no prompt channel yet (ADR-0137).
+    fn agent(&self, session_id: &str) -> Option<Arc<Agent>> {
         let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
         agents
             .get(session_id)
@@ -268,7 +270,10 @@ impl DockerBackend {
         &self,
         session: &Session,
     ) -> Result<SessionContainer, crate::projectimage::Unusable> {
-        SessionContainer::of(&self.settings, session)
+        match &self.helper {
+            Some(helper) => SessionContainer::of_named(&self.settings, session, helper),
+            None => SessionContainer::of(&self.settings, session),
+        }
     }
 
     /// This session's private network name: `agents_<id>`, with this run's network prefix in front of it.
@@ -306,28 +311,6 @@ impl DockerBackend {
         crate::projectimage::resolve(&repository, project, &self.settings.image)
             .map(|_| ())
             .map_err(Refusal::UnusableImage)
-    }
-
-    /// The id of one command this backend writes, unique for the process's lifetime.
-    ///
-    /// pi answers a command with a record that repeats its id, and the waiter is registered by id, so two
-    /// live commands with one id would each receive the other's reply. The word in front is for a log line and
-    /// a panic message, not for pi.
-    fn command_id(&self, operation: &str) -> String {
-        let counted = self.commands.fetch_add(1, Ordering::Relaxed);
-        format!("{operation}-{counted}")
-    }
-
-    /// This session's live agent, or the failure a turn's operation reports without one.
-    ///
-    /// `subject` is the operation as a sentence reads it ("the turn", "clearing the queue"), not its machine
-    /// name: the text lands in the row's `status_reason`, which is prose for the operator.
-    fn live(&self, session: &Session, subject: &str) -> Result<Arc<Agent>, BackendError> {
-        self.agent(&session.id).ok_or_else(|| {
-            BackendError::failed(format!(
-                "{subject}: this session has no agent process — resume it"
-            ))
-        })
     }
 
     /// Run `git` for one step off the runtime's worker, since a subprocess is not a future.
@@ -673,7 +656,13 @@ impl DockerBackend {
         // command was attempted before anything else in it.
         self.log.append(
             &session.id,
-            &agent::launch_line(&container.image, &version, session, &container.home),
+            &agent::launch_line(
+                &container.image,
+                &version,
+                session,
+                &container.home,
+                &container.mounts.helper.at,
+            ),
         );
         let command = self.settings.docker().command_line(&arguments);
         let (agent, exit) = Agent::launch(command, &session.id).map_err(|error| {
@@ -709,30 +698,24 @@ impl DockerBackend {
         Ok(())
     }
 
-    /// The agent step: pi answered its own state question, so it is ready for a turn (spec item 7's
+    /// The agent step: the terminal drew its first bytes, so the session is ready for a turn (spec item 7's
     /// `starting → idle` is the provisioner's, after this).
     ///
-    /// A launch that produced no handshake is a failure rather than a pass: a session that is `idle` with no
-    /// agent would accept a prompt nobody can answer.
+    /// "Ready" is not a handshake any more: the container's main process is the helper, pi runs on the pty it owns, and
+    /// the first byte the terminal draws is the fact that pi started (ADR-0137). A launch that never drew is a failure
+    /// rather than a pass, for the reason the handshake's was: a session that is `idle` with no agent would accept a
+    /// prompt nobody can answer.
     async fn provision_agent(&self, session: &Session) -> Result<Provisioned, BackendError> {
         let some = self.agent(&session.id).ok_or_else(|| {
             BackendError::failed("the pi step: this session has no agent process".to_string())
         })?;
-        let reply = some
-            .ready()
+        some.first_bytes()
             .await
             .map_err(|error| BackendError::failed(format!("the pi step: {error}")))?;
-        // A `get_state` answer carries the model and the thinking level pi actually resolved, which is the
-        // one thing the row's choices cannot prove on their own (measured: without `--model`/`--thinking`
-        // it answers `unknown`/`off`). `debug` rather than `info`: the startup banner is pinned to eight
-        // lines and this is diagnostics (the sweeper's and the compactor's precedent).
-        let data = reply.data.unwrap_or_default();
         tracing::debug!(
             target: "holosmith::backend",
             session = %session.id,
-            model = data.get("model").and_then(|model| model.get("id")).and_then(|id| id.as_str()).unwrap_or("unknown"),
-            thinking = data.get("thinkingLevel").and_then(|level| level.as_str()).unwrap_or("unknown"),
-            "pi reports ready"
+            "the terminal has drawn its first bytes"
         );
         Ok(Provisioned::Nothing)
     }
@@ -954,100 +937,27 @@ impl SessionBackend for DockerBackend {
 
     async fn start_turn(
         &self,
-        session: &Session,
-        prompt: &str,
-        events: &EventWriter,
+        _session: &Session,
+        _prompt: &str,
+        _events: &EventWriter,
     ) -> Result<TurnEnd, BackendError> {
-        let agent = self.live(session, "the turn")?;
-        // Subscribed **before** the prompt is written: pi starts printing as soon as it accepts the message,
-        // and a turn whose first records arrived before anybody was listening would lose the beginning of its
-        // text — permanently, because they are not in the log either.
-        let mut records = agent.records();
-        let id = self.command_id("prompt");
-        let reply = agent
-            .request(
-                &id,
-                json!({"id": id, "type": "prompt", "message": prompt}),
-                COMMAND_TIMEOUT,
-            )
-            .await
-            .map_err(|error| turn_failure("the prompt", error))?;
-        if !reply.success {
-            return Err(BackendError::failed(format!(
-                "the prompt was refused: {}",
-                reply
-                    .error
-                    .unwrap_or_else(|| "pi gave no reason".to_string())
-            )));
-        }
-        // `disposition` says whether the message started a run, was queued behind one, or an extension
-        // consumed it (`docs/rpc-commands.md`). It is diagnostics only: the frames decide what happened, and
-        // the turn ends when pi says it settled.
-        tracing::debug!(
-            target: "holosmith::backend",
-            session = %session.id,
-            disposition = reply.data
-                .as_ref()
-                .and_then(|data| data.get("disposition"))
-                .and_then(|value| value.as_str())
-                .unwrap_or("none"),
-            "the agent accepted the prompt"
-        );
-        let mut mapping = Mapping::new(&session.id);
-        // A tool's output is a file under the session's own directory, so a two-megabyte `cat` is not
-        // replayed to a phone on every reconnect (ADR-0041); its images are files beside it, and the
-        // agent is what an extension's dialog is answered through (ADR-0043).
-        let store = Store::new(&self.settings.data_root);
-        rpc::pump(&mut records, &mut mapping, events, &store, &agent).await
+        Err(no_prompt_channel())
     }
 
-    /// Queue guidance for the turn that is running (`docs/rpc-commands.md`, `steer`).
-    ///
-    /// The `turn.steer` frame is **not** written here: it is the prompt route's, recorded once the agent has
-    /// been told (ADR-0021, `http::sessions::record_steer`). A backend that also wrote it would put two blocks
-    /// in the transcript for one instruction.
-    async fn steer(&self, session: &Session, text: &str) -> Result<(), BackendError> {
-        let agent = self.live(session, "the steer")?;
-        let id = self.command_id("steer");
-        let reply = agent
-            .request(
-                &id,
-                json!({"id": id, "type": "steer", "message": text}),
-                COMMAND_TIMEOUT,
-            )
-            .await
-            .map_err(|error| turn_failure("the steer", error))?;
-        accept("the steer", &reply)
+    async fn steer(&self, _session: &Session, _text: &str) -> Result<(), BackendError> {
+        Err(no_prompt_channel())
     }
 
-    /// Drop the prompts the agent has queued but not started (`clear_queue`).
-    async fn clear_queue(&self, session: &Session) -> Result<(), BackendError> {
-        let agent = self.live(session, "clearing the queue")?;
-        let id = self.command_id("clear_queue");
-        let reply = agent
-            .request(
-                &id,
-                json!({"id": id, "type": "clear_queue"}),
-                COMMAND_TIMEOUT,
-            )
-            .await
-            .map_err(|error| turn_failure("the clear_queue", error))?;
-        accept("the clear_queue", &reply)
+    async fn clear_queue(&self, _session: &Session) -> Result<(), BackendError> {
+        Err(no_prompt_channel())
     }
 
     /// Ask the agent to end the running turn (the ladder's rung one).
     ///
-    /// Returns once pi has answered `abort`, not once the turn's frames have been mapped: the turn's own
-    /// `start_turn` is what answers [`TurnEnd::Aborted`] (when `agent_settled` says the run was aborted), and
-    /// the ladder is what waits for the row to move (ADR-0020).
-    async fn abort(&self, session: &Session) -> Result<(), BackendError> {
-        let agent = self.live(session, "the abort")?;
-        let id = self.command_id("abort");
-        let reply = agent
-            .request(&id, json!({"id": id, "type": "abort"}), ABORT_TIMEOUT)
-            .await
-            .map_err(|error| turn_failure("the abort", error))?;
-        accept("the abort", &reply)
+    /// There is no rung one for a session whose agent has no command channel: the row's own stop and the ladder's
+    /// second rung are what end one (ADR-0137).
+    async fn abort(&self, _session: &Session) -> Result<(), BackendError> {
+        Err(no_prompt_channel())
     }
 
     /// Stop the container, keeping the worktree, the history and the events (spec item 6).
@@ -1193,7 +1103,8 @@ impl SessionBackend for DockerBackend {
                     if current == Some(generation) {
                         ProcessEnd::Exited {
                             code: exit.code,
-                            stderr: exit.stderr,
+                            terminal: exit.terminal,
+                            errors: exit.errors,
                         }
                     } else {
                         tracing::debug!(
@@ -1241,13 +1152,18 @@ impl SessionBackend for DockerBackend {
     }
 }
 
-/// A command that did not get an answer, as the operation's own failure.
+/// Why a session's agent has no command channel, as the row's reason and the turn's failure.
 ///
-/// The three [`AgentError`] arms — a closed stdin, a timeout, a process that closed its output — are all "the
-/// agent is not answering", and the row's reason has to say which operation was asking. The message is the
-/// turn runner's `status_reason`, so it is one sentence an operator can act on (resume the session).
-fn turn_failure(operation: &str, error: AgentError) -> BackendError {
-    BackendError::failed(format!("{operation}: {error}"))
+/// The container's main process is the helper and pi runs on the terminal it owns, so there is no stdin to write a
+/// prompt to and no record to read an answer from: what typed input there is arrives through the terminal, and that
+/// channel is the next change's (ADR-0135 D6, ADR-0137). The sentence is the row's `status_reason` — a phone reads
+/// it — so it says what happened rather than that something is unavailable, and the row is still resumable.
+pub const NO_PROMPT_CHANNEL: &str = "the prompt ended this session: pi runs on the session's terminal, which has no input channel yet — resume the \
+     session and retry when typing reaches the terminal";
+
+/// [`NO_PROMPT_CHANNEL`] as the operation's failure.
+fn no_prompt_channel() -> BackendError {
+    BackendError::failed(NO_PROMPT_CHANNEL.to_string())
 }
 
 /// What one start did with the session's MCP configuration.
@@ -1302,20 +1218,6 @@ fn write_mcp_config(path: &Path, mode: LinearMcp, dummy: &str) -> std::io::Resul
 /// two strings the resulting `git log` shows to everybody, and this file holds nothing else.
 fn write_git_config(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, crate::container::git_config())
-}
-
-/// Whether pi accepted a command that has nothing else to say, or the reason it did not.
-fn accept(operation: &str, reply: &crate::agent::Reply) -> Result<(), BackendError> {
-    if reply.success {
-        return Ok(());
-    }
-    Err(BackendError::failed(format!(
-        "{operation} was refused: {}",
-        reply
-            .error
-            .clone()
-            .unwrap_or_else(|| "pi gave no reason".to_string())
-    )))
 }
 
 #[cfg(test)]
@@ -1490,7 +1392,8 @@ mod tests {
             watcher.wait().await,
             ProcessEnd::Exited {
                 code: 7,
-                stderr: String::new()
+                terminal: String::new(),
+                errors: String::new(),
             },
             "the current launch's exit is news"
         );
@@ -1544,33 +1447,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_with_no_agent_names_the_fix_and_a_snapshot_with_no_worktree_says_so() {
-        // `stop` and `resume` left this list, and the turn's four operations left it: a
-        // prompt, a steer, a `clear_queue` and an abort are pi's RPC commands now. made the snapshot a
-        // real host git operation, so what is left here is only the no-agent sentences.
+    async fn a_turn_is_refused_because_a_session_has_no_prompt_channel() {
+        // The container's main process is the helper and pi runs on the terminal it owns, so there is no stdin to
+        // write a prompt to: the four turn operations answer one sentence, and that sentence is the row's reason
+        // (ADR-0137).
         let backend = backend();
         let session = session();
-        // A session this backend has launched nothing for: the turn's operations cannot ask an agent that is
-        // not there, and the sentence says what the operator should do about it rather than naming a story.
         let (_scratch, events) = crate::events::scratch_writer();
         let start_turn = backend
             .start_turn(&session, "a prompt", &events)
             .await
             .map(|_| ());
-        for (subject, error) in [
-            ("the turn", start_turn),
-            ("the steer", backend.steer(&session, "more").await),
-            ("clearing the queue", backend.clear_queue(&session).await),
-            ("the abort", backend.abort(&session).await),
+        for error in [
+            start_turn,
+            backend.steer(&session, "more").await,
+            backend.clear_queue(&session).await,
+            backend.abort(&session).await,
         ] {
-            let error = error.expect_err("an operation with no agent fails");
-            assert_eq!(
-                error.to_string(),
-                format!("{subject}: this session has no agent process — resume it")
-            );
+            let error = error.expect_err("a session with no channel refuses a prompt");
+            assert_eq!(error.to_string(), NO_PROMPT_CHANNEL);
         }
-        // There is no worktree at the backend's `/nonexistent/projects`, so the snapshot now fails for the
-        // reason an operator can act on rather than because a story had not landed yet.
+        // The sentence says what happened and what to do about it, because a phone reads it.
+        assert!(
+            NO_PROMPT_CHANNEL.contains("terminal"),
+            "{NO_PROMPT_CHANNEL}"
+        );
+        assert!(NO_PROMPT_CHANNEL.contains("resume"), "{NO_PROMPT_CHANNEL}");
+        // There is no worktree at the backend's `/nonexistent/projects`, so the snapshot fails for the
+        // reason an operator can act on.
         let snapshot = backend
             .snapshot(&session)
             .await
@@ -1579,50 +1483,6 @@ mod tests {
             snapshot.to_string().contains("there is no worktree at"),
             "{snapshot}"
         );
-    }
-
-    #[test]
-    fn every_command_gets_an_id_of_its_own() {
-        // pi answers with the record that repeats a command's id, and the waiter is registered by id: two live
-        // commands sharing one would hand each other's replies to the wrong caller. A steer, a `clear_queue` and
-        // an abort can be in flight together, so the id cannot be a constant the way the handshake's is.
-        let backend = backend();
-        let ids: Vec<String> = (0..4).map(|_| backend.command_id("steer")).collect();
-        let unique: std::collections::HashSet<&String> = ids.iter().collect();
-        assert_eq!(unique.len(), ids.len(), "{ids:?}");
-        assert!(ids[0].starts_with("steer-"), "{ids:?}");
-        // Across operations too, which is the case that matters: a steer and an abort racing.
-        assert_ne!(backend.command_id("steer"), backend.command_id("abort"));
-    }
-
-    #[tokio::test]
-    async fn undoing_a_step_that_never_ran_is_not_a_failure() {
-        // The provisioner undoes what completed, so with the docker backend only the worktree ever
-        // does; the other three are reached by a caller that undoes a step anyway, and a teardown of
-        // nothing is `Ok`.
-        for step in [Step::Network, Step::Container, Step::Pi] {
-            backend()
-                .undo(&session(), step)
-                .await
-                .expect("undoing nothing succeeds");
-        }
-        // Two of those three now *do* something (a `docker rm` and a `docker network rm` against a daemon
-        // this test does not have), and both swallow "not there": that is the promise, and it is what
-        // makes teardown of a session that never got that far safe (ADR-0023).
-    }
-
-    #[tokio::test]
-    async fn a_worktree_whose_project_is_gone_is_nothing_to_tear_down() {
-        // The projects root here does not exist at all. A delete must not be blocked by that: the
-        // delete flow keeps the row `deleting` when a backend fails (ADR-0023).
-        backend()
-            .undo(&session(), Step::Worktree)
-            .await
-            .expect("nothing to remove is not a failure");
-        backend()
-            .delete(&session(), &Retained::nothing())
-            .await
-            .expect("a session whose repository is gone can still be removed");
     }
 
     #[test]

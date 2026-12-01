@@ -232,8 +232,10 @@ pub enum ProcessEnd {
     Exited {
         /// The container's exit code, as `docker run -i` reports it.
         code: i32,
-        /// The tail of what it printed on stderr.
-        stderr: String,
+        /// The tail of the terminal's bytes: what pi drew, which is also what pi printed on stderr (ADR-0137).
+        terminal: String,
+        /// The tail of `docker run`'s own stderr: Docker's sentences and the helper's refusals.
+        errors: String,
     },
     /// A newer container for this session had already been launched, or the process was never the
     /// session's to report. Nothing to record: the row's own caller already said what happened.

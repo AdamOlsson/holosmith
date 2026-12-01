@@ -1,52 +1,10 @@
 //! The mapping from pi's RPC records to the transcript's frames.
 //!
-//! Spec item 15 needs the agent's text and thinking to arrive as the operator watches, so a turn's frames
-//! cannot be a summary built at the end: every `message_update` pi emits becomes a `message.delta` on the
-//! writer as it arrives. This module is that translation and nothing else — one record in, at most one frame
-//! out — which is what lets the committed fixture (a real turn, captured once) run through *the same code* a
-//! container drives.
-//!
-//! **The contract it writes is ADR-0018/0019's** (`events`), with two additive keys on `message.end`
-//! (`stop_reason`, `tool_calls`) that ADR-0040 records: the story's "a completed message produces
-//! `message.end` with usage, tool-call summary and stop reason". A delta is one appended text node, so the
-//! *only* frames this module emits for text are deltas — pi's `text_end`/`thinking_end` `content` is not
-//! re-emitted, because the only replacing frame in the contract is `message.snapshot` and compaction is its
-//! only producer (ADR-0032). A provider whose end content disagreed with its deltas therefore shows the
-//! deltas, which is exactly what was on screen live.
-//!
-//! **The transcript's turn is the operator's prompt, not pi's assistant response.** pi emits `turn_start`/
-//! `turn_end` around *one assistant response* (its `docs/json.md`: "A turn is one assistant response plus any
-//! tool calls and tool results produced by that response"), and a run can hold several of them once retries,
-//! steering or tool calls are involved. The contract's turn is the prompt: the stub emits one `turn.start`/`turn
-//! .end` pair per prompt, `turns_before` numbers the log by those rows, and the page counts a turn from
-//! `turn.start` and a settled turn from `turn.end`. So [`pump`] writes the pair itself — `turn.start` before the
-//! first frame and `turn.end` when pi settles — and pi's own boundaries are records it declines. Mapping them
-//! would have made "turn 3" mean "third assistant response" and told the page a turn had settled while the row
-//! was still `running`.
-//!
-//! **Three rules the mapping keeps:**
-//!
-//! - **pi's messages have no id, so one is minted.** A transcript block is keyed by the message id, and the
-//!   log is durable, so two turns must never mint the same one: the id carries the process's start instant
-//!   and a process-wide counter (`msg-<nanos>-<n>`), the same shape the stub's ids have (the reason: a
-//!   restart that started over at `msg-1` would fold a new turn into a previous turn's block).
-//! - **Unknown is counted, never fatal.** A record type or nested event type this build does not map — a
-//!   queue update, an extension error, and the provider's `toolcall_*` — answers
-//!   [`Mapped::Nothing`] and moves a counter, and [`pump`] logs that counter once per turn. A mapping layer
-//!   that died on a frame it did not recognise would take the session with it.
-//! - **The turn ends on `agent_settled`, not on `agent_end`.** `agent_end` closes one low-level agent run and
-//!   pi can still retry, recover from an overflow, or deliver a queued message after it; `agent_settled` is
-//!   pi saying it has no work left (`docs/json.md`).
-//!
-//! **Two records take more than a frame**. A tool result can carry an *image*, which is stored beside
-//! the tool's text and named by `tool.end`'s `images` instead of being carried in a payload; and an extension
-//! can ask the client a *question*, which in RPC mode **blocks the run** until an `extension_ui_response`
-//! arrives. Neither can be a frame alone: the first is I/O, and the second is a write to pi's stdin. So both
-//! answer a variant of [`Mapped`] that [`pump`] finishes — [`Mapped::Tool`] for the output and the images,
-//! [`Mapped::Cancel`] for the dialog — and the mapping itself stays a pure function of one record (ADR-0043).
-//! A dialog nothing answers is a hung session, which is what V8's third case is about; the answer here is
-//! always *cancel*, because nothing in this build can type into a form on a phone, and the cancel is recorded
-//! as a `turn.error` frame so the operator sees why the extension behaved as it did.
+//! **Nothing calls this any more.** A session's container runs the helper with pi on the terminal it owns (ADR-0136),
+//! so there is no JSONL stream to map and no turn to drive: `pump` is gone, and what is left is the pure half — one
+//! record in, at most one frame out — with the committed fixtures that measure it. It is kept as the record of what the
+//! frames *were*: the day a decision needs them again, this is the code that produced them, replayed rather than
+//! rewritten (ADR-0137). The paragraphs below are its original argument, unchanged.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,14 +13,9 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentRecords, Received};
-use crate::backend::{BackendError, TurnEnd};
-use crate::clock;
-use crate::events::{
-    EventWriter, MESSAGE_DELTA, MESSAGE_END, NewEvent, TOOL_END, TOOL_START, TURN_END, TURN_ERROR,
-    TURN_START,
-};
-use crate::tool::{self, Store};
+use crate::events::{MESSAGE_DELTA, MESSAGE_END, TOOL_END, TOOL_START, TURN_ERROR};
+
+use crate::tool;
 
 /// The prefix of a minted message id. It is the stub's, so a log cannot tell which backend wrote a block.
 const MESSAGE_PREFIX: &str = "msg";
@@ -112,13 +65,13 @@ pub enum Mapped {
     /// A tool call that finished, with the output that belongs in a file rather than in the log.
     ///
     /// The mapping cannot write it — it does no I/O, which is what lets a fixture replay without a data
-    /// root — so it answers the whole record and [`pump`] stores it, then asks [`ToolEnd::frame`] for the
+    /// root — so it answers the whole record and the pump stores it, then asks [`ToolEnd::frame`] for the
     /// payload once it knows whether the write worked.
     Tool(ToolEnd),
     /// A dialog an extension asked the client for, which must be answered or the run blocks.
     ///
     /// Like a tool's output, the mapping cannot write it: the answer is a line on pi's stdin, and the mapping
-    /// has no stdin. [`pump`] writes [`Cancel::response`] and then appends [`Cancel::frame`].
+    /// has no stdin. the pump writes [`Cancel::response`] and then appends [`Cancel::frame`].
     Cancel(Cancel),
 }
 
@@ -195,7 +148,7 @@ impl Mapped {
     /// This as one frame, when it is one: a tool's result answers its payload with the **preview** and no
     /// `output_ref` because nothing was stored.
     ///
-    /// The served path does not use this — [`pump`] stores first and then builds the frame — it is for a
+    /// The served path does not use this — the pump stores first and then builds the frame — it is for a
     /// replay with no data root (a committed fixture, a unit test), where "what frame would this be" is the
     /// whole question. A cancelled dialog answers **its** frame here, because that frame needs nothing stored:
     /// it is the record of a write, not of a file.
@@ -310,7 +263,7 @@ impl Mapping {
     /// everything that reaches here is an object of some kind and the question is only what it means.
     pub fn map(&mut self, record: &Value) -> Mapped {
         match record.get("type").and_then(Value::as_str) {
-            // pi's own response boundaries: the transcript's turn is the prompt, so [`pump`] writes that pair and
+            // pi's own response boundaries: the transcript's turn is the prompt, so the pump writes that pair and
             // these are declined (see the module doc). `agent_start`/`agent_end` are one low-level run's edges,
             // and a run can retry, recover and continue after them.
             Some("agent_start" | "agent_end" | "turn_start" | "turn_end") => self.note_declined(),
@@ -585,149 +538,6 @@ impl Mapping {
     fn note_unknown(&mut self) -> Mapped {
         self.unknown += 1;
         Mapped::Nothing
-    }
-}
-
-/// Drive one turn: map pi's records onto `events` until the agent settles.
-///
-/// Called by [`crate::backend::DockerBackend::start_turn`] after it has written the prompt, with a subscription
-/// taken *before* that write so no record can be lost between the two. The caller's subscription is the only
-/// ordering the transcript relies on: records arrive in the order pi printed them, each frame is appended in
-/// that order, and the writer's seqs are that order too. The channel has a bound and the reader *waits* when it
-/// fills, so a slow commit slows pi rather than dropping text — "every delta reaches the writer" is a property
-/// of that, not a hope (ADR-0040).
-///
-/// **The turn's boundary pair is written here**, not mapped from pi's `turn_start`/`turn_end`: the contract's
-/// turn is the operator's prompt (see the module doc), so `turn.start` goes out before the first frame and
-/// `turn.end` when pi says it settled. A turn the agent never settles — its process died mid-run — writes no
-/// `turn.end`, because the turn did not end: `crate::exit` records what became of the row.
-///
-/// **A tool's output is written here too**: the mapping answers [`Mapped::Tool`] with everything the
-/// tool printed, and this stores it through [`crate::tool::Store`] before the frame is built. That is the one
-/// piece of I/O in a turn's mapping path, and it is here rather than in the mapping because a mapping that
-/// wrote files could not be replayed from a fixture. Its images are stored the same way, and the
-/// frame names them rather than carrying them.
-///
-/// **A dialog is answered here**: `agent` is the process whose stdin the `extension_ui_response` goes
-/// to, and the write happens **before** the `turn.error` frame is appended, because pi is blocked until the
-/// answer arrives — a frame first would be a log that says the cancel happened while the run is still
-/// waiting for it. A failed write is a `warn` and the turn carries on: the dialog's own `timeout`, when the
-/// extension gave one, is what releases the run then, and the frame still records that something asked.
-pub async fn pump(
-    records: &mut AgentRecords,
-    mapping: &mut Mapping,
-    events: &EventWriter,
-    store: &Store,
-    agent: &Agent,
-) -> Result<TurnEnd, BackendError> {
-    append(events, mapping, TURN_START, "{}").await;
-    loop {
-        match records.recv().await {
-            Received::Record(record) => {
-                // One record, one mapping: mapping it twice would mint two message ids for one message.
-                let mapped = mapping.map(&record);
-                let (kind, payload) = match mapped {
-                    Mapped::Settled { aborted } => {
-                        log_declined(mapping);
-                        append(events, mapping, TURN_END, "{}").await;
-                        return Ok(if aborted {
-                            TurnEnd::Aborted
-                        } else {
-                            TurnEnd::Settled
-                        });
-                    }
-                    // The whole output goes to its file, its images to theirs; the frame carries a preview and
-                    // the references. A store that refused (an id that cannot be a filename, a full disk) still
-                    // leaves a frame: the tool ran, and the transcript says so.
-                    Mapped::Tool(result) => {
-                        let stored =
-                            store.store(&mapping.session_id, &result.tool_id, &result.output);
-                        let images = if result.images.is_empty() {
-                            Vec::new()
-                        } else {
-                            store.store_images(&mapping.session_id, &result.tool_id, &result.images)
-                        };
-                        match result.frame(stored.as_ref(), &images) {
-                            Mapped::Frame { kind, payload } => (kind, payload),
-                            // `ToolEnd::frame` always answers a frame; nothing else is a frame.
-                            _ => continue,
-                        }
-                    }
-                    // The answer first — pi is blocked on it — and then the frame that says it happened.
-                    Mapped::Cancel(cancel) => {
-                        if let Err(error) = agent.respond(cancel.response()).await {
-                            tracing::warn!(
-                                target: "holosmith::rpc",
-                                session = %mapping.session_id,
-                                method = %cancel.method,
-                                %error,
-                                "an extension's dialog could not be cancelled"
-                            );
-                        }
-                        match cancel.frame() {
-                            Mapped::Frame { kind, payload } => (kind, payload),
-                            _ => continue,
-                        }
-                    }
-                    Mapped::Frame { kind, payload } => (kind, payload),
-                    Mapped::Nothing => continue,
-                };
-                append(events, mapping, kind, &payload).await;
-            }
-            Received::Closed => {
-                log_declined(mapping);
-                return Err(BackendError::failed(
-                    "the turn: the agent's output ended before it settled".to_string(),
-                ));
-            }
-        }
-    }
-}
-
-/// Queue one frame for the turn's session.
-///
-/// A failed append means the writer has stopped, which in a served process means the process is going down. The
-/// loss is logged and the turn carries on, exactly as the stub's own turn does: the turn *ran*, so failing it
-/// here would write a session that did its work into `error` because the process was leaving.
-async fn append(events: &EventWriter, mapping: &Mapping, kind: &str, payload: &str) {
-    let event = NewEvent {
-        session_id: mapping.session_id.clone(),
-        kind: kind.to_string(),
-        payload: payload.to_string(),
-        created_at: clock::unix_now(),
-    };
-    if let Err(error) = events.append(event).await {
-        tracing::error!(
-            target: "holosmith::rpc",
-            session = %mapping.session_id,
-            kind,
-            %error,
-            "a turn frame was not queued"
-        );
-    }
-}
-
-/// One line per turn about what the mapping did with the records it had no frame for.
-///
-/// Two levels, because the two facts are different: declining a documented record is the design and is a `debug`
-/// note, while a record type this build does not know is the one thing an operator should be able to find in the
-/// log — it is how a pi release that grew a frame gets noticed. At most one line per turn either way.
-fn log_declined(mapping: &Mapping) {
-    if mapping.declined > 0 {
-        tracing::debug!(
-            target: "holosmith::rpc",
-            session = %mapping.session_id,
-            declined = mapping.declined,
-            "records with no frame in this contract were declined"
-        );
-    }
-    if mapping.unknown > 0 {
-        tracing::warn!(
-            target: "holosmith::rpc",
-            session = %mapping.session_id,
-            unknown = mapping.unknown,
-            "records of a type this build does not map were dropped; pi may have grown a frame"
-        );
     }
 }
 

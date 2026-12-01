@@ -10,7 +10,8 @@
 //! running as, so "which home" and "which uid" are one fact, and the uid is the fact that decides what the
 //! process may read anyway. The run that would have made the difference visible — `sudo holosmith …`, whose `~`
 //! is root's — never reaches a default path at all: uid 0 is refused before anything is dispatched
-//! ([`root_refusal`]). `XDG_CONFIG_HOME`/`XDG_DATA_HOME` are refused for `HOME`'s reason: an operator who keeps
+//! ([`root_refusal`]), with the terminal's helper as the one verb the refusal lets through ([`HELPER_VERB`], and the
+//! ADR-0090 amendment). `XDG_CONFIG_HOME`/`XDG_DATA_HOME` are refused for `HOME`'s reason: an operator who keeps
 //! their data elsewhere says so with `HOLOSMITH_ROOT`, `--root` or `--config`.
 //!
 //! There is no `getuid` here: the crate's one syscall module is the pty helper's, and it offers none. The uid is
@@ -39,6 +40,16 @@ pub const NO_HOME: &str = "/";
 /// The uid a root invocation runs as: the one uid this program refuses, whatever was typed (ADR-0090).
 pub const ROOT_UID: u32 = 0;
 
+/// The one verb a uid-0 run is allowed to reach: the terminal's helper (ADR-0090's amendment).
+///
+/// The helper runs **inside a session's container**, where `--user` is the data root's owner
+/// ([`crate::container::SessionContainer::run_args`]) and that owner may legitimately be `0` — an operator whose
+/// account is root, or a container given a uid the image has no entry for. Nothing it does is any of the things
+/// the refusal exists to prevent: it opens a pty, runs one program on it and exits with that program's status. It
+/// writes no file of this machine's — no config, no database, no stored key — and the container's `--rm` is what
+/// ends it. Every other verb writes at least one of those as its own uid, and stays refused.
+pub const HELPER_VERB: &str = "pty";
+
 /// The effective uid of this process, or `None` when `/proc/self` cannot be read.
 pub fn euid() -> Option<u32> {
     fs::metadata(SELF).ok().map(|metadata| metadata.uid())
@@ -60,7 +71,16 @@ pub fn euid() -> Option<u32> {
 /// `uid` is a parameter and not a read, so both answers are drivable by a test. It is [`euid`]'s — `/proc/self`'s
 /// owner — because the crate's one syscall module is the pty helper's and offers no `getuid`; a uid it cannot read is
 /// never a refusal, because an unread identity is not root.
+///
+/// **The helper verb is the one exemption, and it is read from the first word only.** [`HELPER_VERB`] says why a root
+/// run of it is legitimate; reading one word is what keeps the exemption from growing: `holosmith --config x pty …`
+/// puts a flag where the verb belongs and is refused like anything else, which is the narrow shape the launch line
+/// needs rather than a rule about which verbs are trusted. Nothing else about the command is read — no flag, no
+/// argument, no `--` — so a first word that is not the helper's changes no other word's answer.
 pub fn root_refusal(uid: u32, command: &str) -> Option<String> {
+    if command.split_whitespace().next() == Some(HELPER_VERB) {
+        return None;
+    }
     (uid == ROOT_UID).then(|| {
         let program = if command.is_empty() {
             String::from("holosmith")

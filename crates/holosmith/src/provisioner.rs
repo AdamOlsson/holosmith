@@ -183,7 +183,11 @@ impl Provisioner {
         let session = session.clone();
         tokio::spawn(async move {
             match watcher.wait().await {
-                ProcessEnd::Exited { code, stderr } => exits.record(&session, code, &stderr).await,
+                ProcessEnd::Exited {
+                    code,
+                    terminal,
+                    errors,
+                } => exits.record(&session, code, &terminal, &errors).await,
                 ProcessEnd::NotCurrent => tracing::debug!(
                     target: "holosmith::provisioner",
                     session = %session.id,

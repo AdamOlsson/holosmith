@@ -53,6 +53,16 @@ pub const WORKDIR: &str = "/work";
 /// The variable that tells anything inside the container which session it is (spec item 1).
 pub const SESSION_ID_ENV: &str = "HS_SESSION_ID";
 
+/// The terminal's type, and the value a session's container is told it has.
+///
+/// A program that draws a full-screen interface asks the terminfo database what its terminal can do, and a container
+/// started without a local terminal is given `TERM` **empty** — measured, and the reason a terminal-allocating helper
+/// alone is not enough for pi's screen. The value is the image's own: `infocmp xterm-256color` answers inside it.
+pub const TERM_ENV: &str = "TERM";
+
+/// The value [`TERM_ENV`] carries: the terminal the pty is, described by the entries the image carries.
+pub const TERM_VALUE: &str = "xterm-256color";
+
 /// The variable that tells a session's container which port the preview listener forwards to.
 ///
 /// The machine pins the number (`preview_upstream_port`) and the listener dials it, so an agent that picked a
@@ -545,8 +555,9 @@ impl SessionShape {
 
     /// `-i --rm --init`: attached, removed when it exits, and with a reaping init as pid 1.
     ///
-    /// `-i` and not `-t`: stdin stays open for the RPC commands, and a terminal would wrap pi's JSONL in escape
-    /// sequences and redraw it.
+    /// `-i` and not `-t`: the server holds this process's stdio and its exit code, and a terminal is not the CLI's to
+    /// attach — Docker refuses one to a caller that has none, and the terminal a session draws into is the helper's,
+    /// inside the container (ADR-0137).
     pub fn lifecycle(&self) -> Vec<String> {
         ["-i", "--rm", "--init"].map(str::to_string).to_vec()
     }
@@ -642,9 +653,28 @@ impl SessionContainer {
     /// when the project carries `docker/Dockerfile`, and the base image's tag when it does not. `Err` is a recipe
     /// that cannot become an image — not a file, empty, unreadable, or a project name Docker cannot spell — and it
     /// is the same refusal the create answers before the row exists, so the sentence is one sentence.
+    ///
+    /// The helper is the running binary: [`Self::of_named`] is where that is decided, and it is the only way to name
+    /// another one.
     pub fn of(
         settings: &ContainerSettings,
         session: &Session,
+    ) -> Result<Self, crate::projectimage::Unusable> {
+        Self::of_named(settings, session, &crate::pty::binary_path())
+    }
+
+    /// The container for `session` whose helper is the binary at `helper`.
+    ///
+    /// [`Self::of`] is this with [`crate::pty::binary_path`] — the running binary, which is the release's own file and
+    /// therefore what a session's container mounts (ADR-0136). **The seam exists for a test and for nothing else**: a
+    /// test process's `current_exe` is the test harness rather than this program, so a test that launches a real
+    /// session has to name the file the container should run — the artifact `scripts/build.sh` writes, or a stand-in
+    /// that keeps the container alive. Production calls [`Self::of`], and there is still one derivation of the
+    /// default: `pty::binary_path()`, in one place.
+    pub fn of_named(
+        settings: &ContainerSettings,
+        session: &Session,
+        helper: &Path,
     ) -> Result<Self, crate::projectimage::Unusable> {
         let worktree = Worktree::of(&settings.projects_root, &session.project, &session.id);
         let home = crate::agent::home(&settings.data_root, &session.id);
@@ -661,7 +691,7 @@ impl SessionContainer {
             home: home.clone(),
             model: session.model.clone(),
             thinking: session.thinking.clone(),
-            mounts: Mounts::of(&worktree, home, &crate::pty::binary_path()),
+            mounts: Mounts::of(&worktree, home, helper),
             shape: SessionShape::of(&settings.data_root, settings.limits),
             preview_port: settings.preview_port,
         })
@@ -702,6 +732,13 @@ impl SessionContainer {
         // through the egress proxy that is not there yet.
         arguments.push("--env".to_string());
         arguments.push(format!("PI_CODING_AGENT_DIR={}", self.home.display()));
+        // The terminal's own environment variable, and it is not one of the agent's four switches: a container started
+        // without a local terminal is given `TERM` empty (measured: `docker run --rm --entrypoint sh <image> -c 'echo
+        // "$TERM"'` answers nothing), while the pty the helper allocates is a terminal a full-screen program draws
+        // into — and pi's screen is one. `xterm-256color` is what the image's terminfo knows (`infocmp` answers); the
+        // launch line stays free of it, because it is neither a secret nor the operator's choice.
+        arguments.push("--env".to_string());
+        arguments.push(format!("{TERM_ENV}={TERM_VALUE}"));
         // The commit author (ADR-0103), here rather than among the four switches below because it carries a path
         // the way `PI_CODING_AGENT_DIR` does, and the file it names lives in that directory. It is not a switch:
         // it is where git reads its global config, which is what a plain `git commit` in the container needs.
@@ -722,14 +759,15 @@ impl SessionContainer {
         arguments.push(format!("{PROXY_ENV}={}", proxy_url(&self.session_id)));
         arguments.extend(self.mounts.arguments());
         arguments.push(self.image.clone());
-        arguments.extend(crate::agent::COMMAND.map(str::to_string));
-        // The row's own two choices, as flags rather than only as the seeded settings file: measured in
-        // `pi-agent:local` with `PI_OFFLINE=1`, `get_state` answers `model.id: "unknown"` and
-        // `thinkingLevel: "off"` when neither is on the command line, and the real values when they are.
-        arguments.push("--model".to_string());
-        arguments.push(self.model.clone());
-        arguments.push("--thinking".to_string());
-        arguments.push(self.thinking.clone());
+        // What runs in the container: the helper at the path its read-only mount binds, then pi on the terminal it
+        // owns, then the row's two choices as pi's own flags — measured in `pi-agent:local` with `PI_OFFLINE=1`, a pi
+        // started with neither resolves no model, and the real values when they are on the line. One function spells
+        // it, so a second place cannot disagree about the subcommand, the protocol or the `--`.
+        arguments.extend(crate::agent::command(
+            &self.mounts.helper.at,
+            &self.model,
+            &self.thinking,
+        ));
         arguments
     }
 }
@@ -1586,7 +1624,11 @@ mod tests {
             .iter()
             .position(|argument| *argument == built.image)
             .unwrap_or_else(|| panic!("the run vector does not carry the image: {arguments:?}"));
-        assert_eq!(arguments[at + 1], "pi");
+        // The image is followed by the helper at its own path, so the command is the same value's for every session.
+        assert_eq!(
+            arguments[at + 1],
+            built.mounts.helper.at.display().to_string()
+        );
 
         // A recipe Docker would refuse is the refusal, with the sentence that names the path.
         std::fs::write(&recipe, b"  \n").expect("the recipe is writable");
@@ -1600,45 +1642,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The container is attached and runs pi: no `--detach`, one `-i`, and the agent's command.
+    /// The whole command is one value's, and the container's main process is the helper with pi after it.
+    ///
+    /// `-i` without `--detach` is what keeps the server holding this process's stdio and its exit code, and `-t` is
+    /// absent on purpose: Docker refuses to attach a terminal to a caller without one, and the terminal is the
+    /// helper's, inside the container (ADR-0135 D4, ADR-0136). The words after the image are `crate::agent::command`'s
+    /// and nothing here spells them a second time.
     #[test]
-    fn the_container_is_attached_and_runs_pi_in_rpc_mode() {
+    fn the_container_is_attached_and_its_main_process_is_the_helper_running_pi() {
         let container = container();
         let arguments = container.run_args();
         assert!(
             arguments.contains(&"-i".to_string()),
-            "stdin stays open for the RPC commands: {arguments:?}"
+            "the helper's stdin and stdout are this process's: {arguments:?}"
         );
-        assert!(
-            !arguments.contains(&"--detach".to_string()),
-            "a detached container has no stdio to talk to pi over: {arguments:?}"
-        );
+        for absent in ["--detach", "-t"] {
+            assert!(
+                !arguments.contains(&absent.to_string()),
+                "a container started with {absent} is not the shape a session runs in: {arguments:?}"
+            );
+        }
         let image = arguments
             .iter()
             .position(|argument| argument == "agent-image:0.1.0")
             .expect("the image is in the run vector");
-        let launched = &arguments[image + 1..];
+        let launched: Vec<&str> = arguments[image + 1..].iter().map(String::as_str).collect();
+        let helper = container.mounts.helper.at.display().to_string();
         assert_eq!(
             launched,
             [
+                helper.as_str(),
+                "pty",
+                "--protocol",
+                "1",
+                "--",
                 "pi",
-                "--mode",
-                "rpc",
-                "--no-session",
                 "--approve",
                 "--model",
                 "claude-sonnet-4.5",
                 "--thinking",
                 "high",
             ],
-            "spec item 2's launch line, with the row's own model and thinking level"
+            "the helper at the path its mount binds, then pi with the row's own model and thinking level"
         );
+        // The helper the container runs is the file the sixth mount binds, read-only: a path spelled here and not
+        // derived from the mount would be a command that runs nothing.
+        assert_eq!(container.mounts.helper.host, container.mounts.helper.at);
+        assert!(container.mounts.helper.read_only);
     }
 
     /// The launch variables of spec item 2 — the agent's directory and the four switches — the commit author's
-    /// file beside them, and the one port adds: what the preview listener will forward to, so the container is
-    /// told rather than left to guess. The sixth variable is the one ADR-0103 adds, and it is a path like the
-    /// first: a session's `git commit` has no author without it.
+    /// file beside them, the one port adds, and the terminal's type: what the preview listener will forward to, so the
+    /// container is told rather than left to guess. The commit author's is ADR-0103's, and it is a path like the
+    /// first: a session's `git commit` has no author without it. `TERM` is the pty's, and it is the one value here
+    /// that is about how the screen is drawn rather than about what the program may do.
     #[test]
     fn the_launch_environment_is_the_agent_directory_the_gitconfig_the_switches_and_the_port() {
         let container = container();
@@ -1656,6 +1713,9 @@ mod tests {
                 "HS_PREVIEW_PORT=3000".to_string(),
                 "PI_CODING_AGENT_DIR=/var/lib/holosmith/sessions/0123456789abcdef/pi-home"
                     .to_string(),
+                // The terminal's type: a container started without a local terminal has none, and pi's screen is a
+                // full-screen program.
+                "TERM=xterm-256color".to_string(),
                 "GIT_CONFIG_GLOBAL=/var/lib/holosmith/sessions/0123456789abcdef/pi-home/gitconfig"
                     .to_string(),
                 "NO_PROXY=key-proxy,mcp-proxy".to_string(),

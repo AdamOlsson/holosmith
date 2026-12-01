@@ -92,7 +92,8 @@
 # (`case_server_images`; `case_image_fetch`: a `docker` stand-in whose `build` prints musl.cc gone, so the deploy must
 # answer 4, name the fetch and tag nothing), the smoke run in three arms and with
 # no skip (`case_smoke`: the artifact's own `container fake-pi` over two pipes, a `docker` stand-in that refuses the
-# smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose turn is asserted,
+# smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose terminal's bytes and
+# clean exit are asserted,
 # then deleted, with the machine's three proxies compared by id before and after), and a Docker preflight that
 # refuses to start with one sentence naming the fix, with no CORS header
 # on any answer, and stopping on SIGTERM with exit 0. Each case prints `ok <case>` once it passes — a
@@ -823,10 +824,10 @@ case_container_mounts() {
 # Its projects root lives under `target/` because the daemon resolves bind-mount sources in the host's
 # namespace and `$WORK` is on `/tmp` (ADR-0035's measurement).
 # the proof from the artifact: a Docker boot runs the session's network, its container **and the
-# agent**, so a create reaches `idle` and the container is pi in RPC mode with the session's own agent
-# directory mounted into it. Then the container is removed from under the server, and the exit the attached
-# stdio observed is classified: the row is `error` with the last of what pi printed, exactly spec item 6's
-# third row.
+# agent**, so a create reaches `idle` and the container is the terminal's helper with pi on the pty it owns and the
+# session's own agent directory mounted into it (ADR-0137). Then the container is removed from under the server, and
+# the exit the attached stdio observed is classified: the row is `error` with the exit code and the last thing the
+# terminal drew, exactly spec item 6's third row.
 #
 # The container's flags are `tests/container.rs`'s (the API cannot show them, and `docker inspect` is the only
 # place a running container's real configuration is visible). What this case adds is the *artifact's* half:
@@ -835,7 +836,7 @@ case_container_mounts() {
 #
 # Its projects root **and its data root** live under `target/` because the daemon resolves bind-mount
 # sources in the host's namespace and `$WORK` is on `/tmp` (ADR-0035): a data root the daemon
-# cannot see would mount an empty agent directory and fail the handshake, silently.
+# cannot see would mount an empty agent directory, draw nothing, and leave the session failing at the pi step.
 case_agent_launch() {
   local name=case_agent_launch body id image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   local root="$repo_root/target/verify-agent-$$" projects="$repo_root/target/verify-agent-$$/projects"
@@ -873,8 +874,9 @@ case_agent_launch() {
   [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
   docker_session_id="$id"
 
-  # The row is the wait: four steps against a real daemon, the last of them a container start plus pi's
-  # handshake. `idle` is the story's demo — pi answered, so the session can take a prompt.
+  # The row is the wait: four steps against a real daemon, the last of them a container start plus the
+  # **first bytes off the helper**, which is what "ready" means now. `idle` is the story's demo — pi drew, so the
+  # session is up.
   body=""
   for _ in $(seq 1 900); do
     fetch "${name}_row" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -914,20 +916,38 @@ case_agent_launch() {
     fail "${name}/trust" "the launch line does not record the trust decision: $(cat "$log")"
   assertions=$((assertions + 1))
 
-  # The container really is pi, attached, with the session's agent directory in its environment.
+  # The container really is this build's helper on a terminal, attached, with the session's agent directory in its
+  # environment.
   docker inspect --format '{{.State.Running}}' "s_$id" 2>/dev/null | grep -qx true ||
     fail "${name}/container" "the session's container is not running"
   assertions=$((assertions + 1))
-  docker inspect --format '{{json .Config.Cmd}}' "s_$id" 2>/dev/null | grep -qF '"--mode"' ||
-    fail "${name}/cmd" "the container is not running pi in RPC mode"
+  # The container's main process is the helper, and the words after it are pi's own (ADR-0137): the vector is asserted
+  # whole, in both shapes. The JSON says what the vector *is* — its elements, their count and their order, and an empty
+  # element would show up as `""` — and the words say the same thing in the form the ADR names. The first word is the
+  # helper at the path its read-only mount binds, which is the artifact a machine runs.
+  local cmd0 launch_json launch_words
+  cmd0="$(docker inspect --format '{{index .Config.Cmd 0}}' "s_$id" 2>/dev/null || true)"
+  [ -f "$cmd0" ] && [ "$(basename "$cmd0")" = holosmith ] ||
+    fail "${name}/cmd" "the container's main process is not the helper this build mounted: '$cmd0'"
   assertions=$((assertions + 1))
+  launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "s_$id" 2>/dev/null || true)"
+  check "${name}/cmd_vector" \
+    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
+    "$launch_json"
+  # `docker inspect --format` ends its template's output with a newline of its own and `{{println .}}` has already ended
+  # each element, so the capture carries one **empty last line**; `paste` joins what is left with one space and adds no
+  # separator of its own, so nothing here produces a trailing space and then strips it back. (An element that really
+  # was empty would be dropped by `sed` here — which is why the vector above is asserted too.)
+  launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "s_$id" 2>/dev/null |
+    tail -n +2 | sed '/^$/d' | paste -sd ' ' -)"
+  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high" "$launch_words"
   docker inspect --format '{{json .Config.Env}}' "s_$id" 2>/dev/null |
     grep -qF "PI_CODING_AGENT_DIR=$home" ||
     fail "${name}/env" "the agent directory is not in the container's environment"
   assertions=$((assertions + 1))
 
   # The exit classifier's third row, from the artifact: removing the container out from under the server ends
-  # the attached process, and the row becomes `error` with what pi printed.
+  # the attached process, and the row becomes `error` with the exit code and the last thing the terminal drew.
   docker rm --force "s_$id" >/dev/null 2>&1 || true
   body=""
   for _ in $(seq 1 300); do
@@ -1062,8 +1082,8 @@ case_docker_resume() {
     fail "${name}_resume/no_answer" "POST /api/sessions/$id/resume did not answer"
   expect_status "${name}_resume" "$(answer "${name}_resume")" 202
 
-  # The resume's container step re-creates the network and the container and launches pi again; the row is
-  # `idle` only once the handshake answered.
+  # The resume's container step re-creates the network and the container and launches the helper with pi on its
+  # terminal again; the row is `idle` only once the terminal has drawn (ADR-0137).
   body=""
   for _ in $(seq 1 900); do
     fetch "${name}_row3" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -1110,16 +1130,17 @@ case_docker_resume() {
   rm -rf "$root"
 }
 
-# the proof from the artifact: a prompt on a Docker session reaches **pi's RPC loop** and what pi answers
-# comes back as the row's own reason. The mapping itself (a record in, a frame out) is `cargo test --test rpc`'s,
-# against records captured from a real turn; this case is the half only a real container can show.
+# the proof from the artifact of what a prompt on a Docker session does **in this build's shape**: the route still
+# accepts it (202, and the row it answers says `running`), the turn ends in `error` with one sentence — a session's
+# agent is pi on a terminal and there is no channel to write a prompt to (ADR-0137) — and the session is resumable
+# afterwards, which is what makes that sentence's advice true rather than rhetoric.
 #
-# The assertion is a refusal and not a streamed answer, and that is a fact about this phase rather than a
-# shortcut: a session's container is on an `--internal` network and holds no provider key, so
-# pi's `prompt` command is rejected before a stream exists — "No API key found for openrouter", in pi's own
-# words, which is what the row then carries. A refused prompt that reached pi is a *different* observable from
-# a session that hangs: the row leaves `running` for `error` with that sentence, and the container is still
-# alive afterwards, so the resume below is a second real round trip rather than a repeat of a dead process.
+# **What this case used to measure, and where that went.** It prompted twice and judged pi's records: a refusal in
+# pi's own words, the container still alive, and a second round trip through `POST /resume`. There are no records to
+# judge any more: `agent::Agent` is the helper's client, `rpc::pump` is gone, and the frames this case's row would
+# have carried have no producer. The real turn's measurement returns with the terminal's channel later in this
+# milestone, and ADR-0137's Consequences says the same thing in the same words. What is measured meanwhile is the
+# consequence that ADR records: the row, the sentence, and the way back.
 #
 # Its projects root and data root live under `target/` for `case_agent_launch`'s reason.
 case_docker_turn() {
@@ -1170,7 +1191,8 @@ case_docker_turn() {
     fail "${name}_row/status" "the session did not become idle: $body"
   assertions=$((assertions + 1))
 
-  # The prompt: accepted by the handler (202, `running`), then ended by pi's own answer.
+  # The prompt: accepted by the handler (202, `running`), then ended by the turn runner, which has no channel to
+  # write it to.
   fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"say hello"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -1181,8 +1203,9 @@ case_docker_turn() {
     fail "${name}_prompt/status" "the answer is not a running session: $body"
   assertions=$((assertions + 1))
 
-  # The row leaves `running` — that is the mapping's floor: a turn that never settled would sit here for ever
-  # (the deadline is minutes away) — and it leaves with pi's sentence on it.
+  # The row leaves `running` — a turn that never ended would sit here for ever, and the deadline is minutes away — and
+  # it leaves `error` with the one sentence the backend writes for this shape. The sentence is pinned whole: it is what
+  # an operator reads on a phone, and a case that matched a prefix would let a reworded one through.
   body=""
   for _ in $(seq 1 600); do
     fetch "${name}_ended" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -1194,25 +1217,26 @@ case_docker_turn() {
     esac
   done
   case "$body" in
-    *'"status":"error"'*'"status_reason":"the prompt was refused'*)
+    *'"status":"error"'*)
       assertions=$((assertions + 1))
       ;;
     *)
-      fail "${name}_ended/reason" "the turn did not end with pi's own refusal: $body"
+      fail "${name}_ended/status" "the turn did not end in error: $body"
       ;;
   esac
-  # The refusal names the provider, which is what proves the sentence came from pi and not from this build.
-  printf '%s\n' "$body" | grep -qF 'API key' ||
-    fail "${name}_ended/sentence" "the reason does not carry pi's words: $body"
+  printf '%s\n' "$body" | grep -qF \
+    '"status_reason":"the prompt ended this session: pi runs on the session'"'"'s terminal, which has no input channel yet — resume the session and retry when typing reaches the terminal"' ||
+    fail "${name}_ended/reason" "the row does not carry the one sentence this shape records: $body"
   assertions=$((assertions + 1))
 
-  # pi is still there: the refusal was a command's answer, not the process dying.
+  # The agent is still there: the prompt ended the *session*, and nothing about it killed the process — which is what
+  # makes the resume below a resume rather than a restart of something that had died.
   docker inspect --format '{{.State.Running}}' "s_$id" 2>/dev/null | grep -qx true ||
-    fail "${name}/container" "the refused prompt left no running container"
+    fail "${name}/container" "the ended session left no running container"
   assertions=$((assertions + 1))
 
-  # A second round trip on the same session, so the case proves the RPC path is repeatable rather than a
-  # one-off: resume, reach `idle` again, prompt again, and the same refusal comes back.
+  # The way back, which is what the sentence's advice names: `POST /resume` re-provisions the session and the row is
+  # `idle` again. Without this arm the sentence would be advice nobody measured.
   fetch_body "${name}_resume" POST "/api/sessions/$id/resume" '' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -1231,30 +1255,9 @@ case_docker_turn() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_row2/status" "the resumed session did not reach idle: $body"
   assertions=$((assertions + 1))
-  fetch_body "${name}_prompt2" POST "/api/sessions/$id/prompt" '{"prompt":"say hello again"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt2/no_answer" "POST /api/sessions/$id/prompt did not answer"
-  expect_status "${name}_prompt2" "$(answer "${name}_prompt2")" 202
-  body=""
-  for _ in $(seq 1 600); do
-    fetch "${name}_ended2" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_ended2/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_ended2.body")"
-    case "$body" in
-      *'"status":"running"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  case "$body" in
-    *'"status":"error"'*'the prompt was refused'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}_ended2/reason" "the second turn did not end with pi's refusal: $body"
-      ;;
-  esac
 
+  # The delete takes the row, and this case's session is the last thing standing: its container and its network go
+  # with it, and the session's own directory — which the `error` above wrote a log into — goes too.
   fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -1269,6 +1272,17 @@ case_docker_turn() {
     sleep 0.1
   done
   check "${name}_gone/status" "404" "$gone"
+  if docker container inspect "s_$id" >/dev/null 2>&1; then
+    fail "${name}/container_left" "the delete left the container behind"
+  fi
+  assertions=$((assertions + 1))
+  if docker network inspect "agents_$id" >/dev/null 2>&1; then
+    fail "${name}/network_left" "the delete left the network behind"
+  fi
+  assertions=$((assertions + 1))
+  [ ! -d "$data/sessions/$id" ] ||
+    fail "${name}/session_dir_left" "the delete left the session's own directory at $data/sessions/$id"
+  assertions=$((assertions + 1))
   docker_session_id=""
   # Its server is left running: `phase_serve` stops whatever is up after the last case.
   rm -rf "$root"
@@ -3109,7 +3123,8 @@ case_internet_toggle() {
     fail "$name/key-set-tool" "could not seed the toggle boot's tool key"
   start_serve "$WORK/config-toggle.toml" "$data"
 
-  # `wait_for_idle_docker`, not `wait_for_idle_id`: a Docker create ends with pi's ready handshake.
+  # `wait_for_idle_docker`, not `wait_for_idle_id`: a Docker create ends with the terminal's first bytes, which is
+  # what "ready" is (ADR-0137).
   # The two creates. The only difference between them is the body's `network`, which is the point.
   for label in off on; do
     if [ "$label" = off ]; then
@@ -4223,8 +4238,8 @@ wait_for_idle() {
 
 # wait_for_idle_docker <label> <id>: the same question with a Docker create's patience.
 #
-# Ninety seconds and not `wait_for_idle_id`'s ten: a Docker create runs four steps and ends with pi's ready
-# handshake, which is what `case_docker_turn` also allows 90 s for. A slow *first* create on a machine that has to
+# Ninety seconds and not `wait_for_idle_id`'s ten: a Docker create runs four steps and ends with the terminal's first
+# bytes, which is what `case_docker_turn` also allows 90 s for. A slow *first* create on a machine that has to
 # unpack the image is not a failure of the story that asked. Top-level rather than nested inside its one caller,
 # so the name exists on a machine where that case SKIPs at its guard.
 wait_for_idle_docker() {
@@ -12823,16 +12838,19 @@ SHIM
   answer="$("$artifact" --config "$WORK/config.toml" smoke --binary "$artifact" --root "$root/real" 2>&1)" ||
     code=$?
   check "$name/exit" 0 "$code"
-  for line in 'smoke: image: holosmith-smoke:' 'smoke: session: ' 'smoke: turn: ' 'smoke: delete: 202 then 404' \
+  for line in 'smoke: image: holosmith-smoke:' 'smoke: session: ' 'smoke: terminal: ' 'smoke: delete: 202 then 404' \
     'smoke: gone: smoke_s_' 'smoke: proxies: smoke_hs_egress, smoke_hs_key, smoke_hs_mcp removed' 'smoke: ok'; do
     case "$answer" in
       *"$line"*) assertions=$((assertions + 1)) ;;
       *) fail "$name/report" "the run did not print '$line': $answer" ;;
     esac
   done
+  # The claim this run makes is the launch, the terminal's bytes and the exit: the helper was the session's main
+  # process, pi drew on the pty it owns, and the row ended `stopped` with `pi_exit` (ADR-0137). A turn's frames are not
+  # asserted any more, because a session's agent no longer produces records.
   case "$answer" in
-    *'one tool call, usage '*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/turn" "the run did not report the turn's tool call and usage: $answer" ;;
+    *'bytes drawn after the launch line, and the row stopped with pi_exit'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/terminal" "the run did not report the terminal's bytes and the clean exit: $answer" ;;
   esac
   # Nothing of the run's own is left, and the machine's proxies are the containers they were.
   containers="$(docker ps -aq --filter 'name=smoke_' 2>/dev/null || true)"
@@ -16050,7 +16068,7 @@ printf 'holosmith[42]: control_listen 127.0.0.1:8080\nholosmith[42]: serving\n'
 SHIM
   chmod 0755 "$shims/journalctl"
   log="$root/data/sessions/0123456789abcdef/session.log"
-  printf 'launch: pi --mode rpc\nexit 0\n' >"$log"
+  printf 'launch: holosmith pty --protocol 1 -- pi --approve\nexit 0\n' >"$log"
   printf 'owner = "%s"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" >"$WORK/config-logs.toml"
 
@@ -16100,7 +16118,7 @@ SHIM
   timeout 2 env PATH="$shims:$PATH" "$artifact" logs -f --session 0123456789abcdef \
     --config "$WORK/config-logs.toml" >"$root/session-follow.out" 2>&1 || status=$?
   check "$name/session/follow/exit" 124 "$status"
-  grep -qx 'launch: pi --mode rpc' "$root/session-follow.out" ||
+  grep -qx 'launch: holosmith pty --protocol 1 -- pi --approve' "$root/session-follow.out" ||
     fail "$name/session/follow/out" "the followed log printed nothing: $(cat "$root/session-follow.out")"
   assertions=$((assertions + 1))
 

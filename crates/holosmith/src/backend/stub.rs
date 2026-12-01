@@ -213,7 +213,10 @@ impl StubBackend {
             .expect("a stub that has not been cloned yet is mutable")
             .exits = Mutex::new(Some(super::ProcessEnd::Exited {
             code,
-            stderr: stderr.to_string(),
+            // A stub has no terminal and no CLI: what it is told to print is the *server's* side of an exit, which is
+            // where the classifier looks when nothing was drawn (`crate::exit::classify`).
+            terminal: String::new(),
+            errors: stderr.to_string(),
         }));
         self
     }

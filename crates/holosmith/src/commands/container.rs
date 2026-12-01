@@ -52,10 +52,14 @@ pub fn run_snapshot() -> ExitCode {
 
 /// `holosmith container fake-pi`: be pi for the smoke run (spec item 10 step 2).
 ///
-/// Two answers and one job. `--version` is the pinned pi version, because `agent::version_of` asks the image's `pi`
-/// which release it is and the smoke image's `pi` is this binary — answering the pin makes that check *measured*
-/// through the real launch path instead of skipped. Every other argument is pi's and is ignored; the stdin/stdout
-/// pair is the RPC channel and [`fake_pi::replay`] is the whole of it.
+/// `--version` is the pinned pi version, because `agent::version_of` asks the image's `pi` which release it is and the
+/// smoke image's `pi` is this binary — answering the pin makes that check *measured* through the real launch path
+/// instead of skipped. Every other argument is pi's and is ignored.
+///
+/// **Two behaviours, and the flag decides.** A session's container runs the fake on a terminal the helper owns, and
+/// what the smoke run measures there is the launch, the terminal's bytes and the exit ([`fake_pi::draw_on_terminal`]);
+/// [`fake_pi::TERMINAL_FLAG`] is the smoke image's wrapper's, so the choice is the caller's rather than the kernel's.
+/// Without it the fake is the RPC peer of [`fake_pi::replay`], which is what the agent's own tests drive.
 ///
 /// A refusal is on stderr with exit 1: a fixture this build may not replay (a newer schema) must fail the launch with
 /// a sentence rather than print a turn whose frames are quietly incomplete.
@@ -67,8 +71,20 @@ pub fn run_fake_pi(pi_args: &[String]) -> ExitCode {
         println!("{}", crate::pins::pi_version());
         return ExitCode::SUCCESS;
     }
-    let stdin = std::io::stdin();
     let stdout = std::io::stdout();
+    if pi_args
+        .iter()
+        .any(|argument| argument == fake_pi::TERMINAL_FLAG)
+    {
+        return match fake_pi::draw_on_terminal(stdout.lock()) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("holosmith: container fake-pi: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let stdin = std::io::stdin();
     match fake_pi::replay(stdin.lock(), stdout.lock()) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {

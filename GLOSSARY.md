@@ -561,22 +561,26 @@ A session backend that produces sessions, turns and events without Docker, git o
 _Avoid_: Mock, test mode, dry run
 
 **Fake pi**:
-`holosmith container fake-pi`, and the `/usr/local/bin/pi` a **smoke image** puts in front of it: a program that speaks
-pi's side of the RPC protocol — every command answered with a `response` carrying the id it was *sent*, the
-**recorded turn** printed after the `prompt`'s answer, EOF exiting 0 — so a turn can be measured against the real
-daemon with no provider key. It is reached through pi's own name (a two-line wrapper), so the launch, the ready
-handshake, the JSONL framing and `agent::version_check` are the shipped ones; `fake-pi --version` answers the
-**pinned pi version** rather than the check being skipped. Its machine names are `fake_pi::replay`, `fake_pi::Header`
-and `fake_pi::records`. It is not the **stub backend**: the stub is in-process and provisions nothing (ADR-0001),
-while this is a process inside a container that the backend really launches.
+`holosmith container fake-pi`, and the `/usr/local/bin/pi` a **smoke image** puts in front of it: one program with two
+behaviours, and the flag says which. With `fake_pi::TERMINAL_FLAG` it is a program on a terminal — it draws
+`fake_pi::TERMINAL_LINE` with a real screen sequence and exits 0 — which is what a **smoke run**'s session needs now
+that its container runs the helper with pi on the pty it owns. Without the flag it is the JSONL peer: it speaks pi's
+side of the RPC protocol, answering every command with a `response` carrying the id it was *sent* and printing the
+**recorded turn** after the `prompt`'s answer, which is what the mapping's own tests and the gate's first smoke arm
+drive. Either way it is reached through pi's own name (a two-line wrapper), so the launch line, the terminal and
+`agent::version_check` are the shipped ones, and `fake-pi --version` answers the **pinned pi version** rather than the
+check being skipped. Its machine names are `fake_pi::draw_on_terminal`, `fake_pi::replay`, `fake_pi::Header` and
+`fake_pi::records`. It is not the **stub backend**: the stub is in-process and provisions nothing (ADR-0001), while
+this is a process inside a container that the backend really launches.
 _Avoid_: Mock pi, stub pi, test agent, fake backend
 
 **Agent process**:
-The `pi` process a session's container runs, in RPC mode with the container's stdio attached: its stdout
-carries the protocol's records, its stdin takes commands, and its exit code and stderr are what the
-**exit classifier** reads. One process per launch; a resume starts a new one, and the **launch generation**
-is what tells an old process's exit from the current one's. Its machine names are `agent::Agent` and
-`ProcessEnd`.
+The one process a session's container runs: `holosmith pty --protocol 1 -- pi …`, the **pty** helper with pi on the
+terminal it owns (ADR-0136, ADR-0137). Its stdout is the terminal's bytes — pi's output and pi's stderr in one stream,
+because both point at the pty's slave — its stdin takes frames, and the exit code is pi's own, so it is what the **exit
+classifier** reads. One process per launch; a resume starts a new one, and the **launch generation** is what tells an
+old process's exit from the current one's. "Ready" is its **first bytes**, not a handshake: it has no command to send.
+Its machine names are `agent::Agent`, `Agent::first_bytes` and `ProcessEnd`.
 _Avoid_: Container (the container is what runs it, and a stopped session has neither), worker, child
 
 **Agent directory**:
@@ -585,10 +589,12 @@ _Avoid_: Container (the container is what runs it, and a stopped session has nei
 is seeded once from a template with the session's model and thinking level and no secrets.
 _Avoid_: Pi home, config dir, profile
 
-**Ready handshake**:
-The `get_state` command a launch sends and the `response` record that repeats its `id`, which is what makes
-a `starting` session `idle`. Not a delay: a process that never answers fails the **step** that asked.
-_Avoid_: Health check, warmup, ping
+**First bytes**:
+What "ready" means now: the first bytes off the terminal's helper, which is the fact that pi started and is
+what makes a `starting` session `idle` (ADR-0137). It replaced the **ready handshake** — a `get_state`
+command and the `response` that repeated its `id` — when `--mode rpc` went. Not a delay: a process that
+never draws fails the **step** that asked, under the same thirty-second bound.
+_Avoid_: Health check, warmup, ping, handshake
 
 **Launch generation**:
 The number that says which launch of a session's container is current. Every launch bumps it, the backend's
@@ -609,14 +615,15 @@ The per-session sequence number of an event, assigned by the event writer from t
 _Avoid_: Offset, id, index
 
 **Session log**:
-`<data>/sessions/<id>/session.log`: the append-only file that holds what a session's process printed on
-stderr — the kept tail of it, at most `agent::STDERR_TAIL`, drained from the pipe but not stored whole — with
-no timestamps, plus the server's own **launch line**. It is the complete
-record, where the row's `status_reason` keeps only the last few lines of a failure; spec item 15's "stderr
-only" is what keeps a **tool's** output out of it — that goes to a file of its own. Its machine names are
-`exit::LOG_FILE` and `exit::session_dir`. The badge a row shows is not this file: a multi-line reason is
-rendered as its last line, clipped, by `transcript.ts`'s `stateText`. `holosmith logs --session ID` is its reader
-(and `-f` follows it), which is why the command needs no `tail`.
+`<data>/sessions/<id>/session.log`: the append-only file that holds the server's own **launch line** and then what the
+container's process printed — the terminal's bytes, kept as a bounded tail (`agent::TERMINAL_TAIL`, drained from the
+pipe but not stored whole) with escape sequences and redraws and all, because that is the stream — followed by
+`docker run`'s own stderr (`agent::ERRORS_TAIL`): the CLI's sentences and the helper's refusals, which is all a launch
+that never reached the container has to say. No timestamps. It is the complete record, where the row's `status_reason`
+keeps only `exit::REASON_LINES` of what the terminal *showed* of a failure. Its machine names are `exit::LOG_FILE` and
+`exit::session_dir`. The badge a row shows is not this file: a multi-line reason is rendered as its last line, clipped,
+by `transcript.ts`'s `stateText`. `holosmith logs --session ID` is its reader (and `-f` follows it), which is why the
+command needs no `tail`.
 _Avoid_: Container log, pi log, stderr log, transcript
 
 **Event writer**:
@@ -696,12 +703,11 @@ _Avoid_: Channel, stream, type, part
 The identifier a delta and a snapshot name, and the key a transcript holds one block under. Minted by the producer, unique within a session; its machine name is `message_id` in the payload. pi's messages carry no id, so the **mapping** mints one per assistant message: `msg-<the process's start instant>-<a process-wide counter>`, the stub's shape for the stub's reason — a restarted process that began again at `msg-1` would fold a new turn's deltas into a previous turn's block against a durable log.
 _Avoid_: Message key, uuid, index
 
-**Record**:
-One JSON object pi printed on its stdout in RPC mode, framed by a lone LF (`docs/rpc.md`), before it means anything to this build: a `response` to a command, a session event, an extension UI request, or the process's own bookkeeping. A record is not an **event** — it becomes at most one frame, or none — and the word is deliberately not "message", which is pi's and the transcript's. The reader that splits them is `agent::read_records`; `agent::Received` is what a turn is handed.
+**Record** (retired): The word was pi's RPC unit: one JSON object printed on its stdout in RPC mode, framed by a lone LF (`docs/rpc.md`) — a `response` to a command, a session event, an extension UI request, or the process's own bookkeeping — which was at most one frame and never an **event** itself. It retired with the channel that carried it (ADR-0137): the container's main process is the **pty** helper and its stdout is the terminal's bytes, so the reader that split records (`agent::read_records`) and the value a turn was handed (`agent::Received`) are gone, and nothing in this build produces a record any more. The word survives only in the committed *recordings* — the five fixtures `tests/rpc.rs` replays through the **mapping** — and in the fake's JSONL behaviour.
 _Avoid_: Line, message, frame, event
 
 **Mapping**:
-The one translation from a **record** to a **frame** (an event's kind and payload): `src/rpc.rs`'s `Mapping::map`, one record in and at most one frame out, plus the two facts a turn's stream needs (which message id is being streamed, how many records it declined). Pure — no clock, no database, no agent — so a fixture recorded from a real turn replays through the code a container drives. `rpc::pump` is the loop that appends what it maps, and a record the mapping has no frame for is counted and dropped, never fatal.
+The one translation from a retired **record** to a **frame** (an event's kind and payload): `src/rpc.rs`'s `Mapping::map`, one record in and at most one frame out, plus the two facts a turn's stream needed (which message id is being streamed, how many records it declined). Pure — no clock, no database, no agent — so a fixture recorded from a real turn replays through it. **Nothing calls it**: a session's agent is a terminal and there are no records to map, so `rpc::pump` — the loop that appended what the mapping produced — is gone (ADR-0137), and this code is kept with its five fixtures because it is the measured record of what the frames *were*. A record it has no frame for is counted and dropped, never fatal.
 _Avoid_: Adapter, translator, decoder, serializer
 
 **Message snapshot**:
@@ -1232,12 +1238,15 @@ _Avoid_: Revert, downgrade
 **Smoke run**:
 `holosmith smoke [--binary PATH] [--root DIR]`: spec item 10's second step as one command, and a **promotion's**
 go/no-go. It starts the binary `--binary` names as a `serve` with a **smoke config**, builds the **smoke image** from
-that binary, creates a session, runs one turn through a **fake pi**, asserts the turn's frames, deletes the session and
-measures that its container and network went with the row — then exits **0** (passed), **1** (a measurement failed,
-including the image build) or **2** (it could not run here: no daemon, no `git`, a binary that is not this machine's).
-Its machine names are `smoke::run`, `smoke::Outcome`, `smoke::assert_frames`, `smoke::Report` and
-`smoke::LABEL_RECIPE`. It makes no provider call, so the **key proxy** is started and joined and never exercised; the
-smoke image is not what a promotion ships.
+that binary, creates a session whose container runs the helper with a **fake pi** on its terminal, and judges three
+facts: the log's first line is the **launch line** naming the helper's protocol and pi's flags, the terminal's bytes
+follow it, and the row ends `stopped` with `pi_exit` — then it deletes the session and measures that its container and
+network went with the row. It exits **0** (passed), **1** (a measurement failed, including the image build) or **2** (it
+could not run here: no daemon, no `git`, a binary that is not this machine's). Its machine names are `smoke::run`,
+`smoke::Outcome`, `smoke::assert_terminal`, `smoke::Report` (its `bytes` and its `reason`) and `smoke::LABEL_RECIPE`.
+It makes no provider call, so the **key proxy** is started and joined and never exercised; the smoke image is not what
+a promotion ships. **What it gave up** is a turn: it asserted the frames a recorded turn produced, and there are no
+frames now (ADR-0137).
 _Avoid_: Smoke test (that is the step, not the command), self-test (that is `doctor`'s network measurement), canary,
 healthcheck
 

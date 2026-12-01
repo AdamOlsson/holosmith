@@ -325,7 +325,7 @@ async fn a_clean_exit_without_the_flag_stops_the_session_with_pi_exit() {
     let state = with_stub(state_in(&dir, Config::default()), fast_stub());
     let session = idle_session(&state, "exit-clean").await;
 
-    exits(&state, &dir).record(&session, 0, "").await;
+    exits(&state, &dir).record(&session, 0, "", "").await;
 
     let stopped = row(&state, &session.id);
     assert_eq!(
@@ -357,33 +357,39 @@ async fn an_unexpected_exit_is_an_error_with_the_last_lines_and_a_session_log() 
     let state = with_stub(state_in(&dir, Config::default()), fast_stub());
     let session = idle_session(&state, "exit-failed").await;
 
-    let stderr = "booting pi\n\
+    // What pi drew on the terminal: escape sequences, a screen clear and a redraw are what a TUI leaves behind, and the
+    // row's reason is the readable end of it (ADR-0137).
+    let terminal = "\u{1b}[2J\u{1b}[Hbooting pi\r\n\
          error: the provider refused the dummy key\n\
          error: no turn will run\n\
          stack: frame 3\n\
          stack: frame 2\n\
          stack: frame 1\n\
          stack: frame 0\n";
-    exits(&state, &dir).record(&session, 3, stderr).await;
+    exits(&state, &dir).record(&session, 3, terminal, "").await;
 
     let failed = row(&state, &session.id);
     assert_eq!(failed.status, Status::Error, "a non-zero exit is an error");
     assert_eq!(
         failed.status_reason.as_deref(),
         Some(
-            "error: no turn will run\n\
+            "the container exited 3: error: no turn will run\n\
              stack: frame 3\n\
              stack: frame 2\n\
              stack: frame 1\n\
              stack: frame 0"
         ),
-        "the reason is the last five lines it printed, and only those"
+        "the reason is the code and the last five lines it drew, and only those"
     );
 
-    // The whole of stderr is kept, which is the half a phone cannot show (spec item 15).
+    // The whole of the terminal is kept, escape sequences and all, which is the half a phone cannot show (spec item
+    // 15).
     let log =
         std::fs::read_to_string(log_path(&dir, &session.id)).expect("the session log was written");
-    assert_eq!(log, stderr, "the log is not what the process printed");
+    assert_eq!(
+        log, terminal,
+        "the log is not the bytes the terminal carried"
+    );
 
     wait_until("the failure's transition is committed", || {
         events(&state, &session.id).iter().any(|(kind, payload)| {
@@ -406,7 +412,7 @@ async fn an_expected_exit_leaves_a_live_row_alone() {
     set_flag(&state, &session.id, true);
 
     exits(&state, &dir)
-        .record(&session, 143, "terminated")
+        .record(&session, 143, "terminated", "")
         .await;
 
     let after = row(&state, &session.id);
@@ -439,7 +445,7 @@ async fn an_expected_exit_leaves_the_stopped_row_its_caller_moved() {
     let before = row(&state, &session.id);
 
     exits(&state, &dir)
-        .record(&session, 143, "terminated")
+        .record(&session, 143, "terminated", "")
         .await;
 
     let after = row(&state, &session.id);
@@ -463,15 +469,18 @@ async fn the_flag_is_taken_once_so_the_next_exit_is_classified_on_its_own() {
 
     // The first exit is the stop's: nothing is written, and the flag is consumed.
     exits(&state, &dir)
-        .record(&session, 137, "killed by the stop")
+        .record(&session, 137, "killed by the stop", "")
         .await;
     assert_eq!(row(&state, &session.id).status, Status::Idle);
 
     // The second is nobody's: it is an error, with its own reason.
-    exits(&state, &dir).record(&session, 1, "boom").await;
+    exits(&state, &dir).record(&session, 1, "boom", "").await;
     let failed = row(&state, &session.id);
     assert_eq!(failed.status, Status::Error);
-    assert_eq!(failed.status_reason.as_deref(), Some("boom"));
+    assert_eq!(
+        failed.status_reason.as_deref(),
+        Some("the container exited 1: boom")
+    );
 }
 
 // ---- the production create path (the two HTTP helpers the eviction test needs) -----------------

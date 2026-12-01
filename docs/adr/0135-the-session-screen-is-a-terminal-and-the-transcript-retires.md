@@ -456,3 +456,19 @@ mount. And `GLOSSARY.md`'s rows follow the code: the words this ADR chooses — 
 **replay** — land in the glossary beside the machine names that use them, and the **Transcript** row retires
 with the file it names. That last sentence is the reason this change edits no glossary row: a row names a
 machine name, and no machine name exists yet.
+
+## Amendment: the launch is built, and the milestone's first two steps are facts
+
+"What this does not measure" said the tree this file is committed to is the transcript's. That stopped being true in
+two steps: the screen's decision (this file) and the helper (ADR-0136). With ADR-0137 the launch is built too —
+`agent::PROGRAM` is `pi --approve` and `agent::command` builds the whole argv with the helper first, so the container's
+main process is the helper with pi on the terminal it owns, readiness is the first bytes off that helper, `session.log`
+is the launch line plus the terminal's bytes, and the `error` row's reason is the exit code plus the last thing the
+terminal drew. D1's two sentences are code rather than
+decisions: `--mode rpc` and `--no-session` are both gone, and the session file pi writes is what its own `/resume`
+works on.
+
+What remains open, unchanged by that: the browser↔server channel (D3's grid and D5's quiet rule both need it), the
+durable output's row shape, and the prompt box's replacement. The prompt route is not merely open in the meantime — it
+answers one sentence saying that typing arrives with the channel, which is a row an operator reads and can resume from
+(ADR-0137's Consequences).
