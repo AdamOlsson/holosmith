@@ -78,8 +78,10 @@ pub struct AppState {
     /// Which sessions have a terminal pane attached: the same registry, one value per kind of connection.
     ///
     /// A pane's connection is the browser's and the session's is not (ADR-0138), so the count is what a later
-    /// ticket's quiet rule reads — "who is attached" — and what a delete would close if it ever needed to. Nothing
-    /// reads it yet, and a reload is legal precisely because nothing has to: a closed pane releases its count and
+    /// change's quiet rule will read (ADR-0135 D5) — "who is attached" — and what a delete would close if it ever
+    /// needed to; nothing reads it today. The registry is the grid's one input as well: a pane reports the grid it is
+    /// showing and the registry answers the smallest of them, which every attached pane then writes (ADR-0135 D3,
+    /// ADR-0139). A reload stays legal because both are released: a closed pane gives its count and its grid back, and
     /// the session is untouched.
     pub panes: StreamRegistry,
     pub backend: Backends,

@@ -140,6 +140,11 @@ is all this side can do, and the guards release the count as each stream ends.
 terminal pane — because it holds no connection, only a count and a close signal, and a pane registers the same way. Its
 name stays the stream's, which is where it started.
 
+**Amended by ADR-0139:** a registration also carries the grid its pane reports, and the registry answers the session's
+effective grid as the per-dimension minimum over the panes that have reported. The release that already removed a
+guard's closer now also removes its grid and republishes the answer, so "who is attached" and "how big is the screen"
+are one count with one lifetime.
+
 ## The keep-alive is axum's, and `Last-Event-ID` is the seq
 
 `Sse::new(body).keep_alive(KeepAlive::new().interval(KEEP_ALIVE_INTERVAL))`, where

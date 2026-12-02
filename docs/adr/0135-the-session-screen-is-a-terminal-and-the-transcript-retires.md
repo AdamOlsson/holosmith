@@ -107,12 +107,15 @@ smallest wins because the failure it prevents is unreadable text and the failure
 a phone's width, which is legible.
 
 The cost is said in the same sentence: a laptop beside a phone sees the phone's width, and its own lines are
-narrower than its window. Two things follow, and neither is decided here. A client that is **alone** is
-unconstrained, so the grid has to be recomputed when the set of attached clients changes rather than pinned to
-the last value it saw — which is a fact the stream registry already counts (ADR-0014) and which nothing
-currently reads for this purpose. And a client that disconnects changes the grid for whoever is left, so a
-stale count — or a stale entry, the leak ADR-0014's guard exists to prevent — would leave a session at a width
-nobody is looking at.
+narrower than its window. Two things follow. A client that is **alone** is unconstrained, so the grid has to be
+recomputed when the set of attached clients changes rather than pinned to the last value it saw — which is a fact the
+stream registry already counts (ADR-0014), and the registry is where the count and the grid now live, so the
+recomputation is the same release that ends a connection. And a client that disconnects changes the grid for whoever
+is left, so a stale count — or a stale entry, the leak ADR-0014's guard exists to prevent — would leave a session at a
+width nobody is looking at.
+
+The mechanism is ADR-0139's: the answer is the per-dimension minimum over the panes that have reported, published on
+a per-session signal that every attached pane writes.
 
 ## D4 — the helper owns the master, and a resize is one syscall on a descriptor it already holds
 
@@ -472,7 +475,6 @@ terminal drew. D1's two sentences are code rather than
 decisions: `--mode rpc` and `--no-session` are both gone, and the session file pi writes is what its own `/resume`
 works on.
 
-What remains open, unchanged by that: the browser↔server channel (D3's grid and D5's quiet rule both need it), the
-durable output's row shape, and the prompt box's replacement. The prompt route is not merely open in the meantime — it
-answers one sentence saying that typing arrives with the channel, which is a row an operator reads and can resume from
-(ADR-0137's Consequences).
+What remains open, unchanged by that: D5's quiet rule, the durable output's row shape, and the prompt box's replacement.
+The prompt route is not merely open in the meantime — it answers one sentence saying that typing arrives with the
+channel, which is a row an operator reads and can resume from (ADR-0137's Consequences).

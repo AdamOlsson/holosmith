@@ -28,6 +28,11 @@
 //! own terminal modes — the helper never touches the termios — which is what keeps a full-screen program's raw mode
 //! and the helper's writes from fighting.
 //!
+//! **A frame naming the grid the master already has is dropped rather than applied.** The server sends the session's
+//! effective grid to every attached pane, so two panes of one session write the same pair (ADR-0139), and the frame
+//! before the first one may name the default this helper already set. A `TIOCSWINSZ` for a pair the master has is a
+//! syscall that can change nothing, and the drop is what makes a chatty client cost nothing at the terminal.
+//!
 //! **The exit status is the program's.** The helper waits for its child and exits with the child's code, so a clean
 //! exit still means the agent finished and `crate::exit`'s three rows keep their subject (ADR-0038). A child killed by
 //! a signal answers `128 + signo`, which is the shell's convention and the one an operator already reads.
@@ -60,6 +65,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -270,6 +276,8 @@ fn read_exact(
 pub struct Pty {
     master: File,
     pid: libc::pid_t,
+    /// The grid the master was last set to, seeded by [`Pty::spawn`] with the pair it applied before the child started.
+    applied: Mutex<(u16, u16)>,
 }
 
 impl Pty {
@@ -300,6 +308,7 @@ impl Pty {
             Self {
                 master: File::from(master),
                 pid,
+                applied: Mutex::new((rows, cols)),
             },
             slave,
         ))
@@ -323,8 +332,23 @@ impl Pty {
     }
 
     /// Set the grid the program draws for, which is what delivers `SIGWINCH` to it.
+    ///
+    /// A pair the master already has is not a syscall: the server sends the session's effective grid to every attached
+    /// pane, so the same value arrives from as many panes as are watching, and a pane reporting the size it already
+    /// has reaches here too. The lock is held across `TIOCSWINSZ` deliberately — it is a syscall and not an `await`,
+    /// and holding it is what keeps the remembered pair and the kernel's from disagreeing when two frames arrive at
+    /// once. A failed call leaves the memory alone, so the next frame tries again.
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
-        set_size(self.master.as_raw_fd(), rows, cols)
+        let mut applied = self
+            .applied
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *applied == (rows, cols) {
+            return Ok(());
+        }
+        set_size(self.master.as_raw_fd(), rows, cols)?;
+        *applied = (rows, cols);
+        Ok(())
     }
 
     /// Signal the program, and its process group.
@@ -1073,6 +1097,29 @@ mod tests {
         let error = read_frame(&mut input).expect_err("a resize of six bytes");
         assert!(matches!(error, FrameError::ResizeLength(6)), "{error}");
         assert!(error.to_string().contains("two `u16`"));
+    }
+
+    #[test]
+    fn a_resize_to_the_grid_the_master_already_has_is_not_a_syscall() {
+        // The master here is not a terminal, which is what makes the *absence* of a syscall measurable: `TIOCSWINSZ`
+        // on this descriptor answers `ENOTTY`, so a pair the pty is already at can only answer `Ok` if nothing
+        // reached the kernel — which is the fact a second pane's frame and a repeated report depend on. The seeded
+        // pair is the one `spawn` applies before the child starts, which is why the first frame may name the default.
+        let pty = Pty {
+            master: File::open("/dev/null").expect("/dev/null is a file"),
+            pid: 0,
+            applied: Mutex::new((DEFAULT_ROWS, DEFAULT_COLS)),
+        };
+        assert!(
+            pty.resize(DEFAULT_ROWS, DEFAULT_COLS).is_ok(),
+            "the grid spawn set is already applied"
+        );
+        let refused = pty.resize(DEFAULT_ROWS, DEFAULT_COLS + 1).expect_err(
+            "a pair the master does not have reaches the kernel, which refuses this descriptor",
+        );
+        assert_eq!(refused.raw_os_error(), Some(libc::ENOTTY));
+        // A call that failed left the memory alone, so the pair is tried again rather than quietly believed.
+        assert!(pty.resize(DEFAULT_ROWS, DEFAULT_COLS + 1).is_err());
     }
 
     #[test]
