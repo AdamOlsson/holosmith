@@ -596,10 +596,13 @@ drew, and the two directions share the connection's one lifetime because a keyst
 is a keystroke lost with no error. A pane **attaches and never spawns**: a session has exactly one pty, made by the
 launch inside its container. Closing a pane writes nothing — not the row's `last_active_at`, not its `status`, not an
 event — so what survives a reload is the session, its container, its pty and the agent's work in it, and a reloaded
-pane is a new connection to the same terminal whose screen starts blank until the durable recording and its replay
-land. A pane also reports the **grid** it is showing the terminal in, as its one text message, and the smallest attached
-pane's grid is what every pane writes (ADR-0139). Its machine names are `agent::Terminal`, `agent::Output`,
-`http::MAX_MESSAGE` and `AppState::panes`.
+pane is a new connection to the same terminal whose screen it is sent from its first byte: the connection opens on the
+**replay** of the session's **recording** (ADR-0140), and a terminal that has already ended is replayed in full and
+then closed. That is scoped by the launch: a pane is answered while this process holds one, so a session a restart
+forgot — an `error` row, which the reconcile leaves alone — keeps its recording and answers `409 no_terminal` until a
+resume gives it a terminal again. A pane also reports the **grid** it is showing the terminal in, as its one text
+message, and the smallest attached pane's grid is what every pane writes (ADR-0139). Its machine names are
+`agent::Terminal`, `agent::Output`, `http::MAX_MESSAGE`, `http::terminal::replay` and `AppState::panes`.
 _Avoid_: Window, view, tab, session (a pane is one connection to a session, and many panes may share one), socket (the
 word
 for the transport, not for the thing an operator opens)
@@ -623,6 +626,35 @@ is dropped. A report of zero — a backgrounded browser — is not a size and is
 machine names are `agent::Grid`, `agent::Terminal::resize`, `pty::TAG_RESIZE` and `StreamRegistry`'s `report`/`grids`.
 _Avoid_: Size (the word for a file's or a response's bytes, not a screen's), dimensions, geometry, viewport, resize
 (the verb, not the thing)
+
+**Recording**:
+A session's terminal output, kept durably: one row per **chunk**, written by the reader of the helper's stdout (and by
+the stub's stand-in) rather than by a **pane**, and kept until the session is deleted (ADR-0140). Its seq is the
+session's own `last_chunk_seq` counter — a second counter and not the **event** log's `last_seq`, because a terminal's
+bytes and a session's events are two streams with two readers — bumped inside the insert's transaction, so it is
+strictly increasing with legal gaps and never derived from `MAX(seq)`. It is not bounded by `session_disk_soft_gb`:
+that watchdog measures the session's worktree, so the recording's growth is visible to the data root's size and to the
+machine's free-space floor and to nothing else. Its machine names are `recording::Recording`,
+`crates/holosmith/migrations/0009_terminal_chunks.sql` and `sessions.last_chunk_seq`.
+_Avoid_: Transcript (retired, and it was the **event** log's), scrollback, history, buffer, output log, screen (a screen
+is what an emulator makes of the bytes)
+
+**Chunk**:
+One row of a session's **recording**: the bytes a terminal drew between two reads, with the seq that row carries. Chunks
+are never merged — a chunk of terminal bytes is already an arbitrary length, so folding two buys nothing — which is why
+a **replay** hands an emulator exactly the pieces the terminal produced, in order. Its machine name is
+`recording::Chunk`, and one piece on the pane's fan-out is `agent::Output::Bytes { seq, bytes }`.
+_Avoid_: Frame (that is the pty helper's), delta, line, message, block
+
+**Replay**:
+What a **pane** is sent when it attaches: the session's whole **recording**, in seq order, in keyset pages, and then
+the live stream — so a reload, a phone that slept, or an operator who comes back tomorrow sees the screen rather than a
+blank one (ADR-0140). It is a replay and not a snapshot: the bytes are streamed and the client's emulator is what turns
+them into a screen, which is why the cost of opening a session is everything the session ever printed. A pane that
+lags *while* replaying resumes from the last row it sent, because the rows are all in the table; a pane that lags after
+the record is whole is closed and reconnects. Its machine names are `http::terminal::replay` and
+`http::terminal::REPLAY_ROWS`/`REPLAY_BYTES`.
+_Avoid_: Snapshot (that word is the **message snapshot**'s, and it is the opposite idea), restore, resync, catch-up
 
 **First bytes**:
 What "ready" means now: the first bytes off the terminal's helper, which is the fact that pi started and is

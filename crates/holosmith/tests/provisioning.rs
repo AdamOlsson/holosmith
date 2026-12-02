@@ -392,6 +392,7 @@ async fn the_docker_backend_refuses_a_project_that_is_not_there() {
     state.backend = Backends::for_run(
         holosmith::runtime::Backend::Docker,
         holosmith::container::ContainerSettings::at(projects, dir.path()),
+        state.recording.clone(),
     );
     assert_eq!(
         state.backend.as_str(),

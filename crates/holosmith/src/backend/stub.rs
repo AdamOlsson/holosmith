@@ -31,6 +31,7 @@ use crate::clock;
 use crate::events::{
     EventWriter, MESSAGE_DELTA, MESSAGE_END, NewEvent, TOOL_END, TOOL_START, TURN_END, TURN_START,
 };
+use crate::recording::Recording;
 use crate::sessions::Session;
 use crate::worktree::Retained;
 
@@ -124,6 +125,10 @@ struct StubState {
     /// handed out so far. `None` is the production stub: a demo session has no terminal, so its pane is refused
     /// (ADR-0138).
     terminals: Mutex<Option<HashMap<String, StandIn>>>,
+    /// The session's recorder, set by whoever built this stub — [`crate::backend::Backends::for_run`] in a served
+    /// process, the test harness in a test — so a stand-in's drawing is a real recording rather than a screen nobody
+    /// can replay (ADR-0140). `None` is a stub built by hand in a unit test, whose stand-ins number their own chunks.
+    recording: Mutex<Option<Recording>>,
     recorded: Mutex<Vec<Recorded>>,
 }
 
@@ -147,6 +152,7 @@ impl StubBackend {
                 exits: Mutex::new(None),
                 supervised: Mutex::new(HashSet::new()),
                 terminals: Mutex::new(None),
+                recording: Mutex::new(None),
                 recorded: Mutex::new(Vec::new()),
             }),
         }
@@ -240,19 +246,52 @@ impl StubBackend {
         self
     }
 
-    /// The stand-in terminal a session's panes attach to, when this stub was built with [`Self::with_terminals`].
+    /// The recording every stand-in of this stub draws through, set by the run that built it (ADR-0140).
+    ///
+    /// A setter taking `&self` rather than a constructor taking `self`, because a stub's state is shared by every
+    /// clone: a test keeps its handle and the app is handed a copy, and the recorder is a fact about the session
+    /// both of them mean.
+    pub fn recording(&self, recording: Recording) {
+        *self
+            .state
+            .recording
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(recording);
+    }
+
+    /// The stand-in terminal of a session this stub was built with [`Self::with_terminals`] for.
     ///
     /// The test's other end: what the pane wrote is [`StandIn::received`], the grid it set is [`StandIn::resizes`],
-    /// and [`StandIn::draw`] is what the terminal "drew". `None` means no pane has attached to this session yet (a
-    /// stand-in is made on the first attach) or that this stub has no stand-ins at all.
+    /// and [`StandIn::draw`] is what the terminal "drew". **The first ask makes it**, whether that ask is a pane's or
+    /// a test's, because a session's terminal exists before anybody looks at it — that is what "a session that printed
+    /// before the page opened is replayed" means (ADR-0140). `None` means this stub has no stand-ins at all.
     pub fn stand_in(&self, session_id: &str) -> Option<StandIn> {
-        self.state
-            .terminals
+        self.stand_in_with(session_id)
+    }
+
+    /// The session's stand-in, made on the first ask from either side.
+    fn stand_in_with(&self, session_id: &str) -> Option<StandIn> {
+        let recording = self
+            .state
+            .recording
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()?
-            .get(session_id)
-            .cloned()
+            .clone();
+        let mut terminals = self
+            .state
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let terminals = terminals.as_mut()?;
+        Some(
+            terminals
+                .entry(session_id.to_string())
+                .or_insert_with(|| match recording {
+                    Some(recording) => StandIn::recorded(session_id, recording),
+                    None => StandIn::new(),
+                })
+                .clone(),
+        )
     }
 
     /// Ask this session's running turn to stop: rung 1's `abort`, or rung 2's `stop`.
@@ -514,17 +553,12 @@ impl SessionBackend for StubBackend {
 
     /// A stand-in terminal per session, when [`Self::with_terminals`] asked for them.
     ///
-    /// One per session and made on the first attach, so two panes of one session share the bytes they type and the
-    /// grid they draw for — which is the fact the route's reload and two-pane tests measure, and the same shape a real
+    /// One per session and made on the first ask, so two panes of one session share the bytes they type and the grid
+    /// they draw for — which is the fact the route's reload and two-pane tests measure, and the same shape a real
     /// session has (one pty, many panes).
     async fn terminal(&self, session: &Session) -> Option<Terminal> {
-        let mut terminals = self
-            .state
-            .terminals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let terminals = terminals.as_mut()?;
-        Some(terminals.entry(session.id.clone()).or_default().terminal())
+        self.stand_in_with(&session.id)
+            .map(|stand_in| stand_in.terminal())
     }
 
     /// A scripted process end, once per session, or `None` when this stub was not told to script one.

@@ -81,7 +81,7 @@ fn settings(root: &Path) -> ContainerSettings {
 }
 
 fn backend(root: &Path) -> DockerBackend {
-    DockerBackend::new(settings(root))
+    DockerBackend::for_test(settings(root))
 }
 
 /// The `Provisioned` a worktree step that worked answers, as `(path, base_commit, created)`.
@@ -784,7 +784,7 @@ async fn a_create_records_the_worktree_and_takes_it_back_when_the_network_step_r
         ..Config::default()
     };
     let mut state = state_in(&dir, config);
-    state.backend = Backends::for_run(Backend::Docker, settings(&root));
+    state.backend = Backends::for_run(Backend::Docker, settings(&root), state.recording.clone());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "verify-worktree-1").await);
 
@@ -828,7 +828,7 @@ fn docker_state(dir: &TempDir, root: &Path) -> AppState {
         ..Config::default()
     };
     let mut state = state_in(dir, config);
-    state.backend = Backends::for_run(Backend::Docker, settings(root));
+    state.backend = Backends::for_run(Backend::Docker, settings(root), state.recording.clone());
     state
 }
 
@@ -1166,7 +1166,7 @@ async fn a_refused_create_does_not_evict_anyone() {
         ..Config::default()
     };
     let mut state = state_in(&dir, config);
-    state.backend = Backends::for_run(Backend::Docker, settings(&root));
+    state.backend = Backends::for_run(Backend::Docker, settings(&root), state.recording.clone());
     let live = create_row(&state);
     let served = Served::start(http::router(state.clone()), GRACE).await;
 

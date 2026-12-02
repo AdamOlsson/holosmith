@@ -679,6 +679,7 @@ serve_cases=(
   case_worktree_refusal
   case_container_mounts
   case_agent_launch
+  case_terminal_chunks
   case_docker_resume
   case_docker_turn
   case_delete_keeps_the_work
@@ -1002,6 +1003,155 @@ case_agent_launch() {
   docker_session_id=""
 
   # Its server is left running: `phase_serve` stops whatever is up after the last case.
+  rm -rf "$root"
+}
+
+# terminal_record_of <database> <session id> <marker>: what the machine's own database holds of one session's
+# recorded terminal output, as five `key=value` lines — the row count, whether the seqs strictly increase, whether
+# `marker` is in the concatenation of the bytes, the session's chunk counter, and the newest row's seq.
+#
+# python3's stdlib `sqlite3` over a read-only URI, the same reader `usage_of` and `case_compaction` use; a database a
+# running `serve` holds is readable this way (WAL). A case that needs it SKIPs without python3 rather than guessing.
+terminal_record_of() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sqlite3, sys
+database, session, marker = sys.argv[1], sys.argv[2], sys.argv[3]
+connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+rows = list(connection.execute(
+    "select seq, bytes from terminal_chunks where session_id = ? order by seq", (session,)))
+seqs = [seq for seq, _ in rows]
+recorded = b"".join(bytes for _, bytes in rows)
+counter = connection.execute(
+    "select last_chunk_seq from sessions where id = ?", (session,)).fetchone()
+print(f"rows={len(rows)}")
+print("increasing=" + ("yes" if all(a < b for a, b in zip(seqs, seqs[1:])) else "no"))
+print("marker=" + ("yes" if marker.encode() in recorded else "no"))
+print(f"counter={counter[0] if counter else 'none'}")
+print(f"newest={seqs[-1] if seqs else 'none'}")
+PY
+}
+
+# the proof from the artifact that a session's terminal output is durable: a real container's pi prints a known
+# string with **no pane ever attached**, and the machine's own database holds it afterwards — rows for that session,
+# seqs strictly increasing, the chunk counter agreeing with the newest row, and the concatenation of the bytes
+# containing what pi printed. Then the delete removes them, which is what "kept until the session is deleted" means
+# (ADR-0140).
+#
+# A real session's `pi` is whatever its image supplies, so the image is this case's own: the base image plus one layer
+# that puts a shell script at `/usr/local/bin/pi`. The script answers `--version` with the pinned version — the launch
+# asserts that against `pins/pi.txt`, which this file reads rather than repeats — and otherwise prints the marker and
+# waits, so the session is still running when the rows are read. Nothing here needs a provider key or the network: the
+# container prints and sleeps.
+#
+# Its root is under `target/` because it is a mount source (a `mktemp -d` under a tmpfs `/tmp` is an empty directory
+# the daemon cannot see, not an error), and its sockets are `start_serve`'s own under `$WORK`.
+case_terminal_chunks() {
+  local name=case_terminal_chunks body id base image root projects repo data record rows counter newest
+  local marker='holosmith verify: the terminal drew this line'
+  base="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  root="$repo_root/target/verify-terminal-$$"
+  projects="$root/projects"
+  repo="$projects/holosmith"
+  data="$root/data"
+  image="hs-verify-terminal:$$"
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$base" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to build the stand-in pi from (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to read app.db\n' "$name"
+    return 0
+  fi
+  stop_serve
+  rm -rf "$root"
+  mkdir -p "$root/image" "$repo" || fail "$name/mkdir" "could not create $root"
+  git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
+  git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
+    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
+  cat >"$root/image/pi" <<PI
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  printf '%s\\n' '$(cat pins/pi.txt)'
+  exit 0
+fi
+printf '%s' '$marker'
+sleep 20
+exit 0
+PI
+  chmod 0644 "$root/image/pi"
+  # `USER root` before the `COPY`, because a base image may run as an unprivileged user (`pi-agent:local` is `node`)
+  # and `docker build` honours it: a `COPY` into `/usr/local/bin` as that user is a permission denied at build time,
+  # not at run time. It decides nothing about who runs a session — the session's own `docker run` passes
+  # `--user <uid>:<gid>` — and the `USER` line adds no layer.
+  printf 'FROM %s\nUSER root\nCOPY pi /usr/local/bin/pi\nRUN chmod 0755 /usr/local/bin/pi\n' "$base" \
+    >"$root/image/Dockerfile"
+  docker build --quiet --tag "$image" "$root/image" >"$WORK/terminal-image.log" 2>&1 ||
+    fail "$name/image" "could not build $image from $base: $(tail -n 5 "$WORK/terminal-image.log")"
+  # The image is the session's, and so is every limit: `idle_stop_min = 0` because this boot lasts seconds and a
+  # sweeper would only be noise.
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$projects" "$image" >"$WORK/config-terminal.toml"
+  start_serve "$WORK/config-terminal.toml" "$data"
+
+  fetch_body "${name}_create" POST /api/sessions \
+    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-terminal-1" ||
+    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
+  expect_status "${name}_create" "$(answer "${name}_create")" 202
+  body="$(cat "$WORK/responses/${name}_create.body")"
+  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
+  docker_session_id="$id"
+
+  for _ in $(seq 1 300); do
+    fetch "${name}_row" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
+      fail "${name}_row/no_answer" "GET /api/sessions/$id did not answer"
+    body="$(cat "$WORK/responses/${name}_row.body")"
+    case "$body" in
+      *'"status":"starting"'*) sleep 0.1 ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
+    fail "${name}_row/status" "the session did not become idle with the stand-in pi: $body"
+  assertions=$((assertions + 1))
+
+  # No WebSocket was opened anywhere above: these rows are what the reader recorded with nobody looking, which is the
+  # whole fact this case exists for. Polled because the recording is its own thread — a read taken the instant the row
+  # says `idle` can be a commit behind.
+  rows=0
+  record=""
+  for _ in $(seq 1 50); do
+    record="$(terminal_record_of "$data/app.db" "$id" "$marker")" ||
+      fail "$name/read" "could not read $data/app.db"
+    rows="$(printf '%s\n' "$record" | sed -n 's/^rows=//p')"
+    [ "${rows:-0}" -gt 0 ] && break
+    sleep 0.1
+  done
+  check "$name/rows" "yes" "$([ "${rows:-0}" -gt 0 ] && echo yes || echo no)"
+  check "$name/increasing" "yes" "$(printf '%s\n' "$record" | sed -n 's/^increasing=//p')"
+  check "$name/marker" "yes" "$(printf '%s\n' "$record" | sed -n 's/^marker=//p')"
+  counter="$(printf '%s\n' "$record" | sed -n 's/^counter=//p')"
+  newest="$(printf '%s\n' "$record" | sed -n 's/^newest=//p')"
+  check "$name/counter" "$newest" "$counter"
+
+  # The delete is the only thing that removes them: the session's row and its recorded output go in one transaction,
+  # which is what makes "kept until the session is deleted" true by construction (ADR-0140).
+  remove_session "${name}_removed" "$id" force
+  docker_session_id=""
+  record="$(terminal_record_of "$data/app.db" "$id" "$marker")" ||
+    fail "$name/read_after" "could not read $data/app.db after the delete"
+  check "$name/deleted" "0" "$(printf '%s\n' "$record" | sed -n 's/^rows=//p')"
+
+  # Its server is left running: `phase_serve` stops whatever is up after the last case. A `stop_serve` here would
+  # empty `serve_pid`, and the next case's own `stop_serve` — every booting case starts by stopping the one before it
+  # — would then signal nothing, which is a `FAIL serve/sigterm` about a server this case already stopped.
+  docker image rm --force "$image" >/dev/null 2>&1 || true
   rm -rf "$root"
 }
 

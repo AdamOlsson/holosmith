@@ -502,7 +502,7 @@ fn a_commits_author_is_the_builds_and_a_plain_git_commit_works_in_the_container(
     scratch.project();
     let settings = settings(&scratch.path);
     let helper = stand_in_helper(&scratch.path);
-    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
+    let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_AUTHOR);
     let container = SessionContainer::of_named(&settings, &session, &helper)
@@ -582,7 +582,7 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
         mcp: LinearMcp::Off,
     };
     let helper = stand_in_helper(&scratch.path);
-    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
+    let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_RUN);
     let container = SessionContainer::of_named(&settings, &session, &helper)
@@ -878,7 +878,7 @@ fn a_second_start_never_fails_on_a_leftover_name() {
     scratch.project();
     let settings = settings(&scratch.path);
     let helper = stand_in_helper(&scratch.path);
-    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
+    let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_START);
     let container = SessionContainer::of_named(&settings, &session, &helper)
@@ -995,7 +995,7 @@ fn removing_the_container_loses_nothing_the_worktree_holds() {
     scratch.project();
     let settings = settings(&scratch.path);
     let helper = stand_in_helper(&scratch.path);
-    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
+    let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let session = session(ID_RESUME);
     let container = SessionContainer::of_named(&settings, &session, &helper)
@@ -1079,7 +1079,7 @@ async fn two_starts_of_one_session_do_not_race() {
     scratch.project();
     let settings = settings(&scratch.path);
     let helper = stand_in_helper(&scratch.path);
-    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
+    let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
     let docker = settings.docker();
     let container = SessionContainer::of_named(&settings, &session(ID_RACE), &helper)
         .expect("a project with no recipe runs the base image");
@@ -1233,7 +1233,7 @@ fn the_egress_proxy_joins_a_session_network_under_its_alias_and_leaves_it() {
     // And the backend's own teardown is the thing that leaves before it removes: `undo` of the network step,
     // which is what the provisioner calls when a later step fails and what a delete runs.
     let scratch = Scratch::new("proxy", ID_PROXY);
-    let backend = DockerBackend::new(settings(&scratch.path));
+    let backend = DockerBackend::for_test(settings(&scratch.path));
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     runtime
         .block_on(backend.undo(&session(ID_PROXY), Step::Network))

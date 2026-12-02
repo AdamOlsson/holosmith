@@ -60,6 +60,7 @@ pub mod publish;
 pub mod push;
 pub mod quota;
 pub mod reconcile;
+pub mod recording;
 pub mod relay;
 pub mod release;
 pub mod rpc;

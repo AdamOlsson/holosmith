@@ -84,6 +84,7 @@ fn the_table_has_every_column_the_spec_names() {
             "last_seq",
             "expected_stop",
             "turn_generation",
+            "last_chunk_seq",
         ],
         "the sessions table is not the one the spec names: {columns:?}"
     );

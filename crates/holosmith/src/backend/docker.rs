@@ -49,6 +49,7 @@ use crate::events::EventWriter;
 use crate::exit::SessionLog;
 use crate::key::{self, Store as KeyStore};
 use crate::mcpproxy;
+use crate::recording::Recording;
 use crate::sessions::Session;
 use crate::snapshot;
 use crate::worktree::{Refusal, Retained, Worktree, refuse, repository_of};
@@ -102,6 +103,13 @@ pub struct DockerBackend {
     /// How many names this process has made unique: a snapshot's index file, which two turns of one session must not
     /// share. A counter rather than a clock, so two snapshots in one millisecond are still two files.
     commands: Arc<AtomicU64>,
+    /// The session's recorder: the terminal's reader writes every chunk of the helper's stdout through it, so the
+    /// bytes are durable whether or not a pane is attached (ADR-0140).
+    ///
+    /// It travels with the backend rather than being reached from a route for the reason the bytes are recorded
+    /// where they arrive: the reader is the backend's own task, and a route that recorded would record only while
+    /// somebody was looking.
+    recording: Recording,
     /// The binary a session's container mounts as its helper, when it is not this process's own file.
     ///
     /// `None` in production, and `None` means [`crate::pty::binary_path`] — the release's own file, which is what a
@@ -147,7 +155,7 @@ impl DockerBackend {
     /// One value rather than seven arguments, and one place ([`ContainerSettings::of`]) that knows where the
     /// projects root, the image, the daemon's address and the limits come from. A backend built without them
     /// would have to guess, and a guess about an image is a container that does not start.
-    pub fn new(settings: ContainerSettings) -> Self {
+    pub fn new(settings: ContainerSettings, recording: Recording) -> Self {
         Self {
             log: SessionLog::new(settings.data_root.clone()),
             settings,
@@ -155,8 +163,19 @@ impl DockerBackend {
             agents: Arc::new(Mutex::new(HashMap::new())),
             version: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             commands: Arc::new(AtomicU64::new(1)),
+            recording,
             helper: None,
         }
+    }
+
+    /// A backend that records nothing: **for a test, and only for a test.**
+    ///
+    /// A test that builds a backend by hand has no database and therefore no recording, and a terminal's reader is a
+    /// producer — a launch behind this backend draws a screen nobody can replay, which is what a test that inspects a
+    /// container rather than a pane wants. Production builds its backend through
+    /// [`Backends::for_run`](crate::backend::Backends::for_run), which always carries the run's recording (ADR-0140).
+    pub fn for_test(settings: ContainerSettings) -> Self {
+        Self::new(settings, Recording::unrecorded())
     }
 
     /// The backend whose sessions mount `helper` as the terminal's helper instead of this process's own file.
@@ -666,11 +685,12 @@ impl DockerBackend {
             ),
         );
         let command = self.settings.docker().command_line(&arguments);
-        let (agent, exit) = Agent::launch(command, &session.id).map_err(|error| {
-            BackendError::failed(format!(
-                "the container step: the agent process could not be started ({error})"
-            ))
-        })?;
+        let (agent, exit) =
+            Agent::launch(command, &session.id, self.recording.clone()).map_err(|error| {
+                BackendError::failed(format!(
+                    "the container step: the agent process could not be started ({error})"
+                ))
+            })?;
         let generation = {
             let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
             let generation = agents
@@ -1126,12 +1146,12 @@ impl SessionBackend for DockerBackend {
     }
 
     async fn terminal(&self, session: &Session) -> Option<crate::agent::Terminal> {
-        // The registry entry is this session's current launch, and `live` is whether its terminal's stream is still
-        // open: a stopped container, an exited agent and a launch that never happened all answer `None`, which is the
-        // one code the route turns into a sentence (ADR-0138).
-        self.agent(&session.id)
-            .filter(|agent| agent.live())
-            .map(crate::agent::Terminal::of)
+        // The registry entry is this session's current launch, and it is answered whether or not the terminal is
+        // still drawing: a handle on an ended terminal is what lets a pane read the session's recorded screen and
+        // then be closed, which is the operator coming back to a container that exited hours ago (ADR-0140). A
+        // session that never launched has no entry here — a create that failed before its container step, a session
+        // the delete forgot — and answers `None`, which is the one code the route turns into a sentence (ADR-0138).
+        self.agent(&session.id).map(crate::agent::Terminal::of)
     }
 
     async fn snapshot(&self, session: &Session) -> Result<(), BackendError> {
@@ -1259,10 +1279,12 @@ mod tests {
     }
 
     fn backend() -> DockerBackend {
-        DockerBackend::new(ContainerSettings::at(
-            "/nonexistent/projects",
-            "/nonexistent/data",
-        ))
+        // The recording is the process's scratch one: these tests never launch a container, so nothing is recorded
+        // through it, and `Agent::launch` needs a handle because its reader is what records.
+        DockerBackend::new(
+            ContainerSettings::at("/nonexistent/projects", "/nonexistent/data"),
+            crate::recording::scratch().0,
+        )
     }
 
     #[tokio::test]
@@ -1353,7 +1375,8 @@ mod tests {
             "while [ ! -f '{}' ]; do sleep 0.01; done; exit 7",
             trigger.display()
         ));
-        let (agent, exit) = Agent::launch(command, "0123456789abcdef").expect("it starts");
+        let (recording, session) = crate::recording::scratch();
+        let (agent, exit) = Agent::launch(command, &session, recording).expect("it starts");
         (Arc::new(agent), exit)
     }
 
