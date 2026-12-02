@@ -6,10 +6,11 @@
 //! and the agent inside it. The WIP snapshot is real (ADR-0049): the delete flow's `SessionBackend::snapshot` call is
 //! its `409 unsaved_work` guard, and the turn runner and `Stopper` take one before the work can be lost.
 //!
-//! **A turn has no channel, and that is a decision rather than an omission.** pi runs on the session's terminal and
-//! there is nothing to write a prompt to, so the four turn operations answer [`NO_PROMPT_CHANNEL`]: a prompt typed at a
-//! docker session ends it in `error` with that sentence until typing reaches the terminal (ADR-0135 D6, ADR-0137). The
-//! stub backend still drives turns, which is what the transcript's own tests use.
+//! **The prompt route has no channel, and that is a decision rather than an omission.** pi runs on the session's
+//! terminal, which typing reaches through a pane (ADR-0138), and a *prompt* is a question with an answer to read back,
+//! which the transcript no longer produces — so the four turn operations answer [`NO_PROMPT_CHANNEL`]: a prompt sent at
+//! a docker session ends it in `error` with that sentence until the transcript retires the route (ADR-0135 D6,
+//! ADR-0137). The stub backend still drives turns, which is what the transcript's own tests use.
 //!
 //! Whether the machine *can* run Docker sessions at all is not this file's question: [`crate::preflight`]
 //! answers it once, at startup, and `serve` refuses to bring up a Docker run that fails it. A
@@ -173,9 +174,9 @@ impl DockerBackend {
 
     /// This session's current agent, if one is running.
     ///
-    /// The pi step is its caller: readiness is [`Agent::first_bytes`], so the step needs the process the container
-    /// step launched, and the registry is where it keeps it. Private because nothing outside this module asks — the
-    /// turn operations cannot use it either, since a session has no prompt channel yet (ADR-0137).
+    /// Two callers: the pi step, whose readiness is [`Agent::first_bytes`], and [`Self::terminal`], which hands a pane
+    /// the launch a session's container is running now — the registry entry *is* the current generation, so a pane
+    /// attached across a restart is attached to the new container or to nothing (ADR-0138).
     fn agent(&self, session_id: &str) -> Option<Arc<Agent>> {
         let agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
         agents
@@ -1124,6 +1125,15 @@ impl SessionBackend for DockerBackend {
         Some(ExitWatcher::new(watcher))
     }
 
+    async fn terminal(&self, session: &Session) -> Option<crate::agent::Terminal> {
+        // The registry entry is this session's current launch, and `live` is whether its terminal's stream is still
+        // open: a stopped container, an exited agent and a launch that never happened all answer `None`, which is the
+        // one code the route turns into a sentence (ADR-0138).
+        self.agent(&session.id)
+            .filter(|agent| agent.live())
+            .map(crate::agent::Terminal::of)
+    }
+
     async fn snapshot(&self, session: &Session) -> Result<(), BackendError> {
         let worktree = self.worktree(session).path;
         let index = self
@@ -1152,12 +1162,13 @@ impl SessionBackend for DockerBackend {
     }
 }
 
-/// Why a session's agent has no command channel, as the row's reason and the turn's failure.
+/// Why a prompt has no channel, as the row's reason and the turn's failure.
 ///
-/// The container's main process is the helper and pi runs on the terminal it owns, so there is no stdin to write a
-/// prompt to and no record to read an answer from: what typed input there is arrives through the terminal, and that
-/// channel is the next change's (ADR-0135 D6, ADR-0137). The sentence is the row's `status_reason` — a phone reads
-/// it — so it says what happened rather than that something is unavailable, and the row is still resumable.
+/// The container's main process is the helper and pi runs on the terminal it owns, so typing reaches it through a pane
+/// (ADR-0138) and a prompt — a question with an answer to read back — has nowhere to go: there is no record to read an
+/// answer from, because the transcript that produced one is gone (ADR-0135 D6, ADR-0137). The sentence is the row's
+/// `status_reason` — a phone reads it — so it says what happened rather than that something is unavailable, and the
+/// row is still resumable.
 pub const NO_PROMPT_CHANNEL: &str = "the prompt ended this session: pi runs on the session's terminal, which has no input channel yet — resume the \
      session and retry when typing reaches the terminal";
 

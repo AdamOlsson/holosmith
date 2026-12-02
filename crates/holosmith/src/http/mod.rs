@@ -18,6 +18,8 @@ mod publish;
 mod push;
 mod sessions;
 mod streams;
+// `pub(crate)`: the route table is the only caller, and the module's constants are the pane's own vocabulary.
+mod terminal;
 mod tool_image;
 mod tool_output;
 // `pub`: [`AppState::updater`] names the handle the two `/api/update` routes that start and read the job are answered
@@ -29,6 +31,8 @@ pub use app::{
 };
 pub use guard::Guards;
 pub use streams::KEEP_ALIVE_INTERVAL;
+/// The largest message a pane may send, named for the test that measures the bound rather than for a caller.
+pub use terminal::MAX_MESSAGE;
 
 /// The delete flow's second half, named for its one caller outside this module.
 ///

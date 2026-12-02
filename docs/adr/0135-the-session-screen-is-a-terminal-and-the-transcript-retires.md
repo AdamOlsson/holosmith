@@ -288,7 +288,11 @@ is not a design.
   not: it is one `GET` and one direction (ADR-0014). What the channel is, and what the guard layer still checks
   when every byte goes through it, is a later decision — the upgrade is a `GET` and passes ADR-0010's four
   checks, but a connection that stays open after the upgrade is outside what a per-request layer can see, and
-  "no CORS header, ever" was a rule about responses.
+  "no CORS header, ever" was a rule about responses. **Amended by ADR-0138:** the channel is one WebSocket per pane,
+  `GET /api/sessions/{id}/terminal`, binary in both directions and one lifetime for the two of them; the guard's answer
+  for a connection that outlives its request is **Origin**, asked at the handshake through the one spelling of the
+  comparison (`Guards::origin_accepted`), and its bytes are not re-checked after it; and replay is a later change's, so
+  a reloaded pane starts at the current end of the stream.
 - **The helper's frame protocol and its version.** Tag, length, payload; tag 1 data and tag 2 a resize carrying
   rows and columns as two `u16`; and a version the two ends agree on. The constraint is that both ends ship in
   one binary, so the version is a constant the pair reads rather than a negotiation — and a frame the helper does

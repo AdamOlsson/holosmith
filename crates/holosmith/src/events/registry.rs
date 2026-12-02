@@ -1,14 +1,18 @@
-//! Which sessions have an event stream open, and how to end one (ADR-0014).
+//! Which sessions have a connection open, and how to end one (ADR-0014, ADR-0138).
 //!
-//! Two later stories read this: calls [`StreamRegistry::close`] when it deletes a session,
-//! and asks whether a session has a stream open before it pushes a notification. Neither
-//! needs to know anything about SSE, so the registry holds no stream body and no connection —
-//! only a count per session and one close signal per open stream. [`StreamRegistry::count`] is
-//! the whole read surface: a "which sessions are open" list has no caller yet.
+//! Two kinds of connection register here, and the value counts them the same way because it holds no connection:
+//! a session's **event stream**, which a delete closes and the push rule asks about, and a session's **terminal
+//! panes**, which the pane's own task counts and nothing reads yet (ADR-0138 — "who is attached" is a later ticket's
+//! quiet rule). Nothing here needs to know anything about SSE or WebSockets, so the registry holds no stream body and
+//! no socket — only a count per session and one close signal per open connection. [`StreamRegistry::count`] is the
+//! whole read surface.
 //!
 //! The count is released by [`StreamGuard`]'s `Drop`, never by a line at the end of a handler:
-//! the handler's future can be dropped mid-stream when the client disconnects or the shutdown
+//! the handler's future can be dropped mid-connection when the client disconnects or the shutdown
 //! deadline cuts it (ADR-0007), and neither path runs code after the `await`.
+//!
+//! The name is the SSE stream's, which is where it started: one registry used twice is the same rule one place rather
+//! than two implementations that would drift (ADR-0138).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

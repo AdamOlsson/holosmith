@@ -18,7 +18,10 @@ serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
 shlex = "2"
-axum = "0.8"
+# `ws`: the terminal's channel is one WebSocket per pane, and a WebSocket has no second spelling in this tree
+# (ADR-0138). The feature adds tokio-tungstenite, sha1 and base64 to `Cargo.lock` — no crate this build already
+# carried — which is why a project image has to be rebuilt before a session can build this tree.
+axum = { version = "0.8", features = ["ws"] }
 futures-core = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "macros", "sync", "io-util", "process"] }
 tracing = "0.1"

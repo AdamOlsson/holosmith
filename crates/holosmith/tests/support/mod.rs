@@ -101,6 +101,7 @@ pub fn state() -> AppState {
         database: Arc::clone(database),
         events: events.clone(),
         streams: StreamRegistry::default(),
+        panes: StreamRegistry::default(),
         backend: Backends::Stub(slow_stub()),
         drain: Control::new(),
         merges: Merges::new(),
@@ -161,6 +162,7 @@ pub fn state_with_writer(dir: &TempDir, config: Config, options: WriterOptions) 
         events: writer_handle_with(Arc::clone(&database), options),
         database,
         streams: StreamRegistry::default(),
+        panes: StreamRegistry::default(),
         backend: Backends::Stub(slow_stub()),
         drain: Control::new(),
         merges: Merges::new(),
@@ -308,6 +310,7 @@ impl Served {
 /// `bytes` is what actually arrived. An image is not text — the lossy conversion turns `\x89` into a
 /// replacement character — so a test of a binary answer must compare `bytes`, and comparing `body` there would
 /// pass over bytes the server mangled.
+#[derive(Debug)]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -556,6 +559,252 @@ impl Sse {
 /// How long a test waits for something the server does before calling it stuck. One value for
 /// every socket-level test, so no two of them disagree about what "slow" means.
 pub const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A WebSocket client the tests drive a pane with: the handshake and the frame codec, by hand.
+///
+/// Chosen over a `tokio-tungstenite` dev-dependency on purpose (ADR-0138): one route needs a client, the crate would
+/// be a second implementation of a protocol the server is being measured on, and the framing is what a browser
+/// writes — masked client frames, unmasked server frames. The key is RFC 6455's own example, which is a constant
+/// because a test has nothing to hide.
+const PANE_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+
+/// One frame a pane received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneFrame {
+    Binary(Vec<u8>),
+    Text(String),
+    Close { code: Option<u16>, reason: String },
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+}
+
+/// An open pane: the handshake's answer, then frames.
+#[derive(Debug)]
+pub struct Pane {
+    socket: TcpStream,
+    pending: Vec<u8>,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
+impl Pane {
+    /// Open a pane on `session`, carrying `origin` when one is given.
+    ///
+    /// `Err` is the answer when the handshake refused: the envelope, as any other request would read it, so a test
+    /// can assert the code rather than a socket's disconnection.
+    pub async fn connect(
+        addr: SocketAddr,
+        session: &str,
+        origin: Option<&str>,
+    ) -> Result<Self, Response> {
+        let mut socket = TcpStream::connect(addr).await.expect("the server accepts");
+        let mut request = format!(
+            "GET /api/sessions/{session}/terminal HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+             Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {PANE_KEY}\r\n\
+             Sec-WebSocket-Version: 13\r\n"
+        );
+        if let Some(origin) = origin {
+            request.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        request.push_str("\r\n");
+        socket
+            .write_all(request.as_bytes())
+            .await
+            .expect("the handshake is written");
+
+        let mut head = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let split = loop {
+            if let Some(end) = head.windows(4).position(|window| window == b"\r\n\r\n") {
+                break end;
+            }
+            let read = tokio::time::timeout(PATIENCE, socket.read(&mut chunk))
+                .await
+                .expect("the answer starts within the deadline")
+                .expect("the answer is readable");
+            assert!(read > 0, "the server closed before answering");
+            head.extend_from_slice(&chunk[..read]);
+        };
+        let mut answer = parse(&head[..split + 4]);
+        let pending = head.split_off(split + 4);
+        if answer.status == 101 {
+            return Ok(Self {
+                socket,
+                pending,
+                status: answer.status,
+                headers: answer.headers,
+            });
+        }
+        // A refusal is an ordinary response with a length, so the socket stays open: the body is read to its length
+        // rather than to the end of the connection.
+        let wanted = answer
+            .header("content-length")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = pending;
+        while body.len() < wanted {
+            let read = tokio::time::timeout(PATIENCE, socket.read(&mut chunk))
+                .await
+                .expect("the body arrives within the deadline")
+                .expect("the body is readable");
+            assert!(read > 0, "the server closed before the body was whole");
+            body.extend_from_slice(&chunk[..read]);
+        }
+        body.truncate(wanted);
+        answer.body = String::from_utf8_lossy(&body).into_owned();
+        answer.bytes = body;
+        Err(answer)
+    }
+
+    /// Write `bytes` as one binary message, which is what a keystroke is.
+    pub async fn write(&mut self, bytes: &[u8]) {
+        self.send(0x2, bytes).await;
+    }
+
+    /// Write `text` as one text message, which is what this channel refuses.
+    pub async fn text(&mut self, text: &str) {
+        self.send(0x1, text.as_bytes()).await;
+    }
+
+    /// Send one masked client frame: the opcode, the length, a mask and the masked payload.
+    async fn send(&mut self, opcode: u8, payload: &[u8]) {
+        const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(0x80 | opcode);
+        match payload.len() {
+            len if len < 126 => frame.push(0x80 | len as u8),
+            len if len <= u16::MAX as usize => {
+                frame.push(0x80 | 126);
+                frame.extend_from_slice(&(len as u16).to_be_bytes());
+            }
+            len => {
+                frame.push(0x80 | 127);
+                frame.extend_from_slice(&(len as u64).to_be_bytes());
+            }
+        }
+        frame.extend_from_slice(&MASK);
+        frame.extend(
+            payload
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| byte ^ MASK[index % 4]),
+        );
+        self.socket
+            .write_all(&frame)
+            .await
+            .expect("the frame is written");
+    }
+
+    /// The next frame, or `None` once the server ends the connection.
+    pub async fn next(&mut self, bound: Duration) -> Option<PaneFrame> {
+        let deadline = Instant::now() + bound;
+        loop {
+            if let Some(frame) = self.take() {
+                return Some(frame);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "no frame arrived within {bound:?}; pending: {:?}",
+                self.pending
+            );
+            let mut chunk = [0u8; 4096];
+            match tokio::time::timeout(remaining, self.socket.read(&mut chunk)).await {
+                Err(_) => panic!(
+                    "no frame arrived within {bound:?}; pending: {:?}",
+                    self.pending
+                ),
+                Ok(Ok(0)) => {
+                    assert!(
+                        self.pending.is_empty(),
+                        "the connection ended mid-frame: {:?}",
+                        self.pending
+                    );
+                    return None;
+                }
+                Ok(Ok(read)) => self.pending.extend_from_slice(&chunk[..read]),
+                Ok(Err(error)) => panic!("the pane could not be read: {error}"),
+            }
+        }
+    }
+
+    /// Whether the server ended this connection within `bound`.
+    ///
+    /// A close frame, an end of file and a reset all count, because what a client sees when the server ends a
+    /// connection it was still being sent bytes on depends on what the kernel had buffered: a message over the
+    /// bound is answered with a `1009` close, and a reset of the same connection is the same fact arriving a
+    /// different way. A test that means "the pane ended" reads this rather than one frame shape.
+    pub async fn ended(&mut self, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
+        loop {
+            if let Some(frame) = self.take() {
+                if matches!(frame, PaneFrame::Close { .. }) {
+                    return true;
+                }
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let mut chunk = [0u8; 4096];
+            match tokio::time::timeout(remaining, self.socket.read(&mut chunk)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => return self.pending.is_empty(),
+                Ok(Ok(read)) => self.pending.extend_from_slice(&chunk[..read]),
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// One frame out of what has arrived, or `None` when the rest is still in the socket.
+    fn take(&mut self) -> Option<PaneFrame> {
+        let head = *self.pending.first()?;
+        let length = *self.pending.get(1)?;
+        assert_eq!(length & 0x80, 0, "a server frame is unmasked");
+        let (length, skip) = match length & 0x7f {
+            126 => {
+                let bytes = self.pending.get(2..4)?;
+                (u16::from_be_bytes([bytes[0], bytes[1]]) as usize, 2)
+            }
+            127 => {
+                let bytes = self.pending.get(2..10)?;
+                let mut wide = [0u8; 8];
+                wide.copy_from_slice(bytes);
+                (u64::from_be_bytes(wide) as usize, 8)
+            }
+            short => (short as usize, 0),
+        };
+        let end = 2 + skip + length;
+        if self.pending.len() < end {
+            return None;
+        }
+        let payload: Vec<u8> = self.pending.drain(..end).skip(2 + skip).collect();
+        Some(match head & 0x0f {
+            0x1 => PaneFrame::Text(String::from_utf8(payload).expect("a text frame is UTF-8")),
+            0x2 => PaneFrame::Binary(payload),
+            0x8 => {
+                let code = payload
+                    .get(..2)
+                    .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
+                let reason = payload
+                    .get(2..)
+                    .map(|text| String::from_utf8_lossy(text).into_owned())
+                    .unwrap_or_default();
+                PaneFrame::Close { code, reason }
+            }
+            0x9 => PaneFrame::Ping(payload),
+            0xa => PaneFrame::Pong(payload),
+            opcode => panic!("the server sent opcode {opcode:#x}"),
+        })
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
 
 /// A git repository at `dir` with one empty commit, and nothing else: no remote, no configuration, no
 /// hooks.

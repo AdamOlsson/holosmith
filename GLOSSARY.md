@@ -589,6 +589,28 @@ _Avoid_: Container (the container is what runs it, and a stopped session has nei
 is seeded once from a template with the session's model and thinking level and no secrets.
 _Avoid_: Pi home, config dir, profile
 
+**Pane**:
+One browser's connection to a session's **terminal**: the WebSocket at `GET /api/sessions/{id}/terminal`, and one
+connection per tab that shows a screen (ADR-0138). Bytes down are what the terminal receives, bytes up are what it
+drew, and the two directions share the connection's one lifetime because a keystroke written into a pty that has gone
+is a keystroke lost with no error. A pane **attaches and never spawns**: a session has exactly one pty, made by the
+launch inside its container. Closing a pane writes nothing — not the row's `last_active_at`, not its `status`, not an
+event — so what survives a reload is the session, its container, its pty and the agent's work in it, and a reloaded
+pane is a new connection to the same terminal whose screen starts blank until the durable recording and its replay
+land. Its machine names are `agent::Terminal`, `agent::Output`, `http::MAX_MESSAGE` and `AppState::panes`.
+_Avoid_: Window, view, tab, session (a pane is one connection to a session, and many panes may share one), socket (the
+word
+for the transport, not for the thing an operator opens)
+
+**Terminal channel**:
+The WebSocket a **pane** is: the one channel a session's terminal's two directions travel on, and the reason the event
+stream plus a `POST` could not be it (ADR-0138). It carries the terminal's bytes and **no control frame** — the grid
+and its resize are a later change's — so a text message is refused with one sentence and a close. Its handshake is
+checked once, by Origin, because a WebSocket is not protected by CORS and a browser cannot put the client header on
+one; the bytes after it are not re-checked. Its inbound bound is one name, and a pane that falls behind the terminal's
+bounded fan-out is closed with a reason naming the loss rather than given a gap.
+_Avoid_: Terminal stream (that is the **stream**'s word, and it is SSE), pty channel, socket protocol
+
 **First bytes**:
 What "ready" means now: the first bytes off the terminal's helper, which is the fact that pi started and is
 what makes a `starting` session `idle` (ADR-0137). It replaced the **ready handshake** — a `get_state`

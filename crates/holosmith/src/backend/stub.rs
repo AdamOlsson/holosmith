@@ -18,7 +18,7 @@
 //! stream and every rendering path of the session screen are exercisable with no agent process. The
 //! words live in [`StubBackend::script`] and nowhere else.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,6 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 
 use super::{BackendError, Provisioned, SessionBackend, Step, StepNotes, TurnEnd};
+use crate::agent::{StandIn, Terminal};
 use crate::clock;
 use crate::events::{
     EventWriter, MESSAGE_DELTA, MESSAGE_END, NewEvent, TOOL_END, TOOL_START, TURN_END, TURN_START,
@@ -119,6 +120,10 @@ struct StubState {
     exits: Mutex<Option<super::ProcessEnd>>,
     /// Sessions this stub has already handed a watcher for: one process, one exit.
     supervised: Mutex<HashSet<String>>,
+    /// The stand-in terminal each session gets when somebody asked for [`StubBackend::with_terminals`], and the ones
+    /// handed out so far. `None` is the production stub: a demo session has no terminal, so its pane is refused
+    /// (ADR-0138).
+    terminals: Mutex<Option<HashMap<String, StandIn>>>,
     recorded: Mutex<Vec<Recorded>>,
 }
 
@@ -141,6 +146,7 @@ impl StubBackend {
                 omits_usage: false,
                 exits: Mutex::new(None),
                 supervised: Mutex::new(HashSet::new()),
+                terminals: Mutex::new(None),
                 recorded: Mutex::new(Vec::new()),
             }),
         }
@@ -219,6 +225,34 @@ impl StubBackend {
             errors: stderr.to_string(),
         }));
         self
+    }
+
+    /// The same stub, whose every session has a stand-in terminal: what a pane's two directions need when there is
+    /// no container at all (ADR-0138).
+    ///
+    /// Like [`Self::exiting`] this is a constructor argument and not a config key: it is how the route, the pane's
+    /// loop and a reload are proved with no Docker daemon, and nothing an operator runs should be able to make a
+    /// session pretend it has a terminal. A session's stand-in is reached with [`Self::stand_in`].
+    pub fn with_terminals(mut self) -> Self {
+        Arc::get_mut(&mut self.state)
+            .expect("a stub that has not been cloned yet is mutable")
+            .terminals = Mutex::new(Some(HashMap::new()));
+        self
+    }
+
+    /// The stand-in terminal a session's panes attach to, when this stub was built with [`Self::with_terminals`].
+    ///
+    /// The test's other end: what the pane wrote is [`StandIn::received`], and [`StandIn::draw`] is what the
+    /// terminal "drew". `None` means no pane has attached to this session yet (a stand-in is made on the first
+    /// attach) or that this stub has no stand-ins at all.
+    pub fn stand_in(&self, session_id: &str) -> Option<StandIn> {
+        self.state
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()?
+            .get(session_id)
+            .cloned()
     }
 
     /// Ask this session's running turn to stop: rung 1's `abort`, or rung 2's `stop`.
@@ -476,6 +510,20 @@ impl SessionBackend for StubBackend {
 
     async fn snapshot(&self, session: &Session) -> Result<(), BackendError> {
         self.note(Call::Snapshot, session, "")
+    }
+
+    /// A stand-in terminal per session, when [`Self::with_terminals`] asked for them.
+    ///
+    /// One per session and made on the first attach, so two panes of one session share the bytes they type — which is
+    /// the fact the route's reload test measures, and the same shape a real session has (one pty, many panes).
+    async fn terminal(&self, session: &Session) -> Option<Terminal> {
+        let mut terminals = self
+            .state
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let terminals = terminals.as_mut()?;
+        Some(terminals.entry(session.id.clone()).or_default().terminal())
     }
 
     /// A scripted process end, once per session, or `None` when this stub was not told to script one.
