@@ -5,7 +5,8 @@
 //! the backend call and the event. `idle` is produced the way the product produces it (a fast stub
 //! provisioning), and the states a sweep must never touch are driven through the one state function,
 //! because no endpoint puts a session in `running`, `error` or `deleting` without a turn or a delete
-//! behind it.
+//! behind it. Two tests are about what "quiet" means rather than about the row's age: an attached pane,
+//! and a terminal that is still recording output (ADR-0141).
 //!
 //! Every test ages `last_active_at` rather than waiting, which is the same lever the review made a
 //! rule: the column is whole seconds, so "it has been quiet for an hour" has to be a fact, not a race.
@@ -405,6 +406,85 @@ async fn only_idle_rows_are_even_read_as_candidates() {
         ids,
         [idle.as_str()],
         "the candidate read returned a session the sweep may not stop"
+    );
+}
+
+#[tokio::test]
+async fn an_attached_pane_keeps_a_quiet_session_alive() {
+    // The sweep's own exemption (ADR-0135 D5, ADR-0141). The pane's guard *is* the attachment, so dropping it is
+    // the reader leaving — which is why the second sweep has to stop the session: the rule is "attached", not
+    // "watched once".
+    let dir = TempDir::new("idle-stop-attached");
+    let stub = fast_stub();
+    let state = with_stub(state_in(&dir, idle_stop_after(1)), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let id = created_id(&post_create(served.addr, "idle-stop-attached").await);
+    wait_status(&state, &id, Status::Idle).await;
+    age(&state, &id, 3600);
+
+    let pane = state.panes.open(&id);
+    sweeper(&state).sweep().await;
+    assert_eq!(
+        row(&state, &id).status,
+        Status::Idle,
+        "the sweep stopped a session with a terminal pane attached"
+    );
+    assert!(
+        !lifecycle(&stub, &id).contains(&Call::Stop),
+        "the backend was asked to stop a session somebody was reading"
+    );
+
+    drop(pane);
+    sweeper(&state).sweep().await;
+    assert_eq!(
+        row(&state, &id).status,
+        Status::Stopped,
+        "the pane left and the sweep did not stop the session"
+    );
+    assert_eq!(row(&state, &id).status_reason.as_deref(), Some(IDLE_STOP));
+}
+
+#[tokio::test]
+async fn terminal_output_inside_the_bound_keeps_a_quiet_session_alive() {
+    // The other half of the quiet rule: `last_active_at` alone would stop a session whose terminal is still
+    // producing output, which is the case the row's age gets wrong — a build, a long tool call, a model thinking.
+    // The chunk is written through the same handle the backends' producers record through, so what this asserts is
+    // the rule and not a test-only write path. The silent session beside it is what makes the sweep's other
+    // decision visible in the same pass: one print and one stop, decided by the recording alone.
+    let dir = TempDir::new("idle-stop-output");
+    let stub = fast_stub();
+    let state = with_stub(state_in(&dir, idle_stop_after(1)), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let printing = created_id(&post_create(served.addr, "idle-stop-output").await);
+    let silent = created_id(&post_create(served.addr, "idle-stop-silent").await);
+    wait_status(&state, &printing, Status::Idle).await;
+    wait_status(&state, &silent, Status::Idle).await;
+    age(&state, &printing, 3600);
+    age(&state, &silent, 3600);
+
+    state
+        .recording
+        .record(&printing, b"$ cargo build\n")
+        .await
+        .expect("the terminal's output is recorded");
+
+    sweeper(&state).sweep().await;
+
+    assert_eq!(
+        row(&state, &printing).status,
+        Status::Idle,
+        "a session whose terminal recorded output inside the bound was stopped"
+    );
+    assert!(
+        !lifecycle(&stub, &printing).contains(&Call::Stop),
+        "the backend was asked to stop a session that was printing"
+    );
+    assert_eq!(
+        row(&state, &silent).status,
+        Status::Stopped,
+        "the sweep stopped nothing in the pass that spared the printing session"
     );
 }
 

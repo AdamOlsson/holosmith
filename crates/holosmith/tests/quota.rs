@@ -61,7 +61,6 @@ fn capped(gb: u64) -> Config {
         // A forced stop waits this out before rung 2, so a test that measures the forced rung wants it short.
         abort_grace: ConfigDuration::from_millis(50),
         idle_stop_min: 0,
-        turn_timeout_min: 0,
         ..Config::default()
     }
 }

@@ -2,25 +2,41 @@
 //!
 //! Spec item 13's second row is a policy, not an endpoint — `idle_stop_min` (default 30) — so
 //! nothing a client does makes it happen. This module is the thing that happens: on a fixed tick it
-//! reads every session that has been `idle` for longer than the key allows, and for each one applies
-//! the table's `idle + idle_stop -> stopped` row and hands the backend's `stop` to a task of its own.
+//! reads every session that has been `idle` for longer than the key allows, asks whether its terminal has
+//! been quiet for as long, and for each one that has applies the table's `idle + idle_stop -> stopped` row
+//! and hands the backend's `stop` to a task of its own.
 //!
-//! Four rules it keeps:
+//! Five rules it keeps:
 //!
 //! - **Only `idle` is a candidate, and that is the query.** `starting` and `running` are live and
 //!   working; `error` and `deleting` are somebody else's to end (the delete flow's). The repository's
 //!   `idle_before` carries the predicate, so there is no second place for the rule to be forgotten.
+//! - **Quiet is the terminal's, not the agent's.** Nothing in this build can ask whether the agent is busy
+//!   (ADR-0135 D5), and the recorded output answers the question that is left: the session's terminal has
+//!   produced no chunk since the bound ([`quiet`], ADR-0141). `last_active_at` alone is not enough — a
+//!   session whose row was touched an hour ago can be printing right now — and the recording is where the
+//!   terminal's bytes are kept, so it is where the newest one is read from. `last_active_at` is deliberately
+//!   *not* moved on every chunk: that would put a `sessions` write in the recording writer's hot path and
+//!   change what the column means to the list's order and the cap's eviction.
+//! - **A session with an attached terminal pane is never swept.** The cheapest way to be wrong about quiet
+//!   is to end a session somebody is reading, and an operator watching is the only fact that distinguishes a
+//!   thinking agent's silence from an abandoned one. It is [`StreamRegistry`]'s **pane** count and not the
+//!   event-stream count: a client following a session's frames is not somebody reading its terminal, and
+//!   exempting that would quietly disable the policy. An empty terminal with a pane attached is quiet by
+//!   this rule and safe by the other one.
 //! - **The row moves first, the container second, and the container's stop is best effort.** ADR-0020's
 //!   order and ADR-0024's shape: the row is what frees the cap slot (item 13's own words), so the sweep
 //!   does not wait for container work, and a stop that fails is a log line rather than a retry — the
 //!   operator can delete a session whose container outlived it.
 //! - **It is not a state machine.** Every state change goes through
 //!   [`Transitioner::apply`](crate::sessions::state::Transitioner::apply). A refused application means
-//!   the session left `idle` between the read and the move — an ordinary race with a prompt — which is
-//!   an `info` line and not a bug.
-//! - **It is one policy among siblings, not the only stop.** The cap evicts, the drain stops the
-//!   idle sessions an operator asked it to and the turn timeout ends a turn; all four use the
-//!   table, and only the reason word differs ([`IDLE_STOP`] here, [`crate::drain::SERVER_RESTART`] there).
+//!   the session left `idle` between the read and the move — an ordinary race with a delete, or, on the stub
+//!   backend, with a prompt — which is an `info` line and not a bug.
+//!
+//! It is one policy among siblings, not the only stop: the cap evicts, the drain stops the idle sessions an
+//! operator asked it to, the expiry deletes, the disk cap stops a session that outgrew it and the abort
+//! ladder ends a turn that will not end itself; all of them use the table, and only the reason word differs
+//! ([`IDLE_STOP`] here, [`crate::drain::SERVER_RESTART`] there).
 //!
 //! The tick is a constant rather than a config key, for the reason the stub's pacing is a constructor
 //! argument (ADR-0015): the spec's config list is exhaustive, and how often a running process looks at a
@@ -33,7 +49,8 @@ use tokio::task::JoinHandle;
 
 use crate::clock;
 use crate::db::Database;
-use crate::events::EventWriter;
+use crate::events::{EventWriter, StreamRegistry};
+use crate::recording::Recording;
 use crate::sessions::Session;
 use crate::sessions::state::{StateError, Transitioner, Trigger};
 use crate::stop::Stopper;
@@ -44,6 +61,20 @@ use crate::stop::Stopper;
 /// client reads to tell "it stopped because I left it" from "it stopped to make room" and "I stopped it".
 pub const IDLE_STOP: &str = "idle_stop";
 
+/// Whether a session whose newest chunk is `last_recorded_at` is quiet as of `cutoff`.
+///
+/// **The rule is the whole decision, so it is a function.** A session with nothing recorded is quiet — a
+/// terminal that has produced no output has nothing to say about a program working in it — and a chunk at or
+/// after the cutoff is not: it is output, and output is the only evidence of work this build can read
+/// (ADR-0141). A chunk *before* the cutoff saves nothing, which is the half a test can only pin here: the
+/// producer stamps a chunk's instant when it records it, so a test has no way to write an old one.
+fn quiet(last_recorded_at: Option<i64>, cutoff: i64) -> bool {
+    match last_recorded_at {
+        Some(recorded) => recorded < cutoff,
+        None => true,
+    }
+}
+
 /// How often the sweep looks, which bounds how late a stop can be by this much.
 ///
 /// Five seconds: the policy is measured in minutes, so anything coarser would make `idle_stop_min = 1`
@@ -51,18 +82,24 @@ pub const IDLE_STOP: &str = "idle_stop";
 /// already makes sixty times a tick for no gain.
 pub const TICK: Duration = Duration::from_secs(5);
 
-/// The idle stop's handles and its two numbers.
+/// The idle stop's handles and its two questions about time.
 ///
 /// `Clone` for the same reason [`crate::provisioner::Provisioner`] is: `serve` builds one at startup and
-/// hands it to a task, and the fields are a [`Stopper`] (itself a backend and an `Arc`), an `Arc` and a
-/// sender. The stop goes through the stopper rather than straight to the backend because spec item 6
-/// makes "we asked for this stop" a fact the row records before the container is asked.
+/// hands it to a task, and the fields are a [`Stopper`] (itself a backend and an `Arc`), two `Arc`s, a
+/// sender, a registry and the recording handle. The stop goes through the stopper rather than straight to
+/// the backend because spec item 6 makes "we asked for this stop" a fact the row records before the
+/// container is asked; the registry and the recording are the two things quiet is read from.
 #[derive(Debug, Clone)]
 pub struct Sweeper {
     stopper: Stopper,
     database: Arc<Mutex<Database>>,
     events: EventWriter,
+    /// How long a session's terminal may be silent before its `idle` row is a candidate: `idle_stop_min`.
     idle_after: Duration,
+    /// Who has a terminal pane attached. A session with one is never swept.
+    panes: StreamRegistry,
+    /// The recorded terminal output: where the newest chunk's instant is read from.
+    recording: Recording,
 }
 
 impl Sweeper {
@@ -71,12 +108,16 @@ impl Sweeper {
         database: Arc<Mutex<Database>>,
         events: EventWriter,
         idle_after: Duration,
+        panes: StreamRegistry,
+        recording: Recording,
     ) -> Self {
         Self {
             stopper,
             database,
             events,
             idle_after,
+            panes,
+            recording,
         }
     }
 
@@ -99,13 +140,14 @@ impl Sweeper {
         }
     }
 
-    /// One pass: stop every `idle` session that has been quiet for longer than `idle_after`.
+    /// One pass: stop every `idle` session whose terminal has been quiet for longer than `idle_after`.
     ///
     /// Public so a test can await a sweep instead of racing a spawned task; `spawn` is what production
     /// calls. A repository failure is logged and ends the pass: the next tick is the retry, and a sweep
     /// that retried inside itself would spin on a closed database.
     pub async fn sweep(&self) {
-        let candidates = match self.candidates() {
+        let cutoff = self.cutoff();
+        let candidates = match self.candidates(cutoff) {
             Ok(candidates) => candidates,
             Err(error) => {
                 tracing::error!(
@@ -122,6 +164,38 @@ impl Sweeper {
             "swept for idle sessions"
         );
         for session in candidates {
+            if self.panes.count(&session.id) > 0 {
+                tracing::debug!(
+                    target: "holosmith::sweeper",
+                    session = %session.id,
+                    "an idle session has a pane attached, so it is not swept"
+                );
+                continue;
+            }
+            match self.recording.last_recorded_at(&session.id) {
+                Ok(last) if quiet(last, cutoff) => {}
+                Ok(last) => {
+                    tracing::debug!(
+                        target: "holosmith::sweeper",
+                        session = %session.id,
+                        last_recorded_at = last,
+                        "an idle session's terminal is still producing output, so it is not swept"
+                    );
+                    continue;
+                }
+                // A read that cannot be answered is not evidence of quiet: the session is left for the next
+                // tick, which is the same choice `over_budget` makes about a budget it could not read. Ending
+                // a session because a *read* failed would be the sweep inventing the fact it exists to read.
+                Err(error) => {
+                    tracing::warn!(
+                        target: "holosmith::sweeper",
+                        session = %session.id,
+                        %error,
+                        "the session's last recorded output could not be read, so it is not swept"
+                    );
+                    continue;
+                }
+            }
             self.stop(session).await;
         }
     }
@@ -178,10 +252,22 @@ impl Sweeper {
     }
 
     /// The sessions this pass may stop, quietest first.
-    fn candidates(&self) -> Result<Vec<Session>, crate::sessions::RepoError> {
-        let cutoff = clock::unix_now() - self.idle_after.as_secs() as i64;
+    ///
+    /// The query is the state's and the bound's; whether each one's terminal has actually been quiet is asked
+    /// afterwards, one session at a time, in [`Self::sweep`] — the same two halves ADR-0025 recorded, with the
+    /// recording's answer added beside the row's.
+    fn candidates(&self, cutoff: i64) -> Result<Vec<Session>, crate::sessions::RepoError> {
         let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
         database.sessions().idle_before(cutoff)
+    }
+
+    /// The moment before which a session must have been quiet: `now - idle_stop_min`.
+    ///
+    /// One spelling of the bound, because `sweep` compares two things against it — `last_active_at` in the query,
+    /// and the newest chunk's instant through [`quiet`] — and two subtractions would let one stop be decided by two
+    /// different nows.
+    fn cutoff(&self) -> i64 {
+        clock::unix_now() - self.idle_after.as_secs() as i64
     }
 
     /// `idle_after` in whole minutes, for a log line: one spelling of the policy's number, so a line
@@ -193,5 +279,32 @@ impl Sweeper {
     /// The one state function, wired to this sweeper's two handles.
     fn transitioner(&self) -> Transitioner {
         Transitioner::new(Arc::clone(&self.database), self.events.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quiet;
+
+    /// A cutoff a test reads as "a minute ago"; the value is arbitrary and only the comparisons matter.
+    const CUTOFF: i64 = 1_760_000_000;
+
+    #[test]
+    fn a_session_is_quiet_until_a_chunk_arrives_at_or_after_the_cutoff() {
+        // The decision the sweep turns on (ADR-0141), pinned where the clock cannot make it flaky. `None` is a
+        // terminal that recorded nothing, which says nothing about a program working in it, so it is quiet.
+        assert!(quiet(None, CUTOFF), "a session with no recording is quiet");
+        assert!(
+            quiet(Some(CUTOFF - 1), CUTOFF),
+            "a chunk from before the bound saved a session"
+        );
+        assert!(
+            !quiet(Some(CUTOFF), CUTOFF),
+            "a chunk at the cutoff is inside the bound"
+        );
+        assert!(
+            !quiet(Some(CUTOFF + 1), CUTOFF),
+            "a chunk recorded after the cutoff is not quiet"
+        );
     }
 }

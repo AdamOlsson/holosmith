@@ -25,11 +25,10 @@ pub fn unix_now() -> i64 {
 
 /// A config key measured in whole minutes, as a duration.
 ///
-/// **Saturating, not wrapping.** The config layer accepts any `u64` for the keys that use this
-/// (`idle_stop_min`, `turn_timeout_min`), and a wrapped bound would turn "stop after a week" into "stop
-/// immediately" — the opposite of what the operator asked for. Saturating makes an absurd number a bound
-/// nothing reaches instead, which is the only failure mode these policies can afford. One spelling, so
-/// the sweeper and the turn runner cannot disagree about what a minute is.
+/// **Saturating, not wrapping.** The config layer accepts any `u64` for the key that uses this
+/// (`idle_stop_min`), and a wrapped bound would turn "stop after a week" into "stop immediately" — the opposite
+/// of what the operator asked for. Saturating makes an absurd number a bound nothing reaches instead, which is
+/// the only failure mode a destroying policy can afford.
 pub fn minutes(minutes: u64) -> Duration {
     Duration::from_secs(minutes.saturating_mul(60))
 }

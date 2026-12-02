@@ -1,5 +1,10 @@
 # The idle stop is a sweeper on a fixed tick
 
+**Amended by ADR-0141:** the tick, `0` as the off switch, the row-before-container order and the spawned stop all
+stand. What is amended is what it asks: a session is a candidate when its terminal has recorded no chunk since the
+bound *and* no pane is attached to it, so the `last_active_at` comparison below is one half of the rule rather than
+the whole of it.
+
 This is spec item 13's second row: `idle_stop_min` (default 30) means "an idle session becomes
 `stopped`, freeing a slot". Nothing about that fits an endpoint — no client sends it, and no request
 waits for it — so the story's real content is four small decisions about a task.
@@ -122,4 +127,5 @@ this story only produces more of them, and its `stopped_at` is the column will r
   session `idle` for a minute. The case is placed where the table is empty (just after
   `case_delete_session`) for that reason as well as for the cap of one.
 - The reason vocabulary is now four words: `forced_abort`, `deleted`, `evicted`, `idle_stop`. that story's
-  `turn_timeout` and the `budget_exceeded` join them.
+  `turn_timeout` and the `budget_exceeded` join them. **Amended by ADR-0141:** `turn_timeout` is a word any climb may be
+  asked for and no policy writes; the vocabulary is still free-form, and `budget_exceeded` is the budget's own.

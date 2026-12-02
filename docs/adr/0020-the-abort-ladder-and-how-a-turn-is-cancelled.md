@@ -193,12 +193,11 @@ and a 202 that does nothing is indistinguishable from a ladder that failed.
   (`turn_timeout`); `409 session_starting`, `409 session_idle` twice over, and `404 not_found`; and
   the route is recorded `Mutating`. Every refusal is asserted on status, `code` and `content-type`.
   **An abort for a turn that has already ended** answers `Ending::Superseded` and asks the agent for
-  nothing, asserted there and, for a timed-out turn's climb, in `tests/turn_timeout.rs` — the row and
-  the next turn's container are the two it must not touch.
+  nothing, asserted there — the row and the next turn's container are the two it must not touch.
 - `src/backend/stub.rs` grows one test in three phases: an abort cuts the script short, an ignored
   abort does not, and a stop cuts it either way and leaves no stop request behind.
-- **A runner's ending is its own turn's.** `tests/turn_timeout.rs`'
-  `a_timed_out_turns_runner_does_not_end_the_turn_that_followed_it` drives the interleaving: turn 1's climb
+- **A runner's ending is its own turn's.** `tests/turns.rs`'
+  `a_superseded_runners_ending_does_not_reach_the_turn_that_followed_it` drives the interleaving: turn 1's climb
   forces the stop and resumes the session, turn 2's prompt takes the row, and only then does turn 1's runner
   answer — turn 2's row is still `running`, with its own generation and no reason, no `session.status` event
   carries turn 1's ending, and no `Call::Snapshot` is recorded for turn 2's worktree. Both guards are

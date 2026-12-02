@@ -1,5 +1,4 @@
-//! The turn runner: the background work one prompt becomes, and the deadline that ends a turn
-//! which will not end itself.
+//! The turn runner: the background work one prompt becomes.
 //!
 //! `POST /api/sessions/{id}/prompt` moves the row to `running` and answers 202; this is what
 //! happens next, off the request's task, so the answer never waits for a turn (spec item 8). It
@@ -28,21 +27,18 @@
 //! Abort and steer belong to a later change: the script is cut short by the backend's own
 //! `abort`/`stop`, and the ladder that asks for it is [`crate::ladder`].
 //!
-//! **The token budget is this task's second policy**, and it is here for the same reason the
-//! deadline is: a policy that must *record* a reason owns the ending, and only the runner writes the
-//! ending. `max_session_tokens` is a ceiling on what the session has spent (`usage_in + usage_out`, which
-//! the event writer accumulates from every `message.end`), so the runner polls the row while the turn
-//! runs and, when the tally reaches the ceiling, climbs the same ladder with [`BUDGET_EXCEEDED`]. The
-//! climb is spawned and the turn keeps being awaited, exactly as the timeout's is — and the first policy
-//! to fire owns the reason, because a second climb would abort a turn that is already ending.
+//! **The token budget is this task's second policy**, and it is here for the reason a policy that must
+//! *record* a reason is the runner's: only the runner writes the ending. `max_session_tokens` is a ceiling on
+//! what the session has spent (`usage_in + usage_out`, which the event writer accumulates from every
+//! `message.end`), so the runner polls the row while the turn runs and, when the tally reaches the ceiling,
+//! climbs the same ladder with [`BUDGET_EXCEEDED`]. The climb is spawned and the turn keeps being awaited.
 //!
-//! **The turn timeout is this task's own deadline.** Spec item 13 gives a turn that never settles
-//! a bound (`turn_timeout_min`), and the clock belongs here rather than in a sweeper because the row keeps
-//! no per-turn timestamp: `last_active_at` moves on a steer, so a column-based watcher would let a steered
-//! turn run for ever. The deadline starts when [`Turn::run`] does and dies with the task, so a turn that
-//! settles has no clock to reset. When it fires, the ladder climbs with [`TURN_TIMEOUT`] — the same two
-//! rungs an operator's abort uses (ADR-0020) — while the turn is still polled, because rung 1 working *is*
-//! the turn's own [`TurnEnd::Aborted`].
+//! **The turn timeout is gone, and there is nothing left for it to end.** `turn_timeout_min` put a deadline on
+//! a turn; what a session's container runs now is pi on a pty, and a pty does not say when a program finished a
+//! piece of work, so a served session has no turn at all (`DockerBackend::start_turn` answers
+//! `no_prompt_channel`). What bounds a session that prints nothing is the idle stop's terminal-quiet rule, which
+//! reads the recorded output rather than a clock per turn (ADR-0141); `turn_timeout` survives only as one more
+//! free-form `status_reason` word a climb may carry.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -51,7 +47,6 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::backend::{BackendError, Backends, SessionBackend, TurnEnd};
-use crate::clock;
 use crate::db::Database;
 use crate::events::EventWriter;
 use crate::ladder::Ladder;
@@ -66,12 +61,6 @@ use crate::sessions::state::{Transitioner, Trigger};
 /// can read *how* a turn ended: `abort_completed` here, [`crate::ladder::FORCED_ABORT`] when the
 /// ladder had to kill the container. Spelling the trigger's own word keeps one vocabulary.
 pub const ABORT_COMPLETED: &str = "abort_completed";
-
-/// The reason a turn that ran past `turn_timeout_min` records (spec item 13).
-///
-/// The fifth reason word, after `forced_abort`, `deleted`, `evicted` and `idle_stop`, and the one a client
-/// reads to tell "the agent is wedged" from "I stopped it" and "it stopped itself".
-pub const TURN_TIMEOUT: &str = "turn_timeout";
 
 /// The reason a turn that spent the session's whole budget records (spec item 13).
 ///
@@ -99,27 +88,6 @@ fn writer_tick() -> Duration {
     crate::events::WriterOptions::default().commit_interval
 }
 
-/// The deadline `turn_timeout_min` asks for, or `None` when the key is 0.
-///
-/// `0` is the off switch (spec item 13's table, and the same reading 's `idle_stop_min = 0` has):
-/// no timer is built at all, rather than a timer that never fires. A key the operator turned off should
-/// cost nothing.
-pub fn timeout(turn_timeout_min: u64) -> Option<Duration> {
-    (turn_timeout_min > 0).then(|| clock::minutes(turn_timeout_min))
-}
-
-/// Wait until `at`, or for ever when there is no clock.
-///
-/// A `select!` arm has to exist even when its key is off, and a sleep for a duration nobody asked for is
-/// not the same thing as no timer: this makes "the key is unset" one arm that can never win, so the
-/// branch's removal is a guard rather than a second `select!`.
-async fn until(at: Option<Instant>) {
-    match at {
-        Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
-    }
-}
-
 /// The turn runner's handles: where a turn runs, where the row is, and where its frames go.
 ///
 /// `Clone` for the same reason [`crate::provisioner::Provisioner`] is: the prompt handler builds one
@@ -130,10 +98,8 @@ pub struct Turn {
     backend: Backends,
     database: Arc<Mutex<Database>>,
     events: EventWriter,
-    /// `abort_grace`, handed to the ladder a turn past its deadline climbs.
+    /// `abort_grace`, handed to the ladder this runner's budget climbs.
     grace: Duration,
-    /// `turn_timeout_min` as a duration, or `None` when the key is 0: no deadline is built at all.
-    timeout: Option<Duration>,
     /// `max_session_tokens`, or `None` when the key is unset: no poll is built at all, and a session with
     /// no ceiling costs nothing to run.
     budget: Option<u64>,
@@ -145,7 +111,6 @@ impl Turn {
         database: Arc<Mutex<Database>>,
         events: EventWriter,
         grace: Duration,
-        timeout: Option<Duration>,
         budget: Option<u64>,
     ) -> Self {
         Self {
@@ -153,7 +118,6 @@ impl Turn {
             database,
             events,
             grace,
-            timeout,
             budget,
         }
     }
@@ -177,23 +141,16 @@ impl Turn {
     /// Its own ending names it for the same reason: a runner that outlived its turn must not end the one
     /// that holds the row now.
     ///
-    /// The deadline starts here and dies with this task, which is what "the timeout is per turn, not per
-    /// session" means: a turn that settles never has a clock to reset, and a steer cannot extend one
-    /// (the deadline was fixed when the turn was). The budget's poll is the other clock, and it asks the
-    /// row rather than a task: "what has this session spent" is a column, not a timer.
-    ///
-    /// **Whichever policy fires first owns the turn's ending.** Both end a turn the same way — the ladder,
-    /// asked from a task of its own — and the reason that reaches the row is the first one's. A second
-    /// climb would ask a second abort of a turn that is already ending, and the row's one
-    /// `status_reason` could only keep one of the words anyway. It is also why both arms are guarded on
-    /// `fired`: after one has fired there is nothing left for the other to do but wait for the turn.
+    /// The budget's poll is the runner's one clock, and it asks the row rather than a timer: "what has this
+    /// session spent" is a column, not a deadline. It is also the only policy left — the turn timeout went with
+    /// the turn (ADR-0141) — so the guard on `fired` is what keeps one trip from asking a second abort of a turn
+    /// that is already ending.
     pub async fn run(self, session: Session, prompt: String, turn: TurnGeneration) {
         self.touch(&session.id);
         // The agent's own turn, waited on below; `turn` is the row's generation, which is a name for the
         // turn rather than the turn itself.
         let the_turn = self.backend.start_turn(&session, &prompt, &self.events);
         tokio::pin!(the_turn);
-        let deadline = self.timeout.map(|limit| Instant::now() + limit);
         let mut poll = Instant::now() + BUDGET_POLL;
         let mut fired: Option<&'static str> = None;
         loop {
@@ -201,19 +158,6 @@ impl Turn {
                 ended = &mut the_turn => {
                     self.finished(&session, turn, ended, fired).await;
                     return;
-                }
-                () = until(deadline), if fired.is_none() => {
-                    // `until` answers only when there is a deadline; `None` is a future that never
-                    // resolves, so this `let` is the arm's own proof rather than a default.
-                    let Some(limit) = self.timeout else { continue };
-                    tracing::info!(
-                        target: "holosmith::turn",
-                        session = %session.id,
-                        timeout_s = limit.as_secs(),
-                        "the turn ran past its timeout; the ladder is ending it"
-                    );
-                    fired = Some(TURN_TIMEOUT);
-                    self.spawn_ladder(&session, turn, TURN_TIMEOUT);
                 }
                 () = tokio::time::sleep_until(poll), if fired.is_none() && self.budget.is_some() => {
                     poll = Instant::now() + BUDGET_POLL;
@@ -311,7 +255,7 @@ impl Turn {
     /// can outlive its turn, so an ending is applied **only while the row is still this turn's** — a row a
     /// later prompt holds is refused rather than moved (ADR-0020).
     ///
-    /// `reason` is `Some` only when the *runner* ended the turn for a reason of its own — the timeout —
+    /// `reason` is `Some` only when the *runner* ended the turn for a reason of its own — the token budget —
     /// because an ordinary turn's ending is the agent's and an ordinary abort's reason is
     /// [`ABORT_COMPLETED`].
     async fn finished(
@@ -323,16 +267,16 @@ impl Turn {
     ) {
         match ended {
             Ok(TurnEnd::Settled) => {
-                // A turn that finished after its deadline and instead of stopping records the reason too: it
-                // was asked to end because of the bound, and "the reason reaches the transcript" is what the
-                // story asks for. On the ordinary path `reason` is `None` and the row records nothing.
+                // A turn that settled while a policy of the runner's was already climbing records that policy's
+                // reason, because it was asked to end because of the bound; on the ordinary path `reason` is
+                // `None` and the row records nothing.
                 //
                 // The budget gets one last look here, and only here. A turn whose final frame is its
                 // `message.end` can settle between two polls, and then there is nothing left to abort —
                 // but the *session* is over its ceiling all the same, so the row is where the operator
                 // reads why, and the next turn trips on its first poll before it does any work. It is
-                // its own shape: a turn that finished after its deadline records `turn_timeout`
-                // even though it stopped by itself. A turn that ended some *other* way keeps that
+                // its own shape: a turn that finished over its ceiling records `budget_exceeded` even
+                // though it stopped by itself. A turn that ended some *other* way keeps that
                 // ending's reason: an operator's abort is not the budget's to relabel.
                 // Every `agent_settled` leaves a WIP ref before the row moves (spec item 9), and only while
                 // the row is still this turn's: a snapshot of a worktree another turn is writing is the harm
@@ -358,7 +302,7 @@ impl Turn {
                 // at `debug` for that reason (ADR-0020).
                 //
                 // The reason is the trigger's own word, unless a policy of the runner's asked for the ladder:
-                // an operator's abort is not the timeout's to relabel.
+                // an operator's abort is not the budget's to relabel.
                 self.transition(
                     session,
                     turn,
@@ -464,10 +408,10 @@ impl Turn {
             .await;
     }
 
-    /// An abort ladder wired to this runner's handles, for a turn that ran past its deadline.
+    /// An abort ladder wired to this runner's handles, for a turn that spent the session's budget.
     ///
     /// The grace is the one `AppState` gave this runner when it built it — the same config field the abort
-    /// handler reads — so a timeout cannot be given a shorter or longer forced rung than an operator's
+    /// handler reads — so a policy's climb cannot be given a shorter or longer forced rung than an operator's
     /// abort. The ladder's own constructor rather than a copy of its fields, so the two rungs live once.
     fn ladder(&self) -> Ladder {
         Ladder::new(

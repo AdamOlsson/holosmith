@@ -1,5 +1,11 @@
 # The turn timeout is the turn's own deadline
 
+**Superseded in part by ADR-0141:** the deadline has no subject. A session's container runs pi on a pty, so there is no
+turn for a clock to be per-turn about, and `turn_timeout_min`, `turn::timeout`, the runner's deadline arm and
+`tests/turn_timeout.rs` are gone. What survives is the reason word, as one more free-form `status_reason` a climb may
+carry; what bounds a session that prints nothing is the idle stop's terminal-quiet rule. The paragraphs below are the
+record of what was decided here, not the shipped design.
+
 This is spec item 13's first row: `turn_timeout_min` (45 by default) means "abort the turn using the
 ladder in item 16". Three things had to be decided — where the clock lives, what the ladder is allowed to
 do from inside the runner, and which word the row ends up carrying.

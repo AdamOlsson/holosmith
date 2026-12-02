@@ -45,7 +45,7 @@ measurement yet, that is said in "what this does not measure". Nothing here is b
 | D2 | Is the terminal recorded? | Yes, kept until the session is deleted, with no time bound and no per-session size bound of its own. | The data root's disk budget is the only ceiling there is, and it cannot be a per-session one. |
 | D3 | Whose grid wins? | The smallest attached client's. | A phone and a laptop watching one session is the normal case, not the exception. |
 | D4 | How does resize reach the pty? | A helper inside the container owns the master, and a resize is `TIOCSWINSZ` on a descriptor it already holds. | The daemon's own resize routes need an HTTP client this build does not have, and nothing outside a container can write a container tty's input. |
-| D5 | What does `running` mean? | The question was wrong: nothing asks whether the agent is busy, and what is asked is whether the terminal has been quiet. | The sweeper is the one policy that reads the row's state, the transition table is still the only thing that moves one, and the turn timeout and the token budget go with the runner that carries them. |
+| D5 | What does `running` mean? | The question was wrong: nothing asks whether the agent is busy, and what is asked is whether the terminal has been quiet. | The sweeper is the one policy that reads the row's state, the transition table is still the only thing that moves one, and the turn timeout and the token budget go with the runner that carries them. **Measured by ADR-0141:** the sweep asks the recording for the newest chunk and the pane registry for an attached reader, and the turn timeout went with its subject. |
 | D6 | Do the prompt box, steer and abort stay? | No: typing happens in the terminal and abort is Ctrl-C. | Two ways to type into one process is two states to keep in agreement, and the keyboard is the one that is always there. |
 | D7 | Does the spend line survive? | No: Holosmith stops printing a number it does not compute. | A number nobody can verify is worse than no number. |
 | D8 | Does the terminal also give a shell? | No: the pty's child is `pi`, launched by Holosmith with the row's model and thinking, so the picker keeps its meaning. | A shell does not launch pi, so the picker's two flags would have nowhere to come from. |
@@ -177,6 +177,12 @@ The other two bounds lose their trigger, and their fate is named in "what these 
 being decided here: the turn timeout (ADR-0026) put a deadline on a turn, and the token budget (ADR-0027)
 counted a frame. A configured bound that can never fire is worse than a bound that is gone, so leaving them in
 the config while nothing reads them is the failure mode this ADR is warning the next change about.
+
+**Amended by ADR-0141:** the sweeper asks it now. Its candidates come from `idle_before` and are then filtered on two
+facts — the newest chunk the session's recording holds is older than the bound, and `AppState.panes` counts no attached
+pane — so a terminal still printing, or one somebody is reading, is never swept. The turn timeout went in the same
+change, with no trigger left to give it; the token budget is still open, and `idle_stop_min` is what bounds a session
+that prints nothing.
 
 ## D6 — there is no prompt box, no steer button and no send
 
@@ -475,6 +481,7 @@ terminal drew. D1's two sentences are code rather than
 decisions: `--mode rpc` and `--no-session` are both gone, and the session file pi writes is what its own `/resume`
 works on.
 
-What remains open, unchanged by that: D5's quiet rule, the durable output's row shape, and the prompt box's replacement.
+What remains open, unchanged by that: the durable output's row shape and the prompt box's replacement. D5's quiet rule
+was open here and is not now — the sweeper asks it (ADR-0141).
 The prompt route is not merely open in the meantime — it answers one sentence saying that typing arrives with the
 channel, which is a row an operator reads and can resume from (ADR-0137's Consequences).

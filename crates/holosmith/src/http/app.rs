@@ -85,12 +85,12 @@ pub struct AppState {
     pub streams: StreamRegistry,
     /// Which sessions have a terminal pane attached: the same registry, one value per kind of connection.
     ///
-    /// A pane's connection is the browser's and the session's is not (ADR-0138), so the count is what a later
-    /// change's quiet rule will read (ADR-0135 D5) — "who is attached" — and what a delete would close if it ever
-    /// needed to; nothing reads it today. The registry is the grid's one input as well: a pane reports the grid it is
-    /// showing and the registry answers the smallest of them, which every attached pane then writes (ADR-0135 D3,
-    /// ADR-0139). A reload stays legal because both are released: a closed pane gives its count and its grid back, and
-    /// the session is untouched.
+    /// A pane's connection is the browser's and the session's is not (ADR-0138), so the count is what the idle
+    /// stop's quiet rule reads (ADR-0135 D5, ADR-0141) — a session somebody is reading is never swept — and what a
+    /// delete would close if it ever needed to. The registry is the grid's one input as well: a pane reports the grid
+    /// it is showing and the registry answers the smallest of them, which every attached pane then writes (ADR-0135
+    /// D3, ADR-0139). A reload stays legal because both are released: a closed pane gives its count and its grid
+    /// back, and the session is untouched.
     pub panes: StreamRegistry,
     pub backend: Backends,
     /// Whether this process is draining for a restart. Not the database's: the state is the
@@ -148,16 +148,15 @@ impl AppState {
     /// A turn runner wired to this state's backend, database and event writer.
     ///
     /// Here for the same reason as [`Self::provisioner`]: the prompt handler clones the three
-    /// handles a background turn needs in one place. Since it also carries the two durations a
-    /// turn's ending needs — the ladder's `abort_grace` and `turn_timeout_min` — and the
-    /// ceiling, so a runner cannot be built with a bound, or with a budget, the config did not ask for.
+    /// handles a background turn needs in one place. Since it also carries `abort_grace` — the
+    /// ladder's grace, which a turn's ending needs — and the ceiling, a runner cannot be built with a
+    /// bound, or with a budget, the config did not ask for.
     pub fn turner(&self) -> Turn {
         Turn::new(
             self.backend.clone(),
             Arc::clone(&self.database),
             self.events.clone(),
             self.config.abort_grace.into(),
-            crate::turn::timeout(self.config.turn_timeout_min),
             self.config.max_session_tokens,
         )
     }
@@ -211,12 +210,16 @@ impl AppState {
         Stopper::new(self.backend.clone(), Arc::clone(&self.database))
     }
 
-    /// The idle stop's sweeper, wired to this state's backend, database and event writer.
+    /// The idle stop's sweeper, wired to this state's backend, database, event writer, pane registry and
+    /// recording.
     ///
     /// `None` when `idle_stop_min` is 0, which is the key's off switch: an operator who wants no idle
     /// stop should not have to pay for a task that sweeps and finds nothing. The decision lives here
-    /// rather than in `serve` so there is one place that reads the key, and it is the same shape as
-    /// the turn timeout (ADR-0025).
+    /// rather than in `serve` so there is one place that reads the key (ADR-0025).
+    ///
+    /// `panes` and `recording` are the two halves of "quiet": who is attached, and when the terminal last
+    /// produced a byte (ADR-0141). They are this state's own values, so the registry a create and a pane report
+    /// through is the registry the sweep reads.
     ///
     /// Here for the same reason as the four above: the handles a background policy needs are cloned in
     /// one place.
@@ -232,6 +235,8 @@ impl AppState {
             // `clock::minutes`, not `* 60`: the key is a `u64` the config layer accepts without a
             // ceiling, and a wrapped bound would turn "stop after a week" into "stop immediately".
             crate::clock::minutes(idle_min),
+            self.panes.clone(),
+            self.recording.clone(),
         ))
     }
 

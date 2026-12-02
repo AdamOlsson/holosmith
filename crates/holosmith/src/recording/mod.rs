@@ -225,6 +225,21 @@ impl Recording {
         let database = database.lock().unwrap_or_else(PoisonError::into_inner);
         database.chunks().read_after(session_id, seq, limit)
     }
+
+    /// When `session_id`'s terminal last recorded a chunk, in unix seconds, or `None` when it has recorded nothing.
+    ///
+    /// The idle stop's quiet rule is the reader (ADR-0141): a session still producing terminal output is a session a
+    /// program is working in, whatever the row says. `None` is the honest answer in both shapes a [`Sink::Counter`]
+    /// covers — a test's recording keeps no rows, and a terminal with no session behind it has nothing to say — so
+    /// "nothing recorded" is what a caller hears rather than "recorded at zero".
+    pub fn last_recorded_at(&self, session_id: &str) -> Result<Option<i64>, RepoError> {
+        let database = match &self.sink {
+            Sink::Counter(_) => return Ok(None),
+            Sink::Durable { database, .. } => database,
+        };
+        let database = database.lock().unwrap_or_else(PoisonError::into_inner);
+        database.chunks().last_recorded_at(session_id)
+    }
 }
 
 /// Block for one chunk, commit the batch it belongs to, then answer every producer in it.
@@ -423,6 +438,40 @@ mod tests {
             recording.page(&session, 1, 10).expect("the page").len(),
             2,
             "the keyset cursor did not advance"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_last_recorded_at_is_the_newest_chunk_and_a_counter_records_nothing() {
+        // The idle stop's quiet rule reads this through the state's recording (ADR-0141). A durable sink answers the
+        // newest chunk's instant; a counter — a terminal with no session behind it, which is what a test's state and
+        // a `for_test` backend carry — answers nothing recorded rather than an instant nobody wrote.
+        let (recording, session) = scratch();
+        assert_eq!(
+            recording
+                .last_recorded_at(&session)
+                .expect("the read answers"),
+            None,
+            "a session with no chunk answered an instant"
+        );
+        recording
+            .record(&session, b"drawn")
+            .await
+            .expect("the chunk is recorded");
+        let page = recording.page(&session, 0, 10).expect("the page is read");
+        assert_eq!(
+            recording
+                .last_recorded_at(&session)
+                .expect("the read answers"),
+            Some(page[0].created_at),
+            "the answer is not the row that was recorded"
+        );
+        assert_eq!(
+            Recording::unrecorded()
+                .last_recorded_at(&session)
+                .expect("a counter answers"),
+            None,
+            "a recording that keeps nothing claimed an instant"
         );
     }
 

@@ -610,7 +610,6 @@ serve_cases=(
   case_tool_output
   case_tool_image
   case_prompt_turn
-  case_turn_timeout
   case_prompt_bad_body
   case_prompt_unknown_session
   case_abort
@@ -1562,7 +1561,7 @@ case_reconcile() {
   stop_serve
   rm -rf "$root"
   mkdir -p "$root" || fail "$name/mkdir" "could not create $root"
-  printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\nidle_stop_min = 0\nturn_timeout_min = 0\n' \
+  printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\nidle_stop_min = 0\n' \
     "$owner" >"$WORK/config-reconcile.toml"
   start_serve "$WORK/config-reconcile.toml" "$data"
 
@@ -4173,51 +4172,6 @@ case_event_coalescing() {
     fail "${name}_delete/no_answer" "DELETE /api/sessions/$id did not answer"
   expect_status "${name}_delete" "$(answer "${name}_delete")" 202
   wait_for_gone "${name}_gone" "$id"
-}
-
-# the turn timeout does not fire on a turn that ends. The gate cannot make it *fire* —
-# `turn_timeout_min` is whole minutes and the stub's turn lasts about a second, so nothing this artifact
-# can be configured with holds a turn open for a minute — and the story's own proof of firing is
-# `tests/turn_timeout.rs`'s. What the shipped binary can prove is the other half: with the key set to its
-# smallest value, two prompts of one session each settle normally with no reason recorded, and the runner
-# wrote no deadline line. Two prompts rather than one because each is a fresh run of the runner: a second
-# turn that could not start would show up as a 409 here.
-case_turn_timeout() {
-  local name=case_turn_timeout response body turn
-
-  for turn in 1 2; do
-    fetch_body "${name}_$turn" POST "/api/sessions/$created_id/prompt" '{"prompt":"read the app shell"}' \
-      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-      fail "${name}_$turn/no_answer" "POST /api/sessions/$created_id/prompt did not answer"
-    response="$(answer "${name}_$turn")"
-    expect_status "${name}_$turn" "$response" 202
-
-    # The row, not a stream: every turn's settle frame carries the same payload, so a needle would be
-    # answered by the *previous* turn's replay (AGENTS.md's stream rule). The row is this turn's, and
-    # a fired deadline would have written `turn_timeout` into `status_reason` — which is exactly what
-    # `"status_reason":null` rules out.
-    wait_for_idle_id "${name}_idle_$turn" "$created_id"
-    fetch "${name}_row_$turn" GET "/api/sessions/$created_id" "Host: 127.0.0.1" ||
-      fail "${name}_row_$turn/no_answer" "GET /api/sessions/$created_id did not answer"
-    body="$(cat "$WORK/responses/${name}_row_$turn.body")"
-    case "$body" in
-      *'"status":"idle","status_reason":null'*)
-        assertions=$((assertions + 1))
-        ;;
-      *)
-        fail "${name}_row_$turn/reason" \
-          "the turn ended with a reason, and a one-minute deadline cannot have fired: $body"
-        ;;
-    esac
-  done
-
-  # And the runner said nothing about a deadline, which is the runner's own witness.
-  if grep -q 'the turn ran past its timeout' "$serve_err"; then
-    fail "${name}/fired" \
-      "a deadline of a minute fired on turns that end in a second: $(grep 'holosmith::turn' "$serve_err" | sed -n '1,5p')"
-  fi
-  assertions=$((assertions + 1))
 }
 
 # a prompt's body is one non-empty `prompt`, and a body that is not is 422 `bad_body` — the
@@ -7512,6 +7466,12 @@ PYCLIENT
 # case may leave a session idle for a minute (ADR-0025). This one waits a minute on purpose, which is
 # why it runs where the table is otherwise empty.
 #
+# What it leaves alone is the other half of the rule, and this session is the right subject for it: the
+# sweep stops a session whose *terminal* has been quiet for the bound and that nobody is reading
+# (ADR-0141), so an `idle` row with recent recorded output survives, and so does one with a terminal pane
+# attached. This case prompts nothing and attaches no pane, so the minute it waits out is spent on a
+# terminal that never printed.
+#
 # It costs about a minute: `idle_stop_min` is whole minutes and there is deliberately no shorter lever
 # (ADR-0025). It runs right after `case_delete_session`, which is the first moment the table is empty,
 # because the cap is one; it removes what it made, so the cap cases that follow still find the free
@@ -8165,8 +8125,8 @@ case_token_budget() {
 
   stop_serve
   # The stub's turn reports 1540 tokens (1200 in, 340 out), so 1000 is spent by its `message.end` and
-  # the turn that reported it is the one that ends. No `turn_timeout_min` and no `idle_stop_min`: this
-  # boot is about one policy, and the two timers would only make the wait longer.
+  # the turn that reported it is the one that ends. No `idle_stop_min`: this boot is
+  # about one policy, and the idle timer would only make the wait longer.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nmax_session_tokens = 1000\n' "$owner" \
     >"$WORK/config-budget.toml"
   start_serve "$WORK/config-budget.toml" "$WORK/data-budget"
@@ -11390,7 +11350,7 @@ case_disk_quota() {
   # case-specific one. It is deliberately *below* the shipped default of 20, because a cap above the stand-in's
   # answer would name a session that never crossed it (ADR-0107). `min_free_gb = 1` because
   # the gate's `/tmp` is small and this case is not about the floor.
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\nturn_timeout_min = 0\nsession_disk_soft_gb = 10\n' \
+  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\nsession_disk_soft_gb = 10\n' \
     "$owner" "$root/projects" "$data" "$image" >"$WORK/config-disk-quota.toml"
 
   saved_path="$PATH"
@@ -17234,7 +17194,7 @@ phase_serve() {
   # `preview_listen` is asked for the kernel's port, like `--port 0` for the control listener: the case that
   # exercises the preview listener reads the real port from the banner, and two boots on this machine (a case's own
   # and this one) then cannot collide over 8081.
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 1\nturn_timeout_min = 1\npreview_listen = "127.0.0.1:0"\n' "$owner"   \
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 1\npreview_listen = "127.0.0.1:0"\n' "$owner"   \
     >"$WORK/config.toml"
 
   start_serve

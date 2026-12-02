@@ -3,11 +3,11 @@
 //!
 //! Two kinds of connection register here, and the value counts them the same way because it holds no connection:
 //! a session's **event stream**, which a delete closes and the push rule asks about, and a session's **terminal
-//! panes**, whose count is what a later change's quiet rule will read (ADR-0135 D5) — nothing reads it today — and
-//! whose grid is ADR-0135 D3's answer. Nothing here needs to know anything about SSE or WebSockets, so the registry
-//! holds no stream body and no socket — a count per session, one close signal per open connection, and the grid each
-//! pane has reported. [`StreamRegistry::count`], [`StreamGuard::report`] and [`StreamGuard::grids`] are the whole
-//! surface.
+//! panes**, whose count is what the idle stop's quiet rule reads (ADR-0135 D5, ADR-0141) — a session somebody is
+//! watching is never swept — and whose grid is ADR-0135 D3's answer. Nothing here needs to know anything about SSE or
+//! WebSockets, so the registry holds no stream body and no socket — a count per session, one close signal per open
+//! connection, and the grid each pane has reported. [`StreamRegistry::count`], [`StreamGuard::report`] and
+//! [`StreamGuard::grids`] are the whole surface.
 //!
 //! **The grid is the per-dimension minimum over the panes that have reported**, recomputed when a pane reports and
 //! again when one leaves (ADR-0139). `None` is "no attached pane has said": nothing is written to the pty then, and it

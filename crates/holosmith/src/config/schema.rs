@@ -209,12 +209,6 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_project_backup,
     },
     KeySpec {
-        path: "turn_timeout_min",
-        section: None,
-        kind: Kind::Integer,
-        set: set_turn_timeout_min,
-    },
-    KeySpec {
         path: "idle_stop_min",
         section: None,
         kind: Kind::Integer,
@@ -729,11 +723,6 @@ fn set_project_backup(config: &mut Config, value: &Value) -> Result<(), String> 
     Ok(())
 }
 
-fn set_turn_timeout_min(config: &mut Config, value: &Value) -> Result<(), String> {
-    config.turn_timeout_min = u64_setting(value)?;
-    Ok(())
-}
-
 fn set_idle_stop_min(config: &mut Config, value: &Value) -> Result<(), String> {
     config.idle_stop_min = u64_setting(value)?;
     Ok(())
@@ -925,7 +914,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 39);
+        assert_eq!(KNOWN_KEYS.len(), 38);
     }
 
     #[test]
