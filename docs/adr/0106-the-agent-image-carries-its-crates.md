@@ -27,6 +27,11 @@ dependencies into `/opt/cargo-vendor` (105 crates, 108 MB) and `npm ci` fills `/
 `web/package-lock.json`. What both steps read is the six-file crate set the build context already carries
 (`images::AGENT_CONTEXT`), so no second build path and no new context entry was needed.
 
+**Amended by ADR-0142:** the npm cache is **14 MB** with the app's three terminal packages in it, measured by filling a
+scratch cache from the new `web/package-lock.json`. The 12 MB above is the same cache as the lock filled it before
+the emulator arrived; nothing else about the two sets changed, and the cache is still the lock's own packages rather
+than a warm registry.
+
 **Superseded in part by ADR-0131:** the vendored crate set and the npm cache stay in the image this repository's
 sessions run, and stop being a **product** fact. `agent.Dockerfile` is deleted (ADR-0126), so no image the product
 ships carries either set; what carries them is this repository's own recipe, `docker/Dockerfile` over the base image,

@@ -31,7 +31,7 @@ phases (the artifact must already be in `dist/`), `--keep` keeps the work dir of
 | Item | Cost | What it is |
 | --- | --- | --- |
 | cleanup + claim (`scripts/gate-cleanup.sh`) | under 1 s | kills what a *killed* run left behind, then writes `target/verify-run-<pid>/owner`, the marker every child of this run carries |
-| `scripts/check-crate-set.sh` | under 1 s | is this repository's image vendored from this `Cargo.lock`? **exit 3** and one sentence when it is not — a stale image, not a code fix |
+| `scripts/check-crate-set.sh` | under 1 s | is this repository's image vendored from this `Cargo.lock` and this `web/package-lock.json`? **exit 3** and one sentence per stale set when it is not — a stale image, not a code fix |
 
 Both run ahead of the phases, and neither is counted as one.
 

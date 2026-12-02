@@ -54,8 +54,9 @@ report ending `refused`; a **failed phase** is its line in `<data>/deploy.log` a
   finding carries the command that fixes it.
 - **`gate`** — a `--with-gate` run that ends `refused`, `stale crate set` or `could not verify` stopped **before**
   anything was asked of the machine: nothing was drained, nothing was switched, nothing was written. The gate's own
-  last lines say which, and `stale crate set` is a host act — `cargo fetch --locked` in the candidate tree and a
-  rebuild of its image.
+  last lines say which, and `stale crate set` is a host act — the candidate tree's `Cargo.lock` or `web/package-lock.json`
+  is not the set the gate's own image vendored, so `cargo fetch --locked` in the candidate tree and a rebuild of its
+  image are the fix. The ending's word is the exit code's name: the check it comes from covers both of those locks.
 - **`health`** — a restarted release that did not answer in twenty seconds. An upgrade puts `current` back once and
   polls again; a rollback does not guess. `journalctl --user -u holosmith.service` says what it printed, and the line
   names the log.

@@ -567,6 +567,18 @@ fn the_project_recipe_vendors_its_crates_and_points_cargo_at_them() {
         npm_env.contains("npm_config_logs_dir=/tmp/npm-logs"),
         "npm's logs directory is the read-only cache: {npm_env}"
     );
+    // The digest of the lock the tarballs came from, written beside them in the instruction that filled the cache:
+    // the npm half of the crate set's marker, and the one value that says whether a cache is *this* tree's packages.
+    // The tag is a content address over the recipe's text, so a `web/package-lock.json` edit that does not come with
+    // this line does not move the tag and leaves a session's `npm ci` unable to find a package the tree declares.
+    assert!(
+        fill.contains(&format!("{cache}/.holosmith-web-lock")),
+        "the npm fill records no lock digest in {cache}: {fill}"
+    );
+    assert!(
+        fill.contains("sha256sum package-lock.json"),
+        "the digest in {cache} is not the web lock's: {fill}"
+    );
 }
 
 #[test]

@@ -42,6 +42,12 @@ lock that has moved is invisible to both inputs: the tag is the same, the image 
 That is deliberately not this change's problem — the alternative, a digest over the tree, moves on every `cargo build`
 and is not a content address of anything an operator wrote — and the change that closes it owns it.
 
+**Amended by ADR-0127 and ADR-0142:** the closing is a marker each vendoring `RUN` writes beside what it vendored — the
+crate set's `/opt/cargo-vendor/.holosmith-cargo-lock` and the npm cache's `/opt/npm-cache/.holosmith-web-lock` — which a
+project's own CI compares with its tree's lock, and which no code in this binary reads. Both markers live in this
+repository's recipe, and that recipe's bytes are one of the tag's two inputs, so a lock edit that comes with a recipe edit
+moves the tag by construction (ADR-0126 made it a project's recipe like any other's).
+
 ## D3 — the build context is the project root, filtered by `.dockerignore`
 
 The context is the directory Docker is handed, and it is the project root: a recipe has to be able to `COPY Cargo.lock`

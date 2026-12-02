@@ -55,6 +55,11 @@ the event that knows where the pane actually is.
 A rotation (`resize`) calls `follow()` rather than reading metrics: `max-height: 60vh` is the pane's whole height, so a
 latched pane's bottom moves under the operator's finger without any scroll event to say so.
 
+**Amended by ADR-0142:** on the session screen that cap is `6rem` and the element is the column's flexible row rather
+than a fixed box, because the terminal above it has the height instead. The reason above is unchanged — a rotation
+moves the box a latched transcript is measured in, and no scroll event announces it — and the value it quotes is the
+generic rule's, which the session screen no longer uses.
+
 ## D6 — a prepended page calls the same `follow()`
 
 "Load earlier" folds a page into a detached fragment and prepends it in one write. There is no separate anchor
