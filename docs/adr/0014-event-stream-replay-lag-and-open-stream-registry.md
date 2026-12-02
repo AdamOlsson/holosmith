@@ -136,6 +136,10 @@ closer list would grow with every stream that ever opened on a long-lived sessio
 `close` is synchronous and idempotent, which is what the delete flow needs: firing the signals
 is all this side can do, and the guards release the count as each stream ends.
 
+**Amended by ADR-0138:** the registry counts two kinds of connection now — a session's event stream and a session's
+terminal pane — because it holds no connection, only a count and a close signal, and a pane registers the same way. Its
+name stays the stream's, which is where it started.
+
 ## The keep-alive is axum's, and `Last-Event-ID` is the seq
 
 `Sse::new(body).keep_alive(KeepAlive::new().interval(KEEP_ALIVE_INTERVAL))`, where

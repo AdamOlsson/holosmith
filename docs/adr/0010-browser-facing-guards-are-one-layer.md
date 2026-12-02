@@ -26,6 +26,11 @@ The owner check comes last but is **not** `GET`-exempt. Item 4's sentence — "W
 
 `is_guard_exempt` — shipped with the router and unchanged — is the only exemption list, and an exempt request skips **all four** checks rather than some. So `GET /api/health` answers even with a foreign `Host` and even from a tailnet peer who is not the owner. That is accepted: the payload is name, version, role and uptime, the operator's `systemd` and `curl` probes need it, and item 4's host-registration probe from a hub is exactly such a request. A test pins it so it stays a decision rather than becoming a discovery.
 
+**Amended by ADR-0138:** the second check has one spelling, `Guards::origin_accepted`, which `check` keeps using for
+every non-`GET` — it is the same comparison, not a second one — and a route may ask it itself. The terminal's handshake
+does: a WebSocket is a `GET` and is not protected by CORS, so the upgrade asks `origin_accepted` explicitly and refuses
+with the `bad_origin` code and status in a sentence of its own, before the row is read.
+
 ## The `Host` allow-list, spelled the way a browser sends it
 
 The header value has an optional `:port` and a potentially bracketed IPv6 literal, and it is compared ASCII-case-insensitively after the port is dropped; `Config`'s own validator already spells an entry as a bare name or a bracketed literal, so the two spellings line up. Exactly two names are implicit — `localhost` and `127.0.0.1` — because `Config::default()` has an empty `allowed_hosts` and the default build must serve its own app shell out of the box (ADR-0006). `[::1]` is deliberately **not** implicit: it is a different address family reaching a different socket, and a machine that wants it can list it, which the validator accepts. A missing `Host` is `bad_host`: an unchecked request defeats the check it was meant to pass.

@@ -1,4 +1,5 @@
-//! The four browser-facing checks, as one resolved value (ADR-0010).
+//! The four browser-facing checks, as one resolved value (ADR-0010), and the one origin comparison a route may ask
+//! for itself (ADR-0138).
 //!
 //! [`Guards`] is built once from the config and read on every request that is not exempt, in
 //! the order `bad_host` → `bad_origin` → `bad_client` → `bad_owner`. It parses nothing on the
@@ -6,6 +7,17 @@
 //! names in it, and the accepted origins are already folded, aliases included. Whether a request
 //! is exempt is [`crate::http::is_guard_exempt`]'s decision, not this module's, so the exemption
 //! list exists in exactly one place.
+//!
+//! **A request that becomes a connection is checked once, at the request.** The terminal's channel is a WebSocket
+//! (ADR-0138), and a WebSocket is not protected by CORS: a page on any origin can open one, and the browser will not
+//! let that page put `X-Holosmith-Client` or a JSON content type on the handshake. So the handshake — a `GET`, and
+//! therefore outside [`Guards::check`]'s two mutating-route headers — asks [`Guards::origin_accepted`] itself, and
+//! gets `bad_origin` when the answer is no. What stands in place of those two headers is **Origin**: it is the only
+//! header a browser's handshake carries that this app can compare against something it configured, and no other
+//! header can be added to it by a page. The bytes after the handshake are not re-checked, because there is nothing
+//! left to compare them against — the connection is the grant. "No CORS header, ever" is unchanged and unaffected:
+//! a refused handshake is an ordinary 403 through the same strip, and a browser cannot read a WebSocket's response
+//! headers at all.
 
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, header, header::AsHeaderName};
@@ -93,6 +105,23 @@ impl Guards {
         &self.trust
     }
 
+    /// Whether these headers carry the control origin, which is one spelling of one check.
+    ///
+    /// Two callers: [`Self::check`], for every request that changes something, and the terminal's handshake, which a
+    /// browser makes as a `GET` and cannot mark with `X-Holosmith-Client` (ADR-0138). The comparison is the same one
+    /// either way — an `Origin` value trimmed and compared ASCII-case-insensitively against the resolved accepted
+    /// list, absent or repeated answering no — so a route that asks it explicitly cannot ask a second question.
+    pub fn origin_accepted(&self, headers: &HeaderMap) -> bool {
+        single(headers, header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|origin| {
+                let origin = origin.trim();
+                self.origins
+                    .iter()
+                    .any(|accepted| origin.eq_ignore_ascii_case(accepted))
+            })
+    }
+
     /// The first check this request fails, or `None` when it passes all four.
     ///
     /// The caller has already decided the request is not exempt. Only the method and the
@@ -104,15 +133,7 @@ impl Guards {
             return Some(ApiError::bad_host());
         }
         if request.method() != Method::GET {
-            let origin = single(headers, header::ORIGIN)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|origin| {
-                    let origin = origin.trim();
-                    self.origins
-                        .iter()
-                        .any(|accepted| origin.eq_ignore_ascii_case(accepted))
-                });
-            if !origin {
+            if !self.origin_accepted(headers) {
                 return Some(ApiError::bad_origin());
             }
             let client = single(headers, header::CONTENT_TYPE)
@@ -303,6 +324,66 @@ mod tests {
         assert_eq!(
             Guards::from_config(&config).origins,
             vec!["https://control.example:8443"]
+        );
+    }
+
+    #[test]
+    fn the_origin_comparison_answers_for_the_header_it_is_given() {
+        // One spelling of one check, so the terminal's handshake and a mutating route cannot ask two questions
+        // (ADR-0138). Absent and repeated both answer no, for the reason `single` exists.
+        let guards = Guards::from_config(&Config::default());
+        let mut headers = HeaderMap::new();
+        assert!(!guards.origin_accepted(&headers), "no Origin is no origin");
+
+        headers.insert(header::ORIGIN, value(" http://LOCALHOST:8080 "));
+        assert!(
+            guards.origin_accepted(&headers),
+            "the accepted origin is trimmed and folded, as it is for a mutating route"
+        );
+
+        headers.insert(header::ORIGIN, value("http://elsewhere.example"));
+        assert!(!guards.origin_accepted(&headers));
+
+        headers.append(header::ORIGIN, value("http://localhost:8080"));
+        assert!(
+            !guards.origin_accepted(&headers),
+            "two values for one header have no defensible winner"
+        );
+    }
+
+    /// A request with a `Host` this machine answers and the `Origin` a caller chose.
+    fn request(method: Method, origin: Option<&str>) -> Request {
+        let mut builder = Request::builder()
+            .method(method)
+            .header(header::HOST, "127.0.0.1");
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        builder
+            .body(axum::body::Body::empty())
+            .expect("a test request is well formed")
+    }
+
+    #[test]
+    fn a_mutating_request_asks_the_origin_comparison_and_a_get_does_not() {
+        // What the extraction leaves unchanged: a `POST` from another origin is still `bad_origin`, and a `GET` is
+        // still outside this layer's origin question — which is why the terminal's handshake has to ask it itself.
+        let guards = Guards::from_config(&Config::default());
+        let refusal = guards
+            .check(&request(Method::POST, Some("http://elsewhere.example")))
+            .expect("a mutating request from another origin is refused");
+        assert_eq!(refusal.body.code, crate::http::error::BAD_ORIGIN);
+        assert!(
+            guards
+                .check(&request(Method::GET, Some("http://elsewhere.example")))
+                .is_none(),
+            "a GET's origin is not this layer's question"
+        );
+        assert!(
+            guards
+                .check(&request(Method::POST, Some("http://localhost:8080")))
+                .is_some_and(|error| error.body.code == crate::http::error::BAD_CLIENT),
+            "the accepted origin gets past the origin check and on to the client header's"
         );
     }
 }

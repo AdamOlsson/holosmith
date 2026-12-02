@@ -14,7 +14,8 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Path, RawQuery, Request};
+use axum::extract::ws::{WebSocketUpgrade, rejection::WebSocketUpgradeRejection};
+use axum::extract::{Extension, Path, RawQuery, Request};
 use axum::handler::Handler;
 use axum::http::{HeaderMap, Method, Uri, header};
 use axum::middleware::{self, Next};
@@ -40,6 +41,7 @@ use crate::http::publish;
 use crate::http::push;
 use crate::http::sessions;
 use crate::http::streams;
+use crate::http::terminal;
 use crate::http::tool_image;
 use crate::http::tool_output;
 use crate::http::update;
@@ -73,6 +75,13 @@ pub struct AppState {
     pub events: EventWriter,
     /// Which sessions have an SSE stream open: closes them, reads the count.
     pub streams: StreamRegistry,
+    /// Which sessions have a terminal pane attached: the same registry, one value per kind of connection.
+    ///
+    /// A pane's connection is the browser's and the session's is not (ADR-0138), so the count is what a later
+    /// ticket's quiet rule reads — "who is attached" — and what a delete would close if it ever needed to. Nothing
+    /// reads it yet, and a reload is legal precisely because nothing has to: a closed pane releases its count and
+    /// the session is untouched.
+    pub panes: StreamRegistry,
     pub backend: Backends,
     /// Whether this process is draining for a restart. Not the database's: the state is the
     /// process's, and a row would outlive the restart the drain exists to precede and lie about it. Every
@@ -593,6 +602,7 @@ pub fn router(state: AppState) -> Routes {
     let update_state = Arc::clone(&state);
     let candidate_state = Arc::clone(&state);
     let promotion_state = Arc::clone(&state);
+    let terminal_state = Arc::clone(&state);
     let routes = Routes::new()
         .get("/api/health", move || {
             let state = Arc::clone(&health_state);
@@ -641,6 +651,41 @@ pub fn router(state: AppState) -> Routes {
                 let state = Arc::clone(&stream_state);
                 let id = id.map(|Path(id)| id).unwrap_or_default();
                 async move { streams::respond(&state, &id, &headers).await }
+            },
+        )
+        // One pane's connection to the session's terminal: the terminal's channel, and the first route in this
+        // table that is a WebSocket (ADR-0138). A handshake is a `GET`, so it can only be registered here, and the
+        // manifest's `ReadOnly` therefore means what the manifest has always meant — no state-changing *HTTP*
+        // method. What travels after the upgrade is not nothing: the pane writes into the pty. Two things stand
+        // where a mutating route's three headers stand, and neither is a header the browser can refuse to send. The
+        // request asks `Guards::origin_accepted` itself, because a WebSocket is not protected by CORS and because
+        // `Guards::check`'s two extra headers are for methods a browser's handshake cannot use; and the write is
+        // bounded by the pane's own message size.
+        //
+        // Both extractors are taken as `Result`s for the reason the neighbours take theirs: the path, because a
+        // `%FF` segment is a session the table does not hold, and the upgrade, whose own rejection is axum's
+        // `text/plain` 400 and has no business being the one plain-text answer under this prefix.
+        .get(
+            "/api/sessions/{id}/terminal",
+            move |id: Result<Path<String>, PathRejection>,
+                  headers: HeaderMap,
+                  guards: Option<Extension<Arc<Guards>>>,
+                  upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>| {
+                let state = Arc::clone(&terminal_state);
+                let id = id.map(|Path(id)| id).unwrap_or_default();
+                async move {
+                    let Ok(upgrade) = upgrade else {
+                        return ApiError::bad_handshake().into_response();
+                    };
+                    // The layer put them on the request (see `edge`), so this is the same value it checked with
+                    // rather than a second reading of the config. Absent is a route reached without the layer,
+                    // which cannot happen and is answered as a server fault rather than a plain-text extraction
+                    // failure.
+                    let Some(Extension(guards)) = guards else {
+                        return ApiError::internal().into_response();
+                    };
+                    terminal::respond(&state, &guards, &id, &headers, upgrade).await
+                }
             },
         )
         // One older page of the same log. Read-only like its neighbours, so the manifest records
@@ -895,12 +940,17 @@ pub fn router(state: AppState) -> Routes {
 async fn edge(
     counter: Arc<AtomicU64>,
     guards: Arc<Guards>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let served = counter.fetch_add(1, Ordering::Relaxed) + 1;
     let method = request.method().clone();
     let path = request.uri().path().to_string();
+    // The resolved checks travel with the request, so a route that has to ask one itself — the terminal's handshake,
+    // which is a `GET` and so outside `check`'s mutating-route headers (ADR-0138) — asks the value this layer already
+    // decided with rather than a second reading of the config. Inserted before the checks run, so the value is on the
+    // request whichever answer this layer gives: a handler only ever sees a request this layer admitted.
+    request.extensions_mut().insert(Arc::clone(&guards));
     let mut response = if is_guard_exempt(&method, &path) {
         next.run(request).await
     } else {

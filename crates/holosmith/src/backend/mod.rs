@@ -22,6 +22,7 @@ use serde::Serialize;
 pub use docker::DockerBackend;
 pub use stub::{Call, Recorded, StubBackend};
 
+use crate::agent::Terminal;
 use crate::container::ContainerSettings;
 use crate::events::EventWriter;
 use crate::runtime::Backend;
@@ -376,6 +377,21 @@ pub trait SessionBackend {
     /// Record uncommitted work without touching the branch or the working tree.
     async fn snapshot(&self, session: &Session) -> Result<(), BackendError>;
 
+    /// The session's terminal, for one pane to attach to (ADR-0138).
+    ///
+    /// A handle rather than a value, like [`Self::supervise`], because what a pane holds is a connection to a live
+    /// process: the output it draws from that moment on and the one serialised way to write into it. `None` is "this
+    /// session has no live terminal" — the stub's, unless a test gave it a stand-in, and a Docker session that is
+    /// stopped, has exited, or was never launched — and it is the answer ADR-0008's envelope turns into one code and
+    /// one sentence.
+    ///
+    /// **A pane never creates a terminal.** Exactly one pty exists per session and the launch made it, inside the
+    /// container, under the per-session start lock ADR-0037 defines (ADR-0135 D4, ADR-0137); so "two panes must not
+    /// spawn two ptys" is satisfied structurally rather than by a second lock: there is nothing here that could
+    /// spawn one. A session with two panes is two handles on one pty, and two browsers typing into one terminal is
+    /// what the terminal is.
+    async fn terminal(&self, session: &Session) -> Option<Terminal>;
+
     /// Hand over the supervision of the agent process a successful pi step left running.
     ///
     /// Called once, after [`Step::Pi`], by the provisioner — the one place that has both the database and
@@ -527,6 +543,13 @@ impl SessionBackend for Backends {
         match self {
             Self::Stub(backend) => backend.snapshot(session).await,
             Self::Docker(backend) => backend.snapshot(session).await,
+        }
+    }
+
+    async fn terminal(&self, session: &Session) -> Option<Terminal> {
+        match self {
+            Self::Stub(backend) => backend.terminal(session).await,
+            Self::Docker(backend) => backend.terminal(session).await,
         }
     }
 

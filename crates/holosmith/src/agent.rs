@@ -26,19 +26,29 @@
 //! ([`crate::exit::classify`]). A pty's stream is a drawing rather than text: its escapes and its redraws are removed
 //! before a phone is shown five lines of it, which is why the classifier's sanitiser lives beside the log.
 //!
-//! **The frame writer is here, with no caller yet.** A resize is a `TAG_RESIZE` frame; this build writes it
-//! ([`Agent::resize`]) and nothing sends one until the terminal's channel decides who resizes on whose behalf. The
-//! encoding is the helper's reader's, measured here rather than left to a second spelling that could drift.
+//! **The terminal's bytes are one reader and many panes.** `read_terminal` is still the only reader of the helper's
+//! stdout, and it publishes each chunk to a bounded [`broadcast`] before the tail keeps it: "one writer" is the stdin
+//! mutex, and "many readers" is this, because a pane's connection is the pane's and the session's terminal is not.
+//! `broadcast::Sender::send` never waits, so a pane that stopped reading can neither stall the reader nor the
+//! program; a pane that falls [`PANE_BUFFER`] chunks behind is told it lagged rather than handed a gap, because a gap
+//! in a terminal's bytes is a screen that is subtly wrong (ADR-0138).
+//!
+//! **The frame writer is here, and a pane is its caller.** A resize is a `TAG_RESIZE` frame; a pane's keystrokes are
+//! `TAG_DATA` frames, and [`Terminal::write`] is the one spelling of them — through [`Agent::frame`]'s mutex, because
+//! two panes writing into one pty must not interleave a frame. [`Agent::resize`] still has no caller: the grid and
+//! its control frame are later changes' (ADR-0138). The encoding of both is the helper's reader's, measured here
+//! rather than left to a second spelling that could drift.
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot, watch};
 
 use crate::docker::Docker;
 use crate::sessions::Session;
@@ -91,10 +101,25 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long one frame may take to reach the helper's stdin.
 ///
-/// The frame writer has no caller yet (see the module doc), so this bound is the one that will hold when it has one:
-/// the write covers the lock it takes and the bytes it copies, because the thing it protects against is a process
-/// that stopped reading its stdin, which would otherwise pin the helper's stdin mutex for the session's life.
+/// The bound a pane's keystroke waits under: the write covers the lock it takes and the bytes it copies, because the
+/// thing it protects against is a process that stopped reading its stdin, which would otherwise pin the helper's
+/// stdin mutex for the session's life.
 pub const INPUT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many bytes one read of the terminal takes.
+///
+/// One page and then some: large enough that a full-screen redraw is a handful of chunks, small enough that the
+/// lag bound below is a number a person can picture.
+const READ_CHUNK: usize = 8 * 1024;
+
+/// How many chunks of the terminal one pane may fall behind before its connection is closed.
+///
+/// [`READ_CHUNK`] × this is half a megabyte of screen — several full redraws of a `yes` in a 40-column terminal,
+/// which is what "a pane fell behind" looks like — and it is the same shape ADR-0013 gives the event writer's
+/// subscribers: a bound on the reader, never a wait on a slow one. A pane past it is not slow, it stopped reading,
+/// and the memory it would cost is the session's for as long as it is abandoned. A closed pane is legal here and
+/// nothing more: the session's terminal and row are untouched, so reconnecting is the recovery (ADR-0138).
+pub const PANE_BUFFER: usize = 64;
 
 /// How much of the terminal's stream is kept for `session.log` and the exit's reason.
 ///
@@ -312,7 +337,20 @@ enum Readiness {
     Ended,
 }
 
-/// A launched agent: the helper's stdin, and what its terminal has drawn.
+/// What a pane receives from a terminal: bytes as they were drawn, and then one end.
+///
+/// One enum rather than a channel of bytes beside a flag, because the order *is* the fact: a pane that learned
+/// "ended" before the last chunk would drop it, and a terminal's last bytes are usually its most interesting ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Output {
+    /// Bytes the terminal drew, in the order it drew them.
+    Bytes(Vec<u8>),
+    /// The terminal's stream ended. Nothing follows, and a pane that receives this closes; a pane that subscribed
+    /// after it was published is closed by [`Terminal::end_signal`], because this channel replays nothing.
+    Ended,
+}
+
+/// A launched agent: the helper's stdin, what its terminal has drawn, and the panes attached to it.
 ///
 /// The process itself belongs to the task [`Agent::launch`] spawns, because a `Child` has to be waited on exactly
 /// once and the value that does it must be the one that also collects the two streams and hands the exit to the
@@ -322,6 +360,10 @@ pub struct Agent {
     stdin: AsyncMutex<tokio::process::ChildStdin>,
     /// Where the terminal's reader publishes what it has done, so a launch can tell "drawn" from "still starting".
     drawn: watch::Sender<Readiness>,
+    /// Every chunk the terminal drew, for the panes attached to it; the reader holds the other sender.
+    output: broadcast::Sender<Output>,
+    /// The terminal's end: the flag [`Self::live`] reads, and the signal a pane watches ([`Terminal::end_signal`]).
+    end: watch::Sender<bool>,
     session_id: String,
 }
 
@@ -368,12 +410,22 @@ impl Agent {
             .ok_or_else(|| io::Error::other("the launched process has no stderr to read"))?;
 
         let (drawn, _) = watch::channel(Readiness::Quiet);
+        let (output, _) = broadcast::channel(PANE_BUFFER);
+        let (end, _) = watch::channel(false);
         let (exit, exit_rx) = oneshot::channel();
         let session = session_id.to_string();
         let reader_drawn = drawn.clone();
+        let reader_output = output.clone();
+        let reader_end = end.clone();
         let reader_session = session.clone();
         tokio::spawn(async move {
-            let reader = tokio::spawn(read_terminal(stdout, reader_drawn, reader_session));
+            let reader = tokio::spawn(read_terminal(
+                stdout,
+                reader_drawn,
+                reader_output,
+                reader_end,
+                reader_session,
+            ));
             let errors = tokio::spawn(read_errors(stderr));
             let code = match child.wait().await {
                 Ok(status) => exit_code(&status),
@@ -413,10 +465,23 @@ impl Agent {
             Self {
                 stdin: AsyncMutex::new(stdin),
                 drawn,
+                output,
+                end,
                 session_id: session_id.to_string(),
             },
             exit_rx,
         ))
+    }
+
+    /// Whether the terminal's stream is still open, which is what "this session has a terminal" means.
+    ///
+    /// The reader sets the end signal when its pipe ends, and it is the same signal a pane watches
+    /// ([`Terminal::end_signal`]) rather than a second flag beside it, so the two cannot disagree about whether a
+    /// terminal is attachable. The answer narrows the race and cannot close it: a terminal can end between this
+    /// reading and a pane's subscription, which is why the pane arms on the signal rather than on the bytes alone —
+    /// the bytes replay nothing, so a pane opened a moment after the end would otherwise wait forever.
+    pub fn live(&self) -> bool {
+        !*self.end.borrow()
     }
 
     /// Wait until the terminal has drawn something, which is what "this session's agent is running" means.
@@ -473,12 +538,158 @@ impl Agent {
     ///
     /// **Nothing calls this yet.** The frame is the server's half of ADR-0136's protocol, and which client's grid wins
     /// is a later decision (ADR-0135 D3): until it has a caller, the helper's 80×24 default is the grid pi draws
-    /// into.
+    /// into. The terminal's channel deliberately carries no control frame of its own, so a resize is still nobody's
+    /// (ADR-0138).
     pub async fn resize(&self, rows: u16, cols: u16) -> Result<(), AgentError> {
         let mut body = [0_u8; crate::pty::RESIZE_BYTES as usize];
         body[..2].copy_from_slice(&rows.to_be_bytes());
         body[2..].copy_from_slice(&cols.to_be_bytes());
         self.frame(crate::pty::TAG_RESIZE, &body).await
+    }
+}
+
+/// One pane's end of a session's terminal: the bytes the terminal draws, and the one way to write into it.
+///
+/// The two directions are one value because they are one lifetime (ADR-0138): a keystroke written into a pty that
+/// has gone is a keystroke lost with no error, so the write answers the failure instead of swallowing it. Cheap to
+/// clone, and two clones share the same output and the same serialised input — which is what makes "one writer" a
+/// property of the value rather than of a caller that remembers.
+#[derive(Debug, Clone)]
+pub struct Terminal {
+    output: broadcast::Sender<Output>,
+    end: watch::Sender<bool>,
+    input: Input,
+}
+
+/// Where a [`Terminal`]'s bytes are written.
+#[derive(Debug, Clone)]
+enum Input {
+    /// A running helper: every byte is a [`crate::pty::TAG_DATA`] frame on the process's one stdin writer.
+    Agent(Arc<Agent>),
+    /// A terminal with no process behind it: the stub backend's stand-in, which records what it is given.
+    StandIn(StandIn),
+}
+
+impl Terminal {
+    /// The terminal a running agent owns.
+    pub fn of(agent: Arc<Agent>) -> Self {
+        Self {
+            output: agent.output.clone(),
+            end: agent.end.clone(),
+            input: Input::Agent(agent),
+        }
+    }
+
+    /// What this terminal draws from now on, in order.
+    ///
+    /// A subscription starts at the current end of the stream: `broadcast::Sender::subscribe` receives what is
+    /// published after it, so nothing is replayed and a pane opened now sees the screen from now on. That is also why
+    /// the end is a second signal — a subscription made after [`Output::Ended`] was published receives nothing at all,
+    /// not even the end — and why a pane reads both ([`Self::end_signal`]).
+    pub fn subscribe(&self) -> broadcast::Receiver<Output> {
+        self.output.subscribe()
+    }
+
+    /// The terminal's end, as a signal a pane that subscribed *after* it still observes.
+    ///
+    /// The two answers a drainer needs: a pane watching before the end is told by `changed`, and one that arrives
+    /// after it reads the channel's current value — `false` while the terminal draws, `true` once it has ended. Both
+    /// are the same fact [`Output::Ended`] carries, read where that message cannot reach (ADR-0138).
+    pub fn end_signal(&self) -> watch::Receiver<bool> {
+        self.end.subscribe()
+    }
+
+    /// Write `bytes` into the terminal, as the keyboard would.
+    pub async fn write(&self, bytes: &[u8]) -> Result<(), AgentError> {
+        match &self.input {
+            Input::Agent(agent) => agent.frame(crate::pty::TAG_DATA, bytes).await,
+            Input::StandIn(stand_in) => {
+                stand_in.record(bytes);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A terminal with no process behind it: the stub backend's stand-in, and the only terminal a test can drive by hand.
+///
+/// The stub provisions nothing (ADR-0015), so a pane on a stub session has no helper to attach to and nothing to
+/// write a frame at. What it needs from a terminal is the same two directions and no more — the bytes it draws and
+/// the bytes it takes — so that is what this is, in memory. It ships rather than living in `tests/` because
+/// `serve --backend stub` is a mode an operator runs; the stub has no stand-in unless somebody asks for one, so a
+/// demo session's pane is refused and a test's is drivable.
+#[derive(Debug, Clone)]
+pub struct StandIn {
+    inner: Arc<StandInState>,
+}
+
+#[derive(Debug)]
+struct StandInState {
+    output: broadcast::Sender<Output>,
+    end: watch::Sender<bool>,
+    received: Mutex<Vec<u8>>,
+}
+
+impl Default for StandIn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StandIn {
+    /// A stand-in with nothing drawn and nothing received.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(StandInState {
+                output: broadcast::channel(PANE_BUFFER).0,
+                end: watch::channel(false).0,
+                received: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// The terminal a pane attaches to.
+    pub fn terminal(&self) -> Terminal {
+        Terminal {
+            output: self.inner.output.clone(),
+            end: self.inner.end.clone(),
+            input: Input::StandIn(self.clone()),
+        }
+    }
+
+    /// Draw `bytes`, as the terminal's program would: every attached pane receives them, in order.
+    ///
+    /// `Err` from the broadcast means nobody is attached yet, which is a fact about the caller's timing rather than
+    /// a failure: nothing is replayed to a subscriber that arrives later, exactly as on a real terminal.
+    pub fn draw(&self, bytes: &[u8]) {
+        let _ = self.inner.output.send(Output::Bytes(bytes.to_vec()));
+    }
+
+    /// End the stream, so every attached pane is told the terminal went away.
+    ///
+    /// The message first and the signal second, in that order: a pane already subscribed receives [`Output::Ended`]
+    /// after the last chunk it was sent, and one that attaches afterwards is closed by the signal — the broadcast
+    /// replays nothing, so without it a late pane would wait on a terminal that has already gone.
+    pub fn end(&self) {
+        let _ = self.inner.output.send(Output::Ended);
+        self.inner.end.send_replace(true);
+    }
+
+    /// Everything written into this terminal so far, in order.
+    pub fn received(&self) -> Vec<u8> {
+        self.inner
+            .received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn record(&self, bytes: &[u8]) {
+        self.inner
+            .received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
     }
 }
 
@@ -490,25 +701,32 @@ fn exit_code(status: &std::process::ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(9))
 }
 
-/// Read the terminal's stream to the end, keeping the last [`TERMINAL_TAIL`] bytes, and publish what it has done.
+/// Read the terminal's stream to the end, keeping the last [`TERMINAL_TAIL`] bytes, publishing every chunk to the
+/// agents' panes, and publish what it has done.
 ///
 /// Draining is the point — a full pipe stalls the process — and the tail is what `session.log` and the row's reason
 /// want. A chunk that would overflow the tail drops from the front, which can cut an escape sequence in half; the
 /// log is a tail of a stream (`crate::exit::classify` takes the readable end of it), and nothing here pretends the
-/// bytes have boundaries.
+/// bytes have boundaries. The panes are the other half of draining: `send` never waits, so a chunk is moved into the
+/// ring once, each attached pane clones it when it reads, and nothing here can be made to wait by one (ADR-0138).
 async fn read_terminal(
     stdout: tokio::process::ChildStdout,
     drawn: watch::Sender<Readiness>,
+    output: broadcast::Sender<Output>,
+    end: watch::Sender<bool>,
     session_id: String,
 ) -> String {
     let mut reader = stdout;
     let mut kept: Vec<u8> = Vec::new();
-    let mut chunk = vec![0_u8; 8 * 1024];
+    let mut chunk = vec![0_u8; READ_CHUNK];
     let mut drew = false;
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) => break,
             Ok(read) => {
+                // Before the tail keeps it, and never awaited: a pane that fell behind is a `Lagged` on its own
+                // receiver, not a stall here.
+                let _ = output.send(Output::Bytes(chunk[..read].to_vec()));
                 kept.extend_from_slice(&chunk[..read]);
                 if kept.len() > TERMINAL_TAIL {
                     let overflow = kept.len() - TERMINAL_TAIL;
@@ -534,6 +752,11 @@ async fn read_terminal(
     if !drew {
         drawn.send_replace(Readiness::Ended);
     }
+    // The end is a message and not a dropped sender: this `Agent` holds a sender for as long as the registry entry
+    // lives, so a pane has to be told the stream ended — after its last chunk, which is why it is one enum. The
+    // signal after it is the same fact for a pane that subscribes later, which that message cannot reach.
+    let _ = output.send(Output::Ended);
+    end.send_replace(true);
     String::from_utf8_lossy(&kept).into_owned()
 }
 
@@ -544,7 +767,7 @@ async fn read_terminal(
 async fn read_errors(stderr: tokio::process::ChildStderr) -> String {
     let mut reader = stderr;
     let mut kept: Vec<u8> = Vec::new();
-    let mut chunk = vec![0_u8; 8 * 1024];
+    let mut chunk = vec![0_u8; READ_CHUNK];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) => break,
@@ -848,6 +1071,150 @@ mod tests {
         let mut command = std::process::Command::new("sh");
         command.arg("-c").arg(script);
         Agent::launch(command, "0123456789abcdef").expect("the fake agent starts")
+    }
+
+    #[test]
+    fn a_pane_that_falls_behind_is_told_what_it_lost_rather_than_given_a_gap() {
+        // The rule no reader may break and no pane can escape: the buffer is bounded, and a subscription that is not
+        // read loses its oldest chunks. `Lagged` is how a pane learns of it, and the pane's own loop turns that into a
+        // close frame — a gap in a terminal's bytes is a screen that is subtly wrong (ADR-0138).
+        let stand_in = StandIn::new();
+        let mut output = stand_in.terminal().subscribe();
+        for index in 0..=PANE_BUFFER {
+            stand_in.draw(&[index as u8]);
+        }
+        match output.try_recv() {
+            Err(broadcast::error::TryRecvError::Lagged(lost)) => {
+                assert_eq!(lost as usize, 1, "one chunk was overwritten, not a screen");
+            }
+            other => panic!("a slow pane was not told it lagged: {other:?}"),
+        }
+        // After the lag the subscription continues at the oldest chunk still held — the loss is the first one and
+        // nothing else — and the newest is still there for it to read.
+        assert_eq!(output.try_recv(), Ok(Output::Bytes(vec![1])));
+        let mut last = None;
+        while let Ok(Output::Bytes(bytes)) = output.try_recv() {
+            last = Some(bytes);
+        }
+        assert_eq!(
+            last,
+            Some(vec![PANE_BUFFER as u8]),
+            "the newest chunk was lost to the lag as well"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panes_bytes_reach_the_terminal_and_its_drawing_reaches_the_pane_in_order() {
+        // Both directions over a real process: the write becomes a `TAG_DATA` frame on the helper's stdin (here a
+        // shell's `cat`, so the frame's header echoes back too), and what the process prints arrives on the same
+        // subscription, in the order it was written.
+        let (agent, _exit) = fake("printf 'one'; cat");
+        let terminal = Terminal::of(Arc::new(agent));
+        let mut output = terminal.subscribe();
+        terminal
+            .write(b"typed")
+            .await
+            .expect("the helper's stdin takes a frame");
+        let mut drawn: Vec<u8> = Vec::new();
+        loop {
+            match tokio::time::timeout(READY_TIMEOUT, output.recv())
+                .await
+                .expect("the terminal answers within the bound")
+            {
+                Ok(Output::Bytes(bytes)) => {
+                    drawn.extend_from_slice(&bytes);
+                    if drawn.windows(5).any(|window| window == b"typed") {
+                        break;
+                    }
+                }
+                Ok(Output::Ended) => panic!(
+                    "the terminal ended before the echo: {}",
+                    String::from_utf8_lossy(&drawn)
+                ),
+                Err(error) => panic!("the subscription failed: {error}"),
+            }
+        }
+        let drawn = String::from_utf8_lossy(&drawn).into_owned();
+        assert!(
+            drawn.starts_with("one"),
+            "the first chunk was replayed: {drawn:?}"
+        );
+        assert!(
+            drawn.ends_with("typed"),
+            "the pane's bytes did not arrive last: {drawn:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_ended_says_so_and_refuses_a_pane_s_bytes() {
+        // The end is a message in order, and the write afterwards is an error rather than a keystroke lost silently:
+        // those two facts are the pane's whole reason to exist as one value (ADR-0138).
+        let (agent, _exit) = fake("printf 'drawn'; exit 0");
+        let agent = Arc::new(agent);
+        let mut output = Terminal::of(Arc::clone(&agent)).subscribe();
+        let mut drawn: Vec<u8> = Vec::new();
+        loop {
+            match tokio::time::timeout(READY_TIMEOUT, output.recv())
+                .await
+                .expect("the terminal answers within the bound")
+            {
+                Ok(Output::Bytes(bytes)) => drawn.extend_from_slice(&bytes),
+                Ok(Output::Ended) => break,
+                Err(error) => panic!("the subscription failed: {error}"),
+            }
+        }
+        assert_eq!(String::from_utf8_lossy(&drawn), "drawn");
+        assert!(
+            !agent.live(),
+            "a stream that ended is a terminal nobody can attach to"
+        );
+        // And a pane that subscribes now — after the end, which is the race the route cannot close — is told by the
+        // signal rather than left waiting on a broadcast that replays nothing.
+        let terminal = Terminal::of(Arc::clone(&agent));
+        assert!(
+            *terminal.end_signal().borrow_and_update(),
+            "a terminal that ended must say so to a pane that attached too late"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pane_that_subscribes_after_the_end_still_sees_it() {
+        // What the broadcast cannot do and the signal must: `broadcast::Sender::subscribe` starts at the tail, so a
+        // subscription made after `Output::Ended` was published receives nothing — not even the end. A pane that was
+        // watching before the end is told by the change, and one that arrives after it reads the current value; both
+        // are the end, and a pane that had neither would hold a socket nothing will ever speak on (ADR-0138).
+        let stand_in = StandIn::new();
+        let terminal = stand_in.terminal();
+        let mut watching = terminal.end_signal();
+        let mut early = terminal.subscribe();
+        assert!(
+            !*watching.borrow_and_update(),
+            "a terminal that has drawn nothing has not ended"
+        );
+
+        stand_in.end();
+
+        tokio::time::timeout(READY_TIMEOUT, watching.changed())
+            .await
+            .expect("the end reaches a pane that was already watching")
+            .expect("the sender is alive");
+        assert!(*watching.borrow_and_update());
+        assert_eq!(
+            early.try_recv(),
+            Ok(Output::Ended),
+            "a pane attached before the end gets it in order, after its last chunk"
+        );
+
+        let mut late = terminal.subscribe();
+        assert_eq!(
+            late.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty),
+            "the broadcast replayed the end to a subscriber that arrived after it, which it cannot do"
+        );
+        assert!(
+            *terminal.end_signal().borrow_and_update(),
+            "a pane attached after the end is told at once, rather than waiting for a stream that is gone"
+        );
     }
 
     #[tokio::test]

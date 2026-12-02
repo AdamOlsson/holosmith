@@ -343,6 +343,9 @@ pub fn run(args: ServeArgs) -> ExitCode {
             database,
             events,
             streams: StreamRegistry::new(),
+            // The panes attached to terminals: the same registry, because a pane is one connection to one session
+            // and its own count (ADR-0138).
+            panes: StreamRegistry::new(),
             backend: Backends::for_run(
                 backend,
                 crate::container::ContainerSettings::of(&loaded.config),

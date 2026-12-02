@@ -297,6 +297,7 @@ mod tests {
                 database,
                 events,
                 streams: StreamRegistry::default(),
+                panes: StreamRegistry::default(),
                 backend: Backends::Stub(stub.clone()),
                 drain: crate::drain::Control::new(),
                 merges: Merges::new(),

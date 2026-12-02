@@ -26,6 +26,9 @@ pub const BAD_QUERY: &str = "bad_query";
 pub const BAD_HOST: &str = "bad_host";
 
 /// A request that changes something did not come from the control origin (ADR-0010).
+///
+/// Two requests, one code: a mutating route whose `Origin` is not this machine's control origin, and a terminal
+/// pane's handshake, which is a `GET` and so cannot carry the two headers a mutating route carries (ADR-0138).
 pub const BAD_ORIGIN: &str = "bad_origin";
 
 /// A request that changes something is not the Holosmith client (ADR-0010).
@@ -135,6 +138,20 @@ pub const SESSION_DELETING: &str = "session_deleting";
 
 /// An abort was refused because there is no turn to abort.
 pub const SESSION_IDLE: &str = "session_idle";
+
+/// A pane was refused because the session has no live terminal to attach to (ADR-0138).
+///
+/// One code for four facts — the session is stopped, its agent has exited, the backend runs no containers (the
+/// stub), or the machine is draining and the session was stopped with it — because the client's move is one: there
+/// is nothing to type at, so resume the session and come back. The sentence says that much.
+pub const NO_TERMINAL: &str = "no_terminal";
+
+/// A `GET` on the terminal's path was not a WebSocket handshake (ADR-0138).
+///
+/// The code exists so the refusal stays in ADR-0008's envelope: `WebSocketUpgrade`'s own rejection is axum's
+/// `text/plain`, and a second plain-text answer on a session path is the thing every other route here already
+/// refuses to have.
+pub const BAD_HANDSHAKE: &str = "bad_handshake";
 
 /// A delete was refused because the session's uncommitted work could not be snapshotted, so removing
 /// it would lose work no client asked to lose (spec item 9).
@@ -423,6 +440,39 @@ impl ApiError {
             StatusCode::FORBIDDEN,
             BAD_ORIGIN,
             "a request that changes something must come from the control origin",
+        )
+    }
+
+    /// The same code and status as [`Self::bad_origin`], with the sentence a pane's handshake deserves.
+    ///
+    /// The code is the API and the sentence is prose (ADR-0008), and the two requests are different sentences: a
+    /// mutating route's caller sent the wrong `Origin` on a request that changes a row, while a pane's caller is
+    /// opening a connection that writes into a terminal — the thing a cross-origin page must not be able to do, and
+    /// the one check a WebSocket handshake leaves this app (ADR-0138).
+    pub fn bad_origin_handshake() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            BAD_ORIGIN,
+            "a terminal's pane must come from the control origin, and a WebSocket is not protected by CORS",
+        )
+    }
+
+    /// What a pane is refused with when its session has no live terminal.
+    pub fn no_terminal() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            NO_TERMINAL,
+            "this session has no live terminal, so there is nothing for a pane to attach to; resume the session \
+             and open the pane again",
+        )
+    }
+
+    /// What a `GET` on the terminal's path answers when it is not a WebSocket handshake.
+    pub fn bad_handshake() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            BAD_HANDSHAKE,
+            "the request is not a WebSocket handshake, so there is no pane to open",
         )
     }
 

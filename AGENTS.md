@@ -408,8 +408,9 @@ the two. Facts that cost an hour when you learn them the hard way:
   1 -- pi …` — the helper, with pi on the pty it owns (ADR-0137) — so the container lives as long as the helper and the
   helper exits with pi's code. "Ready" is the **first bytes** off the helper, under a 30 s bound, and the pi version is
   asserted against `pins/pi.txt` once per image per process, before the launch. Every start is `docker rm -f` then
-  `docker run`, serialised per session (ADR-0037). **A prompt has no channel yet**: typing into a session arrives with
-  the terminal's channel, and until then `POST …/prompt` ends a docker session in `error` with one sentence saying so.
+  `docker run`, serialised per session (ADR-0037). **Typing reaches the terminal through one WebSocket per pane**
+  (`GET /api/sessions/{id}/terminal`, ADR-0138), which attaches to the pty the launch made and never spawns one;
+  `POST …/prompt` still ends a docker session in `error` with one sentence until the transcript retires it.
 - **The isolation is measured at every boot** (ADR-0044): a probe from `base_image` on a temporary internal
   network. `Passed` is a debug line, `Unknown` (no image, no daemon, a probe that did not finish) one warn, and
   `Failed` refuses the boot with the sentence naming what was reached. `hub` and `stub` run neither, and
@@ -422,12 +423,12 @@ needs none (a stand-in `openssl` on `PATH`, asserting the bytes the proxy produc
 is below. It needs a daemon and `base_image`, a git repository under `projects_root`, a data root under
 `target/`, and `min_free_gb` low enough for the machine.
 
-**Two of the three are not runnable in this build, and saying so is the point.** A session's agent is pi on a
-terminal with no input channel, so there is nothing to prompt and nothing to read back: a `POST …/prompt` on a docker
-session ends it in `error` with one sentence (ADR-0137), and the transcript that answered `message.delta` has no
-producer. V3's end-to-end and V5's "real turn" come back when typing reaches the terminal; what measures the key path
-today is `case_key_proxy` (the proxy's bytes against a stand-in `openssl`), the store's own checks (`holosmith key
-list`, `doctor --full`'s `key-*` and `tool-key` findings, and their gate case, which names a `401` and a `200`), and
+**Two of the three are not runnable in this build, and saying so is the point.** A session's terminal has an input
+channel — one WebSocket per pane — but its *prompt route* has none: a `POST …/prompt` on a docker session ends it in
+`error` with one sentence (ADR-0137), and the transcript that answered `message.delta` has no producer. V3's end-to-end
+and V5's "real turn" come back with the durable recording and the retirement of the prompt route; what measures the
+key path today is `case_key_proxy` (the proxy's bytes against a stand-in `openssl`), the store's own checks (`holosmith
+key list`, `doctor --full`'s `key-*` and `tool-key` findings, and their gate case, which names a `401` and a `200`), and
 V4, which still asks a container a question.
 
 - **Never put the key on argv**: `… holosmith key set <provider>` reads it from **stdin**.

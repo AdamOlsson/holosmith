@@ -236,7 +236,7 @@ pub fn replay<R: BufRead, W: Write>(mut commands: R, mut out: W) -> io::Result<u
 ///
 /// **This is a program that ran and exited**, not a program that kept running: the smoke run's subject is the launch,
 /// the terminal's bytes and the exit's classification (ADR-0137), so the fake draws once and quits with pi's clean
-/// status. Nothing waits for input, because there is no channel to send any through yet.
+/// status. Nothing waits for input: what types into a terminal is a pane (ADR-0138), and this fake draws and goes.
 pub fn draw_on_terminal<W: Write>(mut out: W) -> io::Result<usize> {
     let drawn = format!("\u{1b}[2J\u{1b}[H{TERMINAL_LINE}\r\n");
     out.write_all(drawn.as_bytes())?;
