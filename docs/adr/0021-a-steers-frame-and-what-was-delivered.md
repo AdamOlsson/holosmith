@@ -70,6 +70,11 @@ prompt instead") and leaves the text in the box — and the Prompt button is alr
 because that is what `affordances("idle")` says. No second control, no automatic resend: a page that
 silently changed the request the operator made would be worse than one that says what happened.
 
+**Amended by ADR-0143:** the box and the button this paragraph answers are gone — steering is typing into the session's
+terminal, so there is no `409 session_idle` for a page to report and no Prompt button to name — and `affordances` retired
+with them. What stands is the frame: a `turn.steer` is the record of guidance that was delivered, and the block it draws
+is still the frame's own.
+
 ## Consequences
 
 - `crates/holosmith/tests/steer.rs` proves: the 202's row is still `running`; the stub recorded the

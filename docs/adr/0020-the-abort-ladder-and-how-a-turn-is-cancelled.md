@@ -214,7 +214,12 @@ and a 202 that does nothing is indistinguishable from a ladder that failed.
   and the shipped artifact is where rung 1's `abort_completed` is proved, because rung 2's trigger is
   a constructor argument only a test can set.
 - `web/src/main.ts` aborts for real now: a POST with no body and the two guard headers, a notice on
-  success and the envelope's code on failure. The badge follows the stream, not the answer.
+  success and the envelope's code on failure. The badge follows the stream, not the answer. **Amended by ADR-0143:**
+  that button is gone with the composer. The operator's abort is Ctrl-C in the session's terminal — one byte the line
+  discipline turns into `SIGINT`, with no request at all — and rung 1 has nothing to ask a terminal-hosted agent:
+  `clear_queue` and `abort` answer `NO_PROMPT_CHANNEL` there, so a climb goes straight to the grace and then to rung 2
+  (ADR-0137, ADR-0141). Rung 2 is untouched and is still climbed by the delete, the disk cap and the token budget, none
+  of which has a keyboard to press.
 - `SessionBackend` is now ten methods. `steer` and `resume` had no caller when this was written;
   gave `steer` one (**see ADR-0021**) and a later change owns `resume`, which is why the methods were added with
   the trait rather than with their callers.

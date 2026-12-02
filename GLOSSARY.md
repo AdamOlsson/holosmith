@@ -270,12 +270,17 @@ the row `deleting`, with the answer's `kept` sentence under its facts, until the
 _Avoid_: Dashboard, home page, console, session list page
 
 **Session screen**:
-The page for one session: its state badge and reason, its transcript, the composer and the **Changes sheet**. A
-session is deleted from its row on the **sessions screen**, not from here. Its path names the **machine that owns
-the session** — `/sessions/<id>` for this one and `/hosts/<host>/sessions/<id>` for another's — so a reload lands on
-the same machine's transcript and every request the screen makes is made against that name. Its first answer is
-`GET /api/sessions/:id` (through the hub's prefix when the session is a peer's) and everything after that arrives on
-the session's stream; the path is read from the address, not from a router.
+The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does
+not draw — a way back to the **sessions screen** in the head, the state badge with its reason, the meta row with the
+**preview** link, the **Changes sheet**, the **terminal keys** under the pane, and the retiring **transcript** below
+them (ADR-0143). It composes no keystroke and no prompt of its own: there is no prompt box, steering is typing, and
+**abort** is Ctrl-C — the three requests it still posts are the **Changes sheet**'s own actions. A session is resumed by
+its row on the sessions screen and deleted from that same row, never from here. Its path names the
+**machine that owns the session** — `/sessions/<id>` for this one and `/hosts/<host>/sessions/<id>` for another's — so
+a reload lands on the same machine's terminal and every request the screen makes is made against that name. Its first
+answer is `GET /api/sessions/:id` (through the hub's prefix when the session is a peer's) and everything after that
+arrives on the session's stream; the path is read from the address, not from a router. The page does not scroll: the
+pane scrolls its own scrollback and the **Changes sheet** its own body.
 _Avoid_: Detail page, viewer, session viewer
 
 **Computers screen**:
@@ -304,20 +309,34 @@ promote button, and the job — its last lines while it runs and its ending when
 rather than a card on the **Computers** screen even though that one owns "what is this machine running" for every
 machine, because a promotion's job prints for about 45 minutes and its lines do not fit in a card: this machine's card
 carries one sentence and a link here instead. The button is drawn and disabled rather than hidden, with the sentence
-that says why (a hub, a job already under way, a draining machine, or the API's own refusal — the **Composer**'s
-affordance rule, one screen over), and the wait is stated **before** the press; a press sends the commit the page
-rendered, so a `master` that moved while the page was open is a `422` and not a promotion nobody saw. Its two reads are
-`GET /api/update/candidate` and `GET /api/update`, the second polled while a job is under way; a report whose `since`
-is before the press's own `202` is the previous run and is not rendered as this one.
+that says why (a hub, a job already under way, a draining machine, or the API's own refusal — `promoteOffered`'s rule,
+and the same shape as every other offered action's), and the wait is stated **before** the press; a press sends the
+commit the page rendered, so a `master` that moved while the page was open is a `422` and not a promotion nobody saw.
+Its two reads are `GET /api/update/candidate` and `GET /api/update`, the second polled while a job is under way; a
+report whose `since` is before the press's own `202` is the previous run and is not rendered as this one.
 Its rules are `web/src/service.ts`'s — `promoteOffered`, `candidateText`, `endingText`, `jobHead`, `jobLines`,
 `isThisRun` — with tests in `web/test/service.test.ts`, its DOM is `main.ts`'s `serviceSection`, and its path is
 `push.ts`'s `SERVICE_PATH`. A `hub` has no service of its own: it answers `GET /api/update/candidate` `403`, and
 `GET /api/update` `404` until a job of this release has written a report.
 _Avoid_: Update screen, deploy screen, promote page, release page
 
-**Composer**:
-The session screen's box of guidance and the four actions it offers: prompt, steer, abort and resume. Which of the four exist is the state's (`affordances`): prompt on `idle`, steer and abort on `running`, resume on `stopped` and `error`, and none on `starting` or `deleting`.
-_Avoid_: Input bar, message box, chat box, prompt bar
+**Terminal keys**:
+The row under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that asks the pane for the
+on-screen keyboard again. They are keystrokes and not a second input path — a key puts the same byte into the same
+stream a finger would, through the pane's own `onData` — and they are drawn only for a session this machine owns,
+because a key writes into the pane and a peer's session has none here (ADR-0143). Their rules are `web/src/keys.ts`'s
+and are tested with no DOM: what one key sends — an arrow is `ESC [ A` normally and `ESC O A` while a program asked for
+application cursor keys, which the pane is asked for at the moment of the press — and what a **sticky Ctrl** does.
+_Avoid_: Keyboard toolbar, key bar, shortcut bar, soft keyboard
+
+**Sticky Ctrl**:
+The **terminal keys**' one state: the Ctrl button arms it, and the next keystroke is turned into that keystroke's
+control byte — `c`/`C` → `0x03`, which is Ctrl-C and the byte a terminal's line discipline turns into `SIGINT`; `[` →
+`ESC`; `?` → `DEL`; any letter → `0x01`–`0x1a`. A phone keyboard produces letters and no control byte, so a chord has
+to be armed and spent rather than held. It is spent by every keystroke, including one with no control form (which is
+sent as it was typed rather than swallowed), and a key **button** lets it go and sends its own sequence untransformed.
+Its machine names are `Ctrl`, `controlByte` and `sequence` in `web/src/keys.ts` (ADR-0143).
+_Avoid_: Ctrl lock, modifier, meta key, chord
 
 **Turn**:
 One prompt-to-settled cycle inside a session.
@@ -343,7 +362,10 @@ Adding guidance to a turn that is already running. A steer changes no state: it 
 _Avoid_: Interrupt, inject, redirect
 
 **Abort**:
-Ending a turn early, on request or by timeout. The work is the abort ladder's.
+Ending a turn early. For a session whose agent is on a **terminal** the operator's path is Ctrl-C, one byte the line
+discipline turns into `SIGINT` for the program that owns the pty, and no request is made at all; the **abort ladder**'s
+rung 2 is what ends a turn nothing can type into — a delete, the **session disk cap**, the **token budget** — through
+`Ladder::end_turn` (ADR-0143).
 _Avoid_: Cancel, kill, stop
 
 **Abort ladder**:
@@ -401,7 +423,10 @@ The decision spec item 6 makes about a container that stopped: with the **expect
 _Avoid_: Exit code, exit status, death, crash detection
 
 **Resume**:
-Bringing a stopped (or failed) session back under the same id: the transition table's `resume` row takes it to `starting`, and provisioning walks it to `idle`. It is the operator's action on a `stopped` or `error` session, and the page performs it under a request that was refused with `session_stopped` or `session_error`.
+Bringing a stopped (or failed) session back under the same id: the transition table's `resume` row takes it to
+`starting`, and provisioning walks it to `idle`. It is the operator's action on a `stopped` or `error` session and a
+**row action** on the **sessions screen** — `resumeOffered` is the rule that draws the button in those two states and no
+other — because it is a request about a session whose container is gone rather than a keystroke (ADR-0143).
 _Avoid_: Restart, reopen, revive, unpause, wake
 
 **Live session**:

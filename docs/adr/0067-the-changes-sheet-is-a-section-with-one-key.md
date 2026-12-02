@@ -156,9 +156,10 @@ claim testable.)
 ## D9 — the sheet's only state is what the server said last
 
 Two closure variables (the last answer, the last row state) plus three transient facts the body's own actions set
-(the selected path, a `busy` flag, a refusal's `conflict` pair). They are the composer's `canPrompt` class of
-value — derived from the last update, re-derived on every render, with no lifetime of their own — and
-`render()` decides every element's state from them on every pass, so a button cannot stay enabled after the
+(the selected path, a `busy` flag, a refusal's `conflict` pair). They are derived from the last update, re-derived on
+every render, with no lifetime of their own — **amended by ADR-0143:** that class of value was the composer's
+`canPrompt` when this was written, and the composer is gone, so the examples are `scroll.ts`'s latch and `keys.ts`'s
+arming — and `render()` decides every element's state from them on every pass, so a button cannot stay enabled after the
 answer that disabled it.
 
 `busy` exists because a re-render happens while a request is in flight: without it, the merge's own 202-triggered
@@ -167,8 +168,10 @@ two prompts each disable their own buttons, and Merge and Publish use their own 
 the hub's (ADR-0065 D8, ADR-0066 D12), and a blanket timeout on the shared `post` helper would cut the
 delete's own `abort_grace` wait.
 
-The sheet does not resume a session for its prompts: the composer owns that ladder. A prompt sent to a
-stopped session answers `409 session_stopped`, and that sentence names the step (resume it first).
+The sheet does not resume a session for its prompts. A prompt sent to a stopped session answers
+`409 session_stopped`, and that sentence names the step (resume it first). **Amended by ADR-0143:** the sentence used to
+say "the composer owns that ladder", and the composer and its resume-and-retry helper are gone; Resume is the session
+row's action now, so the sheet's prompts still point at the row and never resume anything themselves.
 
 ## D10 — `case_changes_screen` measures the shipped artifact, and the rules are `npm test`'s
 

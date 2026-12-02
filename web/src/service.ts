@@ -148,8 +148,9 @@ export function candidateText(facts: CandidateFacts): string {
   return `\`master\` is ${facts.candidate.commit} (${facts.candidate.tag}), and the tree is clean`;
 }
 
-// Whether the page offers the button, and the one sentence that says why not — the composer's `canPrompt` rule, one
-// screen over: the control is drawn and disabled rather than hidden, because the reason is what the operator needs.
+// Whether the page offers the button, and the one sentence that says why not: the control is drawn and disabled rather
+// than hidden, because the reason is what the operator needs — the shape every offered action on the app's screens has
+// (`createOffered`, `resumeOffered`, `hostForceOffered`).
 //
 // The order is the machine's own facts first (a hub promotes nothing whatever it says, then a job already running,
 // then the drain), and the candidate last: a machine that could not start a promotion at all is the sentence that

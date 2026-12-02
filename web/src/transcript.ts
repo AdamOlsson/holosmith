@@ -481,24 +481,15 @@ export function budgetNotice(spend: Spend): string | null {
   return "no usage reported — the token budget has nothing to count";
 }
 
-// Which of the composer's actions this state offers. Steer and Abort belong to a running turn
-// (spec item 8's `running` row): nowhere else has anything to steer or abort. Prompting is the
-// `idle` row's trigger, and `starting` is a provisioning step away from it. Resuming is the
-// `stopped` and `error` rows' trigger — the transition table's only two `resume` rows.
-export type Affordances = {
-  prompt: boolean;
-  steer: boolean;
-  abort: boolean;
-  resume: boolean;
-};
-
-export function affordances(state: SessionState): Affordances {
-  return {
-    prompt: state === "idle",
-    steer: state === "running",
-    abort: state === "running",
-    resume: state === "stopped" || state === "error",
-  };
+// Whether a session's row offers Resume: the transition table's only two `resume` rows are `stopped` and `error`, and
+// every other state either has a container already or has no way back at all (`deleting`).
+//
+// It is a row action and not a terminal one (ADR-0143): a resume is a request about a session whose container is gone,
+// not a keystroke, and the row is where a session is acted on once the screen above it is a terminal. That is why this
+// replaced `affordances`: prompt, steer and abort were the composer's, and all three are keystrokes now — typing, typing,
+// and Ctrl-C.
+export function resumeOffered(state: SessionState): boolean {
+  return state === "stopped" || state === "error";
 }
 
 // How much of a reason the badge shows, in characters.
@@ -696,6 +687,16 @@ export const CANCEL_LABEL = "Cancel";
 // shipped bundle, where a case greps for them.
 export function deleteSessionLabel(id: string): string {
   return `Delete session ${id}`;
+}
+
+// What a row's Resume button says, and its accessible name with the row's id in it.
+//
+// The same split the trash button's has, for the same reason: "Resume" is what a thumb reads, and a screen reader
+// hearing ten buttons called "Resume" with no way to tell which row is the thing an id in the name fixes.
+export const RESUME_LABEL = "Resume";
+
+export function resumeSessionLabel(id: string): string {
+  return `Resume session ${id}`;
 }
 
 // What a session's Internet access says on its screen.
@@ -1455,9 +1456,9 @@ export function targetNoKeyNotice(host: string, keys: KeyFacts): string | null {
   return host === LOCAL_HOST ? noKeyNotice(keys) : null;
 }
 
-// What a session's page says under the sentence when the machine that owns it did not answer at all. The
-// four composer actions, the delete and the Changes sheet are all requests to that a machine, so the page offers
-// none of them: this sentence is why there is nothing else on the screen.
+// What a session's page says under the sentence when the machine that owns it did not answer at all. The pane, the keys,
+// the delete and the Changes sheet are all requests to that machine, so the page offers none of them: this sentence is
+// why there is nothing else on the screen.
 export const AWAY_DETAIL =
   "every action on a session is a request to the machine that owns it, so they are offered again once it answers";
 

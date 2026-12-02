@@ -3,8 +3,11 @@
 // **Why a module rather than the library in `main.ts`.** xterm.js is the app's first runtime dependency, and the
 // choice is meant to stay reversible in a file rather than turn into a rewrite: the alternatives speak this same API
 // (the replay test drives `@xterm/headless`, which is this emulator under node), so the page knows a pane through
-// seven functions and none of them is named after the library. `open(element)` is the entry, and the object it
-// answers is `write`, `onData`, `onResize`, `fit`, `focus`, `dispose` — the whole surface a screen needs and no more.
+// nine functions and none of them is named after the library. `open(element)` is the entry, and the object it
+// answers is `write`, `onData`, `onResize`, `fit`, `focus`, `blur`, `input`, `applicationCursorKeys`, `dispose` — the
+// whole surface a screen needs and no more. Three of those arrived with the screen's chrome (ADR-0143): a back link
+// has to take the keyboard away, a key button has to arrive as a keystroke, and an arrow key has to be spelled the
+// way the program currently inside the terminal asked for.
 //
 // **What this module does not own is the connection.** A pane's bytes arrive on the terminal channel and a close code
 // says why they stopped (ADR-0138, ADR-0140); `main.ts` owns that socket, hands this module the bytes of a recording
@@ -84,7 +87,7 @@ type ScreenTheme = {
 /**
  * One screen's terminal, and the whole of what a caller may ask of it.
  *
- * The seven functions are the interface the library is kept behind: a pane is not an emulator, so nothing here names
+ * The nine functions are the interface the library is kept behind: a pane is not an emulator, so nothing here names
  * a library type and a replacement is a change to this file.
  */
 export type Pane = {
@@ -100,6 +103,29 @@ export type Pane = {
   /** Recompute the grid from the box. The pane does this itself on a resize; this is for a box that moved quietly. */
   fit(): void;
   focus(): void;
+  /**
+   * Give the keyboard back. A page that navigates with the emulator's hidden textarea still focused leaves the screen
+   * where the keyboard put it — iOS keeps the visual viewport shrunk — so the link that leaves this screen asks for
+   * this first, and the navigation follows.
+   */
+  blur(): void;
+  /**
+   * Put bytes into the terminal as if they had been typed: what a key button sends.
+   *
+   * The second argument is what says whose bytes these are. The data reaches `onData` either way — that is what makes
+   * a key a keystroke rather than a second way into the session — but the library treats it as *user* input only when
+   * it is told to: `wasUserInput` defaults to true and `false` says the bytes are a feed rather than an operator's
+   * keystroke, which skips the library's own user-input behaviour. A key button passes `true`, because the bytes are
+   * exactly a keystroke, and then the row puts the same byte into the same stream as the keyboard does.
+   */
+  input(data: string, wasUserInput?: boolean): void;
+  /**
+   * Whether the program inside the terminal has asked for application cursor keys (`DECCKM`), which changes what an
+   * arrow key is: `ESC O A` while it is set and `ESC [ A` while it is not. Read at the moment of the press and never
+   * cached, because the program that asked is the program that may exit — and a cached answer sends the wrong
+   * spelling, which a program reads as the two characters `OA` rather than a cursor move.
+   */
+  applicationCursorKeys(): boolean;
   dispose(): void;
 };
 
@@ -168,6 +194,12 @@ type Emulator = {
   loadAddon(addon: unknown): void;
   onData(listener: (data: string) => void): { dispose(): void };
   onResize(listener: (size: Grid) => void): { dispose(): void };
+  blur(): void;
+  input(data: string, wasUserInput?: boolean): void;
+  // The modes a program sets on the terminal, of which one changes what a key means: `applicationCursorKeysMode` is
+  // `DECCKM`, and it is the only one this module reads. Narrow on purpose — the library exposes ten, and a member here
+  // that nobody calls is a member every stub would have to invent.
+  modes: { applicationCursorKeysMode: boolean };
 };
 
 /** The page's own seam: the library, its CSS custom properties, and the visible page. */
@@ -307,6 +339,9 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
     },
     fit,
     focus: () => emulator.focus(),
+    blur: () => emulator.blur(),
+    input: (data, wasUserInput) => emulator.input(data, wasUserInput),
+    applicationCursorKeys: () => emulator.modes.applicationCursorKeysMode,
     dispose: () => {
       unwatch();
       unwatchScheme();

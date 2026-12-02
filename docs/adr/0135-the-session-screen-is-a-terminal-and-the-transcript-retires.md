@@ -198,9 +198,10 @@ keyboard is the normal input, so the keyboard that is always there is the better
 one that reaches a curses prompt at all.
 
 What survives is named rather than assumed. **Resume** stays and is a **row action**, not a terminal one: a
-session whose container is gone is resumed from the sessions screen and from the session screen's own state, and
-nothing about that is typing. And the chrome keeps a small set of **terminal keys** — Esc, Tab, Ctrl, and the
-four arrows — which are keystrokes and not a second input path: they put the same byte into the same stream.
+session whose container is gone is resumed from the sessions screen, and nothing about that is typing. (The screen
+itself carried one until ADR-0143 retired the composer that held it; the row's is the only one now.) And the chrome
+keeps a small set of **terminal keys** — Esc, Tab, Ctrl, and the four arrows — which are keystrokes and not a second
+input path: they put the same byte into the same stream.
 
 ## D7 — the spend line goes, and Holosmith stops printing a number it does not compute
 

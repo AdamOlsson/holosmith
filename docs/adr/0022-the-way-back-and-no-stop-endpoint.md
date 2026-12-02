@@ -68,6 +68,14 @@ and an abort is not one of them. Four details are deliberate:
 - **The badge follows the row, not the retry.** The 202s carry the row, so `showState` is called with
   what the server actually said, and the stream continues to be the authority afterwards.
 
+**Amended by ADR-0143:** the page's half of this section is gone with the prompt box the retry rule served. Resume is a
+**row action** now — the rule that draws its button is `resumeOffered`, and it is the row's own state that shows and
+hides it — and the resume-and-retry helper went with the box: the `409 session_stopped`/`session_error` branch, the
+"wait for `idle`, with a bound" ten-second poll and the state matrix (`affordances`) all retired, because there is no
+prompt or steer left on that screen to retry. What stands is the decision this ADR is: the empty-body
+`POST /api/sessions/{id}/resume`, the table's two `resume` rows, the cap checked before the transition, and the badge
+following the rows the answers carry.
+
 ## Two deferrals this story cannot close, recorded so they are not rediscovered
 
 **Spec item 8's `error` row is conditional** — `| error | resume (clone present) | starting |` — and the

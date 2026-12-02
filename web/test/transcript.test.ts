@@ -1,7 +1,7 @@
 // The transcript's rules, folded over synthetic frames. There is no browser on the machine these
 // gates run on, so these are the tests the session screen gets: the wire format the producer
 // emits, the append-or-replace rule per message id, a tool call's own block and order, a message's
-// usage, the turn boundary, the composer's affordance matrix and the 10k-delta budget (ADR-0018).
+// usage, the turn boundary, the row's resume rule and the 10k-delta budget (ADR-0018).
 //
 // Run with `npm test` in `web/`: node 24's own test runner, which strips the types. No dependency and
 // no lock-file change (ADR-0017). This file sits outside `src`, so `tsc --noEmit` does not typecheck
@@ -39,8 +39,8 @@ import {
   NEVER_CHECKED,
   NO_DETAIL,
   REASON_MAX,
+  RESUME_LABEL,
   Transcript,
-  affordances,
   budgetNotice,
   PROJECT_REFUSALS,
   CANCEL_LABEL,
@@ -49,6 +49,8 @@ import {
   createFailure,
   deletedNotice,
   deleteSessionLabel,
+  resumeOffered,
+  resumeSessionLabel,
   FORCED_DELETE_LABEL,
   UNSAVED_WORK_NOTICE,
   DAY,
@@ -409,27 +411,25 @@ test("a delta with no text changes nothing, but its block still exists", () => {
   assert.deepEqual(transcript.order(), ["m1"]);
 });
 
-test("Steer and Abort exist only while a turn runs", () => {
-  const none = { prompt: false, steer: false, abort: false, resume: false };
-  assert.deepEqual(affordances("running"), { ...none, steer: true, abort: true });
-  assert.deepEqual(affordances("idle"), { ...none, prompt: true });
-  assert.deepEqual(affordances("starting"), none);
-  assert.deepEqual(affordances("deleting"), none);
-});
-
-test("Resume exists in exactly the two states the transition table resumes from", () => {
-  // the table has two `resume` rows — `stopped` and `error` — so those are the two states whose
-  // one action is Resume, and no other state offers it.
+test("a row offers Resume in exactly the two states the transition table resumes from", () => {
+  // The table has two `resume` rows — `stopped` and `error` — so those are the two states whose row carries the button,
+  // and every other state either has a container already or has no way out at all.
   for (const state of ["stopped", "error"] as SessionState[]) {
-    assert.deepEqual(
-      affordances(state),
-      { prompt: false, steer: false, abort: false, resume: true },
-      state,
-    );
+    assert.equal(resumeOffered(state), true, state);
   }
   for (const state of ["starting", "idle", "running", "deleting"] as SessionState[]) {
-    assert.equal(affordances(state).resume, false, state);
+    assert.equal(resumeOffered(state), false, state);
   }
+});
+
+test("a row's Resume button is named per row, and the trash's rule is its precedent", () => {
+  // One button per row means ten buttons called "Resume" unless the name carries the row: a screen reader hears the id
+  // and knows which session it is about, and the row the button sits on is the only place that id is on screen.
+  assert.equal(resumeSessionLabel("0123456789abcdef"), "Resume session 0123456789abcdef");
+  assert.notEqual(resumeSessionLabel("a"), resumeSessionLabel("b"));
+  // What the button says is the word a thumb reads, and it is the word the accessible name starts with.
+  assert.equal(RESUME_LABEL, "Resume");
+  assert.ok(resumeSessionLabel("ab").startsWith(RESUME_LABEL));
 });
 
 test("the stream is the ADR-0014 path and no resume parameter is invented", () => {
