@@ -72,6 +72,14 @@ body {
   color: var(--screen-ink);
 }
 
+/* No page-level scroll on the session screen (ADR-0143 D1): the terminal scrolls its own scrollback and the transcript
+   its own few lines, and a page that also moved under a finger already scrolling the pane is two scrollers for one
+   gesture. `:has` rather than a class the screen sets, because every other screen *is* a document that scrolls: a class
+   left on `body` by a screen that forgot to remove it is a bug that only shows up on the screen after it. */
+body:has(> #app > .session-screen) {
+  overflow: hidden;
+}
+
 /* A column, so that the one screen whose body is a terminal can take what the chrome leaves. Every other screen is a
    document that grows downward, which is what `flex: none` on its children says: a block is sized by its content and
    the page scrolls under it. */
@@ -289,7 +297,7 @@ button:disabled {
 }
 
 
-/* The session screen: one transcript, one composer. */
+/* The session screen: the terminal, the chrome around it, and the retiring transcript beneath it (ADR-0143). */
 .session-link {
   color: inherit;
   text-decoration: none;
@@ -299,8 +307,13 @@ button:disabled {
   text-decoration: underline;
 }
 
+/* The way back to the sessions screen, and the only control on this page that is not about this session. It is 44
+   pixels tall because a thumb on a phone is the hand it is hit with, it does not shrink at all — a squeezed link wraps
+   into two lines of escape text — and it keeps its place in the head rather than scrolling away with the pane. */
 .back {
   display: inline-block;
+  flex: none;
+  white-space: nowrap;
   min-height: 44px;
   line-height: 44px;
   color: inherit;
@@ -324,13 +337,13 @@ button:disabled {
 
 /* The pane's box, and the paper the terminal is drawn on: the palette's, so the screen around it and the screen inside
    it are one surface. `overflow: hidden` is the box's own promise that the grid fits in it rather than spilling over
-   the composer.
+   the key row under it.
 
    The floor is the pane's, and it is why the transcript below yields rather than the other way round: `12rem` is a
-   desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the composer below have
-   already taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole
-   deficit — `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a
-   clipped empty box with the retiring transcript keeping the height. */
+   desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the keys below have already
+   taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
+   `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a clipped
+   empty box with the retiring transcript keeping the height. */
 .session-screen > .terminal-pane {
   flex: 1;
   min-height: min(12rem, 25vh);
@@ -352,6 +365,44 @@ button:disabled {
   align-items: baseline;
 }
 
+/* The terminal's keys: the row under the pane, for the keystrokes a phone's keyboard cannot produce (ADR-0143). It
+   never wraps — a second row of keys eats the pane on exactly the phone that has least of it — so a screen too narrow
+   for eight keys scrolls the row sideways instead, and `overscroll-behavior-x` keeps that scroll from running on into
+   the page. Every key is the global `button`'s 44-pixel target, and `flex: none` is what keeps it that size. */
+.key-row {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.25rem 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.key-row .terminal-key {
+  flex: none;
+  min-width: 44px;
+  padding: 0 0.5rem;
+  font-weight: 500;
+}
+
+/* Ctrl is armed rather than pressed, and the arming has to be visible: the filled key is what says the next keystroke
+   is a control byte, and it is the same `aria-pressed` a screen reader is told. `aria-pressed` and not a class, because
+   the state is the arming's own and it moves in a place no button handler sees: `keys.ts`'s `Ctrl.watch` is what repaints
+   this, for a press and for the keystroke that spends the arming alike (ADR-0143 D2). */
+.key-row .terminal-key[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 25%, transparent);
+  border-color: currentColor;
+}
+
+/* The sheet is the one child of this screen that can outgrow it: it folds open above the pane, and the page around it
+   does not scroll (`body:has(...)` above). `0 1 auto` and `min-height: 0` make the sheet the row that yields — the pane
+   keeps its floor, because the terminal is what the screen is for — and `overflow-y: auto` is what keeps the sheet's own
+   buttons reachable once it has yielded as far as it can. */
+.session-screen > .changes {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .transcript {
   display: flex;
   flex-direction: column;
@@ -359,7 +410,7 @@ button:disabled {
   margin: 1rem 0;
   max-height: 60vh;
   overflow-y: auto;
-  /* A growing transcript must not push the composer off a phone's screen. */
+  /* A growing transcript must not push the keys off a phone's screen. */
   overscroll-behavior: contain;
   /* No `scroll-behavior: smooth` here, deliberately: the latch in `scroll.ts` owns `scrollTop`, and an animation
      per delta would lag a streaming turn and make "is the pane at the bottom" false mid-flight, which unlatches. */
@@ -450,8 +501,9 @@ button:disabled {
 }
 
 /* The operator's guidance, drawn where it landed in the turn: its own block, marked so it is
-   never mistaken for something the agent said, and its text keeps the line breaks the composer's
-   textarea produced — the same rule `.text` follows. */
+   never mistaken for something the agent said, and its text keeps the line breaks the guidance had — the same rule
+   `.text` follows. Nothing on this screen sends one any more (steering is typing, ADR-0135 D6), so this block is the
+   machine's record of a frame rather than the page's own echo. */
 .steer {
   border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
   padding-left: 0.75rem;
@@ -516,28 +568,6 @@ button:disabled {
   border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   padding-top: 0.5rem;
   margin-top: 0.25rem;
-}
-
-.composer {
-  position: sticky;
-  bottom: 0;
-  background: var(--screen-paper);
-  padding-top: 0.5rem;
-}
-
-.actions {
-  display: flex;
-  gap: 0.5rem;
-}
-
-textarea {
-  font: inherit;
-  padding: 0.625rem 0.75rem;
-  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
-  border-radius: 0.375rem;
-  background: transparent;
-  color: inherit;
-  resize: vertical;
 }
 
 .notice {

@@ -1,12 +1,14 @@
 // The app shell: the screens that share one header and one stream. `/` is the machine's health, the
-// session list and the new-session form; `/sessions/<id>` is one session with its live transcript
+// session list and the new-session form; `/sessions/<id>` is one session's terminal and the chrome around it.
 // Every value either screen shows came from a response or from a stream frame, so a
 // reconnect has nothing to reconcile and there is no cache to invalidate (ADR-0017). The one value
 // the list keeps that is not on screen is the pending Idempotency-Key a retry has to repeat.
 //
 // The transcript's rules — what a frame means, one block per message id, append-or-replace — live in
 // `transcript.ts` and are tested without a DOM (ADR-0018). This file only turns those changes into
-// nodes, which is why every delta is one appended text node and nothing is ever re-rendered.
+// nodes, which is why every delta is one appended text node and nothing is ever re-rendered. The terminal's own
+// rules are two modules: the pane is `terminal.ts`'s (ADR-0142) and the keystrokes a phone cannot type are
+// `keys.ts`'s (ADR-0143).
 
 import {
   CANCEL_LABEL,
@@ -32,12 +34,12 @@ import {
   RESOLVE_ASKED,
   RESOLVE_LABEL,
   RESOLVE_PROMPT,
+  RESUME_LABEL,
   STRATEGIES,
   TRANSCRIPT_EVENTS,
   Transcript,
   UNSAVED_WORK_NOTICE,
   AWAY_DETAIL,
-  affordances,
   awaySentence,
   isAwayCode,
   apiPath,
@@ -78,6 +80,8 @@ import {
   reachText,
   registryMissing,
   relativeTime,
+  resumeOffered,
+  resumeSessionLabel,
   sessionActionPath,
   sessionCounts,
   sessionCountsText,
@@ -149,9 +153,12 @@ import {
   type Candidate,
   type Report,
 } from "./service";
-// The pane's emulator, and the app's only import of it: every other module knows one by its seven functions
+// The pane's emulator, and the app's only import of it: every other module knows one by its nine functions
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
+// The terminal's keys: what a key sends and what a sticky Ctrl does, which are rules a node test can measure and a
+// screen cannot show (`keys.ts`, ADR-0143).
+import { Ctrl, KEYS, sequence, type KeyId } from "./keys";
 
 type Health = {
   name: string;
@@ -375,7 +382,22 @@ function sessionRow(session: Session, ttlDays: number, host: string): HTMLLIElem
     openDeleteDialog(row);
   });
 
-  row.append(main, remove);
+  // Resume, the row's third control and the one a session screen no longer has: a resume is a request about a session
+  // whose container is gone, not a keystroke, so it belongs where every other thing done to a session is done — the row
+  // (ADR-0133's rule, one action over; ADR-0143 D3). Like the trash it is the link's sibling, because a button inside an
+  // `<a>` is invalid nesting and the tap would navigate.
+  const resume = make("button", "session-resume", RESUME_LABEL);
+  resume.type = "button";
+  resume.title = RESUME_TITLE;
+  resume.setAttribute("aria-label", resumeSessionLabel(session.id));
+  // The transition table's two `resume` rows and no others: a row that is alive has a container already, and a
+  // `deleting` one has no way out at all.
+  resume.hidden = !resumeOffered(session.status);
+  resume.addEventListener("click", () => {
+    void sendResume(row);
+  });
+
+  row.append(main, resume, remove);
   syncStream(row, session.status);
   return row;
 }
@@ -464,9 +486,9 @@ function applyStatus(row: HTMLLIElement, frame: StatusFrame): void {
 }
 
 // What one row's state means, written into the nodes that carry it: the badge, the step line, the retention
-// detail, and the trash button a transition can take away. One function because a frame and a delete's 202 are
-// two answers about one row, and a second writer of the same nodes is the pair that drifts (`stoppedDetail`
-// serves the row's build and its patch the same way).
+// detail, and the two buttons a transition can take away (the trash, and the Resume the state stops offering). One
+// function because a frame, a delete's 202 and a resume's 202 are answers about one row, and a second writer of the
+// same nodes is the pair that drifts (`stoppedDetail` serves the row's build and its patch the same way).
 function patchRowState(row: HTMLLIElement, status: SessionState, reason: string | null): void {
   const state = row.querySelector<HTMLElement>(".state");
   if (state !== null) {
@@ -505,6 +527,12 @@ function patchRowState(row: HTMLLIElement, status: SessionState, reason: string 
   const remove = row.querySelector<HTMLElement>(".session-delete");
   if (remove !== null) {
     remove.hidden = status === "deleting";
+  }
+  // Resume is the same kind of fact about the same row: it exists in the two states the transition table resumes from,
+  // and a row that moves into or out of one of them is drawn by this write rather than by a reload (ADR-0143 D3).
+  const resume = row.querySelector<HTMLElement>(".session-resume");
+  if (resume !== null) {
+    resume.hidden = !resumeOffered(status);
   }
 }
 
@@ -1419,8 +1447,9 @@ function applyChange(
     return;
   }
   // A steer is one block drawn from one frame: no id, nothing a later frame updates, and its text is
-  // set once rather than appended to (ADR-0021). The composer's guidance appears where it landed in
-  // the turn, which is what "the transcript shows what was delivered and when" means.
+  // set once rather than appended to (ADR-0021). The guidance appears where it landed in the turn, which is what
+  // "the transcript shows what was delivered and when" means — and it is now the machine's frame alone, because the
+  // page no longer sends a steer: steering is typing into the terminal (ADR-0135 D6, ADR-0143).
   if (change.op === "steer") {
     const block = make("article", "steer");
     block.append(make("div", "steer-label", "You"), make("div", "steer-text", change.text));
@@ -1519,276 +1548,6 @@ function applyChange(
   replaceKind(block.nodes.thinking, change.thinking);
 }
 
-// The composer: one box of guidance and the three things that can be done with it. Prompting is the
-// `idle` row's trigger and steering and aborting are a running turn's, so the buttons exist in one
-// state each (`affordances`). All three post for real: the prompt, the abort and the
-// steer, which is the one whose frame the page also draws into the transcript.
-type Composer = { element: HTMLElement; update: (state: SessionState) => void };
-
-// `showState` patches the screen's badge from a row the prompt's answer carried, so a 202 says
-// `running` before the stream has said anything.
-// `host` is the machine the session lives on: every request below is made against it, so one closure
-// carries it rather than each of the six `fetch` calls spelling the prefix.
-function composerSection(
-  host: string,
-  id: string,
-  showState: (state: SessionState, reason: string | null) => void,
-): Composer {
-  const section = make("section", "composer");
-  const form = document.createElement("form");
-  const guidance = document.createElement("textarea");
-  guidance.name = "guidance";
-  guidance.rows = 3;
-  guidance.placeholder = "Tell the agent what to do…";
-  const label = make("label", "field");
-  label.append(make("span", "field-name", "Guidance"), guidance);
-
-  const prompt = make("button", "", "Prompt");
-  prompt.type = "submit";
-  const steer = make("button", "secondary", "Steer");
-  steer.type = "button";
-  const abort = make("button", "danger", "Abort");
-  abort.type = "button";
-  const resume = make("button", "secondary", "Resume");
-  resume.type = "button";
-  const actions = make("div", "actions");
-  actions.append(prompt, steer, abort, resume);
-
-  const notice = make("p", "notice");
-  notice.hidden = true;
-  const say = (message: string): void => {
-    notice.textContent = message;
-    notice.hidden = false;
-  };
-
-  // The two states the transition table has a `resume` row for, so the two refusals a resume can fix
-  // Everything else is the operator's to act on.
-  const RESUMABLE = new Set(["session_stopped", "session_error"]);
-
-  // Wait until the row says `idle`, which is what a retried prompt or steer needs after a resume's
-  // 202 put the session in `starting`. The stream moves the badge; this poll only bounds the wait, so
-  // a session that never comes back leaves the retry unsent instead of looping.
-  const waitIdle = async (): Promise<boolean> => {
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      const response = await fetch(sessionPath(host, id), { headers: { accept: "application/json" } });
-      if (response.ok) {
-        const row = (await response.json()) as Session;
-        showState(row.status, row.status_reason);
-        update(row.status);
-        if (row.status === "idle") {
-          return true;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    return false;
-  };
-
-  // One POST, with the story's resume-and-retry rule: a `session_stopped` or `session_error` refusal
-  // resumes the session once, waits for it to be idle, and sends the same request once more. Anything
-  // else — and a retry that is refused again — is answered to the caller.
-  type PostResult = { envelope: ErrorEnvelope | null; row: Session | null };
-
-  // `action` is the route's own word (`prompt`, `abort`, `steer`, `resume`): `sessionActionPath` is the one spelling of
-  // a session's action on the machine that owns it.
-  const post = async (
-    action: string,
-    body?: string,
-    mayResume = true,
-    retried = false,
-  ): Promise<PostResult> => {
-    const response = await fetch(sessionActionPath(host, id, action), {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-      body,
-    });
-    if (response.ok) {
-      // Every one of these answers the row it acted on, so the badge can follow the 202 rather than
-      // waiting for the stream to catch up (kept for all four).
-      return { envelope: null, row: (await response.json()) as Session };
-    }
-    const envelope = (await response.json()) as ErrorEnvelope;
-    if (!mayResume || retried || !RESUMABLE.has(envelope.code)) {
-      return { envelope, row: null };
-    }
-    const resumed = await fetch(sessionActionPath(host, id, "resume"), {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-    });
-    if (!resumed.ok) {
-      return { envelope: (await resumed.json()) as ErrorEnvelope, row: null };
-    }
-    if (!(await waitIdle())) {
-      // Not an envelope: no API answer carries a code for "the client gave up waiting", and inventing
-      // one would put a word in the operator's error matching that no server can ever send. The
-      // callers' `catch` already reports this as `unreachable`.
-      throw new Error("this session did not come back");
-    }
-    return post(action, body, mayResume, true);
-  };
-
-  // Steering is a real request: the 202 means the running turn took the guidance, and the
-  // frame it answers with puts the steer's own block in the transcript. The one refusal worth a
-  // sentence is `session_idle`: a turn that ended while the operator was typing means the guidance is
-  // a prompt, and the Prompt button is already on screen for exactly that state.
-  const steerTurn = async (): Promise<void> => {
-    steer.disabled = true;
-    try {
-      const sent = guidance.value;
-      const { envelope, row } = await post("steer", JSON.stringify({ guidance: sent }));
-      if (envelope !== null) {
-        say(
-          envelope.code === "session_idle"
-            ? "This turn has ended; send it as a prompt instead."
-            : `${envelope.code}: ${envelope.message}`,
-        );
-        return;
-      }
-      if (row !== null) {
-        showState(row.status, row.status_reason);
-      }
-      if (guidance.value === sent) {
-        guidance.value = "";
-      }
-      notice.hidden = true;
-    } catch (failure) {
-      say(`unreachable: ${String(failure)}`);
-    } finally {
-      steer.disabled = false;
-    }
-  };
-  steer.addEventListener("click", () => {
-    void steerTurn();
-  });
-  // Aborting is a real request: the 202 says the ladder accepted it and the turn ends
-  // off-request, so the badge and the buttons follow the stream rather than this answer. No body is
-  // sent — there is nothing to say — but the content type goes with it, because the guards read it
-  // on every request that changes something (ADR-0010).
-  const abortTurn = async (): Promise<void> => {
-    abort.disabled = true;
-    try {
-      // `mayResume: false`: a resume ends with the row `idle` and abort needs it `running`, so a
-      // retried abort could only answer `session_idle` — after a provisioning run nobody asked for.
-      const { envelope, row } = await post("abort", undefined, false);
-      if (envelope !== null) {
-        say(`${envelope.code}: ${envelope.message}`);
-        return;
-      }
-      if (row !== null) {
-        showState(row.status, row.status_reason);
-      }
-      say("Abort accepted: the turn is stopping.");
-    } catch (failure) {
-      say(`unreachable: ${String(failure)}`);
-    } finally {
-      abort.disabled = false;
-    }
-  };
-  abort.addEventListener("click", () => {
-    void abortTurn();
-  });
-
-  // Resuming is the one action that brings a session back: the 202 promises `starting`, the
-  // provisioner walks it back to `idle`, and the badge follows the stream. `mayResume` is false here
-  // because this *is* the resume — a refused one has nothing left to retry.
-  const resumeSession = async (): Promise<void> => {
-    resume.disabled = true;
-    try {
-      const { envelope, row } = await post("resume", undefined, false);
-      if (envelope !== null) {
-        say(`${envelope.code}: ${envelope.message}`);
-        return;
-      }
-      if (row !== null) {
-        showState(row.status, row.status_reason);
-        update(row.status);
-      }
-      notice.hidden = true;
-      if (!(await waitIdle())) {
-        say("The resume was accepted, but this session has not come back yet.");
-      }
-    } catch (failure) {
-      say(`unreachable: ${String(failure)}`);
-    } finally {
-      resume.disabled = false;
-    }
-  };
-  resume.addEventListener("click", () => {
-    void resumeSession();
-  });
-
-  // True while the badge on screen offers a prompt, so a submit that arrives while the session is
-  // running (a second tap before the frame lands) sends nothing.
-  let canPrompt = false;
-
-  const send = async (): Promise<void> => {
-    prompt.disabled = true;
-    try {
-      // The prompt, through the shared POST: a `session_stopped` refusal resumes and retries it once
-      // The 202 carries the row, now `running`, so the badge and the buttons follow it and
-      // the box is emptied, so the next prompt starts from nothing.
-      const sent = guidance.value;
-      const { envelope, row } = await post("prompt", JSON.stringify({ prompt: sent }));
-      if (envelope !== null) {
-        // The ADR-0008 envelope: the code is what the operator acts on, and the message says why.
-        say(`${envelope.code}: ${envelope.message}`);
-        return;
-      }
-      if (row !== null) {
-        showState(row.status, row.status_reason);
-        update(row.status);
-      }
-      // Only what was sent is cleared: a resume-and-retry can take ten seconds, and anything typed in
-      // the meantime is the operator's next prompt, not something to throw away.
-      if (guidance.value === sent) {
-        guidance.value = "";
-      }
-      notice.hidden = true;
-    } catch (failure) {
-      say(`unreachable: ${String(failure)}`);
-    } finally {
-      prompt.disabled = false;
-    }
-  };
-
-  // The form has no action, so its default submit is a GET of the current path with the guidance in
-  // the query string: a full reload that discards the transcript and the notice. The form swallows
-  // its own submit whether or not there is a prompt to send.
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (canPrompt && !prompt.disabled) {
-      void send();
-    }
-  });
-
-  form.append(label, actions);
-  section.append(form, notice);
-
-  // True while the line on screen is the state's own ("nothing can be sent"), so a real notice is
-  // not cleared by an update that has an action to offer.
-  let stateNotice = false;
-  const update = (state: SessionState): void => {
-    const shown = affordances(state);
-    canPrompt = shown.prompt;
-    prompt.hidden = !shown.prompt;
-    steer.hidden = !shown.steer;
-    abort.hidden = !shown.abort;
-    resume.hidden = !shown.resume;
-    // A state that offers no action says so once, instead of showing an empty button row.
-    if (!shown.prompt && !shown.steer && !shown.abort && !shown.resume) {
-      // Only two states have no action now, and each has a real reason rather than a story number.
-      const wait = state === "starting" ? "it finishes provisioning" : "it is deleted";
-      notice.textContent = `This session is ${state}; nothing can be sent until ${wait}.`;
-      notice.hidden = false;
-      stateNotice = true;
-    } else if (stateNotice) {
-      notice.hidden = true;
-      stateNotice = false;
-    }
-  };
-  return { element: section, update };
-}
-
 // The session's stream, folded into the transcript. The browser owns `Last-Event-ID` and resends the
 // last seq it saw (ADR-0014), so a reconnect resumes after what is already on screen and the page
 // needs no cursor of its own.
@@ -1804,9 +1563,9 @@ type StreamTarget = {
   transcript: HTMLElement;
   placeholder: HTMLElement;
   earlier: HTMLButtonElement;
-  // The one way a `session.status` frame patches the screen: the badge, the preview link, the composer's
-  // actions and the delete affordance (put a fourth reader on it, and a fifth copy of "where a state
-  // is written" is what the blocker was).
+  // The one way a `session.status` frame patches the screen: the badge, the preview link and the Changes sheet (put a
+  // fourth reader on it, and a fifth copy of "where a state is written" is what the blocker was). The pane is not a
+  // reader: a terminal's state is its bytes.
   showState: (state: SessionState, reason: string | null) => void;
   showSpend: (spend: Spend) => void;
   // The line that says the machine stopped answering under an open page, hidden until it does.
@@ -1815,8 +1574,8 @@ type StreamTarget = {
 
 // The transcript's pane as `scroll.ts`'s port. `scrollTop = scrollHeight` is the clamp-safe form of "go to the
 // bottom": the browser keeps the largest scrollable offset, so a pane that grew by less than a line still lands
-// at the end, and — unlike `scrollIntoView` — the assignment scrolls no ancestor, which matters because the
-// composer is sticky under this pane.
+// at the end, and — unlike `scrollIntoView` — the assignment scrolls no ancestor, which matters on a screen whose
+// column the page does not scroll (ADR-0143 D1).
 function transcriptPane(element: HTMLElement): ScrollPane {
   return {
     metrics: () => ({
@@ -2019,11 +1778,33 @@ function paneElsewhere(host: string): string {
 // The pane's own box is `style.css`'s: a flex child with a definite height, so the emulator has a box it can lose. This
 // function is called once the screen is in the document, because a box that is not laid out has no size to divide
 // into cells, and only for a session this machine owns — a session on another machine has no pane here at all.
-function openTerminal(host: string, id: string, box: HTMLElement, notice: HTMLElement): void {
+//
+// It answers a handle rather than nothing, because the chrome around the pane has to reach the emulator the socket is
+// under: the way back lets the keyboard go and the key row writes into it (ADR-0143). A reconnect disposes the emulator
+// and opens another, so the handle reads `pane` rather than holding it.
+type TerminalView = {
+  /** The pane as it is now, or `null` before the first connection and after a dispose. */
+  pane(): Pane | null;
+  /** Let the keyboard go, as the link off this screen does before it navigates. */
+  blur(): void;
+};
+
+function openTerminal(
+  host: string,
+  id: string,
+  box: HTMLElement,
+  notice: HTMLElement,
+  ctrl: Ctrl,
+): TerminalView {
   // A pane's path is the route's (`sessionActionPath`) and the scheme is the page's: an `https` page cannot open a
   // `ws://` socket, so the origin's own scheme is the one that will be upgraded.
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const url = `${scheme}//${location.host}${sessionActionPath(host, id, "terminal")}`;
+  // The terminal's keys are about characters and a keystroke arrives as bytes: `terminal.ts` encoded it a moment ago, so
+  // the decode is exact and the encode is the same one. Both are only on the armed path (see `Ctrl`), because an
+  // unarmed keystroke is already the bytes to send.
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
 
   let pane: Pane | null = null;
   let socket: WebSocket | null = null;
@@ -2080,9 +1861,13 @@ function openTerminal(host: string, id: string, box: HTMLElement, notice: HTMLEl
     box.replaceChildren();
     pane = openPane(box);
     pane.onData((bytes) => {
-      if (socket !== null && socket.readyState === WebSocket.OPEN) {
-        socket.send(bytes);
+      if (socket === null || socket.readyState !== WebSocket.OPEN) {
+        return;
       }
+      // With nothing armed the keystroke is exactly what the operator typed and goes up unchanged. With Ctrl armed it is
+      // spent here, on the first keystroke the emulator reports — which is what makes Ctrl-C reach a phone: the row arms
+      // the byte and the keyboard supplies the `c` (ADR-0143).
+      socket.send(ctrl.armed ? encoder.encode(ctrl.keystroke(decoder.decode(bytes))) : bytes);
     });
     pane.onResize((size) => {
       grid = size;
@@ -2120,6 +1905,82 @@ function openTerminal(host: string, id: string, box: HTMLElement, notice: HTMLEl
   // does not cover.
   box.addEventListener("click", () => pane?.focus());
   connect();
+  return {
+    pane: () => pane,
+    blur: () => pane?.blur(),
+  };
+}
+
+// The terminal's key row: the keystrokes a phone's keyboard cannot produce (ADR-0143). What each key sends and what a
+// sticky Ctrl does are `keys.ts`'s rules; this is the buttons, their labels and the one handler.
+//
+// The row is drawn under the pane it types into and only where this machine owns that pane, because a key is a write
+// into the emulator: a session on another machine has no emulator here, and a row of dead buttons is worse than none.
+function keyRow(ctrl: Ctrl, pane: () => Pane | null): HTMLElement {
+  const row = make("div", "key-row");
+  const buttons = new Map<KeyId, HTMLButtonElement>();
+
+  // What the Ctrl button says, read from the state itself. It is a *watcher* and not a paint the press handler calls:
+  // the arming is spent by a keystroke too, and that path has no button in it, so a handler that painted from its own
+  // press would leave an armed key over a spent arming (ADR-0143 D2).
+  const drawArmed = (): void => {
+    buttons.get("ctrl")?.setAttribute("aria-pressed", String(ctrl.armed));
+  };
+
+  // One press of one key. Ctrl is the row's only state; the keyboard's key is the only press that sends nothing; and
+  // every other key spends the arming and sends its own sequence untransformed, because an escape sequence has no
+  // control byte and a row left armed under a button would be a keyboard armed for the keystroke after it.
+  const press = (id: KeyId): void => {
+    if (id === "ctrl") {
+      ctrl.toggle();
+      return;
+    }
+    ctrl.disarm();
+    const target = pane();
+    if (id === "keyboard") {
+      // The key that brings a dismissed on-screen keyboard back, and the round trip is the whole point: the phone's own
+      // dismiss button leaves the emulator's hidden textarea focused, so focusing it again asks for nothing. Letting go and
+      // taking it again inside one tap is the gesture both iOS and Android want before they show a keyboard again
+      // (ADR-0143 D2).
+      target?.blur();
+      target?.focus();
+      return;
+    }
+    const bytes = sequence(id, target?.applicationCursorKeys() ?? false);
+    if (bytes !== null) {
+      // `input(…, true)` and not a write to the socket: a key is a keystroke, so it takes the pane's own path to the
+      // channel — the same `onData` an operator's finger produces — and the page never opens a second way into the
+      // session (ADR-0143 D2).
+      target?.input(bytes, true);
+    }
+  };
+
+  for (const key of KEYS) {
+    const button = make("button", "terminal-key", key.label);
+    button.type = "button";
+    // The visible label is the key as a keyboard spells it (`Esc`, `↑`), which is not what a screen reader should say:
+    // the accessible name is the button's own, and it is why the row has two words per key.
+    button.setAttribute("aria-label", key.name);
+    button.dataset.key = key.id;
+    if (key.id === "ctrl") {
+      // The one key that is a state rather than a keystroke. `aria-pressed` is the statement of it — to a screen reader,
+      // and to the sheet's own rule for an armed button — and the watch below is what keeps it true.
+      button.setAttribute("aria-pressed", "false");
+    }
+    // A press must not cost the pane its focus. A button takes focus on the way down, and a phone blurs the emulator's
+    // hidden textarea to give it — which dismisses the keyboard the operator is typing on, exactly the state the ⌨ key
+    // exists to recover from somewhere else. Cancelling the pointer event's default keeps focus where it is: the
+    // keyboard survives a key press, and a key pressed while no keyboard is up does not open one, because nothing here
+    // asks for focus (ADR-0143 D2). The click still fires; what is cancelled is the focus move.
+    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    button.addEventListener("click", () => press(key.id));
+    buttons.set(key.id, button);
+    row.append(button);
+  }
+  // No unsubscribe: the arming and the row are made by the same screen and live exactly as long as it does, so a
+  // listener the row had to drop would be the row outliving the thing it painted.
+  ctrl.watch(drawArmed);
+  return row;
 }
 
 // The Changes sheet (spec item 12's UI): item 12's screen, folded away behind one button.
@@ -2132,8 +1993,8 @@ function openTerminal(host: string, id: string, box: HTMLElement, notice: HTMLEl
 //
 // Two closure variables hold what the server said — the last answer and the last row state — so the disabled
 // reason and the pickers are derived from the answer the body rendered rather than read back out of the DOM. They
-// are the same class of value as the composer's `canPrompt`: derived from the last update, with no lifetime of
-// their own (ADR-0017).
+// are derived from the last update, with no lifetime of their own (ADR-0017), which is the rule `scroll.ts`'s latch
+// and `keys.ts`'s arming follow one screen over.
 type ChangesSheet = {
   element: HTMLElement;
   update: (state: SessionState) => void;
@@ -2524,8 +2385,10 @@ function changesSection(
     }
   };
 
-  // The two prompts. Neither resumes the session: the composer owns that ladder, and a prompt sent to a
-  // stopped session answers `409 session_stopped`, which is the sentence an operator needs — resume it first.
+  // The sheet's two prompts, which are the sheet's own actions (ADR-0064 D10, ADR-0067) and not a second prompt box:
+  // the session screen composes nothing of its own now. Neither resumes anything — a prompt sent to a stopped session
+  // answers `409 session_stopped`, which is the sentence an operator needs, and Resume is on the row — and on a session
+  // whose agent is on a terminal the route answers its own sentence rather than accepting one (ADR-0137).
   const sendPrompt = async (prompt: string, done: string): Promise<void> => {
     busy = true;
     clearNotice();
@@ -2623,6 +2486,10 @@ const DELETE_DIALOG_ID = "delete-dialog";
 // The button's tooltip. Its accessible name is `deleteSessionLabel(id)`, one id per row; this is the mouse's
 // shorter one, and the glyph itself is `aria-hidden`, so it contributes nothing to either.
 const DELETE_TITLE = "Delete session";
+
+// The Resume button's tooltip, on the delete's split: `RESUME_LABEL` is the text, `resumeSessionLabel(id)` the
+// accessible name and this the mouse's sentence.
+const RESUME_TITLE = "Resume session";
 
 // The row's glyph: one inline `<svg>` and no icon set (ADR-0133). `currentColor` is what makes it survive the
 // dark theme and a row's muted opacity, and one path is enough for a lid, a body and two slats.
@@ -2748,12 +2615,13 @@ function rowFor(host: string, id: string): HTMLLIElement | null {
   );
 }
 
-// The answer's `kept`, read through `deletedNotice`, under the row's own facts. The row is the sentence's home
-// because the row is what stays until the next read (ADR-0133 D4) — the teardown has only been accepted, and a
-// row removed on the 202 would tell the operator it had finished.
+// A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal read
+// through nothing, because the API's own sentence is the one an operator acts on. The row is the sentence's home
+// because the row is what stays until the next read (ADR-0133 D4) — a delete has only been accepted, and a row removed
+// on the 202 would tell the operator it had finished.
 function showRowNotice(row: HTMLLIElement, text: string): void {
-  const existing = row.querySelector<HTMLElement>(".deleted-notice");
-  const notice = existing ?? make("p", "notice deleted-notice");
+  const existing = row.querySelector<HTMLElement>(".row-notice");
+  const notice = existing ?? make("p", "notice row-notice");
   if (existing === null) {
     const meta = row.querySelector(".session-meta");
     if (meta !== null) {
@@ -2764,6 +2632,45 @@ function showRowNotice(row: HTMLLIElement, text: string): void {
   }
   notice.textContent = text;
   notice.hidden = false;
+}
+
+// One resume from a row: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes, with the two headers every
+// mutating request carries (the guard reads the content type as well). There is no resume-and-retry ladder here any more
+// — that was the prompt box's, and a resume *is* the way back (ADR-0143 D3) — so a refusal is its own sentence under
+// the row's facts and nothing is retried.
+//
+// The 202 carries the row, now `starting`, so the badge, the retention line and the button are patched from it and its
+// stream is opened: a stopped row has none (only a live state does), so the answer is what puts the provisioner's steps
+// on the screen rather than a wait for a frame nothing is listening for.
+async function sendResume(row: HTMLLIElement): Promise<void> {
+  const id = row.dataset.session;
+  const host = row.dataset.host;
+  const resume = row.querySelector<HTMLButtonElement>(".session-resume");
+  if (id === undefined || host === undefined || resume === null) {
+    return;
+  }
+  resume.disabled = true;
+  try {
+    const response = await fetch(sessionActionPath(host, id, "resume"), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
+    });
+    const body = (await response.json()) as Partial<Session> & Partial<ErrorEnvelope>;
+    if (!response.ok) {
+      // A refusal is the sentence an operator works from: a slot taken, the disk floor, the project's own refusal — each
+      // names what is wrong, and a code in front of it is the pair the API's own answers use.
+      showRowNotice(row, `${body.code ?? response.status}: ${body.message ?? "the resume did not answer"}`);
+      return;
+    }
+    if (body.status !== undefined) {
+      patchRowState(row, body.status, body.status_reason ?? null);
+      syncStream(row, body.status);
+    }
+  } catch (failure) {
+    showRowNotice(row, `unreachable: ${String(failure)}`);
+  } finally {
+    resume.disabled = false;
+  }
 }
 
 // One DELETE, with the two headers every mutating request carries (the guard reads the content type as well) and
@@ -2820,10 +2727,6 @@ async function sendDelete(dialog: HTMLDialogElement, force: boolean): Promise<vo
   }
 }
 
-// The session screen: one row's worth of the list, the transcript, and the composer. The state badge
-// is drawn from the answer and then patched by `session.status`, so a reconnect has nothing to
-// reconcile; the row that is not live still opens a stream, because this is the screen the operator
-// asked for by name.
 // `host` is the machine the session lives on, from the address: the preview link's first segment names
 // it, every request the screen makes is made against it, and the meta line says whose session this is — the list's
 // grouping is gone on a screen that shows one row.
@@ -2872,18 +2775,42 @@ function awayScreen(health: Health, host: string, code: string, message: string)
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
 }
 
+// The session screen: the terminal, and the chrome the terminal does not draw. The state badge is drawn from the
+// answer and then patched by `session.status`, so a reconnect has nothing to reconcile; the row that is not live still
+// opens a stream, because this is the screen the operator asked by name.
+//
+// **What the chrome is, and what it is not.** A back link in the head, the badge and its reason, the meta row with the
+// preview link, the Changes sheet, the key row under the pane, and the retiring transcript below it. What is *not*
+// here is a prompt box: typing happens in the terminal, so the screen composes no keystroke and no prompt of its own —
+// the Changes sheet still posts its own three requests from this same page, because merge, publish and the agent's
+// commit are the sheet's actions rather than the terminal's (ADR-0135 D6, ADR-0143). The old composer's abort/resume
+// ladder went with the prompt box, and what survives of the server's abort ladder is
+// rung 2 — a delete, the disk cap and the token budget still end a turn through `Ladder::end_turn`, because none of
+// them has a keyboard to press — while the operator's own cheap path is Ctrl-C in the pane, one byte the kernel turns
+// into `SIGINT` (ADR-0020, ADR-0143). Resume is the row's, on the sessions screen: it is a request about a session
+// whose container is gone, not a keystroke.
 function sessionScreen(health: Health, host: string, session: SessionDetail): void {
   if (app === null) {
     return;
   }
+  // The pane's handle, filled in once the box is in the document (see the end of this function) and read by the two
+  // things that need it before then: the way back, and the key row's buttons.
+  let view: TerminalView | null = null;
+
+  // The way back is in the head, beside the badge, and it is the first thing in the chrome: the terminal is a
+  // component in a page and this is the only way out of it, so it cannot be below the fold or behind a fold.
   const back = document.createElement("a");
   back.className = "back";
   back.href = "/";
   back.textContent = "← All sessions";
+  // `blur()` before the page moves. iOS leaves the visual viewport where the keyboard put it while the emulator's
+  // hidden textarea keeps focus, so a page that navigated with the terminal still focused arrives shrunken and the session
+  // list is drawn into half a screen (ADR-0143).
+  back.addEventListener("click", () => view?.blur());
 
   const head = make("div", "session-head");
   const badge = make("span", "state", stateText(session.status, session.status_reason));
-  head.append(make("span", "project", session.project), badge);
+  head.append(back, make("span", "project", session.project), badge);
 
   // What the stream says about the cost of the turns, and nothing else: the totals themselves are
   // that story's. The span is drawn by the same function the stream patches it with, so an operator who
@@ -2954,41 +2881,45 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   earlier.type = "button";
   earlier.hidden = true;
 
-  const composer = composerSection(host, session.id, (state, reason) => showState(state, reason));
+  // The key row's arming, made once and shared with the pane: the keystrokes the *pane* reports spend it as well as the
+  // row's own buttons, and two of them would be two keyboards. Nothing is drawn for a session on another machine — a key
+  // writes into the pane, and a peer's session has none here (ADR-0138, ADR-0143).
+  const ctrl = new Ctrl();
+
   const changes = changesSection(host, session.id, session.status, (state, reason) =>
     showState(state, reason),
   );
 
-  // The one place a state change patches the screen: the badge, the preview link, the composer's actions and the
-  // Changes sheet. Two writers of one state is the blocker the review found, so it is one function — and the
-  // sheet is the reader that *acts* on the transition: a turn ending is what moves the branch, so it re-reads.
-  // The delete affordance is no longer one of the readers: it is a button on a list row, and the row it was
-  // pressed from is what the answer patches (ADR-0133).
+  // The one place a state change patches the screen: the badge, the preview link and the Changes sheet. Two writers of
+  // one state is the blocker the review found, so it is one function — and the sheet is the reader that *acts* on the
+  // transition: a turn ending is what moves the branch, so it re-reads. The delete affordance is not one of the readers:
+  // it is a button on a list row, and the row it was pressed from is what the answer patches (ADR-0133). Neither is
+  // the pane: a terminal's state is its bytes, not this row's word.
   function showState(state: SessionState, reason: string | null): void {
     badge.textContent = stateText(state, reason);
     preview.hidden = !previewShown(state, host, health.role);
-    composer.update(state);
     changes.update(state);
     changes.refresh();
   }
-  composer.update(session.status);
 
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
-  section.append(back, head, meta, changes.element, lost);
+  section.append(head, meta, changes.element, lost);
   if (ownsPane) {
-    section.append(terminal);
+    // The pane and its keys are one block: the row is pinned under the box it types into, and the pane is the column's
+    // flexible child (`style.css`), so the two never come apart.
+    section.append(terminal, keyRow(ctrl, () => view?.pane() ?? null));
   }
   // The transcript stays, and it is not a second renderer of the terminal's output: what the event stream still
   // produces is the machine's own frames — a steer that was delivered, a policy stop, a turn error — and the agent's
   // output reaches the screen as bytes in the pane above. The two retire together, with the transcript's own ticket.
-  section.append(terminalNotice, earlier, transcript, composer.element);
+  section.append(terminalNotice, earlier, transcript);
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
   // The pane opens here rather than with the nodes: a box that is not in the document has no size, and the grid is
   // what a size is divided by.
   if (ownsPane) {
-    openTerminal(host, session.id, terminal, terminalNotice);
+    view = openTerminal(host, session.id, terminal, terminalNotice, ctrl);
   }
   openSessionStream(host, session.id, {
     transcript,
@@ -3391,7 +3322,7 @@ async function show(): Promise<void> {
       // A machine that is away is a **state of this session**, not a page that failed to load (, item 11's
       // "degrades to a clear state per session rather than an empty list"): the hub's own `502 upstream_unreachable`
       // and `504 upstream_timeout` say the machine did not answer, and everything this page could offer —
-      // the four composer actions, the delete, the Changes sheet — is a request to that same machine. So the screen
+      // the pane, the keys, the delete, the Changes sheet — is a request to that same machine. So the screen
       // says whose session it is and what happened, and offers one thing that can now work: the same read again.
       // Anything else (a `404`, a refusal) keeps the plain notice, because the page has nothing to add to it.
       if (isAwayCode(session.code)) {

@@ -105,7 +105,9 @@ that would 404. **Superseded by ADR-0019:** the prompt is wired; abort and steer
 story. **Superseded by ADR-0020:** abort is wired too; only steer still names its story.
 **Superseded by ADR-0021:** steer is wired too, so no composer action names a later story; a steer's
 block is the one block a frame creates without a message id. **Superseded by ADR-0022:** a fourth
-action, Resume, exists in `stopped` and `error`, so "nothing" is true only of `starting` and `deleting`. The form also swallows its own submit: with no `action` a native submit is a GET of
+action, Resume, exists in `stopped` and `error`, so "nothing" is true only of `starting` and `deleting`.
+**Superseded by ADR-0143:** the composer is gone, and `affordances` went with it — what survives of its four answers is
+`resumeOffered`, which draws the Resume button on a session's row and not on its screen. The form also swallows its own submit: with no `action` a native submit is a GET of
 the current path, which would reload the screen and discard the transcript the operator is reading. That is the same choice
  made for the retention placeholder: a control that cannot work yet says which story makes it
 work.
@@ -114,7 +116,7 @@ work.
 
 This repository's gates run on a machine with no browser, and This is one story before the first
 event producer. Both facts point at the same split: the rules live in `web/src/transcript.ts` —
-`parseFrame`, the block model, `affordances`, `sessionIdFromPath` — and are folded over synthetic
+`parseFrame`, the block model, `affordances` (now `resumeOffered`, ADR-0143), `sessionIdFromPath` — and are folded over synthetic
 frames by `web/test/transcript.test.ts`, using **node's own test runner** (`node --test`). Node 24
 strips TypeScript types natively, so this adds no dependency and leaves `package-lock.json` alone
 (ADR-0017's rule). `web/package.json` gains one `test` script and `scripts/build-web.sh` runs it
