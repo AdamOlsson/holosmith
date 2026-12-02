@@ -597,19 +597,32 @@ is a keystroke lost with no error. A pane **attaches and never spawns**: a sessi
 launch inside its container. Closing a pane writes nothing — not the row's `last_active_at`, not its `status`, not an
 event — so what survives a reload is the session, its container, its pty and the agent's work in it, and a reloaded
 pane is a new connection to the same terminal whose screen starts blank until the durable recording and its replay
-land. Its machine names are `agent::Terminal`, `agent::Output`, `http::MAX_MESSAGE` and `AppState::panes`.
+land. A pane also reports the **grid** it is showing the terminal in, as its one text message, and the smallest attached
+pane's grid is what every pane writes (ADR-0139). Its machine names are `agent::Terminal`, `agent::Output`,
+`http::MAX_MESSAGE` and `AppState::panes`.
 _Avoid_: Window, view, tab, session (a pane is one connection to a session, and many panes may share one), socket (the
 word
 for the transport, not for the thing an operator opens)
 
 **Terminal channel**:
 The WebSocket a **pane** is: the one channel a session's terminal's two directions travel on, and the reason the event
-stream plus a `POST` could not be it (ADR-0138). It carries the terminal's bytes and **no control frame** — the grid
-and its resize are a later change's — so a text message is refused with one sentence and a close. Its handshake is
-checked once, by Origin, because a WebSocket is not protected by CORS and a browser cannot put the client header on
-one; the bytes after it are not re-checked. Its inbound bound is one name, and a pane that falls behind the terminal's
-bounded fan-out is closed with a reason naming the loss rather than given a gap.
+stream plus a `POST` could not be it (ADR-0138). It carries the terminal's bytes as binary messages, and a **text**
+message is the channel's one control frame: the pane's **grid** as `{"cols": …, "rows": …}` (ADR-0139). A text
+message that is not that object is refused with one sentence and a close, because a frame must not be guessed out of a
+stream of keystrokes. Its handshake is checked once, by Origin, because a WebSocket is not protected by CORS and a
+browser cannot put the client header on one; the bytes after it are not re-checked. Its inbound bound is one name, and
+a pane that falls behind the terminal's bounded fan-out is closed with a reason naming the loss rather than given a gap.
 _Avoid_: Terminal stream (that is the **stream**'s word, and it is SSE), pty channel, socket protocol
+
+**Grid**:
+How many columns and rows a **terminal** draws for, which is what the pty's `TIOCSWINSZ` is set to and what pi lays its
+screen out in. The session's grid is the **smallest attached pane's**, taken as the per-dimension minimum over the panes
+that have reported, so one client is unconstrained and two are both letterboxed to what they can share (ADR-0135 D3,
+ADR-0139). It reaches the pty as a tag-2 frame the helper applies, and a frame naming the grid the master already has
+is dropped. A report of zero — a backgrounded browser — is not a size and is ignored rather than applied or closed. Its
+machine names are `agent::Grid`, `agent::Terminal::resize`, `pty::TAG_RESIZE` and `StreamRegistry`'s `report`/`grids`.
+_Avoid_: Size (the word for a file's or a response's bytes, not a screen's), dimensions, geometry, viewport, resize
+(the verb, not the thing)
 
 **First bytes**:
 What "ready" means now: the first bytes off the terminal's helper, which is the fact that pi started and is
@@ -661,7 +674,9 @@ The request header a reconnecting client sends: the last SSE `id` it received, w
 _Avoid_: Cursor, offset, resume token, since
 
 **Stream registry**:
-The per-session record of open streams that `AppState` carries: how many are open and one close signal each.
+The per-session record of open streams that `AppState` carries: how many are open, one close signal each, and — for a
+session's **panes** — the **grid** each has reported, whose per-dimension minimum is the session's. Its machine names
+are `events::StreamRegistry` and `events::StreamGuard`, with `count`, `report` and `grids` as the reads.
 _Avoid_: Subscriber list, presence, connection pool
 
 **Keep-alive comment**:

@@ -105,10 +105,10 @@ went from `smoke: turn: … one tool call, usage …` to `smoke: terminal: … b
 stopped with pi_exit`. The deploy cases stay green because they read the word (`deploy: smoke: ok`), and `case_smoke`
 reads the new line because `scripts/verify.sh` was edited with this change — not because nothing moved.
 
-**The resize frame has a writer and no caller.** `Agent::resize` encodes `TAG_RESIZE` and its bytes are measured, and
-nothing sends one: which client's grid wins is ADR-0135 D3's answer and a later change's code. Until then pi draws into
-the helper's default 80×24 grid, which is a real grid rather than a zero-column one, and a session's screen is narrow
-rather than broken.
+**The resize frame has a writer and a caller.** `Agent::resize` encodes `TAG_RESIZE`, its bytes are measured, and what
+sends one is a pane's loop: the session's effective grid is the smallest attached pane's, so a session with two panes
+draws at the one both can show and a session with none draws at the helper's 80×24 default (ADR-0139). That default is
+still what a pane that has not painted yet leaves in place, which is a real grid rather than a zero-column one.
 
 **One verb gained a root exemption, and only one.** The helper runs inside a session's container as the data root's
 owner, which may legitimately be uid 0, so the root refusal lets the typed command's **first word** `pty` through. It
@@ -116,10 +116,11 @@ writes no file of this machine's, and every other verb stays refused (ADR-0090's
 
 ## What this does not measure
 
-- **Nothing drives the terminal from the server's side yet.** There is no channel, no replay and no resize: this ADR is
-  the launch, the log and the exit, and its container case measures those — the launch words, the terminal's bytes and
-  the two exit rows — with a `pi` the test controls, because the image's pi is a TUI that would have to be typed at.
-- **The scrollback, the grid's arbitration and the quiet rule are later changes'.** `session.log` is a tail (64 KiB),
+- **The durable replay is still nobody's.** This ADR is the launch, the log and the exit, and its container case
+  measures those — the launch words, the terminal's bytes and the two exit rows — with a `pi` the test controls,
+  because the image's pi is a TUI that would have to be typed at. The channel is ADR-0138's and the grid that reaches
+  the pty through it is ADR-0139's.
+- **The scrollback and the quiet rule are later changes'.** `session.log` is a tail (64 KiB),
   not the recording ADR-0135 D2 decided: durable output and replay are a later issue's, and this one neither grows the
   schema nor writes a row for a byte.
 - **`pi-agent:local`'s real pi drawing is measured by `tests/agent.rs`**, whose launch test provisions a real session

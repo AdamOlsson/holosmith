@@ -1,4 +1,4 @@
-//! `GET /api/sessions/{id}/terminal`: one pane's connection to a session's terminal (ADR-0138).
+//! `GET /api/sessions/{id}/terminal`: one pane's connection to a session's terminal (ADR-0138, ADR-0139).
 //!
 //! **One channel, both directions.** The browser types into a pty and reads what the pty draws, and a keystroke
 //! written into a pty that has gone is a keystroke lost with no error — so the two directions cannot be two requests
@@ -25,10 +25,25 @@
 //! too. Inbound is bounded by [`MAX_MESSAGE`], and a message over it ends the pane rather than being buffered. The
 //! write into the pty keeps [`crate::agent::INPUT_TIMEOUT`]'s bound, which is not this module's to change.
 //!
-//! **There is no control frame.** The grid and its resize frame are the next change's (`Agent::resize` still has no
-//! caller), so the control-frame set is empty today and every byte on this channel is the terminal's. A text message
-//! is therefore refused with one sentence and a close rather than being guessed at: the frame that will one day say
-//! `{"resize": …}` must not be read out of a stream of keystrokes.
+//! **One control frame, and the discriminator is the message's kind.** Binary is still the terminal's bytes and
+//! nothing else; a **text** message is the pane's grid, as the JSON object `{"cols": …, "rows": …}`. So a keystroke
+//! can never be read as a frame and a frame can never be typed: there is no escaping and no in-band marker in the
+//! byte stream. What a pane says is *its own* grid, not the session's — the registry answers the smallest attached
+//! pane's, and every attached pane writes that value (ADR-0135 D3, ADR-0139) — which is why a pane that reports a grid
+//! larger than the session's hears nothing back: the value it has to draw is the one it is told to write, not one it
+//! is told about.
+//!
+//! **A size the terminal cannot have is not a grid.** A backgrounded browser reports zero dimensions, so a frame naming
+//! a zero column or a zero row is ignored: nothing is written, nothing is reported, and the pane stays open. Closing it
+//! would be the wrong answer — the tab comes back, and a pty set to `0 0` is a screen pi redraws into a black hole.
+//! A frame that is not that object at all (`{"resize": 80}`, a number, a key this protocol does not have) is refused
+//! with one sentence and a close, exactly as every text message was before the frame existed. [`MAX_MESSAGE`] bounds
+//! the parse: the transport refuses anything longer before this loop sees it.
+//!
+//! **Ordering is the browser's to survive, and it is not a race here.** A report that arrives before the program has
+//! painted is the normal case rather than a hazard, a report a phone's keyboard makes late is just a later frame, and
+//! a report that says what the terminal already has costs no syscall at the pty: the pane compares the value with the
+//! last one it wrote, and the helper drops a frame that changes nothing (ADR-0139).
 
 use std::time::Duration;
 
@@ -37,8 +52,9 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::agent::{Output, Terminal};
+use crate::agent::{Grid, Output, Terminal};
 use crate::backend::SessionBackend;
+use crate::events::StreamGuard;
 use crate::http::app::AppState;
 use crate::http::error::{ApiError, internal};
 use crate::http::guard::Guards;
@@ -79,21 +95,68 @@ const CLOSE_ENDED: CloseFrame = CloseFrame {
     reason: Utf8Bytes::from_static("the session's terminal has ended"),
 };
 
-/// What a pane is closed with when it sent a text message.
+/// What a pane is closed with when it sent text that is not this channel's one control frame.
 const CLOSE_TEXT: CloseFrame = CloseFrame {
     code: close_code::UNSUPPORTED,
     reason: Utf8Bytes::from_static(
-        "this channel carries the terminal's bytes; send binary, and there is no control frame yet",
+        "this channel carries the terminal's bytes; a text message says one grid as {\"cols\": n, \"rows\": n}",
     ),
 };
 
-/// What a pane is closed with when the terminal would not take its bytes.
+/// What a pane is closed with when the terminal would not take what it sent, bytes or grid.
 const CLOSE_WRITE: CloseFrame = CloseFrame {
     code: close_code::ERROR,
     reason: Utf8Bytes::from_static(
-        "the session's terminal did not take the bytes, so this pane is closed",
+        "the session's terminal did not take what this pane sent, so this pane is closed",
     ),
 };
+
+/// The body of a pane's control frame, exactly: `{"cols": 132, "rows": 43}`.
+///
+/// One spelling, and no key this protocol does not have: the frame is small enough to be strict, and a strict parse
+/// is what makes a client's typo a close it can read rather than a grid that quietly means something else.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GridFrame {
+    cols: u16,
+    rows: u16,
+}
+
+/// Why a text message is not this channel's control frame, in the one sentence a log line prints.
+///
+/// A string rather than a typed refusal: nothing acts on the difference between "not JSON", "not an object" and "not
+/// a grid", because the three are one close and one debug line.
+#[derive(Debug)]
+struct NotAGrid(String);
+
+impl std::fmt::Display for NotAGrid {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+/// The grid a pane's text message names, or why it named none.
+///
+/// `Ok(None)` is a frame of the right shape that is not a size — a hidden tab reports `0 0` — and [`Err`] is a text
+/// message this channel has no frame for, which the pane answers with [`CLOSE_TEXT`]. A value a `u16` cannot hold, a
+/// negative one, a missing key or a key nobody knows are all the same refusal: nothing here coerces a size.
+fn reported_grid(text: &str) -> Result<Option<Grid>, NotAGrid> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| NotAGrid(error.to_string()))?;
+    // A struct's `Deserialize` accepts a JSON *array* as its fields in order, and `[132, 43]` is exactly the reading
+    // this frame must refuse: the pair would land in whichever order the struct happens to declare.
+    if !value.is_object() {
+        return Err(NotAGrid(
+            "a control frame is one JSON object: {\"cols\": n, \"rows\": n}".to_string(),
+        ));
+    }
+    let frame: GridFrame =
+        serde_json::from_value(value).map_err(|error| NotAGrid(error.to_string()))?;
+    Ok((frame.cols > 0 && frame.rows > 0).then_some(Grid {
+        cols: frame.cols,
+        rows: frame.rows,
+    }))
+}
 
 /// Answer a pane's handshake: `101` with one connection, or ADR-0008's envelope.
 ///
@@ -136,7 +199,7 @@ pub(crate) async fn respond(
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let reason = pane(terminal, output, socket).await;
+            let reason = pane(terminal, output, socket, &panes).await;
             tracing::debug!(
                 target: "holosmith::http",
                 session = %closed_at,
@@ -154,10 +217,12 @@ pub(crate) async fn respond(
 ///
 /// It answers the close's reason for the log line. Every arm ends the loop, because a pane has no state of its own
 /// to keep: the session's row is not this connection's to touch, and a reload opens a new pane on the same terminal.
+/// The one thing it does keep is the grid it last wrote, which is what makes a report that changes nothing free.
 async fn pane(
     terminal: Terminal,
     mut output: tokio::sync::broadcast::Receiver<Output>,
     mut socket: WebSocket,
+    panes: &StreamGuard,
 ) -> &'static str {
     // The end arrives two ways, and a pane needs both: `Output::Ended` is the one in order after the last chunk, and
     // this signal is the one a subscription made after that chunk still observes — the broadcast replays nothing, so
@@ -167,6 +232,11 @@ async fn pane(
         let _ = send(&mut socket, Message::Close(Some(CLOSE_ENDED))).await;
         return "the terminal ended";
     }
+    // The session's grid, as every attached pane sees it. `None` is "nobody attached has reported", which is not a
+    // value to write: the helper's own default is the grid and this pane has nothing to correct.
+    let mut grids = panes.grids();
+    let mut watching = true;
+    let mut applied: Option<Grid> = None;
     loop {
         // Which side spoke is decided first and acted on second, so neither branch's future is alive while the
         // other's `&mut` is taken.
@@ -174,6 +244,7 @@ async fn pane(
             drawn = output.recv() => Spoken::Drawn(drawn),
             message = socket.recv() => Spoken::Sent(message),
             changed = ended.changed() => Spoken::Ended(changed),
+            ahead = grids.changed(), if watching => Spoken::Grid(ahead),
         };
         match spoken {
             Spoken::Drawn(Ok(Output::Bytes(bytes))) => {
@@ -221,9 +292,25 @@ async fn pane(
                     return "the terminal refused the bytes";
                 }
             }
-            Spoken::Sent(Some(Ok(Message::Text(_)))) => {
-                let _ = send(&mut socket, Message::Close(Some(CLOSE_TEXT))).await;
-                return "the pane sent text, and there is no control frame yet";
+            Spoken::Sent(Some(Ok(Message::Text(text)))) => {
+                if let Err(reason) = control(text.as_str(), panes, &mut socket).await {
+                    return reason;
+                }
+            }
+            // The session's grid moved. What a pane writes is the value it sees and not the one it reported, so two
+            // panes of one session write the same grid and the helper drops the second. A value this pane has
+            // already written is skipped here, which is what keeps a window drag from becoming a frame per report.
+            Spoken::Grid(changed) => {
+                if changed.is_err() {
+                    // The signal is gone, which cannot happen while this pane holds its registration. A `watch`
+                    // whose sender has dropped answers `Err` for ever, so it is dropped from the `select!` rather
+                    // than polled in a spin.
+                    watching = false;
+                } else if let Err(reason) =
+                    write_grid(&terminal, &mut socket, &mut grids, &mut applied).await
+                {
+                    return reason;
+                }
             }
             // A close, a ping or a pong is the transport's: tungstenite answers a ping itself, and a close is the
             // browser saying it is done. Both end this pane without touching anything else.
@@ -241,6 +328,75 @@ async fn pane(
             Spoken::Sent(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
         }
     }
+}
+
+/// One text message from a pane: a grid for the session, or a close.
+///
+/// **The grid is the session's and not this connection's.** The report goes to the registry, which answers the
+/// smallest attached pane's and publishes it, and every attached pane — this one included — writes the value it sees.
+/// So the pane that reported and the pane that did not take the same route to the pty, and neither writes the number
+/// it typed.
+///
+/// `Err` is the reason the pane ends: a text message that is not this channel's frame is refused rather than guessed
+/// at, because a stream of keystrokes must never be read as one.
+async fn control(
+    text: &str,
+    panes: &StreamGuard,
+    socket: &mut WebSocket,
+) -> Result<(), &'static str> {
+    match reported_grid(text) {
+        Ok(Some(grid)) => {
+            panes.report(grid);
+            Ok(())
+        }
+        // A backgrounded browser reports zero dimensions. It is not a size: nothing is written, nothing is reported,
+        // and the pane stays open, because the tab comes back.
+        Ok(None) => Ok(()),
+        Err(error) => {
+            tracing::debug!(
+                target: "holosmith::http::terminal",
+                %error,
+                "a pane sent text that is not this channel's control frame"
+            );
+            let _ = send(socket, Message::Close(Some(CLOSE_TEXT))).await;
+            Err("the pane sent text that is not a control frame")
+        }
+    }
+}
+
+/// Write the grid the session has agreed on, unless this pane has written it already.
+///
+/// `applied` is the pane's own memory of the last value it wrote, and it is what makes a report that changes nothing
+/// cost nothing: a frame naming the grid the pty already has is never written, so it never reaches the helper's own
+/// no-op check. `None` from the signal is "no attached pane has reported": nothing is written, and the pty keeps
+/// whatever grid it has — the helper's default when no pane has ever reported — so the next report is what corrects
+/// it. That is also what the last pane's leaving publishes, so a session nobody is looking at keeps the pty it had.
+async fn write_grid(
+    terminal: &Terminal,
+    socket: &mut WebSocket,
+    grids: &mut tokio::sync::watch::Receiver<Option<Grid>>,
+    applied: &mut Option<Grid>,
+) -> Result<(), &'static str> {
+    let Some(grid) = *grids.borrow_and_update() else {
+        return Ok(());
+    };
+    if *applied == Some(grid) {
+        return Ok(());
+    }
+    // This path has no test here: the stand-in's `resize` always answers `Ok`, so the error itself is `agent.rs`'s
+    // `AgentError` to measure, and the route's half is only that the pane is closed rather than left drawing at a
+    // grid its terminal refused.
+    if let Err(error) = terminal.resize(grid).await {
+        tracing::warn!(
+            target: "holosmith::http::terminal",
+            %error,
+            "the terminal did not take a pane's grid"
+        );
+        let _ = send(socket, Message::Close(Some(CLOSE_WRITE))).await;
+        return Err("the terminal refused the grid");
+    }
+    *applied = Some(grid);
+    Ok(())
 }
 
 /// Write one message to a pane's socket, bounded by [`WRITE_TIMEOUT`].
@@ -262,6 +418,7 @@ enum Spoken {
     Drawn(Result<Output, RecvError>),
     Sent(Option<Result<Message, axum::Error>>),
     Ended(Result<(), tokio::sync::watch::error::RecvError>),
+    Grid(Result<(), tokio::sync::watch::error::RecvError>),
 }
 
 #[cfg(test)]
@@ -295,10 +452,51 @@ mod tests {
             CLOSE_LAGGED.reason
         );
         assert!(
-            CLOSE_TEXT.reason.contains("binary"),
-            "{}",
+            CLOSE_TEXT.reason.contains("cols"),
+            "the refusal has to say what a text message may be: {}",
             CLOSE_TEXT.reason
         );
+    }
+
+    #[test]
+    fn a_control_frame_is_exactly_a_grid_or_it_is_refused() {
+        // One shape: `{"cols": …, "rows": …}` and nothing else. The zeros are the hidden tab `Ok(None)` is for — a
+        // frame of the right shape that is not a size — and every other spelling is a close rather than a guess.
+        assert_eq!(
+            reported_grid(r#"{"cols":132,"rows":43}"#).ok().flatten(),
+            Some(Grid {
+                cols: 132,
+                rows: 43
+            })
+        );
+        for text in [
+            r#"{"cols":0,"rows":0}"#,
+            r#"{"cols":80,"rows":0}"#,
+            r#"{"cols":0,"rows":24}"#,
+        ] {
+            assert_eq!(reported_grid(text).ok(), Some(None), "{text} is not a size");
+        }
+        for text in [
+            r#"{"resize":80}"#,
+            r#"{"cols":80}"#,
+            r#"{"cols":80,"rows":24,"scale":2}"#,
+            r#"{"cols":-1,"rows":24}"#,
+            r#"{"cols":70000,"rows":24}"#,
+            r#"[80,24]"#,
+            "80",
+            "",
+        ] {
+            assert!(reported_grid(text).is_err(), "{text} was read as a grid");
+        }
+    }
+
+    #[test]
+    fn a_text_message_is_parsed_inside_the_messages_own_bound() {
+        // `MAX_MESSAGE` is the transport's bound and this parse's as well: the largest text message a pane can send
+        // is one paste, and both a wall of noise and a document nested past the parser's limit are refused rather
+        // than walked — which is what keeps a text message a bounded cost.
+        assert!(reported_grid(&"x".repeat(MAX_MESSAGE)).is_err());
+        assert!(reported_grid(&"[".repeat(MAX_MESSAGE / 2)).is_err());
     }
 
     #[tokio::test]

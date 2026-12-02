@@ -661,7 +661,7 @@ impl Pane {
         self.send(0x2, bytes).await;
     }
 
-    /// Write `text` as one text message, which is what this channel refuses.
+    /// Write `text` as one text message, which is what carries a pane's grid and nothing else.
     pub async fn text(&mut self, text: &str) {
         self.send(0x1, text.as_bytes()).await;
     }

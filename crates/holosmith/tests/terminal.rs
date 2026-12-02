@@ -1,16 +1,18 @@
-//! The terminal's channel: one connection per pane, bytes both ways, and a session that survives a pane's end.
+//! The terminal's channel: one connection per pane, bytes both ways, a grid, and a session that survives a pane's end.
 //!
 //! Every test starts the real `App` on an ephemeral port and speaks HTTP/1.1 and WebSocket over a socket, so the
 //! handshake, the frames and the envelope are the ones a browser gets. The pty is the stub backend's **stand-in**
 //! (`StubBackend::with_terminals`), because a real one needs a container: what is measured here is the route, the
-//! fan-out and the row, and the stand-in is the same `agent::Terminal` value a launched agent's pane is written
-//! through — so the daemon-free half of ADR-0138 is the half this binary can prove on any host.
+//! fan-out, the grid and the row, and the stand-in is the same `agent::Terminal` value a launched agent's pane is
+//! written through — so the daemon-free half of ADR-0138 and the whole of ADR-0139's route are the half this binary
+//! can prove on any host.
 //!
 //! Each test owns its `TempDir`, so nothing here shares a database file with another test (ADR-0009's same-process
 //! "database is locked" trap).
 
 use std::time::Duration;
 
+use holosmith::agent::{Grid, StandIn};
 use holosmith::backend::StubBackend;
 use holosmith::config::Config;
 use holosmith::http;
@@ -80,6 +82,14 @@ async fn wait_idle(addr: std::net::SocketAddr, id: &str) {
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// The grid the terminal was given last, which is the one the pty would be drawing at.
+///
+/// The last and not the whole list, because what a session's grid *is* is its newest value: the list itself is
+/// [`StandIn::resizes`]'s, and the test that counts frames reads all of it.
+fn grid_now(stand_in: &StandIn) -> Option<Grid> {
+    stand_in.resizes().last().copied()
 }
 
 /// A refusal that must be ADR-0008's envelope for `code`: status, content type and code, all three, because a
@@ -217,6 +227,177 @@ async fn a_closed_pane_leaves_the_row_alone_and_a_second_pane_reaches_the_same_t
 }
 
 #[tokio::test]
+async fn the_grid_a_pane_reports_reaches_the_terminals_pty() {
+    // One client is unconstrained: the grid its browser shows the terminal in is the session's, written through the
+    // same `agent::Terminal` a launched agent's pane is written through. Nothing here names a number: the frame is the
+    // browser's report, and the terminal's answer is the fact.
+    let dir = TempDir::new("terminal-grid");
+    let stub = StubBackend::new(Duration::from_millis(1)).with_terminals();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = create(served.addr, "terminal-grid").await;
+    wait_idle(served.addr, &id).await;
+
+    let mut pane = Pane::connect(served.addr, &id, Some(ORIGIN))
+        .await
+        .expect("the pane opens");
+    let stand_in = stub.stand_in(&id).expect("the pane attached");
+    assert_eq!(
+        grid_now(&stand_in),
+        None,
+        "a pane that has not reported leaves the helper's default grid alone"
+    );
+
+    pane.text(r#"{"cols":132,"rows":43}"#).await;
+    wait_until("the terminal was given the pane's grid", || {
+        grid_now(&stand_in)
+            == Some(Grid {
+                cols: 132,
+                rows: 43,
+            })
+    })
+    .await;
+
+    // A control frame is not a message that ends anything: the same pane still types, and it is still counted.
+    pane.write(b"ls\r").await;
+    wait_until("the pane still reaches the terminal", || {
+        stand_in.received() == b"ls\r"
+    })
+    .await;
+    assert_eq!(state.panes.count(&id), 1);
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn the_smallest_pane_wins_in_each_dimension_and_gives_the_grid_back_when_it_leaves() {
+    // Two clients on one terminal, which ADR-0135 D3 calls the normal case: the phone and the laptop. The minimum is
+    // taken per dimension, so neither pane's own pair is the answer, and the pane that reported the *larger* grid is
+    // the one that has to draw at the smaller — which is the letterbox a laptop beside a phone shows.
+    let dir = TempDir::new("terminal-two-panes");
+    let stub = StubBackend::new(Duration::from_millis(1)).with_terminals();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = create(served.addr, "terminal-two-panes").await;
+    wait_idle(served.addr, &id).await;
+
+    let mut phone = Pane::connect(served.addr, &id, Some(ORIGIN))
+        .await
+        .expect("the phone's pane opens");
+    let stand_in = stub.stand_in(&id).expect("the phone attached");
+    phone.text(r#"{"cols":40,"rows":80}"#).await;
+    wait_until("the phone's own grid reached the terminal", || {
+        grid_now(&stand_in) == Some(Grid { cols: 40, rows: 80 })
+    })
+    .await;
+
+    let mut laptop = Pane::connect(served.addr, &id, Some(ORIGIN))
+        .await
+        .expect("the laptop's pane opens on the same terminal");
+    laptop.text(r#"{"cols":200,"rows":50}"#).await;
+    wait_until(
+        "both panes draw at the smaller columns and the smaller rows",
+        || grid_now(&stand_in) == Some(Grid { cols: 40, rows: 50 }),
+    )
+    .await;
+    assert_eq!(state.panes.count(&id), 2);
+
+    // The phone is closed. Its report goes with it, so the pane still attached is unconstrained again — the grid the
+    // laptop reported, rather than the width it was letterboxed to while the phone was there.
+    drop(phone);
+    wait_until("the closed pane's count was released", || {
+        state.panes.count(&id) == 1
+    })
+    .await;
+    wait_until("the laptop got its own grid back", || {
+        grid_now(&stand_in)
+            == Some(Grid {
+                cols: 200,
+                rows: 50,
+            })
+    })
+    .await;
+
+    // Nothing above moved the row: the grid is the panes' and the session's is the terminal's, not either pane's.
+    assert_eq!(row(served.addr, &id).await["status"], "idle");
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_report_that_changes_nothing_is_not_a_frame_at_the_terminal() {
+    // A window drag is not fifty frames, and the browser's half of that rule is not this tree's: what the server owes
+    // a chatty client is that the repeat costs nothing at the pty. The repeated report is followed by a different one,
+    // which is the barrier proving the repeat was *processed* rather than still in flight on the socket.
+    let dir = TempDir::new("terminal-chatty");
+    let stub = StubBackend::new(Duration::from_millis(1)).with_terminals();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = create(served.addr, "terminal-chatty").await;
+    wait_idle(served.addr, &id).await;
+
+    let mut pane = Pane::connect(served.addr, &id, Some(ORIGIN))
+        .await
+        .expect("the pane opens");
+    let stand_in = stub.stand_in(&id).expect("the pane attached");
+    let settled = Grid { cols: 80, rows: 24 };
+    pane.text(r#"{"cols":80,"rows":24}"#).await;
+    wait_until("the first report reached the terminal", || {
+        grid_now(&stand_in) == Some(settled)
+    })
+    .await;
+
+    pane.text(r#"{"cols":80,"rows":24}"#).await;
+    let moved = Grid { cols: 90, rows: 25 };
+    pane.text(r#"{"cols":90,"rows":25}"#).await;
+    wait_until("the new grid reached the terminal", || {
+        grid_now(&stand_in) == Some(moved)
+    })
+    .await;
+    assert_eq!(
+        stand_in.resizes(),
+        vec![settled, moved],
+        "the report naming the grid the terminal already had was written"
+    );
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_hidden_tabs_zero_is_not_a_size_and_the_pane_stays_open() {
+    // A backgrounded browser reports zero dimensions. Nothing is written — a pty set to `0 0` is a screen drawn into a
+    // black hole — and the pane is not closed either, because the tab comes back: a zero is a report that says nothing
+    // rather than a frame this channel refuses.
+    let dir = TempDir::new("terminal-hidden");
+    let stub = StubBackend::new(Duration::from_millis(1)).with_terminals();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = create(served.addr, "terminal-hidden").await;
+    wait_idle(served.addr, &id).await;
+
+    let mut pane = Pane::connect(served.addr, &id, Some(ORIGIN))
+        .await
+        .expect("the pane opens");
+    let stand_in = stub.stand_in(&id).expect("the pane attached");
+    pane.text(r#"{"cols":0,"rows":0}"#).await;
+    // The grid after it is the barrier: it can only arrive if the zero was read and skipped, and it is the only grid
+    // the terminal is ever given.
+    let wanted = Grid {
+        cols: 100,
+        rows: 30,
+    };
+    pane.text(r#"{"cols":100,"rows":30}"#).await;
+    wait_until("the grid after the zero reached the terminal", || {
+        grid_now(&stand_in) == Some(wanted)
+    })
+    .await;
+    assert_eq!(
+        stand_in.resizes(),
+        vec![wanted],
+        "a zero became a size, or the pane sent nothing after it"
+    );
+    assert_eq!(state.panes.count(&id), 1, "a zero closed the pane");
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
 async fn a_pane_is_refused_for_an_unknown_session_and_for_another_origin() {
     let dir = TempDir::new("terminal-refusals");
     // A stub that finishes a step in a millisecond and gives every session a stand-in terminal, so a session is
@@ -252,13 +433,17 @@ async fn a_pane_is_refused_for_an_unknown_session_and_for_another_origin() {
     let plain = fetch(served.addr, &format!("/api/sessions/{id}/terminal")).await;
     assert_envelope(&plain, 400, BAD_HANDSHAKE);
 
-    // A text message is refused with one sentence: this channel has no control frame yet, and a future one must not
-    // be guessed out of a keystroke.
+    // A text message that is not this channel's one control frame is refused with one sentence: the frame says the
+    // grid as `{"cols": …, "rows": …}`, and a stream of keystrokes must never be read as one, nor a frame guessed out
+    // of a shape this protocol does not have.
     accepted.text("{\"resize\":80}").await;
     match accepted.next(PATIENCE).await {
         Some(PaneFrame::Close { code, reason }) => {
             assert_eq!(code, Some(1003), "a text message is an unsupported message");
-            assert!(reason.contains("binary"), "{reason}");
+            assert!(
+                reason.contains("cols") && reason.contains("rows"),
+                "the refusal has to say what a text message may be: {reason}"
+            );
         }
         other => panic!("a text message was not refused: {other:?}"),
     }

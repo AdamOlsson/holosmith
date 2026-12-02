@@ -108,15 +108,18 @@ it — and the reader and the program were never affected; what the bound buys i
 that a half-open connection would otherwise hold for the life of the process. There is deliberately no ping and no idle
 bound: a pane that is reading is a pane that is fine, however quiet the terminal is.
 
-**The control-frame set is empty.** A text message is refused with one sentence and a close (`1003`), because this
-channel carries the terminal's bytes and a `{"resize": …}` must not be guessed out of a keystroke: the grid and its
-control frame are the next ticket's, and `Agent::resize` keeps its "no caller yet" doc until then.
+**The control-frame set is one frame, and a text message is it.** Binary is still the terminal's bytes and nothing
+else; a text message is the pane's grid, `{"cols": …, "rows": …}`, and ADR-0139 is the whole of that decision. What
+this ADR decided is what happens to a text message that is *not* that frame: it is refused with one sentence and a
+close (`1003`), because a `{"resize": …}` must not be guessed out of a keystroke and neither must a frame this
+protocol does not have.
 
 ## Out of scope, by name
 
-The grid and its resize control frame (`Agent::resize`'s owner is the next ticket); the durable output row and the
-reconnect replay; xterm.js and the web app — `web/` is untouched by this change, so the browser half of the pane does not
-exist yet; the chrome; the quiet rule; the retirement of the prompt route; and push and spend. **The hub's forwarding of
+The durable output row and the reconnect replay; xterm.js and the web app — `web/` is untouched by this change, so the
+browser half of the pane does not exist yet; the chrome; the quiet rule; the retirement of the prompt route; and push and
+spend. **The grid's own rule is ADR-0139's**, which fills this channel's one control frame in without changing the
+channel: a text message carries it, and a binary message is still only the terminal's bytes. **The hub's forwarding of
 an upgrade is out of scope and unowned.** A hub's only path to a peer's API is `/api/hosts/{name}/{*rest}`, whose handler
 is `forward::respond` — one buffered HTTP call that copies a response — so it can answer neither `101` nor tunnel bytes,
 and a browser driving a peer's session through a hub gets no pane at all. No ticket owns that; naming it here is the
@@ -128,7 +131,8 @@ record, and the forwarding route is where it lands.
   `Output::Ended`), `end_signal()` for the pane that subscribed after that end — the broadcast replays nothing, so a
   pane opened a moment too late would otherwise wait on a terminal that has gone — and `write()` for the one way in,
   which is `Agent::frame(TAG_DATA, …)` and therefore the one writer. A write into a terminal that has gone is an `Err`,
-  answered to the pane as a close frame — the keystroke is not lost quietly.
+  answered to the pane as a close frame — the keystroke is not lost quietly. `resize()` is the second way in, the same
+  mutex and the same `Err`, and the grid it carries is the session's rather than the pane's (ADR-0139).
 - **`agent::StandIn` is the terminal with no process behind it**, and `StubBackend::with_terminals` gives every stub
   session one: the stub's panes are drivable with no daemon, which is what lets this change's two integration tests be
   facts about the route rather than about a container. The production stub has none, so a `serve --backend stub`

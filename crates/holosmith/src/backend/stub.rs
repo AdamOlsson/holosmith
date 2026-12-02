@@ -242,9 +242,9 @@ impl StubBackend {
 
     /// The stand-in terminal a session's panes attach to, when this stub was built with [`Self::with_terminals`].
     ///
-    /// The test's other end: what the pane wrote is [`StandIn::received`], and [`StandIn::draw`] is what the
-    /// terminal "drew". `None` means no pane has attached to this session yet (a stand-in is made on the first
-    /// attach) or that this stub has no stand-ins at all.
+    /// The test's other end: what the pane wrote is [`StandIn::received`], the grid it set is [`StandIn::resizes`],
+    /// and [`StandIn::draw`] is what the terminal "drew". `None` means no pane has attached to this session yet (a
+    /// stand-in is made on the first attach) or that this stub has no stand-ins at all.
     pub fn stand_in(&self, session_id: &str) -> Option<StandIn> {
         self.state
             .terminals
@@ -514,8 +514,9 @@ impl SessionBackend for StubBackend {
 
     /// A stand-in terminal per session, when [`Self::with_terminals`] asked for them.
     ///
-    /// One per session and made on the first attach, so two panes of one session share the bytes they type — which is
-    /// the fact the route's reload test measures, and the same shape a real session has (one pty, many panes).
+    /// One per session and made on the first attach, so two panes of one session share the bytes they type and the
+    /// grid they draw for — which is the fact the route's reload and two-pane tests measure, and the same shape a real
+    /// session has (one pty, many panes).
     async fn terminal(&self, session: &Session) -> Option<Terminal> {
         let mut terminals = self
             .state

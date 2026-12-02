@@ -33,11 +33,12 @@
 //! program; a pane that falls [`PANE_BUFFER`] chunks behind is told it lagged rather than handed a gap, because a gap
 //! in a terminal's bytes is a screen that is subtly wrong (ADR-0138).
 //!
-//! **The frame writer is here, and a pane is its caller.** A resize is a `TAG_RESIZE` frame; a pane's keystrokes are
-//! `TAG_DATA` frames, and [`Terminal::write`] is the one spelling of them — through [`Agent::frame`]'s mutex, because
-//! two panes writing into one pty must not interleave a frame. [`Agent::resize`] still has no caller: the grid and
-//! its control frame are later changes' (ADR-0138). The encoding of both is the helper's reader's, measured here
-//! rather than left to a second spelling that could drift.
+//! **The frame writer is here, and a pane is its caller.** A resize is a `TAG_RESIZE` frame carrying the session's
+//! effective [`Grid`]; a pane's keystrokes are `TAG_DATA` frames, and [`Terminal::write`] is the one spelling of them —
+//! through [`Agent::frame`]'s mutex, because two panes writing into one pty must not interleave a frame.
+//! [`Terminal::resize`] is the second verb on the same value, and the grid it carries is the smallest attached pane's
+//! ([`crate::events::StreamRegistry`], ADR-0135 D3, ADR-0139). The encoding of both is the helper's reader's, measured
+//! here rather than left to a second spelling that could drift.
 
 use std::fmt;
 use std::io;
@@ -534,21 +535,49 @@ impl Agent {
         }
     }
 
-    /// Set the terminal's grid: `rows` and `columns`, as a [`crate::pty::TAG_RESIZE`] frame.
+    /// Set the terminal's grid, as a [`crate::pty::TAG_RESIZE`] frame on the helper's stdin.
     ///
-    /// **Nothing calls this yet.** The frame is the server's half of ADR-0136's protocol, and which client's grid wins
-    /// is a later decision (ADR-0135 D3): until it has a caller, the helper's 80×24 default is the grid pi draws
-    /// into. The terminal's channel deliberately carries no control frame of its own, so a resize is still nobody's
-    /// (ADR-0138).
-    pub async fn resize(&self, rows: u16, cols: u16) -> Result<(), AgentError> {
+    /// **The pane's loop is the caller**, and what it writes is the session's effective grid rather than the grid its
+    /// own browser reported (ADR-0139): the smallest attached pane's wins, so the pane that reported the larger grid
+    /// writes the smaller one too, and the helper drops a grid it already has.
+    ///
+    /// **A grid that arrives before the program has drawn is the normal case.** The frame is on stdin whether or not
+    /// pi has painted yet — the pty's grid is what the next paint reads — so there is nothing here to order against a
+    /// first frame of output.
+    pub async fn resize(&self, grid: Grid) -> Result<(), AgentError> {
         let mut body = [0_u8; crate::pty::RESIZE_BYTES as usize];
-        body[..2].copy_from_slice(&rows.to_be_bytes());
-        body[2..].copy_from_slice(&cols.to_be_bytes());
+        body[..2].copy_from_slice(&grid.rows.to_be_bytes());
+        body[2..].copy_from_slice(&grid.cols.to_be_bytes());
         self.frame(crate::pty::TAG_RESIZE, &body).await
     }
 }
 
-/// One pane's end of a session's terminal: the bytes the terminal draws, and the one way to write into it.
+/// The grid a terminal draws for: the columns and rows a program lays its screen out in.
+///
+/// One value wherever a grid travels, because this pair is the thing that gets read the wrong way round: `TIOCSWINSZ`
+/// takes rows before columns ([`crate::pty::RESIZE_BYTES`]), and a browser's terminal reports columns first. Named
+/// fields make each spelling say which number it is, and [`Grid::smallest`] is the rule the session's grid follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grid {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Grid {
+    /// The grid two panes can both show: the smaller of each dimension.
+    ///
+    /// Per dimension rather than per pane, which is what makes the answer well defined when two clients disagree
+    /// about one axis and not the other — a phone turned sideways is wider than a laptop's letterboxed pane and much
+    /// shorter — and it is the same minimum taken over any number of panes (ADR-0135 D3).
+    pub fn smallest(self, other: Self) -> Self {
+        Self {
+            cols: self.cols.min(other.cols),
+            rows: self.rows.min(other.rows),
+        }
+    }
+}
+
+/// One pane's end of a session's terminal: the bytes the terminal draws, and the two ways to write into it.
 ///
 /// The two directions are one value because they are one lifetime (ADR-0138): a keystroke written into a pty that
 /// has gone is a keystroke lost with no error, so the write answers the failure instead of swallowing it. Cheap to
@@ -564,7 +593,8 @@ pub struct Terminal {
 /// Where a [`Terminal`]'s bytes are written.
 #[derive(Debug, Clone)]
 enum Input {
-    /// A running helper: every byte is a [`crate::pty::TAG_DATA`] frame on the process's one stdin writer.
+    /// A running helper: every byte is a [`crate::pty::TAG_DATA`] frame and a grid a [`crate::pty::TAG_RESIZE`] one,
+    /// on the process's one stdin writer.
     Agent(Arc<Agent>),
     /// A terminal with no process behind it: the stub backend's stand-in, which records what it is given.
     StandIn(StandIn),
@@ -609,15 +639,30 @@ impl Terminal {
             }
         }
     }
+
+    /// Set the grid the terminal draws for, as the session's effective one.
+    ///
+    /// The same asymmetry [`Self::write`] has, one verb over: a launched agent is a frame on the helper's stdin, and a
+    /// stand-in records the grid it was handed. Every attached pane writes the value it sees rather than only the pane
+    /// that reported it, which is what the helper's no-op drop pays for (ADR-0139).
+    pub async fn resize(&self, grid: Grid) -> Result<(), AgentError> {
+        match &self.input {
+            Input::Agent(agent) => agent.resize(grid).await,
+            Input::StandIn(stand_in) => {
+                stand_in.resize(grid);
+                Ok(())
+            }
+        }
+    }
 }
 
 /// A terminal with no process behind it: the stub backend's stand-in, and the only terminal a test can drive by hand.
 ///
 /// The stub provisions nothing (ADR-0015), so a pane on a stub session has no helper to attach to and nothing to
-/// write a frame at. What it needs from a terminal is the same two directions and no more — the bytes it draws and
-/// the bytes it takes — so that is what this is, in memory. It ships rather than living in `tests/` because
-/// `serve --backend stub` is a mode an operator runs; the stub has no stand-in unless somebody asks for one, so a
-/// demo session's pane is refused and a test's is drivable.
+/// write a frame at. What it needs from a terminal is the same two directions and no more — the bytes it draws, the
+/// bytes it takes and the grid it draws for — so that is what this is, in memory. It ships rather than living in
+/// `tests/` because `serve --backend stub` is a mode an operator runs; the stub has no stand-in unless somebody asks
+/// for one, so a demo session's pane is refused and a test's is drivable.
 #[derive(Debug, Clone)]
 pub struct StandIn {
     inner: Arc<StandInState>,
@@ -628,6 +673,7 @@ struct StandInState {
     output: broadcast::Sender<Output>,
     end: watch::Sender<bool>,
     received: Mutex<Vec<u8>>,
+    resizes: Mutex<Vec<Grid>>,
 }
 
 impl Default for StandIn {
@@ -644,6 +690,7 @@ impl StandIn {
                 output: broadcast::channel(PANE_BUFFER).0,
                 end: watch::channel(false).0,
                 received: Mutex::new(Vec::new()),
+                resizes: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -684,12 +731,32 @@ impl StandIn {
             .clone()
     }
 
+    /// Every grid set on this terminal so far, in order.
+    ///
+    /// A list rather than the last value, because what a resize rule has to get right is how *many* grids a chatty
+    /// client costs: a report naming the grid the terminal already has must add nothing here.
+    pub fn resizes(&self) -> Vec<Grid> {
+        self.inner
+            .resizes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn record(&self, bytes: &[u8]) {
         self.inner
             .received
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(bytes);
+    }
+
+    fn resize(&self, grid: Grid) {
+        self.inner
+            .resizes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(grid);
     }
 }
 
@@ -1269,7 +1336,7 @@ mod tests {
         let file = dir.join("frames");
         let (agent, _exit) = fake(&format!("cat > {}", file.display()));
         agent
-            .resize(24, 80)
+            .resize(Grid { cols: 80, rows: 24 })
             .await
             .expect("the frame reaches the helper");
         // The bytes are the helper's to read, so the file appears a moment after the write returns: waiting for it is

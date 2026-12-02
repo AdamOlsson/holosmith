@@ -240,6 +240,6 @@ helper runs inside a session's container as the data root's owner, which may leg
 file of this machine's: it allocates a pty, runs one program and exits with that program's status. The amendment is
 ADR-0090's, and the test is `tests/root_refusal.rs`'s.
 
-**The resize writer exists and still has no caller.** `Agent::resize` encodes a `TAG_RESIZE` frame and a unit test
-measures the bytes; which client's grid wins is ADR-0135 D3's answer and a later change's code. Until then the helper's
-80×24 default is the grid pi draws into.
+**The resize writer exists and has a caller.** `Agent::resize` encodes a `TAG_RESIZE` frame and a unit test measures
+it; what sends one is a pane's loop, with the session's effective grid — the smallest attached pane's — and a frame
+naming the pair the master already has is dropped rather than applied (ADR-0139).
