@@ -1,17 +1,91 @@
+/* The emulator's own structural stylesheet — the box the DOM renderer draws its rows into — carried beside the app's,
+   because it is CSS and because the app's colours are applied by `terminal.ts` rather than copied here (ADR-0142). */
+@import "@xterm/xterm/css/xterm.css";
+
 :root {
   color-scheme: light dark;
   font-family: ui-sans-serif, system-ui, sans-serif;
   line-height: 1.5;
+
+  /* The screen's eighteen colours: the sixteen ANSI slots and the ink and paper they are drawn on. `terminal.ts` maps
+     these names onto the emulator's theme, so a terminal and a session list are one product and the mapping exists
+     once; the dark scheme below overrides the same eighteen names rather than restating the rule. `--mono` is here for
+     the same reason — a cell's width is a font fact the emulator has to be told — and `--danger` reads an ANSI slot
+     rather than naming a nineteenth colour. */
+  --mono: ui-monospace, monospace;
+  --screen-ink: #23201c;
+  --screen-paper: #fbfaf6;
+  --ansi-black: #2f2b26;
+  --ansi-red: #b3261e;
+  --ansi-green: #1c6b3f;
+  --ansi-yellow: #7a5a00;
+  --ansi-blue: #1f5aa0;
+  --ansi-magenta: #823d8c;
+  --ansi-cyan: #0d6570;
+  --ansi-white: #6f6a63;
+  --ansi-bright-black: #8a847c;
+  --ansi-bright-red: #d03a2f;
+  --ansi-bright-green: #237a4e;
+  --ansi-bright-yellow: #946c00;
+  --ansi-bright-blue: #2f6cb8;
+  --ansi-bright-magenta: #9c52a8;
+  --ansi-bright-cyan: #167c88;
+  --ansi-bright-white: #46423c;
+  --danger: var(--ansi-red);
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    --screen-ink: #e6e3dd;
+    --screen-paper: #14161a;
+    --ansi-black: #3b4048;
+    --ansi-red: #ff7b70;
+    --ansi-green: #6fd08c;
+    --ansi-yellow: #e0b341;
+    --ansi-blue: #7cb4ff;
+    --ansi-magenta: #d99cff;
+    --ansi-cyan: #5fd3dd;
+    --ansi-white: #c9c5bd;
+    --ansi-bright-black: #8f96a1;
+    --ansi-bright-red: #ff9d94;
+    --ansi-bright-green: #96e3ae;
+    --ansi-bright-yellow: #f0cf7a;
+    --ansi-bright-blue: #a8cdff;
+    --ansi-bright-magenta: #e8c1ff;
+    --ansi-bright-cyan: #99e6ec;
+    --ansi-bright-white: #f4f1ea;
+  }
+}
+
+/* The page is the screen: `height` is the *visible* page rather than the layout viewport, because a phone's on-screen
+   keyboard shrinks only the former and a terminal under the keyboard is a grid taller than the screen (ADR-0142).
+   `terminal.ts` writes the number and `100dvh` — the dynamic viewport — is the answer for a browser that cannot say, so
+   a session's pane is not sized under a phone's own toolbar. The padding is the device's insets, so neither the notch
+   nor the home indicator sits over a row of text. */
 body {
   margin: 0;
-  padding: 1rem;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  box-sizing: border-box;
+  height: var(--screen-visible-height, 100dvh);
+  background: var(--screen-paper);
+  color: var(--screen-ink);
 }
 
+/* A column, so that the one screen whose body is a terminal can take what the chrome leaves. Every other screen is a
+   document that grows downward, which is what `flex: none` on its children says: a block is sized by its content and
+   the page scrolls under it. */
 main {
   max-width: 32rem;
   margin: 0 auto;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+main > * {
+  flex: none;
 }
 
 h1 {
@@ -211,7 +285,7 @@ button:disabled {
 }
 
 .error {
-  color: #b3261e;
+  color: var(--danger);
 }
 
 
@@ -231,6 +305,47 @@ button:disabled {
   line-height: 44px;
   color: inherit;
   font-size: 0.875rem;
+}
+
+/* The session screen is the one screen whose body is a terminal, so it is a column of fixed chrome with a single
+   flexible row: the pane. `flex: 1` on the screen and `min-height: 0` on both the screen and the pane are what give
+   the emulator a definite height it can *lose* — a canvas sized in pixels never shrinks itself, so the one thing the
+   fit needs from the layout is a box that is already smaller than the screen's content (ADR-0142). */
+.session-screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.session-screen > * {
+  flex: none;
+}
+
+/* The pane's box, and the paper the terminal is drawn on: the palette's, so the screen around it and the screen inside
+   it are one surface. `overflow: hidden` is the box's own promise that the grid fits in it rather than spilling over
+   the composer.
+
+   The floor is the pane's, and it is why the transcript below yields rather than the other way round: `12rem` is a
+   desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the composer below have
+   already taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole
+   deficit — `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a
+   clipped empty box with the retiring transcript keeping the height. */
+.session-screen > .terminal-pane {
+  flex: 1;
+  min-height: min(12rem, 25vh);
+  overflow: hidden;
+  background: var(--screen-paper);
+}
+
+/* The transcript is the retiring half of this screen — the machine's own frames, not the agent's output — so it is the
+   child that gives its height away: it may grow to `6rem` of lines while it has content, and it shrinks to nothing
+   before the pane loses a row. `max-height` replaces the generic rule's `60vh` here, which is the cap that let it take
+   most of a phone's screen from a pane that then had none (ADR-0142 D6). */
+.session-screen > .transcript {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 6rem;
 }
 
 .session-screen .session-head {
@@ -357,7 +472,7 @@ button:disabled {
 /* Something the turn could not do: one block per turn.error frame, drawn like a steer's and marked
    so an operator can see it was the machine that acted, not them. */
 .turn-error {
-  border-left: 2px solid color-mix(in srgb, #b3261e 55%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--danger) 55%, transparent);
   padding-left: 0.75rem;
   overflow-wrap: anywhere;
 }
@@ -377,7 +492,7 @@ button:disabled {
    error's — the machine acted, not the operator — in the same red, because both are the server saying it had
    to stop something. Its own class so the two can diverge, and so the label can say which policy it was. */
 .session-error {
-  border-left: 2px solid color-mix(in srgb, #b3261e 55%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--danger) 55%, transparent);
   padding-left: 0.75rem;
   overflow-wrap: anywhere;
 }
@@ -406,7 +521,7 @@ button:disabled {
 .composer {
   position: sticky;
   bottom: 0;
-  background: Canvas;
+  background: var(--screen-paper);
   padding-top: 0.5rem;
 }
 
@@ -432,15 +547,15 @@ textarea {
 }
 
 /* The delete confirmation (ADR-0133). A native `<dialog>`: `showModal()` brings the backdrop and the top layer,
-   so this rule is the box and nothing else. `background: Canvas` and `color: inherit` are what keep it a sheet of
-   the page's own theme rather than the UA's white box on a dark screen; its buttons are `.confirm`'s block. */
+   so this rule is the box and nothing else. `background: var(--screen-paper)` and `color: inherit` are what keep it a
+   sheet of the page's own theme rather than the UA's white box on a dark screen; its buttons are `.confirm`'s block. */
 .delete-dialog {
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   border-radius: 0.5rem;
   padding: 1rem;
   max-width: min(24rem, 90vw);
   color: inherit;
-  background: Canvas;
+  background: var(--screen-paper);
 }
 
 .delete-dialog::backdrop {

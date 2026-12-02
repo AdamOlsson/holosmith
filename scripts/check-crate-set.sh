@@ -1,50 +1,69 @@
 #!/usr/bin/env bash
-# Is this tree's `Cargo.lock` the crate set this project image vendored? The image replaces crates-io with
-# `/opt/cargo-vendor` and sets `[net] offline = true` (`docker/Dockerfile`, this project's own recipe), so a build that
-# needs a crate the directory does not hold fails as "no matching package named `rand` found", over "location searched:
-# directory source `/opt/cargo-vendor` (which is replacing registry `crates-io`)" — which reads as a dependency problem
-# rather than as the stale image it is — and `cargo update` then exits 0 having changed nothing. So a session whose marker
-# names another lock is a stale image, and saying so in one line is the difference between an image rebuild and a hunt
-# for a code bug.
+# Is this tree the lock set this project image vendored? Two markers, one answer:
+# `/opt/cargo-vendor/.holosmith-cargo-lock` over `Cargo.lock`, and `/opt/npm-cache/.holosmith-web-lock` over
+# `web/package-lock.json` — each written by the recipe's own `RUN`, in the instruction that vendored the thing, so it is
+# derived and cannot disagree with what sits beside it (`docker/Dockerfile`, this project's recipe).
 #
-#   scripts/check-crate-set.sh    exit 0: this tree's lock is the crate set, or there is no marker at all
-#                                 exit 3: the marker is a different Cargo.lock's digest — the image is stale
+# **The crate set is the older half and the louder failure.** The image replaces crates-io with `/opt/cargo-vendor` and
+# sets `[net] offline = true`, so a build that needs a crate the directory does not hold fails as "no matching package
+# named `rand` found", over "location searched: directory source `/opt/cargo-vendor` (which is replacing registry
+# `crates-io`)" — which reads as a dependency problem rather than as the stale image it is — and `cargo update` then
+# exits 0 having changed nothing. The npm half is the same shape one ecosystem over: a `web/package-lock.json` edit alone
+# does not move the image's tag (that is a content address over the recipe's text), so a session's `npm ci` reports a
+# package the tree declares and the offline cache does not hold.
+#
+#   scripts/check-crate-set.sh    exit 0: both locks are the image's, or there is no marker at all
+#                                 exit 3: a marker is another lock's digest — the image is stale, and the sentence names
+#                                         which of the two sets it is
+#
+# **The name is the crate set's, and the second marker is not a rename.** Two gates, an ADR and a project's own copy
+# point at this file by name, and one rule holds both halves: a marker a recipe writes beside what it vendored, compared
+# with the tree's own file, so a stale image is one sentence rather than a hunt.
 #
 # **This is this repository's own check, and not a product mechanism.** This repository is a project like any other
-# (ADR-0126) and its image is the one `docker/Dockerfile` builds, so this file plus that recipe's `sha256sum` clause is
-# how *this project* finds a stale image: both gates run it before their first phase. Nothing in the `holosmith` binary
-# knows the marker's path, invokes this file, or compares a project's crate set — a project that vendors content writes
-# its own two halves by copying these, and this is the reference implementation (ADR-0127). That is why the sentence
-# below names no project but this one, and why "the image" in it means this repository's.
+# (ADR-0126) and its image is the one `docker/Dockerfile` builds, so this file plus that recipe's two `sha256sum`
+# clauses is how *this project* finds a stale image: both gates run it before their first phase. Nothing in the
+# `holosmith` binary knows either marker's path, invokes this file, or compares a project's lock set — a project that
+# vendors content writes its own two halves by copying these, and this is the reference implementation (ADR-0127). That
+# is why the sentences below name no project but this one, and why "the image" in them means this repository's.
 #
-# Absent means "not a session": a host carries no marker because it fetches its crates, so that is a pass and not an
-# error. `HOLOSMITH_CRATE_SET` overrides the marker's path, which is what makes the mismatch measurable without root
-# and without an image; only the path moves, never the sentence. Nothing goes to stdout: a preflight that chatters is
-# noise in every run's first lines, and the one failure prints its sentence on stderr.
+# Absent means "not a session": a host carries no marker because it fetches its packages, so that is a pass and not an
+# error. `HOLOSMITH_CRATE_SET` and `HOLOSMITH_WEB_LOCK` override the markers' paths, which is what makes a mismatch
+# measurable without root and without an image; only the paths move, never the sentences. Nothing goes to stdout: a
+# preflight that chatters is noise in every run's first lines, and every failure prints its sentence on stderr.
 #
-# The marker's path is a literal with one reader of its content — this script — and one test that asserts the recipe
-# writes it, `crates/holosmith/tests/images.rs`; the one writer is the recipe's `sha256sum Cargo.lock` line. A spelled
-# literal is cheaper to follow than a shared definition a Dockerfile's `RUN` would have to carry too, so the path is
-# spelled here rather than sourced from `scripts/gates.sh`.
+# The markers' paths are literals with one reader of their content — this script — and one test that asserts the recipe
+# writes them, `crates/holosmith/tests/images.rs`; their one writer is the recipe. A spelled literal is cheaper to follow
+# than a shared definition a Dockerfile's `RUN` would have to carry too, so the paths are spelled here rather than
+# sourced from `scripts/gates.sh`.
 
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-marker="${HOLOSMITH_CRATE_SET:-/opt/cargo-vendor/.holosmith-cargo-lock}"
+stale=0
 
-if [ ! -f "$marker" ]; then
-  exit 0
-fi
+# One marker, one tree file, and the symptom a session sees when they disagree: the tail of both sentences is the same
+# words, so "rebuild this project image on this host" has one spelling whichever set is stale.
+check() {
+  local marker="$1" lock="$2" symptom="$3" vendored current
+  if [ ! -f "$marker" ]; then
+    return 0
+  fi
+  vendored="$(tr -d '\n' <"$marker")"
+  current="$(sha256sum "$lock" | cut -d' ' -f1)"
+  if [ "$vendored" = "$current" ]; then
+    return 0
+  fi
+  printf "check-crate-set: %s names a different %s (%s) than this tree's (%s), so %s: rebuild this project image on this host (holosmith image build holosmith --force), because this is a stale image and not a code fix.\n" \
+    "$marker" "$lock" "$vendored" "$current" "$symptom" >&2
+  stale=1
+}
 
-vendored="$(tr -d '\n' <"$marker")"
-current="$(sha256sum Cargo.lock | cut -d' ' -f1)"
+check "${HOLOSMITH_CRATE_SET:-/opt/cargo-vendor/.holosmith-cargo-lock}" Cargo.lock \
+  "a crate this tree needs is missing from the image and cargo reports it as not found in the registry index"
+check "${HOLOSMITH_WEB_LOCK:-/opt/npm-cache/.holosmith-web-lock}" web/package-lock.json \
+  "a package this tree needs is missing from the image and npm reports it as not found in the offline cache"
 
-if [ "$vendored" = "$current" ]; then
-  exit 0
-fi
-
-printf "check-crate-set: %s names a different Cargo.lock (%s) than this tree's (%s), so a crate this tree needs is missing from the image and cargo reports it as not found in the registry index: rebuild this project image on this host (holosmith image build holosmith --force), because this is a stale image and not a code fix.\n" \
-  "$marker" "$vendored" "$current" >&2
-exit 3
+[ "$stale" = 0 ] || exit 3

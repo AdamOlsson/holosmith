@@ -18,16 +18,17 @@
 # `pins/rust.txt`'s, derived below, so a rust bump edits the pin and this script not at all.
 # GATE_QUICK_ALLOW_TOOLCHAIN=1 runs anyway, and repeats the mismatch in the footer so it cannot be missed.
 #
-# The crate set is the image's and not this tree's: under the image's source replacement a crate the crate set
-# does not hold fails as "no matching package named `rand` found", over "location searched: directory source
-# /opt/cargo-vendor (which is replacing registry crates-io)", which reads as a dependency problem, so
-# `scripts/check-crate-set.sh` runs before the phases and refuses an image vendored from another `Cargo.lock` with
-# its own sentence — the tree is fine and the image is stale.
+# The image's two vendored sets are the image's, not this tree's: under the image's source replacement a crate the
+# crate set does not hold fails as "no matching package named `rand` found", over "location searched: directory
+# source /opt/cargo-vendor (which is replacing registry crates-io)", which reads as a dependency problem, and an npm
+# cache filled from another `web/package-lock.json` answers `npm ci` with a package it cannot find. So
+# `scripts/check-crate-set.sh` runs before the phases and refuses an image vendored from another `Cargo.lock` or
+# another `web/package-lock.json` with its own sentence — the tree is fine and the image is stale.
 #
 # Exit 0 green, 1 a phase failed (its last line names the phase, and the binary when it was one), 2 misuse: no
 # name, an unknown name, cargo absent or the wrong version, `pins/rust.txt` unreadable or naming no version to
-# compare against, `--lib-only` or `--list` combined with names, 3 the image's crate set is a different
-# `Cargo.lock`'s than this tree's: a stale project image, which an image rebuild fixes and no code change does.
+# compare against, `--lib-only` or `--list` combined with names, 3 the image's crate set or npm cache is a different
+# lock's than this tree's: a stale project image, which an image rebuild fixes and no code change does.
 # There is no `--all` and no `--full` on purpose: `cargo test` is that, and a second spelling of the whole suite
 # is the thing this script exists to stop a worker from reaching for.
 
@@ -158,12 +159,12 @@ case "${cargo_version%.*}" in
     ;;
 esac
 
-# The crate set, before the lock and after the toolchain. After it, because a session whose image has no toolchain
-# at all hits that sentence first and it names the same rebuild; before the lock, because a stale image fails all
-# four phases with the same unreadable message and the reason belongs in the worker's first lines rather than at
-# the end of a cargo trace. The check's own endings are 0 and 3, and every status reaches the caller unchanged, so
-# the only two this step produces are pass and a stale image — never 2 (this invocation was wrong) or 1 (the tree
-# is not proven). It prints its own sentence, and nothing here repeats it.
+# The image's two vendored sets, before the lock and after the toolchain. After it, because a session whose image has
+# no toolchain at all hits that sentence first and it names the same rebuild; before the lock, because a stale image
+# fails all four phases with the same unreadable message and the reason belongs in the worker's first lines rather
+# than at the end of a cargo trace. The check's own endings are 0 and 3, and every status reaches the caller
+# unchanged, so the only two this step produces are pass and a stale image — never 2 (this invocation was wrong) or 1
+# (the tree is not proven). It prints its own sentence, and nothing here repeats it.
 crate_set_rc=0
 "$repo_root/scripts/check-crate-set.sh" || crate_set_rc=$?
 if [ "$crate_set_rc" -ne 0 ]; then

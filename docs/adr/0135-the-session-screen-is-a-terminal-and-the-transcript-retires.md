@@ -255,6 +255,11 @@ bytes are replayed through an emulator, so "the tool's output" is a region of a 
 selection is the only way to take a copy of it. And the last row is the one that decides how much of a phone's
 own text handling survives, which is why it is named as open rather than folded into D2.
 
+**Amended by ADR-0142:** the renderer question is settled, and by the library rather than against it. xterm 6 has no
+`renderer` option — the DOM renderer is the default and the WebGL addon is the opt-out — so real text (find-in-page,
+native selection, a screen reader) is what the session screen has, no canvas addon is loaded, and an addon that traded
+those away would have to arrive with that sentence beside it. The rest of this table stands as written.
+
 ## What is gained
 
 Programs that insist on a tty work: colours, progress bars, an editor, `npm init`'s questions, a curses prompt.

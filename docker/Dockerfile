@@ -27,7 +27,7 @@
 # **The crate set and the npm packages ship in the image too, as files.** A session's container has no network — the
 # only thing it can reach is the egress proxy — so `cargo build` and `npm ci` have to be answered from the image and
 # not from a registry: `cargo vendor --locked` writes this tree's `Cargo.lock` dependencies into `/opt/cargo-vendor`
-# (105 crates, 108 MB) and `npm ci` fills `/opt/npm-cache` (12 MB) from `web/package-lock.json`. Both steps read the
+# (105 crates, 108 MB) and `npm ci` fills `/opt/npm-cache` (14 MB) from `web/package-lock.json`. Both steps read the
 # files the build context carries at their real paths, which is why the context is the project root and why
 # `.dockerignore` beside this directory keeps that context to the source tree. The point of them is a flag that is no
 # longer needed: `cargo build --locked` and `npm ci` work bare, in a container with no network and an empty
@@ -202,8 +202,16 @@ RUN mkdir -p /.cargo \
 # The npm half: `npm ci` against the web lock fills the cache with the tarballs a session's `npm ci` reads, and the
 # `node_modules` it installs leaves with the scratch tree. `/opt/npm-cache` is named explicitly here because the `ENV`
 # block below is not in effect yet — and must not be, since this step needs the network and that block says `offline`.
+#
+# The lock's own digest is written beside the tarballs, in the instruction that filled them, for the reason the crate
+# set's is: the tag is a content address over this file and the base's, so a `web/package-lock.json` edit alone does not
+# move it, and an image whose cache was filled from another lock answers a session's `npm ci` with a package it cannot
+# find — which reads as a broken dependency rather than as the stale image it is. `scripts/check-crate-set.sh` compares
+# the marker with this tree's lock, so the diagnosis is one sentence naming which of the image's two sets is stale
+# (ADR-0142).
 RUN cd /tmp/web \
  && npm ci --cache /opt/npm-cache \
+ && sha256sum package-lock.json | cut -d' ' -f1 > /opt/npm-cache/.holosmith-web-lock \
  && rm -rf /tmp/web \
  && chmod -R a+rX /opt/npm-cache
 

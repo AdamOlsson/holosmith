@@ -149,6 +149,9 @@ import {
   type Candidate,
   type Report,
 } from "./service";
+// The pane's emulator, and the app's only import of it: every other module knows one by its seven functions
+// (`terminal.ts`, ADR-0142).
+import { open as openPane, type Grid, type Pane } from "./terminal";
 
 type Health = {
   name: string;
@@ -273,6 +276,10 @@ const app = document.querySelector<HTMLElement>("#app");
 // own, and the window closing lets go of them all.
 const rowSources = new WeakMap<HTMLLIElement, EventSource>();
 const openSources = new Set<EventSource>();
+
+// The open pane sockets, for the same reason: a session's pane is one connection, and a page that navigated away
+// should not leave the machine counting a reader nobody is looking at (ADR-0141's sweep asks that count).
+const openSockets = new Set<WebSocket>();
 
 function make<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -1843,7 +1850,8 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
     },
     { passive: true },
   );
-  // A rotation changes the pane's height under a latched finger: `max-height: 60vh` is the pane's whole height.
+  // A rotation changes the transcript's height under a latched finger: it is the screen column's flexible row as well
+  // as a scroller (`style.css`), so a latched pane's bottom moves with no scroll event to say so.
   window.addEventListener("resize", () => latch.follow());
   const blocks = new Map<string, MessageBlock>();
   const tools = new Map<string, ToolBlock>();
@@ -1965,6 +1973,153 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
       showState(frame.to, frame.reason);
     }
   });
+}
+
+// ---- the session's pane (ADR-0142) ------------------------------------------------------------
+
+// The route's four endings, and each one is a sentence because each one leaves the screen in a different state
+// (ADR-0138, ADR-0140): `1013` the pane fell behind the terminal's fan-out and must connect again, `1000` the
+// session's terminal has ended and its whole record was sent before the close, `1003` a text message that was not the
+// pane's grid, and `1011` the write into the pty failed.
+const CLOSE_ENDED = 1000;
+const CLOSE_REFUSED = 1003;
+const CLOSE_FAILED = 1011;
+const CLOSE_AGAIN = 1013;
+
+// How many times a pane that fell behind reconnects by itself, and how long it waits. A reconnect starts the emulator
+// over, because the replay is the session's whole record rather than a delta of it: a screen this pane cannot keep up
+// with would otherwise be redrawn from the first byte for ever.
+const PANE_RECONNECTS = 3;
+const PANE_RECONNECT_MS = 1000;
+
+const PANE_ENDED =
+  "The session's terminal has ended, and the screen above is the record of everything it drew. A resume gives the session a terminal again.";
+const PANE_BEHIND =
+  "This pane could not keep up with the terminal's output. Reload to read the record again.";
+const PANE_REFUSED =
+  "The machine closed this pane: it received a message a pane does not send, which is this page's bug rather than anything the session did.";
+const PANE_FAILED =
+  "The machine could not write into the session's terminal, so it closed the pane. The session itself is untouched.";
+const PANE_DROPPED =
+  "The connection to the machine dropped, so the screen above is what arrived. Reload to connect again.";
+const PANE_UNSERVED =
+  "The machine opened no pane for this session: a session that never launched has no terminal, and a resume gives it one.";
+
+// A session on another machine has no pane here, and the sentence says why rather than leaving a socket to hang: a
+// **hub** forwards a request and its body, and an upgrade is neither (ADR-0138 names the forwarding of one as
+// unowned).
+function paneElsewhere(host: string): string {
+  return `${hostLabel(host)} owns this session, and this machine forwards requests rather than a terminal's connection. Open the session on ${hostLabel(host)} to type into it.`;
+}
+
+// One session's pane: an emulator from `terminal.ts` and the socket under it (ADR-0138, ADR-0139, ADR-0140). The bytes
+// down are the terminal's and go into the emulator unchanged; the bytes up are what the operator typed; and the one
+// text frame up is the grid this pane is drawing in, which is the channel's only control frame.
+//
+// The pane's own box is `style.css`'s: a flex child with a definite height, so the emulator has a box it can lose. This
+// function is called once the screen is in the document, because a box that is not laid out has no size to divide
+// into cells, and only for a session this machine owns — a session on another machine has no pane here at all.
+function openTerminal(host: string, id: string, box: HTMLElement, notice: HTMLElement): void {
+  // A pane's path is the route's (`sessionActionPath`) and the scheme is the page's: an `https` page cannot open a
+  // `ws://` socket, so the origin's own scheme is the one that will be upgraded.
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${scheme}//${location.host}${sessionActionPath(host, id, "terminal")}`;
+
+  let pane: Pane | null = null;
+  let socket: WebSocket | null = null;
+  let grid: Grid | null = null;
+  let reconnects = 0;
+  // Whether this pane ever reached an upgrade. A close without one is the machine refusing the pane, and a close after
+  // one is a connection that dropped: two states, and one sentence each.
+  let attached = false;
+
+  function say(text: string): void {
+    notice.textContent = text;
+    notice.hidden = false;
+  }
+
+  // The grid goes up whenever this pane knows one and has somewhere to send it, which is why it is a function rather
+  // than two `send` calls: the report a pane makes before its socket has opened is the one the socket's own `open`
+  // repeats.
+  function report(): void {
+    if (grid === null || socket === null || socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    socket.send(JSON.stringify({ cols: grid.cols, rows: grid.rows }));
+  }
+
+  function explain(event: CloseEvent): void {
+    switch (event.code) {
+      case CLOSE_ENDED:
+        say(PANE_ENDED);
+        return;
+      case CLOSE_AGAIN:
+        if (reconnects >= PANE_RECONNECTS) {
+          say(PANE_BEHIND);
+          return;
+        }
+        reconnects += 1;
+        window.setTimeout(connect, PANE_RECONNECT_MS);
+        return;
+      case CLOSE_REFUSED:
+        say(PANE_REFUSED);
+        return;
+      case CLOSE_FAILED:
+        say(PANE_FAILED);
+        return;
+      default:
+        say(attached ? PANE_DROPPED : PANE_UNSERVED);
+    }
+  }
+
+  function connect(): void {
+    // A reconnect starts the emulator over, because the replay is the session's whole record. The emulator's own `open`
+    // appends its element to the box and nothing takes it away again, so the box is emptied here: a lag that reconnects
+    // twice would otherwise leave two emulator roots in it, one of them the one this pane was told it had let go of.
+    pane?.dispose();
+    box.replaceChildren();
+    pane = openPane(box);
+    pane.onData((bytes) => {
+      if (socket !== null && socket.readyState === WebSocket.OPEN) {
+        socket.send(bytes);
+      }
+    });
+    pane.onResize((size) => {
+      grid = size;
+      report();
+    });
+
+    const connection = new WebSocket(url);
+    // The terminal's bytes are binary frames, and a `Blob` would have to be read asynchronously before it could be
+    // drawn in the order it arrived: `arraybuffer` is the one setting that keeps a replay's pages in their order.
+    connection.binaryType = "arraybuffer";
+    socket = connection;
+    openSockets.add(connection);
+    connection.addEventListener("open", () => {
+      attached = true;
+      notice.hidden = true;
+      report();
+    });
+    connection.addEventListener("message", (message) => {
+      const data: unknown = message.data;
+      // The route sends no text down: a text frame would be a protocol this pane does not speak, and a `Blob` is what
+      // `binaryType` is set to avoid.
+      if (typeof data === "string" || !(data instanceof ArrayBuffer) || pane === null) {
+        return;
+      }
+      pane.write(new Uint8Array(data));
+    });
+    connection.addEventListener("close", (event) => {
+      openSockets.delete(connection);
+      socket = null;
+      explain(event);
+    });
+  }
+
+  // A tap anywhere in the pane is a tap on the terminal, including the margins the DOM renderer's own selection layer
+  // does not cover.
+  box.addEventListener("click", () => pane?.focus());
+  connect();
 }
 
 // The Changes sheet (spec item 12's UI): item 12's screen, folded away behind one button.
@@ -2769,12 +2924,27 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   lost.textContent = STREAM_LOST;
   lost.hidden = true;
 
+  // The pane, and the line a close is explained on. The box is the pane's own height (`style.css`) and the notice is
+  // its sibling, so a sentence about a finish does not push the screen's last rows out of the box they are clipped to.
+  const terminal = make("div", "terminal-pane");
+  terminal.id = "terminal";
+  const terminalNotice = make("p", "notice");
+  terminalNotice.id = "terminal-notice";
+  terminalNotice.hidden = true;
+  // Whether this screen owns a pane at all: a session on another machine has none, and one sentence is the whole of
+  // what this screen says about that rather than a socket that would hang (ADR-0138).
+  const ownsPane = host === LOCAL_HOST;
+  if (!ownsPane) {
+    terminalNotice.textContent = paneElsewhere(host);
+    terminalNotice.hidden = false;
+  }
+
   const transcript = make("div", "transcript");
   transcript.id = "transcript";
   const placeholder = make(
     "p",
     "empty",
-    "Nothing yet: the agent's text, its thinking, its tool calls and the turn boundaries appear here.",
+    "Nothing yet: the machine's own frames — a steer that was delivered, a turn error, a policy stop — appear here. The agent's output is the terminal above.",
   );
   transcript.append(placeholder);
 
@@ -2806,17 +2976,20 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
-  section.append(
-    back,
-    head,
-    meta,
-    changes.element,
-    lost,
-    earlier,
-    transcript,
-    composer.element,
-  );
+  section.append(back, head, meta, changes.element, lost);
+  if (ownsPane) {
+    section.append(terminal);
+  }
+  // The transcript stays, and it is not a second renderer of the terminal's output: what the event stream still
+  // produces is the machine's own frames — a steer that was delivered, a policy stop, a turn error — and the agent's
+  // output reaches the screen as bytes in the pane above. The two retire together, with the transcript's own ticket.
+  section.append(terminalNotice, earlier, transcript, composer.element);
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
+  // The pane opens here rather than with the nodes: a box that is not in the document has no size, and the grid is
+  // what a size is divided by.
+  if (ownsPane) {
+    openTerminal(host, session.id, terminal, terminalNotice);
+  }
   openSessionStream(host, session.id, {
     transcript,
     placeholder,
@@ -3332,6 +3505,10 @@ window.addEventListener("beforeunload", () => {
     source.close();
   }
   openSources.clear();
+  for (const socket of openSockets) {
+    socket.close();
+  }
+  openSockets.clear();
 });
 
 // The service worker, registered from every screen (ADR-0072 D4). The manifest is what makes the app

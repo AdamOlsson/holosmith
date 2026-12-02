@@ -95,12 +95,13 @@ a worker's turn goes when it re-runs `cargo test` two or three times. `cargo tes
 belong to the parent: its run is the proof, and a green quick gate says on its last line that the tree
 is not proven. The two tiers are therefore recorded here and not in an ADR — ADR-0003 still reads as if
 there is one gate, which is the cost of keeping the rule where an agent will read it.
-Both gates also exit 3 when this project's image vendors a crate set from another `Cargo.lock`
-(`scripts/check-crate-set.sh`, which both run as a precondition before their first phase): a stale project image, and
-an image rebuild rather than a code fix. **That check is this repository's own, not a product mechanism**: the recipe
-writes the digest of the lock it vendored beside the crates and this project's script compares it, and Holosmith checks
+Both gates also exit 3 when this project's image vendors a crate set from another `Cargo.lock` or an npm cache from
+another `web/package-lock.json` (`scripts/check-crate-set.sh`, which both run as a precondition before their first
+phase): a stale project image, and an image rebuild rather than a code fix. **That check is this repository's own, not a
+product mechanism**: the recipe writes the digest of the lock it vendored beside the crates and beside the npm cache,
+and this project's script compares each with the tree's own file, naming which set is stale. Holosmith checks
 no other project's image — it reads no project's lock, writes no label for one, and a session's start compares nothing
-(ADR-0127). A project that vendors content copies the recipe's `sha256sum` clause and writes a script of its own.
+(ADR-0127). A project that vendors content copies the recipe's two `sha256sum` clauses and writes a script of its own.
 `scripts/verify.sh` also exits 4 when a case could not measure because a build
 could not fetch a source it pins — the case prints `UNREACHABLE <case>` at column 0 and stops the run (ADR-0111). That
 one is a host that did not answer and not a red tree: a `FAIL` there would make a promotion record a gate refusal
@@ -362,9 +363,12 @@ registry. A crate the lock *does* name resolves, which is how the two are told a
 seen is a manifest and lock edit that a host makes with its own `cargo fetch --locked`, then a rebuild of the image that
 project's sessions run — for this repository, that recipe at `docker/Dockerfile`, giving `hs-holosmith:<digest>`.
 `scripts/check-crate-set.sh` is what refuses the old image with its own sentence instead of letting every phase report
-the same symptom (the exit-3 rule is in "Build and gates"). That refusal is **this project's**: another project with a
-recipe of its own writes its own check, copying `docker/Dockerfile`'s `sha256sum` clause and putting a script beside it,
-because Holosmith reads no project's vendored crate set (ADR-0127).
+the same symptom (the exit-3 rule is in "Build and gates"). **An npm package is the same act in the same two halves**:
+the lock is what the image's cache was filled from, so a `web/package-lock.json` edit alone does not move the image's tag
+and a session's `npm ci` answers a package it cannot find in the offline cache, which is why the recipe writes that
+lock's digest beside the cache and the same script compares it. That refusal is **this project's**: another project with
+a recipe of its own writes its own check, copying `docker/Dockerfile`'s two `sha256sum` clauses and putting a script
+beside them, because Holosmith reads no project's vendored crate set or npm cache (ADR-0127).
 
 **A `SKIP` measures nothing.** In a container `cargo test` prints a `SKIP` for each integration binary that wants a
 Docker daemon, and `scripts/build.sh`'s last step prints one for `git_tag` (the case builds in a `git ls-files` copy, so

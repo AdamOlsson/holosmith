@@ -607,7 +607,8 @@ then closed. That is scoped by the launch: a pane is answered while this process
 forgot — an `error` row, which the reconcile leaves alone — keeps its recording and answers `409 no_terminal` until a
 resume gives it a terminal again. A pane also reports the **grid** it is showing the terminal in, as its one text
 message, and the smallest attached pane's grid is what every pane writes (ADR-0139). Its machine names are
-`agent::Terminal`, `agent::Output`, `http::MAX_MESSAGE`, `http::terminal::replay` and `AppState::panes`.
+`agent::Terminal`, `agent::Output`, `http::MAX_MESSAGE`, `http::terminal::replay` and `AppState::panes`; its browser half
+is `web/src/terminal.ts`, which is the app's only import of its emulator (ADR-0142).
 _Avoid_: Window, view, tab, session (a pane is one connection to a session, and many panes may share one), socket (the
 word
 for the transport, not for the thing an operator opens)

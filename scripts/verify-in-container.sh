@@ -12,8 +12,9 @@
 # and a `docker/Dockerfile` that does not build leaves nothing to run the gate in — `scripts/deploy.sh --with-gate` reads that 2 as
 # `could not verify` rather than as a refusal of the tree. And 3 is `scripts/check-crate-set.sh`'s answer, reached
 # through `scripts/verify.sh`'s preflight before its first phase and passed through this script unchanged: the image
-# vendored another `Cargo.lock`, so a crate this tree needs is missing from it and the repair is a rebuilt project
-# image, which is no verdict about the tree either — and 4 is a build that could not fetch a source it pins
+# vendored another `Cargo.lock` or another `web/package-lock.json`, so a crate or a package this tree needs is missing
+# from it and the repair is a rebuilt project image, which is no verdict about the tree either — and 4 is a build that
+# could not fetch a source it pins
 # (`scripts/verify.sh`'s `UNREACHABLE` line, passed through unchanged), which is a host that did not answer rather than
 # a tree nobody passed — and 125, 126, 127 and 137
 # are `docker run`'s own codes, for docker failing, a container command that is not executable, one that is not there,

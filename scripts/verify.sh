@@ -10,11 +10,11 @@
 # cleanup. The pass kills only what carries a *dead* run's marker and removes `target/verify-*-<pid>` whose pid is
 # gone; it warns and never fails this gate.
 #
-# Then, still before the first phase, the crate set: `scripts/check-crate-set.sh` compares this tree's `Cargo.lock`
-# with the one this project's image vendored and answers **3** when they differ, which is a stale project image and an
-# image rebuild rather than a code fix. It is a precondition and not a phase, so the count below stays true; it prints
-# nothing when it passes (on a host there is no marker at all) and one sentence when it does not, and **3 is its
-# answer, not a phase's** — no phase ran.
+# Then, still before the first phase, the vendored sets: `scripts/check-crate-set.sh` compares this tree's `Cargo.lock`
+# and `web/package-lock.json` with the ones this project's image vendored and answers **3** when they differ, which is a
+# stale project image and an image rebuild rather than a code fix. It is a precondition and not a phase, so the count
+# below stays true; it prints nothing when it passes (on a host there is no marker at all) and one sentence per stale
+# set when it does not, and **3 is its answer, not a phase's** — no phase ran.
 #
 # A case that cannot measure what it is about stops the run with **4** and a `UNREACHABLE <case>` line, never with a
 # `FAIL` and never with a `SKIP`: the source a build fetches did not answer (`https://musl.cc/`, for the pinned
@@ -16749,31 +16749,47 @@ SHIM
   esac
   assertions=$((assertions + 1))
 
-  # 7. The crate-set preflight, all three shapes. A host has no marker, which is not a session and so not a failure;
-  # a marker naming another lock is a stale image and exits **3**, a code neither of this script's other endings can
-  # produce (1 not proven, 2 misuse); a marker naming *this* tree's lock is the answer every correctly imaged session
-  # gets on every run, and it is the one worth pinning because a regression that inverted the comparison would leave
-  # the absent and stale arms green while every session's gate-quick refused with the stale-image sentence. The
-  # marker's path moves through `HOLOSMITH_CRATE_SET`, because /opt is not writable here and the gate cannot build
-  # the image inside a case. The real toolchain is on PATH for the gate-quick arm: its toolchain check comes first,
-  # and this must be the refusal that answers.
+  # 7. The lock-set preflight, all three shapes and for both sets. A host has no marker, which is not a session and so
+  # not a failure; a marker naming another lock is a stale image and exits **3**, a code neither of this script's other
+  # endings can produce (1 not proven, 2 misuse); a marker naming *this* tree's lock is the answer every correctly imaged
+  # session gets on every run, and it is the one worth pinning because a regression that inverted the comparison would
+  # leave the absent and stale arms green while every session's gate-quick refused with the stale-image sentence. The
+  # markers' paths move through `HOLOSMITH_CRATE_SET` and `HOLOSMITH_WEB_LOCK`, because /opt is not writable here and the
+  # gate cannot build the image inside a case; the second set is driven too, because the one script answers about the
+  # crate set and the npm cache and a second set with no arm of its own is a set nothing measures. The real toolchain is
+  # on PATH for the gate-quick arm: its toolchain check comes first, and this must be the refusal that answers.
   rc=0
   HOLOSMITH_CRATE_SET="$root/no-marker" "$repo_root/scripts/check-crate-set.sh" >"$out" 2>"$err" || rc=$?
   check "$name/crateset/absent/exit" 0 "$rc"
   check "$name/crateset/absent/silent" "" "$(cat "$out" "$err")"
+  rc=0
+  HOLOSMITH_WEB_LOCK="$root/no-marker" "$repo_root/scripts/check-crate-set.sh" >"$out" 2>"$err" || rc=$?
+  check "$name/webset/absent/exit" 0 "$rc"
+  check "$name/webset/absent/silent" "" "$(cat "$out" "$err")"
   printf '0000000000000000000000000000000000000000000000000000000000000000\n' >"$root/stale-marker"
   rc=0
   HOLOSMITH_CRATE_SET="$root/stale-marker" "$repo_root/scripts/check-crate-set.sh" >"$out" 2>"$err" || rc=$?
   check "$name/crateset/stale/exit" 3 "$rc"
   present 'names a different Cargo.lock' "$err" "$name/crateset/stale/cause"
   present 'rebuild this project image on this host' "$err" "$name/crateset/stale/fix"
-  # The digest is taken from `$repo_root/Cargo.lock` and not from this case's working directory: the script hashes
-  # its own repository root's lock, and the two must be the same file for a match to mean anything.
+  rc=0
+  HOLOSMITH_WEB_LOCK="$root/stale-marker" "$repo_root/scripts/check-crate-set.sh" >"$out" 2>"$err" || rc=$?
+  check "$name/webset/stale/exit" 3 "$rc"
+  present 'names a different web/package-lock.json' "$err" "$name/webset/stale/cause"
+  present 'not found in the offline cache' "$err" "$name/webset/stale/symptom"
+  present 'rebuild this project image on this host' "$err" "$name/webset/stale/fix"
+  # The digests are taken from `$repo_root`'s locks and not from this case's working directory: the script hashes its
+  # own repository root's files, and the two must be the same file for a match to mean anything.
   printf '%s\n' "$(sha256sum "$repo_root/Cargo.lock" | cut -d' ' -f1)" >"$root/matching-marker"
+  printf '%s\n' "$(sha256sum "$repo_root/web/package-lock.json" | cut -d' ' -f1)" >"$root/matching-web-marker"
   rc=0
   HOLOSMITH_CRATE_SET="$root/matching-marker" "$repo_root/scripts/check-crate-set.sh" >"$out" 2>"$err" || rc=$?
   check "$name/crateset/matching/exit" 0 "$rc"
   check "$name/crateset/matching/silent" "" "$(cat "$out" "$err")"
+  rc=0
+  HOLOSMITH_WEB_LOCK="$root/matching-web-marker" "$repo_root/scripts/check-crate-set.sh" >"$out" 2>"$err" || rc=$?
+  check "$name/webset/matching/exit" 0 "$rc"
+  check "$name/webset/matching/silent" "" "$(cat "$out" "$err")"
   rc=0
   HOLOSMITH_CRATE_SET="$root/stale-marker" "$repo_root/scripts/gate-quick.sh" --lib-only >"$out" 2>"$err" || rc=$?
   check "$name/crateset/preflight/exit" 3 "$rc"
@@ -17239,14 +17255,14 @@ phase_serve() {
 command -v cargo >/dev/null 2>&1 ||
   fail "cargo/path" "cargo is not on PATH: . ~/.pi/toolchains/env.sh first (AGENTS.md)"
 
-# The crate set, after the toolchain and before any phase. After it, because a session whose image carries no
-# toolchain answers that sentence first and the two name the same rebuild. Before the phases, because a candidate
-# whose `Cargo.lock` the image does not vendor fails every one of the later ones with a `no matching package named`
-# line over `location searched: directory source /opt/cargo-vendor` — a sentence about a directory source for a fact
-# about the image — and because this gate is what a promotion's acknowledgement is, so the wrong diagnosis is exactly
-# what it may not hand back. The check's own endings are 0 and 3, and the status reaches the caller unchanged, so
-# nothing here can invent a 2 (this invocation was wrong) or a 1 (the tree is not proven). It prints its own sentence,
-# and nothing here repeats it.
+# The image's vendored sets, after the toolchain and before any phase. After it, because a session whose image carries
+# no toolchain answers that sentence first and the two name the same rebuild. Before the phases, because a candidate
+# whose `Cargo.lock` or `web/package-lock.json` the image does not vendor fails every one of the later ones with a `no
+# matching package named` line over `location searched: directory source /opt/cargo-vendor` — a sentence about a
+# directory source for a fact about the image — and because this gate is what a promotion's acknowledgement is, so the
+# wrong diagnosis is exactly what it may not hand back. The check's own endings are 0 and 3, and the status reaches the
+# caller unchanged, so nothing here can invent a 2 (this invocation was wrong) or a 1 (the tree is not proven). It
+# prints its own sentence, and nothing here repeats it.
 crate_set_rc=0
 "$repo_root/scripts/check-crate-set.sh" || crate_set_rc=$?
 if [ "$crate_set_rc" -ne 0 ]; then

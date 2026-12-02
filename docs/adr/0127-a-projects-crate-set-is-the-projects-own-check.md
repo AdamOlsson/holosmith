@@ -96,6 +96,14 @@ owns it". This is that change, and the closing half is the project's rather than
 reason — `pins/rust.txt` arrives as a build argument, so `--force` is still the repair for it, and no project check makes
 that a detection.
 
+**Amended by ADR-0142:** the check now covers the image's **second** vendored set, and it is the same rule rather than a
+new one. `/opt/npm-cache/.holosmith-web-lock` is the digest of the `web/package-lock.json` the npm cache was filled
+from, written in the `RUN` that filled it, and `scripts/check-crate-set.sh` compares both markers and prints a sentence
+naming which set is stale before exiting **3**. The file keeps the crate set's name — two gates, this ADR and a project's
+reference copy point at it by name — and `HOLOSMITH_WEB_LOCK` is the second path override, for the reason the first one
+exists. The failure the second marker prevents is the first one's shape one ecosystem over: `npm ci`, offline by the
+image's own `ENV`, answers a package it cannot find when the cache was filled from another lock.
+
 **ADR-0113's opening named the wrong command, and so did three comments.** ADR-0113 says a session's `cargo build`
 fails with `the crate X could not be found in registry index`, and until this change the headers of
 `scripts/verify.sh`, `scripts/check-crate-set.sh` and `scripts/gate-quick.sh` called that a build's sentence too: it is

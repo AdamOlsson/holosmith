@@ -178,10 +178,18 @@ pane drawing a replay (the browser half is the session screen's own ticket); scr
 history of a *screen* rather than the bytes; and the hub's forwarding of an upgrade, which ADR-0138 already names as
 unowned.
 
+**Amended by ADR-0142:** the browser half has landed — `web/src/terminal.ts` is the emulator behind one interface, the
+session screen draws a pane in the transcript's slot, and the first paint is this D3's replay. The hub half stays
+unowned, and a session on another machine therefore has no pane: the screen says so in one sentence rather than opening
+a socket that would hang.
+
 ## What this does not measure
 
 - **No browser has opened a session.** The node test's headless emulator is the measurement of "the screen comes back";
-  the app's own pane, its scrollback and its cost on a phone are `web/`'s and nobody's yet.
+  the app's own pane, its scrollback and its cost on a phone are `web/`'s and nobody's yet. **Amended by ADR-0142:**
+  the app's pane exists, with a node test over its interface and the same headless emulator over the bytes — and "no
+  browser has opened a session" is still true, so what no test says is that xterm draws a character where the pty put
+  it, or that a phone's keyboard shrinks its box.
 - **The replay's cost against a real pty** — a gigabyte of `yes` replayed to a phone — is nobody's measurement. What is
   measured is the mechanism, at two layers: the bytes a pane receives end to end through a socket, in
   `tests/terminal_replay.rs`, and the two rules a socket is not needed for, in `http/terminal.rs`'s unit tests — the

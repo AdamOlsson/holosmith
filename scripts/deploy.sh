@@ -1285,7 +1285,7 @@ gate_verdict() {
     3)
       gate_ending="stale crate set"
       gate_code=2
-      gate_said="the gate answered 3: the candidate's \`Cargo.lock\` names a crate set the image the gate runs in does not vendor, which is a host act and not a broken registry — fetch that lock on a host that has one (\`cargo fetch --locked\` in the candidate tree), build the candidate tree's own image from it (\`holosmith image build holosmith --force\`), and run this again. Nothing was asked of the machine — no smoke run, no drain, nothing switched."
+      gate_said="the gate answered 3: a lock the candidate tree carries — its \`Cargo.lock\` or its \`web/package-lock.json\` — is not the one the image the gate runs in vendored, which is a host act and not a broken registry: fetch that lock on a host that has one (\`cargo fetch --locked\` in the candidate tree), build the candidate tree's own image from it (\`holosmith image build holosmith --force\`), and run this again. Nothing was asked of the machine — no smoke run, no drain, nothing switched."
       return 0
       ;;
     2)
