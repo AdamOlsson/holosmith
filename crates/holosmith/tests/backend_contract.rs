@@ -158,7 +158,7 @@ async fn the_docker_backend_passes_the_conformance_suite() {
     // those stories, and each names what it could not do when it fails (`tests/worktree.rs` and
     // `tests/container.rs` are where their effects are asserted).
     let dir = TempDir::new("contract-docker");
-    let docker = DockerBackend::new(ContainerSettings::at(
+    let docker = DockerBackend::for_test(ContainerSettings::at(
         dir.file("projects"),
         dir.file("data"),
     ));

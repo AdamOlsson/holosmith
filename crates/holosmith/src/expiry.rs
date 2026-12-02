@@ -289,13 +289,19 @@ mod tests {
         ));
         let (events, _stream) =
             crate::events::spawn(Arc::clone(&database), WriterOptions::default());
+        let recording = crate::recording::spawn(
+            Arc::clone(&database),
+            crate::recording::RecordingOptions::default(),
+        );
         let stub = StubBackend::new(Duration::from_millis(1));
+        stub.recording(recording.clone());
         (
             AppState {
                 config: Config::default(),
                 runtime: Runtime::started(Backend::Stub),
                 database,
                 events,
+                recording,
                 streams: StreamRegistry::default(),
                 panes: StreamRegistry::default(),
                 backend: Backends::Stub(stub.clone()),

@@ -141,8 +141,8 @@ async fn the_bytes_a_pane_writes_are_the_terminals_and_its_drawing_arrives_in_or
 
     // The other direction: what the terminal draws arrives on the same connection, in the order it drew it, as
     // binary messages rather than as text.
-    stand_in.draw(b"\x1b[2Jone");
-    stand_in.draw(b" two");
+    stand_in.draw(b"\x1b[2Jone").await;
+    stand_in.draw(b" two").await;
     assert_eq!(
         pane.next(PATIENCE).await,
         Some(PaneFrame::Binary(b"\x1b[2Jone".to_vec())),
@@ -486,8 +486,8 @@ async fn a_pane_opened_after_the_terminal_ended_is_closed_rather_than_left_waiti
     let id = create(served.addr, "terminal-ended").await;
     wait_idle(served.addr, &id).await;
 
-    // A stand-in is made on the first attach, so the first pane is also this test's positive control: a pane that
-    // subscribed *before* the end is told by the terminal's own message.
+    // A stand-in is made on the first ask, and this pane's handshake is one, so it is also the test's positive
+    // control: a pane that subscribed *before* the end is told by the terminal's own message.
     let mut early = Pane::connect(served.addr, &id, Some(ORIGIN))
         .await
         .expect("the first pane opens");
@@ -533,7 +533,10 @@ async fn a_pane_opened_after_the_terminal_ended_is_closed_rather_than_left_waiti
 async fn a_session_with_no_terminal_answers_the_one_new_code() {
     // The stub this state was built with has no stand-in terminals, which is the production stub: a session there has
     // no pty, so there is nothing to attach to and the answer is the envelope rather than a connection that would say
-    // nothing. A stopped or exited Docker session answers the same code for the same reason.
+    // nothing. A Docker session is the other case: it answers a pane for as long as this process holds its launch,
+    // whether or not the terminal is still drawing — a stopped or exited one replays its record and then closes
+    // (ADR-0140) — so `no_terminal` is the session this process has no launch for at all: one whose create failed
+    // before its container step, or one a restart forgot.
     let dir = TempDir::new("terminal-none");
     let state = state_in(&dir, Config::default());
     let served = Served::start(http::router(state.clone()), GRACE).await;

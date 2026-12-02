@@ -92,6 +92,14 @@ const BUMP_LAST_SEQ: &str =
 /// (ADR-0020).
 const BUMP_TURN: &str = "UPDATE sessions SET turn_generation = turn_generation + 1 WHERE id = ?1 RETURNING turn_generation";
 
+/// The chunk counter's bump, returning the value it assigned.
+///
+/// A column of its own rather than `sessions.last_seq`: a terminal's bytes and a session's events are two
+/// streams with two readers, and one counter between them would make either one's gap the other's
+/// (ADR-0140). A column and not `MAX(seq)`, for [`BUMP_LAST_SEQ`]'s reason: the seq a replay resumes from
+/// must never rewind, whatever rows happen to exist.
+const BUMP_LAST_CHUNK_SEQ: &str = "UPDATE sessions SET last_chunk_seq = last_chunk_seq + 1 WHERE id = ?1 RETURNING last_chunk_seq";
+
 /// The order `list` answers in: newest activity first, for the Sessions screen, and the
 /// id after it so the order is total. The same `sessions_last_active` index also serves
 /// eviction's ascending read of the least recently active session.
@@ -487,6 +495,11 @@ impl<'a> SessionRepository<'a> {
         crate::events::repository::EventRepository::new(&transaction)
             .delete_session_log(id)
             .map_err(sqlite)?;
+        // The recorded terminal output goes in the same transaction, which is what makes "kept until the session is
+        // deleted" true by construction rather than by a second pass somebody has to remember (ADR-0140).
+        crate::recording::ChunkRepository::new(&transaction)
+            .delete_session_chunks(id)
+            .map_err(sqlite)?;
         let removed = transaction.execute(REMOVE, [id]).map_err(sqlite)?;
         transaction.commit().map_err(sqlite)?;
         Ok(removed > 0)
@@ -507,6 +520,22 @@ impl<'a> SessionRepository<'a> {
             .query_row(BUMP_LAST_SEQ, [id], |row| row.get(0))
             .optional()
             .map_err(|error| RepoError::sqlite("bump_last_seq", error))
+    }
+
+    /// Bump and return this session's chunk counter.
+    ///
+    /// The caller runs it inside the chunk insert's transaction, so the seq a row carries and the counter that
+    /// assigned it commit together; `None` means there is no such session. It lives here because every `sessions`
+    /// statement does, and the recording's repository calls it through the transaction rather than writing the table
+    /// itself (ADR-0013's rule, for the second stream ADR-0140 adds).
+    ///
+    /// `pub(crate)` for [`Self::bump_last_seq`]'s reason: there is exactly one writer of this column, and a second one
+    /// would be a second answer to "which seq comes next".
+    pub(crate) fn bump_last_chunk_seq(&self, id: &str) -> Result<Option<i64>, RepoError> {
+        self.connection
+            .query_row(BUMP_LAST_CHUNK_SEQ, [id], |row| row.get(0))
+            .optional()
+            .map_err(|error| RepoError::sqlite("bump_last_chunk_seq", error))
     }
 
     /// One session and the turn it is running, or `None` when there is no such row.

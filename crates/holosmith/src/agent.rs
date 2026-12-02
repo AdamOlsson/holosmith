@@ -52,6 +52,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot, watch};
 
 use crate::docker::Docker;
+use crate::recording::Recording;
 use crate::sessions::Session;
 
 /// The directory under `<data>/sessions/<id>` that pi calls `PI_CODING_AGENT_DIR` (spec item 2).
@@ -342,12 +343,17 @@ enum Readiness {
 ///
 /// One enum rather than a channel of bytes beside a flag, because the order *is* the fact: a pane that learned
 /// "ended" before the last chunk would drop it, and a terminal's last bytes are usually its most interesting ones.
+///
+/// **A chunk carries the seq the recording gave it**, because the record is the terminal and this fan-out is a view
+/// of it: a pane that is replaying the rows it has already been sent dedupes on that number, and a pane that never
+/// replays still needs the two to be one stream. A chunk is published here only after its row has committed
+/// ([`crate::recording`]), so the byte a pane draws is a byte a reconnect will find (ADR-0140).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
-    /// Bytes the terminal drew, in the order it drew them.
-    Bytes(Vec<u8>),
+    /// Bytes the terminal drew, in the order it drew them, with the seq their row carries.
+    Bytes { seq: i64, bytes: Vec<u8> },
     /// The terminal's stream ended. Nothing follows, and a pane that receives this closes; a pane that subscribed
-    /// after it was published is closed by [`Terminal::end_signal`], because this channel replays nothing.
+    /// after it was published is closed by [`Terminal::end_signal`].
     Ended,
 }
 
@@ -386,9 +392,14 @@ impl Agent {
     ///
     /// The answer is the agent and the receiver its exit will arrive on. The exit is sent **after** both readers
     /// have ended, so a caller cannot be told the process ended while the terminal's last bytes are still in a pipe.
+    ///
+    /// `recording` is the session's recorder, and the terminal's reader is where the bytes are recorded: the reader is
+    /// the one place they arrive, so a session nobody is watching is recorded exactly as one with a pane is
+    /// (ADR-0140).
     pub fn launch(
         command: std::process::Command,
         session_id: &str,
+        recording: Recording,
     ) -> io::Result<(Self, oneshot::Receiver<Ended>)> {
         let mut command = tokio::process::Command::from(command);
         command
@@ -425,6 +436,7 @@ impl Agent {
                 reader_drawn,
                 reader_output,
                 reader_end,
+                recording,
                 reader_session,
             ));
             let errors = tokio::spawn(read_errors(stderr));
@@ -666,6 +678,13 @@ impl Terminal {
 #[derive(Debug, Clone)]
 pub struct StandIn {
     inner: Arc<StandInState>,
+    /// Where this terminal's bytes are recorded.
+    ///
+    /// A session's stand-in has the real recording (ADR-0140). One a unit test made with [`Self::new`] has
+    /// [`Recording::unrecorded`], which numbers its chunks and keeps no rows: a terminal with no session behind it,
+    /// whose screen its own [`Terminal`] is the only reader of.
+    recording: Recording,
+    session_id: String,
 }
 
 #[derive(Debug)]
@@ -683,7 +702,8 @@ impl Default for StandIn {
 }
 
 impl StandIn {
-    /// A stand-in with nothing drawn and nothing received.
+    /// A stand-in with nothing drawn and nothing received, and a recording that keeps nothing: a terminal with no
+    /// session behind it.
     pub fn new() -> Self {
         Self {
             inner: Arc::new(StandInState {
@@ -692,6 +712,22 @@ impl StandIn {
                 received: Mutex::new(Vec::new()),
                 resizes: Mutex::new(Vec::new()),
             }),
+            recording: Recording::unrecorded(),
+            session_id: String::new(),
+        }
+    }
+
+    /// A stand-in whose bytes are `session_id`'s recording: the stub's shape, where the terminal is a demo's but the
+    /// record is real (ADR-0140).
+    ///
+    /// One value with a stand-in's, because the two directions are the same whether or not a session is behind them:
+    /// [`Self::draw`] is what the program would print, and it is recorded where it is drawn rather than where it is
+    /// shown — which is what makes a pane that attaches afterwards see the screen.
+    pub fn recorded(session_id: &str, recording: Recording) -> Self {
+        Self {
+            recording,
+            session_id: session_id.to_string(),
+            ..Self::new()
         }
     }
 
@@ -704,12 +740,31 @@ impl StandIn {
         }
     }
 
-    /// Draw `bytes`, as the terminal's program would: every attached pane receives them, in order.
+    /// Draw `bytes`, as the terminal's program would: the session's recording keeps them, and every attached pane
+    /// receives them, in order.
     ///
-    /// `Err` from the broadcast means nobody is attached yet, which is a fact about the caller's timing rather than
-    /// a failure: nothing is replayed to a subscriber that arrives later, exactly as on a real terminal.
-    pub fn draw(&self, bytes: &[u8]) {
-        let _ = self.inner.output.send(Output::Bytes(bytes.to_vec()));
+    /// **Recorded first, then drawn**, which is the one ordering the recording's rule allows: a pane's screen and the
+    /// record are the same bytes, so a chunk the record refused is not drawn either (the failure is logged, and a
+    /// process whose writer has stopped is a process that is going down). `Err` from the broadcast means nobody is
+    /// attached yet, which is a fact about the caller's timing rather than a failure: what a pane that arrives later
+    /// sees is the recording, and that is the point.
+    pub async fn draw(&self, bytes: &[u8]) {
+        let seq = match self.recording.record(&self.session_id, bytes).await {
+            Ok(seq) => seq,
+            Err(error) => {
+                tracing::error!(
+                    target: "holosmith::agent",
+                    session = %self.session_id,
+                    %error,
+                    "a chunk of the terminal's output was not recorded, so it is not drawn"
+                );
+                return;
+            }
+        };
+        let _ = self.inner.output.send(Output::Bytes {
+            seq,
+            bytes: bytes.to_vec(),
+        });
     }
 
     /// End the stream, so every attached pane is told the terminal went away.
@@ -781,6 +836,7 @@ async fn read_terminal(
     drawn: watch::Sender<Readiness>,
     output: broadcast::Sender<Output>,
     end: watch::Sender<bool>,
+    recording: Recording,
     session_id: String,
 ) -> String {
     let mut reader = stdout;
@@ -791,9 +847,26 @@ async fn read_terminal(
         match reader.read(&mut chunk).await {
             Ok(0) => break,
             Ok(read) => {
-                // Before the tail keeps it, and never awaited: a pane that fell behind is a `Lagged` on its own
-                // receiver, not a stall here.
-                let _ = output.send(Output::Bytes(chunk[..read].to_vec()));
+                // Recorded first, and the recording's answer is what a pane is drawn to: a chunk is published here
+                // only once its row has committed, so the screen and the record are the same bytes and a reconnect
+                // finds everything a pane was shown (ADR-0140). The wait is the queue's backpressure, on this reader
+                // rather than on a bounded ring.
+                match recording.record(&session_id, &chunk[..read]).await {
+                    Ok(seq) => {
+                        // A `send` that never waits: a pane that fell behind is a `Lagged` on its own receiver,
+                        // not a stall here.
+                        let _ = output.send(Output::Bytes {
+                            seq,
+                            bytes: chunk[..read].to_vec(),
+                        });
+                    }
+                    Err(error) => tracing::error!(
+                        target: "holosmith::agent",
+                        session = %session_id,
+                        %error,
+                        "a chunk of the terminal's output was not recorded, so it is not drawn"
+                    ),
+                }
                 kept.extend_from_slice(&chunk[..read]);
                 if kept.len() > TERMINAL_TAIL {
                     let overflow = kept.len() - TERMINAL_TAIL;
@@ -1134,21 +1207,28 @@ mod tests {
     }
 
     /// A child process that `script`s, with its stdout and stdin on pipes the agent reads and writes.
-    fn fake(script: &str) -> (Agent, oneshot::Receiver<Ended>) {
+    ///
+    /// Its terminal is recorded for real, because the reader records before it draws: a launch with no recording has
+    /// no bytes to fan out to a pane at all, so the scratch recording and the session row it needs are part of the
+    /// fixture rather than something each test arranges. The session id is the third answer for the test that pins it.
+    fn fake(script: &str) -> (Agent, oneshot::Receiver<Ended>, String) {
         let mut command = std::process::Command::new("sh");
         command.arg("-c").arg(script);
-        Agent::launch(command, "0123456789abcdef").expect("the fake agent starts")
+        let (recording, session) = crate::recording::scratch();
+        let (agent, exit) =
+            Agent::launch(command, &session, recording).expect("the fake agent starts");
+        (agent, exit, session)
     }
 
-    #[test]
-    fn a_pane_that_falls_behind_is_told_what_it_lost_rather_than_given_a_gap() {
+    #[tokio::test]
+    async fn a_pane_that_falls_behind_is_told_what_it_lost_rather_than_given_a_gap() {
         // The rule no reader may break and no pane can escape: the buffer is bounded, and a subscription that is not
         // read loses its oldest chunks. `Lagged` is how a pane learns of it, and the pane's own loop turns that into a
         // close frame — a gap in a terminal's bytes is a screen that is subtly wrong (ADR-0138).
         let stand_in = StandIn::new();
         let mut output = stand_in.terminal().subscribe();
         for index in 0..=PANE_BUFFER {
-            stand_in.draw(&[index as u8]);
+            stand_in.draw(&[index as u8]).await;
         }
         match output.try_recv() {
             Err(broadcast::error::TryRecvError::Lagged(lost)) => {
@@ -1157,15 +1237,22 @@ mod tests {
             other => panic!("a slow pane was not told it lagged: {other:?}"),
         }
         // After the lag the subscription continues at the oldest chunk still held — the loss is the first one and
-        // nothing else — and the newest is still there for it to read.
-        assert_eq!(output.try_recv(), Ok(Output::Bytes(vec![1])));
+        // nothing else — and the newest is still there for it to read. The seqs are the stand-in's own, counted from
+        // one: the second draw is seq 2, and the newest is the last.
+        assert_eq!(
+            output.try_recv(),
+            Ok(Output::Bytes {
+                seq: 2,
+                bytes: vec![1]
+            })
+        );
         let mut last = None;
-        while let Ok(Output::Bytes(bytes)) = output.try_recv() {
-            last = Some(bytes);
+        while let Ok(Output::Bytes { seq, bytes }) = output.try_recv() {
+            last = Some((seq, bytes));
         }
         assert_eq!(
             last,
-            Some(vec![PANE_BUFFER as u8]),
+            Some((PANE_BUFFER as i64 + 1, vec![PANE_BUFFER as u8])),
             "the newest chunk was lost to the lag as well"
         );
     }
@@ -1175,7 +1262,7 @@ mod tests {
         // Both directions over a real process: the write becomes a `TAG_DATA` frame on the helper's stdin (here a
         // shell's `cat`, so the frame's header echoes back too), and what the process prints arrives on the same
         // subscription, in the order it was written.
-        let (agent, _exit) = fake("printf 'one'; cat");
+        let (agent, _exit, _session) = fake("printf 'one'; cat");
         let terminal = Terminal::of(Arc::new(agent));
         let mut output = terminal.subscribe();
         terminal
@@ -1188,7 +1275,7 @@ mod tests {
                 .await
                 .expect("the terminal answers within the bound")
             {
-                Ok(Output::Bytes(bytes)) => {
+                Ok(Output::Bytes { bytes, .. }) => {
                     drawn.extend_from_slice(&bytes);
                     if drawn.windows(5).any(|window| window == b"typed") {
                         break;
@@ -1216,7 +1303,7 @@ mod tests {
     async fn a_terminal_that_ended_says_so_and_refuses_a_pane_s_bytes() {
         // The end is a message in order, and the write afterwards is an error rather than a keystroke lost silently:
         // those two facts are the pane's whole reason to exist as one value (ADR-0138).
-        let (agent, _exit) = fake("printf 'drawn'; exit 0");
+        let (agent, _exit, _session) = fake("printf 'drawn'; exit 0");
         let agent = Arc::new(agent);
         let mut output = Terminal::of(Arc::clone(&agent)).subscribe();
         let mut drawn: Vec<u8> = Vec::new();
@@ -1225,7 +1312,7 @@ mod tests {
                 .await
                 .expect("the terminal answers within the bound")
             {
-                Ok(Output::Bytes(bytes)) => drawn.extend_from_slice(&bytes),
+                Ok(Output::Bytes { bytes, .. }) => drawn.extend_from_slice(&bytes),
                 Ok(Output::Ended) => break,
                 Err(error) => panic!("the subscription failed: {error}"),
             }
@@ -1289,7 +1376,7 @@ mod tests {
         // A program that draws is a program that started: no command, no answer to correlate, and the bytes are the
         // terminal's own — here a real cursor-position escape, because a program that has not started its TUI yet
         // draws exactly this much.
-        let (agent, _exit) = fake(r"printf '\\033[2Jready'; sleep 1");
+        let (agent, _exit, _session) = fake(r"printf '\\033[2Jready'; sleep 1");
         agent
             .first_bytes()
             .await
@@ -1301,7 +1388,7 @@ mod tests {
         // Silence is a failed launch: the session must not stay `starting` for a program that never drew. A process
         // that ended is the same failure by a shorter route, and neither is a hang.
         for script in ["sleep 5", "exit 0"] {
-            let (agent, _exit) = fake(script);
+            let (agent, _exit, _session) = fake(script);
             let error = tokio::time::timeout(READY_TIMEOUT, agent.first_bytes())
                 .await
                 .expect("readiness is bounded by READY_TIMEOUT")
@@ -1317,9 +1404,9 @@ mod tests {
     async fn the_exit_carries_the_code_and_the_last_of_the_terminal() {
         // The terminal's bytes and `docker run`'s stderr are two streams: one is what pi drew (escape sequences and
         // all), the other is the CLI's and the helper's, and the exit report keeps both.
-        let (agent, exit) =
+        let (agent, exit, session) =
             fake("printf '\\033[2Jthe screen\\n'; printf 'no such image\\n' >&2; exit 3");
-        assert!(format!("{agent:?}").contains("0123456789abcdef"));
+        assert!(format!("{agent:?}").contains(&session));
         let exit = exit.await.expect("the exit is reported");
         assert_eq!(exit.code, 3);
         assert!(exit.terminal.contains("the screen"), "{}", exit.terminal);
@@ -1334,7 +1421,7 @@ mod tests {
         // read yet is still there when it prints.
         let dir = scratch("frame");
         let file = dir.join("frames");
-        let (agent, _exit) = fake(&format!("cat > {}", file.display()));
+        let (agent, _exit, _session) = fake(&format!("cat > {}", file.display()));
         agent
             .resize(Grid { cols: 80, rows: 24 })
             .await

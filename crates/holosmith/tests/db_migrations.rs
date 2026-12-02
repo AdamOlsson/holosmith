@@ -145,6 +145,7 @@ fn the_first_start_creates_wal_and_records_the_migration() {
             (6, "0006_hosts.sql".to_string(), NOW),
             (7, "0007_hosts_preview.sql".to_string(), NOW),
             (8, "0008_turn_generation.sql".to_string(), NOW),
+            (9, "0009_terminal_chunks.sql".to_string(), NOW),
         ],
         "the first start did not record every migration"
     );
@@ -169,6 +170,7 @@ fn a_second_start_applies_nothing_and_records_nothing() {
             (6, "0006_hosts.sql".to_string(), NOW),
             (7, "0007_hosts_preview.sql".to_string(), NOW),
             (8, "0008_turn_generation.sql".to_string(), NOW),
+            (9, "0009_terminal_chunks.sql".to_string(), NOW),
         ],
         "the second start rewrote the applied set"
     );
@@ -361,6 +363,7 @@ fn two_processes_starting_at_once_end_at_one_schema() {
             (6, "0006_hosts.sql"),
             (7, "0007_hosts_preview.sql"),
             (8, "0008_turn_generation.sql"),
+            (9, "0009_terminal_chunks.sql"),
         ],
         "the migrations were not applied exactly once: {rows:?}"
     );

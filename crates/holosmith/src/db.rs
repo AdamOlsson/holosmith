@@ -15,6 +15,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use crate::events::repository::EventRepository;
 use crate::hosts::repository::HostRepository;
 use crate::push::repository::PushRepository;
+use crate::recording::ChunkRepository;
 use crate::schema::{self, EmbedError, Migration};
 use crate::sessions::repository::SessionRepository;
 use crate::sql::split_statements;
@@ -120,6 +121,14 @@ impl Database {
     /// one `insert_batch`, and releases it before broadcasting (ADR-0013).
     pub fn events(&self) -> EventRepository<'_> {
         EventRepository::new(&self.connection)
+    }
+
+    /// Every read and write of a `terminal_chunks` row: one chunk of a session's recorded output (ADR-0140).
+    ///
+    /// The same borrow as the four above. The recording's writer thread takes it for one insert batch, and a pane's
+    /// replay takes it once per page — never across a whole replay.
+    pub fn chunks(&self) -> ChunkRepository<'_> {
+        ChunkRepository::new(&self.connection)
     }
 
     /// Every read and write of a `push_subscriptions` row.

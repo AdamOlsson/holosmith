@@ -182,6 +182,7 @@ async fn the_delete_flow_revokes_the_sessions_dummy_key() {
         Backends::for_run(
             Backend::Stub,
             ContainerSettings::at(directory.path.join("projects"), directory.path.join("data")),
+            holosmith::recording::Recording::unrecorded(),
         ),
         Arc::new(std::sync::Mutex::new(database)),
         StreamRegistry::new(),

@@ -236,7 +236,7 @@ fn a_real_session_runs_the_helper_and_pi_draws_in_the_session_log() {
     let scratch = Scratch::new("launch");
     scratch.project(ID);
     let settings = scratch.settings(&image);
-    let backend = DockerBackend::new(settings.clone()).with_helper(&helper);
+    let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
     let session = session(ID);
     let runtime = runtime();
 
@@ -316,7 +316,7 @@ fn an_image_whose_pi_cannot_answer_fails_the_session_at_the_container_step() {
     let scratch = Scratch::new("version");
     scratch.project(ID_VERSION);
     let settings = scratch.settings("holosmith-no-such-image:local");
-    let backend = DockerBackend::new(settings.clone());
+    let backend = DockerBackend::for_test(settings.clone());
     let session = session(ID_VERSION);
     let runtime = runtime();
 

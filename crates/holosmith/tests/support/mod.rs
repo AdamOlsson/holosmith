@@ -20,6 +20,7 @@ use holosmith::http::{App, AppState, Guards, RequestCounter, Routes};
 use holosmith::merge::Merges;
 use holosmith::paths;
 use holosmith::preflight;
+use holosmith::recording::{self, Recording, RecordingOptions};
 use holosmith::runtime::{Backend, Runtime};
 use holosmith::serve::{self, ServeOptions};
 use holosmith::update;
@@ -88,18 +89,21 @@ pub fn open(dir: &TempDir) -> Database {
 /// carries the process id, so two concurrent runs never share it. Tests that use this state
 /// never write.
 pub fn state() -> AppState {
-    static SHARED: OnceLock<(TempDir, Arc<Mutex<Database>>, EventWriter)> = OnceLock::new();
-    let (dir, database, events) = SHARED.get_or_init(|| {
+    static SHARED: OnceLock<(TempDir, Arc<Mutex<Database>>, EventWriter, Recording)> =
+        OnceLock::new();
+    let (dir, database, events, recording) = SHARED.get_or_init(|| {
         let dir = TempDir::new("shared");
         let database = Arc::new(Mutex::new(open(&dir)));
         let events = writer_handle(Arc::clone(&database));
-        (dir, database, events)
+        let recording = recording_handle(Arc::clone(&database));
+        (dir, database, events, recording)
     });
     AppState {
         config: Config::default(),
         runtime: Runtime::started(Backend::Stub),
         database: Arc::clone(database),
         events: events.clone(),
+        recording: recording.clone(),
         streams: StreamRegistry::default(),
         panes: StreamRegistry::default(),
         backend: Backends::Stub(slow_stub()),
@@ -142,6 +146,10 @@ pub fn fast_stub() -> StubBackend {
 /// The same state with the stub backend `stub` replaces, so a test can pace or fail provisioning
 /// without the backend being decided by a config file inside the handler.
 pub fn with_stub(mut state: AppState, stub: StubBackend) -> AppState {
+    // The stub's stand-ins record through the state's recording, so a drawing made before a pane attached is a
+    // drawing a pane will read back (ADR-0140). The stub's state is shared with the test's own handle, so the
+    // recording the test's `stand_in` draws through is this one.
+    stub.recording(state.recording.clone());
     state.backend = Backends::Stub(stub);
     state
 }
@@ -156,14 +164,18 @@ pub fn state_in(dir: &TempDir, config: Config) -> AppState {
 /// uncommitted and choose which half of a stream's replay window it lands in.
 pub fn state_with_writer(dir: &TempDir, config: Config, options: WriterOptions) -> AppState {
     let database = Arc::new(Mutex::new(open(dir)));
+    let recording = recording_handle(Arc::clone(&database));
+    let stub = slow_stub();
+    stub.recording(recording.clone());
     AppState {
         config,
         runtime: Runtime::started(Backend::Stub),
         events: writer_handle_with(Arc::clone(&database), options),
         database,
+        recording,
         streams: StreamRegistry::default(),
         panes: StreamRegistry::default(),
-        backend: Backends::Stub(slow_stub()),
+        backend: Backends::Stub(stub),
         drain: Control::new(),
         merges: Merges::new(),
         tools: preflight::Tools::default(),
@@ -181,6 +193,12 @@ fn writer_handle(database: Arc<Mutex<Database>>) -> EventWriter {
 
 fn writer_handle_with(database: Arc<Mutex<Database>>, options: WriterOptions) -> EventWriter {
     events::spawn(database, options).0
+}
+
+/// The recording handle for a state's database, the one the backends' producers record through and a pane's replay
+/// reads pages from.
+fn recording_handle(database: Arc<Mutex<Database>>) -> Recording {
+    recording::spawn(database, RecordingOptions::default())
 }
 
 /// Base64, the way pi encodes an image's `data` field.

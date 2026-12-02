@@ -25,6 +25,7 @@ pub use stub::{Call, Recorded, StubBackend};
 use crate::agent::Terminal;
 use crate::container::ContainerSettings;
 use crate::events::EventWriter;
+use crate::recording::Recording;
 use crate::runtime::Backend;
 use crate::sessions::Session;
 use crate::worktree::Retained;
@@ -424,10 +425,18 @@ impl Backends {
     /// worktree and repository hang off the projects root, and a container needs an image, a
     /// daemon's address and its limits. The stub needs none of it and ignores it — it provisions
     /// nothing outside the process (ADR-0015).
-    pub fn for_run(backend: Backend, container: ContainerSettings) -> Self {
+    ///
+    /// `recording` is the session's recorder, and it travels **with** the backend because the bytes are recorded
+    /// where they arrive: the Docker backend's terminal reader and the stub's stand-in are the two producers, and
+    /// neither is a route (ADR-0140).
+    pub fn for_run(backend: Backend, container: ContainerSettings, recording: Recording) -> Self {
         match backend {
-            Backend::Stub => Self::Stub(StubBackend::default()),
-            Backend::Docker => Self::Docker(Box::new(DockerBackend::new(container))),
+            Backend::Stub => {
+                let stub = StubBackend::default();
+                stub.recording(recording);
+                Self::Stub(stub)
+            }
+            Backend::Docker => Self::Docker(Box::new(DockerBackend::new(container, recording))),
         }
     }
 
@@ -592,6 +601,7 @@ mod tests {
             let backend = Backends::for_run(
                 choice,
                 ContainerSettings::at("/srv/holosmith/projects", "/srv/holosmith/data"),
+                crate::recording::scratch().0,
             );
             assert_eq!(backend.as_str(), word);
         }
@@ -599,6 +609,7 @@ mod tests {
             Backends::for_run(
                 Backend::default(),
                 ContainerSettings::at("/srv/holosmith/projects", "/srv/holosmith/data"),
+                crate::recording::scratch().0,
             )
             .as_str(),
             "docker",

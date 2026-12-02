@@ -263,6 +263,7 @@ async fn the_delete_answer_names_the_work_it_keeps_and_the_command_that_recovers
             docker_host: Some("unix:///nonexistent/holosmith-delete.sock".to_string()),
             ..ContainerSettings::at(&root, dir.file("data"))
         },
+        state.recording.clone(),
     );
     let served = Served::start(http::router(state.clone()), GRACE).await;
 

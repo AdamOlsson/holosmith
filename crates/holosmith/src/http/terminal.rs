@@ -8,8 +8,24 @@
 //!
 //! **A pane attaches; it never spawns.** A session has exactly one pty and the launch made it, inside the container,
 //! under the per-session start lock ADR-0037 defines (ADR-0135 D4, ADR-0137). So two panes of one session are two
-//! handles on one terminal rather than two terminals, and nothing here could make a second one. A session whose
-//! terminal has ended answers [`ApiError::no_terminal`] instead of opening a connection that would say nothing.
+//! handles on one terminal rather than two terminals, and nothing here could make a second one. A session that has
+//! never had a terminal answers [`ApiError::no_terminal`] instead of opening a connection that would say nothing.
+//!
+//! **A pane opens on the record, and the record is the whole of what the terminal ever drew** (ADR-0140). The bytes
+//! live in `terminal_chunks`, one row per chunk, written by the reader that sees them rather than by whoever happened
+//! to be attached — so a handle is answered for a terminal that has ended, and a reconnect is a **replay**: the rows
+//! are read in keyset pages and sent in order, each page before the next is read, and the live fan-out the pane
+//! subscribed to before the upgrade is drained afterwards with a seq dedupe against the rows already sent. Replay is
+//! not a snapshot because a terminal's state is not reconstructible from less than its bytes: a client feeds the
+//! stream to an emulator, and "the screen" is whatever that emulator ends up showing.
+//!
+//! **That makes the cost of opening a session its whole history.** A session that printed a gigabyte is a session a
+//! phone will not want to open eagerly, and this route does not bound it: it streams, so the server's memory is one
+//! page, and the record is kept until the session is deleted (ADR-0140). A pane that lags *while* replaying is not
+//! closed — the rows are in the database, so the page loop resumes from the last seq it sent — while a pane that lags
+//! after the record is whole is closed with today's reason, because everything it missed is already behind it.
+//! A session whose terminal has ended replays the whole record and *then* closes with [`CLOSE_ENDED`]: that is the
+//! "the phone slept for a day" case, and closing before the replay would be the blank screen this change removes.
 //!
 //! **The handshake is checked, and the bytes after it are not.** A handshake is a `GET`, so [`Guards::check`] applies
 //! its two non-`GET` headers to nothing — and a WebSocket is not protected by CORS, so a page on another origin can
@@ -50,7 +66,7 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::agent::{Grid, Output, Terminal};
 use crate::backend::SessionBackend;
@@ -58,6 +74,7 @@ use crate::events::StreamGuard;
 use crate::http::app::AppState;
 use crate::http::error::{ApiError, internal};
 use crate::http::guard::Guards;
+use crate::recording::{Chunk, Recording};
 
 /// The largest message one pane may send.
 ///
@@ -66,6 +83,21 @@ use crate::http::guard::Guards;
 /// over it ends the pane instead of being buffered, which is the inbound half of the rule the terminal's fan-out is
 /// the outbound half of.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+
+/// How many recorded rows one page of a replay reads before it is sent.
+///
+/// A page is a keyset page — `seq > last ORDER BY seq LIMIT n` — and the database's mutex is held for one page and
+/// released before the next, so a replay of a gigabyte never holds it across the whole record. Thirty-two rows of the
+/// reader's [`crate::agent::READ_CHUNK`]-sized chunks is a quarter of a megabyte, which [`REPLAY_BYTES`] cuts into
+/// messages before it reaches a socket.
+const REPLAY_ROWS: u32 = 32;
+
+/// The most bytes a replay message carries, **except a single row that is over it**: a chunk is never split, so a row
+/// larger than this is a message of its own.
+///
+/// Half of [`MAX_MESSAGE`], and the same number is why a page is not sent as one message: a page's rows are whatever
+/// the producer read, and a message a browser had to buffer whole is a message that should have been two.
+const REPLAY_BYTES: usize = MAX_MESSAGE / 2;
 
 /// How long one frame may take to reach a pane's socket.
 ///
@@ -190,16 +222,18 @@ pub(crate) async fn respond(
         return ApiError::no_terminal().into_response();
     };
     // Subscribed before the upgrade is answered, so the first chunk the terminal draws while the socket is being
-    // built is buffered for this pane rather than lost. A pane that then cannot read fast enough is closed for
-    // lagging, which is the same rule as any other slow pane.
+    // built is buffered for this pane rather than lost — and so the replay that follows has a live stream to catch up
+    // to rather than a gap between its last page and the live loop. A pane that then cannot read fast enough is
+    // closed for lagging, which is the same rule as any other slow pane.
     let output = terminal.subscribe();
+    let recording = state.recording.clone();
     let panes = state.panes.open(session_id);
     let closed_at = session_id.to_string();
     upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let reason = pane(terminal, output, socket, &panes).await;
+            let reason = pane(terminal, output, socket, &panes, &recording, &closed_at).await;
             tracing::debug!(
                 target: "holosmith::http",
                 session = %closed_at,
@@ -223,11 +257,26 @@ async fn pane(
     mut output: tokio::sync::broadcast::Receiver<Output>,
     mut socket: WebSocket,
     panes: &StreamGuard,
+    recording: &Recording,
+    session_id: &str,
 ) -> &'static str {
     // The end arrives two ways, and a pane needs both: `Output::Ended` is the one in order after the last chunk, and
     // this signal is the one a subscription made after that chunk still observes — the broadcast replays nothing, so
     // a pane opened a moment after the terminal ended would otherwise wait on a socket nothing will speak on.
     let mut ended = terminal.end_signal();
+    // **The record first.** A pane is the first reader of a session's whole screen and not only of what happens
+    // next: the rows are streamed in pages until the pane is caught up with them, and the live stream it subscribed
+    // to before the upgrade is what it continues with (ADR-0140).
+    let mut last = match replay(&mut socket, &mut output, recording, session_id).await {
+        Replayed::Caught(last) => last,
+        Replayed::Ended => {
+            let _ = send(&mut socket, Message::Close(Some(CLOSE_ENDED))).await;
+            return "the terminal ended";
+        }
+        Replayed::Gone(reason) => return reason,
+    };
+    // An end published *before* this pane subscribed is the one the drain above could not see: the record it has
+    // just sent is whole (the reader records before it signals), so the pane has everything and is closed.
     if *ended.borrow_and_update() {
         let _ = send(&mut socket, Message::Close(Some(CLOSE_ENDED))).await;
         return "the terminal ended";
@@ -247,7 +296,15 @@ async fn pane(
             ahead = grids.changed(), if watching => Spoken::Grid(ahead),
         };
         match spoken {
-            Spoken::Drawn(Ok(Output::Bytes(bytes))) => {
+            Spoken::Drawn(Ok(Output::Bytes { seq, bytes })) => {
+                // A chunk the pane has already sent is dropped rather than drawn twice, and the seq is what says so:
+                // the ring and the table overlap by a commit, not just at the handover — `record` answers after its
+                // row commits and the producer publishes only after that — so a chunk can be in a page this pane has
+                // read and still arrive here. `last` is the highest seq the pane has sent, from either stream.
+                let Some(next) = delivered(last, seq) else {
+                    continue;
+                };
+                last = next;
                 if let Err(reason) = send(&mut socket, Message::Binary(bytes.into())).await {
                     // The browser went away or stopped reading, which is the pane's own end and not the session's.
                     return reason;
@@ -328,6 +385,138 @@ async fn pane(
             Spoken::Sent(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
         }
     }
+}
+
+/// How a replay ended, as the pane's loop needs to know it.
+enum Replayed {
+    /// The record is caught up: the pane's mark is the highest seq it has sent, and the live stream continues from
+    /// there.
+    Caught(i64),
+    /// The terminal's stream ended. The record was whole before this, so the pane has everything it will ever get.
+    Ended,
+    /// This pane's own socket ended, with the reason for the log line.
+    Gone(&'static str),
+}
+
+/// The mark a pane is at after one chunk arrives, or `None` when the chunk has already been sent.
+///
+/// **The one rule both streams obey.** A pane's mark is the highest seq it has sent; a chunk at or below it is a
+/// duplicate and a chunk above it advances the mark and is the pane's to send. The row and the ring overlap by a
+/// commit rather than only at the handover — `Recording::record` answers after its row commits, and the producer
+/// publishes only after that — so the two callers of this (the replay's drain and the live loop) must both dedupe,
+/// and the live loop must have the mark the replay reached (ADR-0140 D3).
+fn delivered(last: i64, seq: i64) -> Option<i64> {
+    (seq > last).then_some(seq)
+}
+
+/// Send the session's whole recorded screen, in pages, and leave the live stream where it picks up.
+///
+/// **A replay, not a snapshot.** The bytes are read in keyset pages — `seq > last ORDER BY seq LIMIT n` — and each
+/// page is sent before the next is read, so the server's memory is one page and the database's mutex is held for one
+/// statement at a time. Nothing here reconstructs "the screen": what a terminal's bytes mean is an emulator's
+/// question, and the client's emulator is the only one that can answer it (ADR-0140).
+///
+/// **Two streams, one seq.** The live fan-out was subscribed to before the upgrade, so a chunk published while the
+/// replay is running is buffered there as well as committed here. The rows are sent first and the buffer is drained
+/// afterwards with a seq dedupe, which is what makes the overlap harmless: a chunk with a seq at or below the last row
+/// sent has already been sent.
+///
+/// **A lag here is not the pane's end.** `Lagged` means the ring dropped chunks this pane had not read yet, and every
+/// one of them is a row in the database — so the answer is to go back to the page loop from the last seq sent rather
+/// than to close a pane whose first reader is a table. (After the replay is whole, the same lag is today's
+/// close-and-reconnect: there is nothing behind it to re-read from.)
+async fn replay(
+    socket: &mut WebSocket,
+    output: &mut tokio::sync::broadcast::Receiver<Output>,
+    recording: &Recording,
+    session_id: &str,
+) -> Replayed {
+    let mut last: i64 = 0;
+    'record: loop {
+        loop {
+            let page = match recording.page(session_id, last, REPLAY_ROWS) {
+                Ok(page) => page,
+                Err(error) => {
+                    // The record is unreadable, which is the database's failure and not this pane's: the connection
+                    // ends rather than waiting on a replay that will never finish.
+                    tracing::error!(
+                        target: "holosmith::http::terminal",
+                        session = %session_id,
+                        %error,
+                        "a page of the session's recorded output could not be read"
+                    );
+                    return Replayed::Gone("the session's recorded output could not be read");
+                }
+            };
+            if page.is_empty() {
+                break;
+            }
+            if let Err(reason) = send_page(socket, &page).await {
+                return Replayed::Gone(reason);
+            }
+            if let Some(chunk) = page.last() {
+                last = chunk.seq;
+            }
+        }
+        loop {
+            match output.try_recv() {
+                Ok(Output::Bytes { seq, bytes }) => {
+                    let Some(next) = delivered(last, seq) else {
+                        continue;
+                    };
+                    last = next;
+                    if let Err(reason) = send(socket, Message::Binary(bytes.into())).await {
+                        return Replayed::Gone(reason);
+                    }
+                }
+                Ok(Output::Ended) => return Replayed::Ended,
+                // Everything this subscription lost is a row, and the page loop is the reader that has it.
+                Err(TryRecvError::Lagged(lost)) => {
+                    tracing::debug!(
+                        target: "holosmith::http::terminal",
+                        session = %session_id,
+                        lost,
+                        "a pane fell behind while replaying and is resuming from the record"
+                    );
+                    continue 'record;
+                }
+                Err(TryRecvError::Empty) => return Replayed::Caught(last),
+                // The terminal's sender is gone rather than silent, which is its stream ending by a shorter route.
+                Err(TryRecvError::Closed) => return Replayed::Ended,
+            }
+        }
+    }
+}
+
+/// One page of the record, as one message or as several bounded ones.
+///
+/// The split is [`page_messages`]'s rule and this is only the socket: each message is one binary frame, in order.
+async fn send_page(socket: &mut WebSocket, page: &[Chunk]) -> Result<(), &'static str> {
+    for message in page_messages(page, REPLAY_BYTES) {
+        send(socket, Message::Binary(message.into())).await?;
+    }
+    Ok(())
+}
+
+/// The messages one page is sent as: runs of consecutive rows, none crossing `bound` unless the run is one row.
+///
+/// A page is [`REPLAY_ROWS`] rows of whatever the producer read, so a full-screen redraw can be several times
+/// [`REPLAY_BYTES`]. Rows are concatenated until the next one would cross the bound; a single row over it is a message
+/// of its own, because splitting a chunk would hand an emulator two pieces of an escape sequence with a frame boundary
+/// where the terminal had none. An empty page — and a page of empty chunks — is no messages at all.
+fn page_messages(page: &[Chunk], bound: usize) -> Vec<Vec<u8>> {
+    let mut messages: Vec<Vec<u8>> = Vec::new();
+    let mut message: Vec<u8> = Vec::new();
+    for chunk in page {
+        if !message.is_empty() && message.len() + chunk.bytes.len() > bound {
+            messages.push(std::mem::take(&mut message));
+        }
+        message.extend_from_slice(&chunk.bytes);
+    }
+    if !message.is_empty() {
+        messages.push(message);
+    }
+    messages
 }
 
 /// One text message from a pane: a grid for the session, or a close.
@@ -499,6 +688,69 @@ mod tests {
         assert!(reported_grid(&"[".repeat(MAX_MESSAGE / 2)).is_err());
     }
 
+    /// One recorded row for [`delivered`]'s and [`page_messages`]'s tests: the fields neither rule reads are fixed.
+    fn chunk(seq: i64, bytes: &[u8]) -> Chunk {
+        Chunk {
+            session_id: "0123456789abcdef".to_string(),
+            seq,
+            bytes: bytes.to_vec(),
+            created_at: 1_760_000_000,
+        }
+    }
+
+    #[test]
+    fn a_chunk_at_or_below_the_mark_is_a_duplicate_and_a_later_one_advances_it() {
+        // The P0 rule, over the sequence a pane really sees. A replay sends 1..=4; the ring, which may still hold
+        // rows the pages already carried — a chunk is published after its row commits — then delivers 3, 4, 5, 6 and
+        // a repeat of 5. What goes on the wire is every seq once, in order: a duplicate here is a screen drawn twice,
+        // which is the one thing a replay must not do (ADR-0140 D3).
+        let mut last = 0;
+        let mut sent = Vec::new();
+        for seq in [1, 2, 3, 4, 3, 4, 5, 6, 5] {
+            let Some(next) = delivered(last, seq) else {
+                continue;
+            };
+            last = next;
+            sent.push(seq);
+        }
+        assert_eq!(
+            sent,
+            [1, 2, 3, 4, 5, 6],
+            "a chunk was sent twice or out of order"
+        );
+        assert_eq!(last, 6, "the mark is not the highest seq the pane sent");
+    }
+
+    #[test]
+    fn a_page_is_split_between_rows_and_a_row_over_the_bound_is_a_message_of_its_own() {
+        // The split `send_page` writes: rows are concatenated while they fit, a row that would cross the bound starts
+        // a new message, and one row larger than the bound is a message by itself — a chunk is never cut in two.
+        let page = [
+            chunk(1, b"aaaa"),
+            chunk(2, b"bbbb"),
+            chunk(3, b"cc"),
+            chunk(4, b"dddddddddddd"),
+        ];
+        assert_eq!(
+            page_messages(&page, 8),
+            vec![
+                b"aaaabbbb".to_vec(),
+                b"cc".to_vec(),
+                b"dddddddddddd".to_vec(),
+            ],
+            "the page's messages are not the runs the rule describes"
+        );
+        // Nothing sent is nothing to send: an empty page and a page of empty rows are no messages, not one empty one.
+        assert!(
+            page_messages(&[], 8).is_empty(),
+            "an empty page sent a message"
+        );
+        assert!(
+            page_messages(&[chunk(1, b"")], 8).is_empty(),
+            "a page of one empty chunk sent a message"
+        );
+    }
+
     #[tokio::test]
     async fn a_lagged_subscription_is_a_close_rather_than_a_gap() {
         // Where the rule can actually fail: a subscription that is not read loses its oldest chunks, and the pane
@@ -510,12 +762,21 @@ mod tests {
             real > 1,
             "the production buffer is not the one this test shrinks"
         );
-        let _ = sender.send(Output::Bytes(vec![b'a']));
-        let _ = sender.send(Output::Bytes(vec![b'b']));
+        let _ = sender.send(Output::Bytes {
+            seq: 1,
+            bytes: vec![b'a'],
+        });
+        let _ = sender.send(Output::Bytes {
+            seq: 2,
+            bytes: vec![b'b'],
+        });
         assert!(matches!(output.recv().await, Err(RecvError::Lagged(1))));
         assert_eq!(
             output.recv().await.expect("the newest chunk is still held"),
-            Output::Bytes(vec![b'b'])
+            Output::Bytes {
+                seq: 2,
+                bytes: vec![b'b']
+            }
         );
     }
 }

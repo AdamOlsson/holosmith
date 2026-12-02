@@ -21,6 +21,7 @@ use crate::events::{self, StreamRegistry, WriterOptions};
 use crate::http::{self, App, AppState, Guards};
 use crate::logging;
 use crate::preview;
+use crate::recording::{self, RecordingOptions};
 use crate::runtime::{Backend, Runtime};
 use crate::serve::{self, ServeOptions};
 use crate::version::VersionInfo;
@@ -337,11 +338,16 @@ pub fn run(args: ServeArgs) -> ExitCode {
         // with `EventWriter::subscribe`, because a stream cannot be cloned into an `AppState`
         // and each one starts at the point of the broadcast (ADR-0013, ADR-0014).
         let (events, _stream) = events::spawn(Arc::clone(&database), WriterOptions::default());
+        // The terminal's output has its own writer for the reason the event log has one: the seq is assigned inside
+        // the insert's transaction, and the thread that does it is not the async runtime's (ADR-0140). The handle is
+        // cloned into the backend, which is where the producer is, and into the state, which is where a replay reads it.
+        let recording = recording::spawn(Arc::clone(&database), RecordingOptions::default());
         let state = AppState {
             config: loaded.config.clone(),
             runtime,
             database,
             events,
+            recording: recording.clone(),
             streams: StreamRegistry::new(),
             // The panes attached to terminals: the same registry, because a pane is one connection to one session,
             // and its own count and grid (ADR-0138, ADR-0139).
@@ -349,6 +355,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
             backend: Backends::for_run(
                 backend,
                 crate::container::ContainerSettings::of(&loaded.config),
+                recording,
             ),
             // One flag per process, shared by every clone of this state: the socket's task sets it and the
             // handlers read it. Never persisted — a restart is exactly what it exists to precede.

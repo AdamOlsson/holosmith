@@ -49,6 +49,7 @@ use crate::ladder::Ladder;
 use crate::merge::Merges;
 use crate::provisioner::Provisioner;
 use crate::reconcile::Reconciler;
+use crate::recording::Recording;
 use crate::runtime::Runtime;
 use crate::sessions::state::Transitioner;
 use crate::stop::Stopper;
@@ -73,6 +74,13 @@ pub struct AppState {
     pub runtime: Runtime,
     pub database: Arc<Mutex<Database>>,
     pub events: EventWriter,
+    /// The recorded terminal output: the handle a replay reads pages through, and the value the backends' producers
+    /// record into (ADR-0140).
+    ///
+    /// The state's rather than the backend's alone because two readers reach it: the producer is the backend's
+    /// terminal reader, and the consumer is a pane's replay, which is a route. One value, so the seq a pane streams
+    /// and the seq it reads back are the same sequence.
+    pub recording: Recording,
     /// Which sessions have an SSE stream open: closes them, reads the count.
     pub streams: StreamRegistry,
     /// Which sessions have a terminal pane attached: the same registry, one value per kind of connection.
