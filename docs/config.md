@@ -142,8 +142,7 @@ may reach is the row's, and what it is configured with is the key's (ADR-0100).
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `max_live_sessions` | integer | `3` | How many sessions may be live at once (starting, idle or running). At least 1. A create at the cap evicts the least recently used **idle** session, or is refused `409 cap_reached` when nothing is idle (ADR-0024). |
-| `idle_stop_min` | integer | `30` | Minutes a session may sit `idle` before the sweeper stops it. **`0` is the off switch** (no sweeper). Minutes are whole, and the sweeper ticks every five seconds. |
-| `turn_timeout_min` | integer | `45` | Minutes a turn may run before it is ended and the session returns to `idle`. **`0` is the off switch** (no deadline is built). |
+| `idle_stop_min` | integer | `30` | Minutes a session's terminal may be quiet before the sweeper stops it. **`0` is the off switch** (no sweeper). Minutes are whole, and the sweeper ticks every five seconds. Quiet is the **recorded terminal output**, not the row's age alone: a session whose terminal has produced a chunk inside the bound is left alone, and so is one with a terminal pane attached, because a session somebody is reading is never swept (ADR-0141). |
 | `abort_grace` | duration | `"10s"` | How long an aborted turn's process gets after its first signal before the abort ladder escalates (ADR-0020). Greater than zero. |
 | `max_session_tokens` | integer | unset | A token ceiling across a session's whole life; reaching it stops the session. Unset means unlimited; `0` is refused — unset is how you say "no ceiling" (ADR-0027). |
 | `stopped_ttl_days` | integer | `7` | Days a `stopped` session is kept before the expiry sweep deletes it and its worktree. At least 1 (ADR-0070). |
@@ -193,7 +192,7 @@ one the file wrote:
 - Every list refuses a duplicate.
 - `owner` must be non-empty and contain no whitespace (it is a login name).
 - Three limits refuse `0` by name, because Docker reads `0` as *unlimited*: `container_cpus`, `container_memory_mb`,
-  `container_pids`. The three keys where `0` genuinely means *off* are `idle_stop_min`, `turn_timeout_min` and
+  `container_pids`. The three keys where `0` genuinely means *off* are `idle_stop_min`, `min_free_gb` and
   `session_disk_soft_gb`.
 
 ## Two worked examples
@@ -285,6 +284,7 @@ still carries finds the answer.
 | Gone | What to write instead |
 |---|---|
 | `agent_toolchains` | Nothing. A recipe's package set is fixed, and a session has no network unless its operator gives it one, so a package a project needs goes in that project's own `docker/Dockerfile`: its sessions then run `hs-<project>:<digest>`, built from that file over the project root (ADR-0123). A project that vendors a lock file into its image **checks that image itself**: the digest the recipe writes beside its crates is compared with the tree's lock by a script in the project's own CI, and this repository's `docker/Dockerfile` plus `scripts/check-crate-set.sh` are the pair to copy — Holosmith checks no project's crate set (ADR-0127). A project with no recipe runs `base_image`, which has no compiler. This project's own recipe carries `python3` — which the gate's `command -v python3` guards measure with, so an image without it would turn those cases into `SKIP`s — and `ripgrep` beside it. |
+| `turn_timeout_min` | Nothing: the deadline it set has no subject. A session's container runs pi on a pty, and a pty does not say when a program finished a piece of work, so a served session has no turn for a deadline to bound. What bounds a session that prints nothing is `idle_stop_min`, which reads when the terminal last produced output (ADR-0141). `turn_timeout` survives as one more `status_reason` word a climb may carry. |
 | `agent_image` | The same value under the name `base_image`: the image Holosmith owns and projects extend, defaulting to `holosmith-base:<version>`, which is what a deploy's images phase builds and what a session runs when its project has no recipe (ADR-0117, ADR-0123). A project that needs more writes `<project root>/docker/Dockerfile` instead, and its sessions run `hs-<project>:<digest>` (ADR-0126). |
 
 ## Where the reasons are

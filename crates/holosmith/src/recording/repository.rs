@@ -48,6 +48,15 @@ const INSERT: &str =
 const SELECT_AFTER: &str = "SELECT session_id, seq, bytes, created_at FROM terminal_chunks \
      WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3";
 
+/// When one session's terminal last recorded a chunk, or no row at all.
+///
+/// **The highest seq, not `MAX(created_at)`**, because the two answers are the same value and only one of them is
+/// cheap: a seq is assigned inside the writer's transaction in the order the producer queued the chunks, so the row
+/// with the highest seq is the one recorded last, and it is a seek down the composite primary key. `MAX(created_at)`
+/// would read every row the session ever recorded on a question the idle stop asks once per tick per candidate.
+const SELECT_LAST: &str =
+    "SELECT created_at FROM terminal_chunks WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1";
+
 /// Every chunk of one session: the delete flow's half of removing it.
 const DELETE_SESSION: &str = "DELETE FROM terminal_chunks WHERE session_id = ?1";
 
@@ -133,6 +142,22 @@ impl<'a> ChunkRepository<'a> {
             .query_map(params![session_id, seq, limit], row_to_chunk)
             .map_err(sqlite)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite)
+    }
+
+    /// When `session_id`'s terminal last recorded a chunk, in unix seconds, or `None` when it has recorded nothing.
+    ///
+    /// What the idle stop's quiet rule reads (ADR-0141): a session whose terminal is still producing output is a
+    /// session somebody's work is happening in, whatever its row says.
+    pub fn last_recorded_at(&self, session_id: &str) -> Result<Option<i64>, super::RepoError> {
+        let sqlite = |error| super::RepoError::new("last_recorded_at", error);
+        let mut statement = self.connection.prepare(SELECT_LAST).map_err(sqlite)?;
+        let mut rows = statement
+            .query_map([session_id], |row| row.get::<_, i64>("created_at"))
+            .map_err(sqlite)?;
+        match rows.next() {
+            Some(row) => row.map(Some).map_err(sqlite),
+            None => Ok(None),
+        }
     }
 
     /// Delete every chunk of one session, inside the caller's transaction.
@@ -325,6 +350,45 @@ mod tests {
                 .expect("the page")
                 .is_empty(),
             "a cursor at the newest row answered a page"
+        );
+    }
+
+    #[test]
+    fn the_last_recorded_at_is_the_newest_chunk_and_no_chunk_is_none() {
+        // The idle stop's quiet rule reads this one value (ADR-0141), so both of its answers are pinned: a session
+        // with a recording answered by the row the writer assigned the highest seq, and a session with none answered
+        // by nothing rather than by a made-up instant.
+        let connection = database();
+        let session = create_session(&connection, "last");
+        let silent = create_session(&connection, "silent");
+        let repository = ChunkRepository::new(&connection);
+        assert_eq!(
+            repository
+                .last_recorded_at(&silent.id)
+                .expect("the read answers"),
+            None,
+            "a session that recorded nothing answered a timestamp"
+        );
+        repository
+            .insert_batch(&[
+                NewChunk {
+                    session_id: session.id.clone(),
+                    bytes: b"old".to_vec(),
+                    created_at: NOW - 600,
+                },
+                NewChunk {
+                    session_id: session.id.clone(),
+                    bytes: b"new".to_vec(),
+                    created_at: NOW - 5,
+                },
+            ])
+            .expect("the batch is inserted");
+        assert_eq!(
+            repository
+                .last_recorded_at(&session.id)
+                .expect("the read answers"),
+            Some(NOW - 5),
+            "the answer is not the row the writer recorded last"
         );
     }
 

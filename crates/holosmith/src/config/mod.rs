@@ -480,7 +480,6 @@ pub struct Config {
     pub network_default: bool,
     pub max_live_sessions: u32,
     pub project_backup: bool,
-    pub turn_timeout_min: u64,
     pub idle_stop_min: u64,
     pub max_session_tokens: Option<u64>,
     pub abort_grace: Duration,
@@ -550,7 +549,6 @@ impl Default for Config {
             network_default: false,
             max_live_sessions: 3,
             project_backup: false,
-            turn_timeout_min: 45,
             idle_stop_min: 30,
             max_session_tokens: None,
             abort_grace: Duration::from_millis(10_000),
@@ -1320,7 +1318,6 @@ allowed_hubs = ["hub.example"]
 network_default = true
 max_live_sessions = 4
 project_backup = true
-turn_timeout_min = 20
 idle_stop_min = 15
 max_session_tokens = 1000000
 abort_grace = "1500ms"
@@ -1493,7 +1490,6 @@ source = "/tmp"
         assert!(config.network_default);
         assert_eq!(config.max_live_sessions, 4);
         assert!(config.project_backup);
-        assert_eq!(config.turn_timeout_min, 20);
         assert_eq!(config.idle_stop_min, 15);
         assert_eq!(config.max_session_tokens, Some(1_000_000));
         assert_eq!(config.abort_grace, Duration::from_millis(1500));
@@ -1759,8 +1755,8 @@ source = "/tmp"
     #[test]
     fn a_negative_number_is_refused_with_its_value() {
         assert_eq!(
-            problems_of("turn_timeout_min = -1\n"),
-            "config.toml:1:1: turn_timeout_min: must not be negative, not -1\n1 problem in config.toml\n"
+            problems_of("idle_stop_min = -1\n"),
+            "config.toml:1:1: idle_stop_min: must not be negative, not -1\n1 problem in config.toml\n"
         );
     }
 

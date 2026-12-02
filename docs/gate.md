@@ -41,7 +41,7 @@ Both run ahead of the phases, and neither is counted as one.
 | --- | --- | --- | --- |
 | `fmt` | `cargo fmt --check` | 1 s | the tree is formatted |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` | 29 s | no lint, and warnings are errors |
-| `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 766 unit tests and 74 integration binaries, against a real daemon where one is there |
+| `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 792 unit tests and 71 integration binaries, against a real daemon where one is there |
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
 | `quick` | `case_gate_quick` | 14 s | the worker gate's contract — its names, refusals, footer — and one real run of it |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
@@ -62,7 +62,7 @@ commit, and that is where it says so.
 ## The serve phase: one booted artifact, 112 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
-`backend = "stub"`, `idle_stop_min = 1`, `turn_timeout_min = 1`) and a temp data root, runs `serve_cases` in order, and
+`backend = "stub"`, `idle_stop_min = 1`) and a temp data root, runs `serve_cases` in order, and
 stops it on SIGTERM. The boot itself — the banner and the readiness wait — is under a second of the phase here; the
 cases are the rest. Every request is a `/dev/tcp` fetch: no curl, no jq. Each case prints `ok <case>` only once it
 passed, so the log names the check behind every verdict.
@@ -72,10 +72,10 @@ passed, so the log names the check behind every verdict.
 | boot and shell | 6 | under 1 s | `/api/health`, the schema version in the banner and the DB, both tables, the app shell, the 404 envelope |
 | browser-facing guards | 7 | under 1 s | `bad_host`, `bad_origin`, `bad_client`, `bad_owner`, the pass, the loopback spelling, and `health` exempt |
 | event log and transcript | 10 | 25 s | deltas coalesced, the stream, tool output, a tool result carrying an image, history, compaction, usage across a resume, the token budget, a newer schema, a snapshot |
-| session lifecycle over HTTP | 30 | 98 s | create/202/409/422, idempotence, list, detail, the session screen, a prompt's turn, a timeout that does not fire, bad body, unknown id, abort, steer, the resume refusals, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction and refusal, exit classification |
+| session lifecycle over HTTP | 29 | 98 s | create/202/409/422, idempotence, list, detail, the session screen, a prompt's turn, bad body, unknown id, abort, steer, the resume refusals, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction and refusal, exit classification |
 | pwa, push and machines | 7 | 34 s | the manifest and the install sentence, one notification per session, `hosts`, forwarding, machine trust, `computers`, a cross-machine read |
 | git and worktree | 11 | 13 s | a real repository: worktree and its refusals, changes, diffs, the screen, merge and its three strategies and guards, publish, backup, and a delete that keeps the work |
-| docker backend | 8 | 35 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), a resume, a prompt's one-sentence ending and the resume that makes its advice true, reconcile and its orphan sweep, the isolation selftest |
+| docker backend | 9 | 35 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), the terminal's recorded chunks, a resume, a prompt's one-sentence ending and the resume that makes its advice true, reconcile and its orphan sweep, the isolation selftest |
 | proxies | 7 | 12 s | key, MCP and egress proxies by their bytes (with a stand-in `openssl`), the Internet-access toggle on two real networks, the preview listener |
 | doctor and disk | 5 | 22 s | `--quick`, the tool-key finding, `--full`, the disk floor and the disk quota |
 | images and builds | 8 | 316 s | the two product images and this repository's own project image, an image build's pinned fetch that did not answer classified as exit 4 rather than as a broken recipe, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent, a build in the session's shape on a fixture project, the verb's own `docker run`, and the smoke run |

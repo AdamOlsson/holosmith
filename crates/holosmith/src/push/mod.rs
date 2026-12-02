@@ -74,8 +74,12 @@ pub const TURN_FINISHED: &str = "turn_finished";
 /// payload's `kind`.
 pub use crate::events::ERROR;
 
-/// A turn that ran past `turn_timeout_min`: the reason word **is** the kind word.
-pub use crate::turn::TURN_TIMEOUT;
+/// A session stopped with the reason word `turn_timeout`: the reason word **is** the kind word.
+///
+/// The deadline that word described is gone with the turn it bounded (ADR-0141), and the word is a free-form
+/// `status_reason` any climb may be asked to record, so the kind stays: a client reading the payload reads the same
+/// word the row carries, whichever policy wrote it.
+pub const TURN_TIMEOUT: &str = "turn_timeout";
 
 /// A turn that spent the session's whole budget: the reason word **is** the kind word.
 pub use crate::turn::BUDGET_EXCEEDED;
@@ -744,9 +748,10 @@ mod tests {
         assert_eq!(ERROR, "error");
         assert_eq!(TURN_TIMEOUT, "turn_timeout");
         assert_eq!(BUDGET_EXCEEDED, "budget_exceeded");
-        // The two reason words are the same strings `turn` records on the row, which is what makes the payload's
-        // `kind` and the session's `status_reason` one vocabulary (ADR-0008).
-        assert_eq!(TURN_TIMEOUT, crate::turn::TURN_TIMEOUT);
+        // The budget's reason word is the same string `turn` records on the row, which is what makes the payload's
+        // `kind` and the session's `status_reason` one vocabulary (ADR-0008). `turn_timeout` is spelled here rather
+        // than there because no policy of this build writes it any more (ADR-0141): it is a free-form reason word the
+        // watcher passes through, so the constant is the watcher's own.
         assert_eq!(BUDGET_EXCEEDED, crate::turn::BUDGET_EXCEEDED);
         assert_eq!(ERROR, crate::events::ERROR);
         assert_eq!(

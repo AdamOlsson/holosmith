@@ -143,19 +143,13 @@ async fn running(state: &AppState, key: &str) -> Session {
     row(state, &session.id)
 }
 
-/// The runner a served process would build, with the two bounds a test chooses.
-fn runner(
-    state: &AppState,
-    stub: &StubBackend,
-    limit: Option<Duration>,
-    budget: Option<u64>,
-) -> Turn {
+/// The runner a served process would build, with the budget a test chooses.
+fn runner(state: &AppState, stub: &StubBackend, budget: Option<u64>) -> Turn {
     Turn::new(
         Backends::Stub(stub.clone()),
         Arc::clone(&state.database),
         state.events.clone(),
         GRACE,
-        limit,
         budget,
     )
 }
@@ -170,7 +164,7 @@ async fn a_turn_that_spends_the_budget_ends_with_the_reason() {
     let spent = running(&state, "budget-over").await;
 
     // One turn with no ceiling: it settles, and the tally becomes the stub's 1540.
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             spent.clone(),
             "read the app shell".to_string(),
@@ -195,7 +189,7 @@ async fn a_turn_that_spends_the_budget_ends_with_the_reason() {
     // The second turn starts over the ceiling and is ended before it does its work.
     drive(&state, &spent.id, Trigger::Prompt, None).await;
     let again = row(&state, &spent.id);
-    runner(&state, &stub, None, Some(CEILING))
+    runner(&state, &stub, Some(CEILING))
         .run(again, "and again".to_string(), turn(&state, &spent.id).turn)
         .await;
 
@@ -238,7 +232,7 @@ async fn a_turn_that_settles_over_its_ceiling_is_labelled_without_a_climb() {
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-settled").await;
 
-    runner(&state, &stub, None, Some(CEILING))
+    runner(&state, &stub, Some(CEILING))
         .run(
             session.clone(),
             "read the app shell".to_string(),
@@ -279,7 +273,7 @@ async fn two_turns_add_up() {
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-two-turns").await;
 
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             session.clone(),
             "read the app shell".to_string(),
@@ -288,7 +282,7 @@ async fn two_turns_add_up() {
         .await;
     drive(&state, &session.id, Trigger::Prompt, None).await;
     let again = row(&state, &session.id);
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             again,
             "and again".to_string(),
@@ -316,7 +310,7 @@ async fn a_session_that_has_spent_exactly_its_ceiling_is_over_it() {
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-at-the-limit").await;
 
-    runner(&state, &stub, None, Some(SPENT_IN + SPENT_OUT))
+    runner(&state, &stub, Some(SPENT_IN + SPENT_OUT))
         .run(
             session.clone(),
             "read the app shell".to_string(),
@@ -334,16 +328,17 @@ async fn a_session_that_has_spent_exactly_its_ceiling_is_over_it() {
 }
 
 #[tokio::test]
-async fn the_first_policy_to_fire_is_the_only_one_that_climbs() {
-    // A turn that settles over its ceiling is the cheapest frame for this: the first turn spends, and
-    // the second starts over the ceiling — so the budget fires at its first poll (100 ms) while the
-    // deadline is still short of a turn that lasts twelve frames of 200 ms. The deadline is then one
-    // the turn would have outlived anyway, so an unguarded second climb is a thing this test sees.
+async fn the_budget_climbs_once_for_a_turn_it_ends() {
+    // A turn that settles over its ceiling is the cheapest frame for this: the first turn spends, and the
+    // second starts over the ceiling — so the budget fires at its first poll, a hundred milliseconds into a
+    // turn that lasts twelve frames of 300 ms, and the row still holds `running` for the rest of them. The
+    // guard on `fired` is what keeps the later polls from asking a second abort of a turn that is already
+    // ending, and this is the frame in which two climbs would both reach the stub.
     let dir = TempDir::new("budget-one-climb");
     let stub = paced(300);
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let spent = running(&state, "budget-one-climb").await;
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             spent.clone(),
             "read the app shell".to_string(),
@@ -353,28 +348,23 @@ async fn the_first_policy_to_fire_is_the_only_one_that_climbs() {
 
     drive(&state, &spent.id, Trigger::Prompt, None).await;
     let again = row(&state, &spent.id);
-    // A hundred milliseconds between the poll that fires and the deadline, and another hundred between
-    // the deadline and the turn's first frame: the arm ordering cannot be decided by a scheduler stall on
-    // either side, which is what a narrower window would leave to `select!`'s coin toss.
-    runner(
-        &state,
-        &stub,
-        Some(Duration::from_millis(200)),
-        Some(CEILING),
-    )
-    .run(again, "and again".to_string(), turn(&state, &spent.id).turn)
-    .await;
+    runner(&state, &stub, Some(CEILING))
+        .run(again, "and again".to_string(), turn(&state, &spent.id).turn)
+        .await;
 
     let ended = row(&state, &spent.id);
     assert_eq!(ended.status, Status::Idle, "the session did not come back");
     assert_eq!(
         ended.status_reason.as_deref(),
         Some(BUDGET_EXCEEDED),
-        "the first policy's reason was not the one recorded"
+        "the budget's reason was not the one recorded"
     );
     let calls = stub.calls();
     let aborts = calls.iter().filter(|call| **call == Call::Abort).count();
-    assert_eq!(aborts, 1, "both policies climbed the ladder: {calls:?}");
+    assert_eq!(
+        aborts, 1,
+        "the budget climbed the ladder more than once for one trip: {calls:?}"
+    );
 }
 
 #[tokio::test]
@@ -385,7 +375,7 @@ async fn an_unset_budget_never_ends_a_turn() {
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-unset").await;
 
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             session.clone(),
             "read the app shell".to_string(),
@@ -418,7 +408,7 @@ async fn a_backend_that_reports_no_usage_cannot_trip_the_budget() {
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-no-usage").await;
 
-    runner(&state, &stub, None, Some(1))
+    runner(&state, &stub, Some(1))
         .run(
             session.clone(),
             "read the app shell".to_string(),
@@ -452,7 +442,7 @@ async fn a_message_end_without_usage_adds_nothing_to_the_tally() {
     let stub = paced(1);
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-mixed").await;
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             session.clone(),
             "read the app shell".to_string(),
@@ -463,7 +453,7 @@ async fn a_message_end_without_usage_adds_nothing_to_the_tally() {
     let quiet = paced(1).omitting_usage();
     drive(&state, &session.id, Trigger::Prompt, None).await;
     let again = row(&state, &session.id);
-    runner(&state, &quiet, None, None)
+    runner(&state, &quiet, None)
         .run(
             again,
             "and again".to_string(),
@@ -530,7 +520,7 @@ async fn a_real_turns_usage_becomes_the_sessions_tally_and_trips_the_ceiling() {
     // A ceiling under what the real turn cost, so the *next* turn is the one that is refused: the same shape
     // spec item 13 describes, with the numbers a provider reported rather than a stub's script.
     let ceiling = REAL_IN + REAL_OUT - 1;
-    runner(&state, &stub, None, Some(ceiling))
+    runner(&state, &stub, Some(ceiling))
         .run(
             row(&state, &session.id),
             "and again".to_string(),
@@ -564,7 +554,7 @@ async fn counts_survive_a_stop_and_a_resume() {
     let state = with_stub(state_in(&dir, Config::default()), stub.clone());
     let session = running(&state, "budget-resume").await;
 
-    runner(&state, &stub, None, None)
+    runner(&state, &stub, None)
         .run(
             session.clone(),
             "read the app shell".to_string(),

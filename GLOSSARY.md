@@ -347,7 +347,7 @@ Ending a turn early, on request or by timeout. The work is the abort ladder's.
 _Avoid_: Cancel, kill, stop
 
 **Abort ladder**:
-The two-rung routine that ends a turn which will not end itself: rung 1 clears the agent's queue and then asks it to abort; rung 2 is reached when the row is still `running` after the grace, and kills the container and records the reason. Its machine names are the `Ladder` type and its two entry points: `Ladder::climb` (the rungs and then the way back, so rung 2 resumes the session at once) and `Ladder::end_turn` (the rungs alone, which is what a delete climbs, because resuming a session that is being removed would provision a container in order to delete it). The reason rung 2 records is the caller's — `forced_abort` for an abort, `deleted` for a delete, and the turn timeout's, the token budget's and the **session disk cap**'s own words (`turn_timeout`, `budget_exceeded`, `disk_quota`). It ends **the turn it was asked about and no other**: a climb carries the row's **turn generation**, and one that arrives after another turn has taken the row answers `Ending::Superseded` and does nothing.
+The two-rung routine that ends a turn which will not end itself: rung 1 clears the agent's queue and then asks it to abort; rung 2 is reached when the row is still `running` after the grace, and kills the container and records the reason. Its machine names are the `Ladder` type and its two entry points: `Ladder::climb` (the rungs and then the way back, so rung 2 resumes the session at once) and `Ladder::end_turn` (the rungs alone, which is what a delete climbs, because resuming a session that is being removed would provision a container in order to delete it). The reason rung 2 records is the caller's — `forced_abort` for an abort, `deleted` for a delete, the token budget's and the **session disk cap**'s own words (`budget_exceeded`, `disk_quota`), and any other free-form word a caller passes — `turn_timeout` is one, and no policy of this build writes it any more (ADR-0141). It ends **the turn it was asked about and no other**: a climb carries the row's **turn generation**, and one that arrives after another turn has taken the row answers `Ending::Superseded` and does nothing.
 _Avoid_: Kill path, escape hatch, force stop, cancel chain
 
 **Turn generation**:
@@ -358,14 +358,14 @@ _Avoid_: Turn id, turn number, epoch, attempt
 One numbered step of the abort ladder, as spec item 16 numbers them.
 _Avoid_: Stage, level, attempt
 
-**Turn timeout**:
-The deadline on a single turn: `turn_timeout_min` (45 by default, and `0` is the off switch), after which the
-turn is ended through the **abort ladder** with reason `turn_timeout`. It is the turn's own, not the
-session's: the clock starts when the turn does and dies with it, so a settled turn has no clock to reset and
-a steer cannot extend one. The deadline is the turn runner's (`Turn::run`), because the row keeps no
-per-turn timestamp — `last_active_at` moves on a steer — and both of its endings record the reason: the
-runner's `running → idle` when the agent answers rung 1, and the ladder's `running → stopped` when it does
-not. Its machine names are `Turn`'s `timeout`, `TURN_TIMEOUT` and the ladder's `climb`.
+**Turn timeout** (retired):
+The deadline a single turn used to have: `turn_timeout_min`, after which the turn was ended through the
+**abort ladder** with reason `turn_timeout`. It retired because it lost its subject (ADR-0141): a session's
+container runs pi on a **Pty**, nothing says when a program finished a piece of work, and a served session
+has no turn for a clock to be per-turn about. What bounds a session that prints nothing is the **idle
+stop**'s quiet rule, and `turn_timeout` survives only as a free-form reason word any climb may record — so
+`turn::timeout`, `turn::TURN_TIMEOUT` and the key itself are gone, and the word's one machine name left is
+`push::TURN_TIMEOUT`, the notification kind the watcher passes it through as.
 _Avoid_: Timeout, watchdog, expiry, kill timer
 
 **Grace**:
@@ -451,20 +451,25 @@ Stopping the least recently active `idle` session so a create can take its slot:
 _Avoid_: Kill, delete, prune
 
 **Idle stop**:
-Stopping an `idle` session whose `last_active_at` is older than `idle_stop_min`, so a machine the operator
-forgot about is not a bill. The row becomes `stopped` with reason `idle_stop`, `stopped_at` moves with it,
-and the slot is free at once; the container is stopped after the row, and history, worktree and events stay,
-so a resume continues the session. Only `idle` is a candidate — a `starting` or `running` session is working,
-and `error` and `deleting` belong to flows of their own — and `0` is the key's off switch. Its machine names
-are `Sweeper`, `Trigger::IdleStop` and the reason `IDLE_STOP`.
+Stopping an `idle` session whose terminal has been **quiet** for `idle_stop_min`, so a machine the operator
+forgot about is not a bill. Quiet is the session's **Recording**: the newest chunk it holds is older
+than the bound, or it holds none — and the row's `last_active_at` is the query's half of that, never the
+whole rule. A session with an attached **Pane** is never swept, because a silent agent that is
+thinking hard looks exactly like an abandoned one and the only fact that separates them is somebody reading
+(ADR-0141). The row becomes `stopped` with reason `idle_stop`, `stopped_at` moves with it, and the slot is
+free at once; the container is stopped after the row, and history, worktree and events stay, so a resume
+continues the session. Only `idle` is a candidate — a `starting` or `running` session is working, and `error`
+and `deleting` belong to flows of their own — and `0` is the key's off switch. Its machine names are
+`Sweeper`, `sweeper::quiet`, `Trigger::IdleStop` and the reason `IDLE_STOP`.
 _Avoid_: Reap, timeout, expiry
 
 **Sweeper**:
-The background task that applies the **idle stop**: on a fixed tick it reads every session that has been
-`idle` for longer than `idle_stop_min`, moves each one to `stopped` with reason `idle_stop`, and hands the
-container's `stop` to a task of its own. It is a policy rather than an endpoint — nothing a client sends
-starts it — and a process has one, spawned by `serve` unless the key is `0`. Its machine names are
-`Sweeper` and `Sweeper::sweep` (one pass, which a test awaits).
+The background task that applies the **idle stop**: on a fixed tick it reads every session whose
+`last_active_at` is older than `idle_stop_min`, asks whether its **Recording** has a chunk inside the
+bound and whether a **Pane** is attached, and moves each one that has neither to `stopped` with
+reason `idle_stop`, handing the container's `stop` to a task of its own. It is a policy rather than an
+endpoint — nothing a client sends starts it — and a process has one, spawned by `serve` unless the key is
+`0`. Its machine names are `Sweeper`, `Sweeper::sweep` (one pass, which a test awaits) and `sweeper::quiet`.
 _Avoid_: Reaper, janitor, cron, garbage collector
 
 **Startup reconcile**:

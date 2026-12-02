@@ -17,7 +17,7 @@
 //!
 //! Four rules it keeps:
 //!
-//! - **It is shared, and its reason is a parameter.** the turn timeout, the budget and
+//! - **It is shared, and its reason is a parameter.** the token budget, the session disk cap and
 //!   the delete climb the same ladder and pass their own reason, so the two-rung shape lives once
 //!   ([`Ladder::climb`]'s `reason`). [`Ladder::end_turn`] is that shape without the way back, which is
 //!   what a delete needs: it ends the turn and then removes the session, so resuming it would

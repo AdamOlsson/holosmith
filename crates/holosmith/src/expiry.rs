@@ -59,9 +59,9 @@ pub const TICK: Duration = Duration::from_secs(24 * 60 * 60);
 /// Pure, so a test pins it instead of reading a clock. Saturating twice over — [`clock::days`] for the
 /// multiplication, and the subtraction here — because `stopped_ttl_days` is a `u64` the config layer accepts
 /// without a ceiling: a wrapped window would turn "keep it for a week" into "remove it the moment it stops",
-/// which is the one failure a destroying policy cannot have (the lesson `quota::over` and `turn::timeout`
-/// carry). A window longer than the epoch is a cutoff before 1970, which matches every row — the honest answer
-/// for "keep them for two hundred thousand years".
+/// which is the one failure a destroying policy cannot have (the lesson `quota::over` carries). A window longer
+/// than the epoch is a cutoff before 1970, which matches every row — the honest answer for "keep them for two
+/// hundred thousand years".
 pub fn cutoff(now: i64, ttl_days: u64) -> i64 {
     let window = i64::try_from(clock::days(ttl_days).as_secs()).unwrap_or(i64::MAX);
     now.saturating_sub(window)
