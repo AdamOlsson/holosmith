@@ -15,7 +15,7 @@
 -- dump: that is this file's bootstrap case, and the provenance line below is what says which release it came
 -- from.
 
--- Snapshot from a database of holosmith 0.1.0, schema 4 (scripts/schema-snapshot.sh).
+-- Snapshot from a database of holosmith 0.1.2, schema 8 (scripts/schema-snapshot.sh).
 
 CREATE TABLE events (
     session_id TEXT NOT NULL,
@@ -24,6 +24,22 @@ CREATE TABLE events (
     payload    TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (session_id, seq)
+);
+
+CREATE TABLE hosts (
+  name TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  reach TEXT NOT NULL,
+  version TEXT,
+  last_error TEXT,
+  last_checked_at INTEGER NOT NULL
+, preview TEXT);
+
+CREATE TABLE push_subscriptions (
+  endpoint TEXT PRIMARY KEY,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE schema_version (
@@ -48,7 +64,7 @@ CREATE TABLE sessions (
     stopped_at     INTEGER,                    -- set when the status becomes stopped, cleared on resume
     usage_in       INTEGER NOT NULL DEFAULT 0,
     usage_out      INTEGER NOT NULL DEFAULT 0
-, last_seq INTEGER NOT NULL DEFAULT 0, expected_stop INTEGER NOT NULL DEFAULT 0);
+, last_seq INTEGER NOT NULL DEFAULT 0, expected_stop INTEGER NOT NULL DEFAULT 0, turn_generation INTEGER NOT NULL DEFAULT 0);
 
 CREATE INDEX sessions_last_active ON sessions (last_active_at);
 

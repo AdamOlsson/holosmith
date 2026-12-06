@@ -109,8 +109,13 @@ nobody made, which is why `scripts/deploy.sh`'s images phase answers 4 as well (
 
 `scripts/verify.sh` runs those three, then `scripts/build.sh` (which builds the web app and checks what
 the artifact ships), `scripts/check-embed.sh`, and a boot of `dist/<host-triple>/holosmith` — the
-artifact the `build` phase just produced, never `target/debug`. Do not invent a second build path: the
-phases are the build.
+artifact the `build` phase just produced, never `target/debug`. What that boot measures about a session's
+terminal is the real thing and not a stub's: a container's pty on this machine's daemon, driven through the pane's own
+WebSocket with a stand-in `pi` that runs what is typed at it — a typed command and the answer it computes, a resize
+read back with `stty size` through the pty, a reconnect's replay of the recorded screen, two panes at two widths and
+the grid that follows them, and the screen an evicted session still hands a pane before closing it
+(`case_terminal_pane`, ADR-0144). It measures no browser: the emulator is the app's, and `npm test` is where a
+renderer is asserted. Do not invent a second build path: the phases are the build.
 
 `scripts/verify-in-container.sh [<verify.sh argument>...]` runs that same gate **in a container** on this
 machine's daemon (ADR-0109): this repository's own **project** image, `hs-holosmith:<digest>` from the recipe at
@@ -273,10 +278,10 @@ no visible reason is usually one of them missing:
 Optional, and each one is a `SKIP` with a reason rather than a failure — a machine without it is supported:
 
 - **python3**: the gate cases that read a database or speak a socket by hand (`case_worktree`,
-  `case_compaction`, `case_exit_classification`, `case_usage_survives_resume`, the history case,
-  `case_schema_newer`, `case_doctor_quick`) and `case_web_update`, which needs `free_port` because a promotion
-  polls the port its config names rather than the one a `--port 0` boot reports, plus `scripts/schema-snapshot.sh`,
-  which needs stdlib `sqlite3` because the CLI is not assumed to exist. `cargo test` covers the behaviour either
+  `case_exit_classification`, `case_schema_newer`, `case_doctor_quick`, `case_terminal_chunks`, and
+  `case_terminal_pane`, which speaks the pane's WebSocket) and `case_web_update`, which needs `free_port` because a
+  promotion polls the port its config names rather than the one a `--port 0` boot reports, plus
+  `scripts/schema-snapshot.sh`, which needs stdlib `sqlite3` because the CLI is not assumed to exist. `cargo test` covers the behaviour either
   way: **treat a `SKIP` line as "not measured here", never as a defect in your change.**
 - **`$HOLOSMITH_TEST_IMAGE`** (default `pi-agent:local`): a Docker image with `sh`, `git` **and `node`** (the
   network self-test's probe is a node script, ADR-0044) whose default user is not root, for `tests/container.rs`

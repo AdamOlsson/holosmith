@@ -10,9 +10,11 @@
 //! in the second. That is a subset test on purpose — an added column is the whole point of "expand", so a test that
 //! demanded equality would forbid the rule it is checking.
 //!
-//! Two guards on the guard, because a subset test over a broken snapshot passes vacuously: the snapshot must name
-//! a non-trivial number of columns, and it must name every table this build has. The second is what catches a
-//! snapshot refreshed from the wrong database.
+//! Two guards sit beside it, and they are about two different schemas. The first is on the guard: a subset test over a
+//! broken snapshot passes vacuously, so the snapshot must name a schema at all (a floor on its column count). The
+//! second is **not** about the snapshot — the recording a served session's screen is replayed from, the
+//! `terminal_chunks` table and `sessions.last_chunk_seq` (ADR-0140), is read out of `current()`, because the snapshot
+//! is a release that predates it and a subset test cannot see an addition in either direction (ADR-0144).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,6 +147,42 @@ fn the_previous_releases_schema_is_still_a_subset_of_this_one() {
          docs/schema/previous.sql in the same commit and say in the ADR why rolling back past this release is \
          acceptable",
         missing(&then, &now)
+    );
+}
+
+#[test]
+fn the_recording_a_sessions_terminal_is_replayed_from_is_in_this_builds_schema() {
+    // Read out of `current()` and not `previous()`: the snapshot is the **release being left** — 0.1.2 at schema 8,
+    // dumped with `scripts/schema-snapshot.sh` from that machine's own database — and it predates the recording
+    // entirely, so it names no `terminal_chunks` at all and cannot be asked to. Nor could a snapshot guard an
+    // addition even in principle: `missing` asks only that what the snapshot names still exists, which says nothing
+    // about a table this build added.
+    //
+    // What this asserts instead is the schema **this** binary migrates: the table a pane's recorded bytes live in,
+    // with exactly the four columns the replay reads, and the counter whose next value is never `MAX(seq)`
+    // (ADR-0140). A migration set that loses either, or a `SCHEMA_VERSION` that stops agreeing with the files (which
+    // `current` asserts), fails this file.
+    let (dir, now) = current("schema-current-recording");
+    let recorded = now.get("terminal_chunks").unwrap_or_else(|| {
+        panic!(
+            "this build's schema names no terminal_chunks, so a pane has nothing to replay from ({} holds what \
+             crates/holosmith/migrations applied)",
+            dir.path().display()
+        )
+    });
+    assert_eq!(
+        recorded,
+        &["bytes", "created_at", "seq", "session_id"]
+            .map(str::to_string)
+            .into(),
+        "this build's terminal_chunks is not the four columns the replay reads"
+    );
+    let sessions = now
+        .get("sessions")
+        .expect("this build's schema names no sessions, so the migrations are not applied");
+    assert!(
+        sessions.contains("last_chunk_seq"),
+        "this build's sessions carries no last_chunk_seq, so the counter a chunk's seq comes from is gone"
     );
 }
 
