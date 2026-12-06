@@ -33,9 +33,7 @@
 # envelope, every browser-facing guard refusal and the loopback spelling of the control origin
 # (ADR-0010), the create endpoint's 202/422/409
 # answers, the sessions list, one session by id, the session screen's path, the session's event
-# stream, a prompt's turn, a turn's deltas coalesced into no more rows than the script's frames, a
-# timeout that does not fire on a short turn, an abort down to
-# `abort_completed`, a steer's own frame, a resume's two
+# stream, an abort down to `abort_completed`, a steer's own frame, a resume's two
 # refusals, a delete from its 202 to the row that is gone, an idle session stopped by the sweeper with
 # its reason, its event and its log line, a create at the cap evicting the idle session before it
 # succeeds, the expected-stop flag an eviction records and a resume clears, a token budget on a boot of
@@ -94,7 +92,11 @@
 # no skip (`case_smoke`: the artifact's own `container fake-pi` over two pipes, a `docker` stand-in that refuses the
 # smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose terminal's bytes and
 # clean exit are asserted,
-# then deleted, with the machine's three proxies compared by id before and after), and a Docker preflight that
+# then deleted, with the machine's three proxies compared by id before and after), a session's terminal on a real
+# daemon (`case_terminal_chunks`: the recorded output of a session no pane ever attached, read out of `app.db` and
+# removed with the row; `case_terminal_pane`: a pane on a real pty — a typed string and the command it runs, a resize
+# read back with `stty size` through the terminal, a reconnect's replay, two panes at two widths and the grid that
+# follows them, and the pane an evicted session refuses until `resume` gives it back), and a Docker preflight that
 # refuses to start with one sentence naming the fix, with no CORS header
 # on any answer, and stopping on SIGTERM with exit 0. Each case prints `ok <case>` once it passes — a
 # case that printed SKIP withholds that line, so the log can never call a check that measured nothing a
@@ -219,6 +221,10 @@ relay_pid=""
 peer_pid=""
 # The image `case_root_refusal` imports, so a `fail` between the import and its removal does not leave a tag behind.
 root_refusal_image=""
+# And the throwaway image a terminal case builds (`case_terminal_chunks`'s and `case_terminal_pane`'s stand-in `pi`),
+# for the same reason: each removes its own at its end, and a `fail` in between leaves a tag named for a pid nothing
+# will reuse. One slot, because no two cases overlap — a case sets it where it builds and clears it where it removes.
+scratch_image=""
 
 cleanup() {
   local status=$?
@@ -293,6 +299,11 @@ cleanup() {
   if [ -n "$root_refusal_image" ]; then
     docker image rm -f "$root_refusal_image" >/dev/null 2>&1 || true
     root_refusal_image=""
+  fi
+  # A terminal case's throwaway image, which the case's own last line removes when it gets there.
+  if [ -n "$scratch_image" ]; then
+    docker image rm -f "$scratch_image" >/dev/null 2>&1 || true
+    scratch_image=""
   fi
   # The `scripts/deploy.sh` cases' containers, named
   # `hs_install_<this run's pid>_<case>`, so the sweep is this run's alone and a `fail` inside a run does not leave one
@@ -596,7 +607,6 @@ serve_cases=(
   case_guard_passes
   case_guard_loopback_origin
   case_health_is_exempt
-  case_event_coalescing
   case_create_session
   case_create_is_idempotent
   case_create_bad_project
@@ -607,9 +617,6 @@ serve_cases=(
   case_sessions_list
   case_session_detail
   case_session_screen
-  case_tool_output
-  case_tool_image
-  case_prompt_turn
   case_prompt_bad_body
   case_prompt_unknown_session
   case_abort
@@ -637,9 +644,6 @@ serve_cases=(
   case_exit_classification
   case_create_at_cap_refused
   case_token_budget
-  case_usage_survives_resume
-  case_compaction
-  case_history
   case_backup
   case_worktree
   case_changes
@@ -679,6 +683,7 @@ serve_cases=(
   case_container_mounts
   case_agent_launch
   case_terminal_chunks
+  case_terminal_pane
   case_docker_resume
   case_docker_turn
   case_delete_keeps_the_work
@@ -1009,7 +1014,7 @@ case_agent_launch() {
 # recorded terminal output, as five `key=value` lines — the row count, whether the seqs strictly increase, whether
 # `marker` is in the concatenation of the bytes, the session's chunk counter, and the newest row's seq.
 #
-# python3's stdlib `sqlite3` over a read-only URI, the same reader `usage_of` and `case_compaction` use; a database a
+# python3's stdlib `sqlite3` over a read-only URI, which is how `drain_row` reads a live database too; a database a
 # running `serve` holds is readable this way (WAL). A case that needs it SKIPs without python3 rather than guessing.
 terminal_record_of() {
   python3 - "$1" "$2" "$3" <<'PY'
@@ -1090,6 +1095,9 @@ PI
     >"$root/image/Dockerfile"
   docker build --quiet --tag "$image" "$root/image" >"$WORK/terminal-image.log" 2>&1 ||
     fail "$name/image" "could not build $image from $base: $(tail -n 5 "$WORK/terminal-image.log")"
+  # The tag exists from this line on, so the EXIT trap is what removes it if a later step fails — `fail` exits, and a
+  # tag named for a pid nothing will reuse is the orphan that leaves.
+  scratch_image="$image"
   # The image is the session's, and so is every limit: `idle_stop_min = 0` because this boot lasts seconds and a
   # sweeper would only be noise.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
@@ -1151,6 +1159,438 @@ PI
   # empty `serve_pid`, and the next case's own `stop_serve` — every booting case starts by stopping the one before it
   # — would then signal nothing, which is a `FAIL serve/sigterm` about a server this case already stopped.
   docker image rm --force "$image" >/dev/null 2>&1 || true
+  scratch_image=""
+  rm -rf "$root"
+}
+
+# pane_client: the WebSocket client every step of `case_terminal_pane` speaks through, written once into `$WORK` and
+# imported by each step.
+#
+# A function rather than an inline heredoc per step, because the framing is **one** idea and four connections use it:
+# a second copy of the mask, the three length forms and the close frame is a second thing to be wrong. What each step
+# keeps is its own reading of the bytes — the assertions stay in the shell, in `key value` lines a step prints and
+# `check` compares, which is `case_preview`'s one round trip grown to several (`tests/terminal.rs` carries the same
+# codec test-side rather than as a dev-dependency, ADR-0138).
+#
+# A pane is one WebSocket per pane of one session: a **binary** message down is bytes the pty receives, a binary
+# message up is bytes it drew, and a **text** message is the pane's grid (ADR-0139). Client frames are masked and
+# server frames are not, as the protocol says; a close frame is read as the pane's end rather than as bytes.
+pane_client() {
+  cat >"$WORK/pane.py" <<'PYPANE'
+"""One pane, spoken by hand: the framing `case_terminal_pane` measures a session's terminal through."""
+import base64
+import os
+import socket
+import struct
+import time
+
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+CONTINUATION, TEXT, BINARY, CLOSE = 0x0, 0x1, 0x2, 0x8
+
+
+class Refused(Exception):
+    """The handshake was answered with ADR-0008's envelope instead of 101."""
+
+    def __init__(self, head):
+        super().__init__(head.split(b"\r\n")[0].decode())
+        self.head = head
+
+    @property
+    def body(self):
+        return self.head.split(b"\r\n\r\n", 1)[-1].decode(errors="replace")
+
+
+class Pane:
+    """One connection to one session's terminal, and the grid it reports."""
+
+    def __init__(self, port, session, origin):
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=20.0)
+        self.buffer = b""
+        self.socket.sendall((
+            f"GET /api/sessions/{session}/terminal HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: {origin}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n\r\n"
+        ).encode())
+        deadline = time.monotonic() + 20.0
+        while b"\r\n\r\n" not in self.buffer:
+            if time.monotonic() > deadline:
+                raise SystemExit("the handshake never finished")
+            chunk = self.socket.recv(4096)
+            if not chunk:
+                raise SystemExit("the socket closed during the handshake")
+            self.buffer += chunk
+        head, self.buffer = self.buffer.split(b"\r\n\r\n", 1)
+        self.status = head.split(b"\r\n")[0].decode()
+        if not self.status.startswith("HTTP/1.1 101"):
+            raise Refused(head)
+
+    def _take(self, count):
+        while len(self.buffer) < count:
+            chunk = self.socket.recv(65536)
+            if not chunk:
+                raise EOFError("the pane's socket closed")
+            self.buffer += chunk
+        taken, self.buffer = self.buffer[:count], self.buffer[count:]
+        return taken
+
+    def _send(self, opcode, payload):
+        # A read's bound is the read's: a write is not this socket's slow direction, and a send inherited a 50 ms
+        # timeout from whatever `drawn` left behind is a keystroke that fails on a busy socket.
+        self.socket.settimeout(20.0)
+        mask = os.urandom(4)
+        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        length = len(payload)
+        if length < 126:
+            header = struct.pack("!BB", 0x80 | opcode, 0x80 | length)
+        elif length < 65536:
+            header = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, length)
+        else:
+            header = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, length)
+        self.socket.sendall(header + mask + masked)
+
+    def type(self, text):
+        """Bytes the terminal receives: what an operator's keyboard would send."""
+        self._send(BINARY, text.encode())
+
+    def report(self, cols, rows):
+        """This pane's grid, as the one control frame this channel has (ADR-0139)."""
+        self._send(TEXT, ('{"cols":%d,"rows":%d}' % (cols, rows)).encode())
+
+    def close(self, code=1000, reason=b""):
+        self._send(CLOSE, struct.pack("!H", code) + reason)
+
+    def drawn(self, seconds, until=None):
+        """What the terminal drew, for `seconds` or until `until` appears in it.
+
+        Returns `(bytes, close)`: `close` is `None`, or the close frame's payload — two bytes of code and then the
+        reason, which is how a pane is ended when the session's terminal has ended (ADR-0140).
+        """
+        drawn, close, held, held_opcode = b"", None, b"", None
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.socket.settimeout(max(0.05, deadline - time.monotonic()))
+            try:
+                head = self._take(2)
+            except (EOFError, socket.timeout):
+                break
+            final, opcode = head[0] & 0x80, head[0] & 0x0F
+            if head[1] & 0x80:
+                raise SystemExit("the server masked a frame, and a server's frames are never masked")
+            length = head[1] & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._take(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._take(8))[0]
+            payload = self._take(length) if length else b""
+            if opcode == CONTINUATION:
+                held += payload
+                if not final:
+                    continue
+                opcode, payload, held = held_opcode, held, b""
+            elif not final:
+                held_opcode, held = opcode, payload
+                continue
+            if opcode == CLOSE:
+                close = payload
+                break
+            if opcode == BINARY:
+                drawn += payload
+                if until is not None and until in drawn:
+                    break
+        return drawn, close
+
+    def settle(self, quiet=0.6):
+        """Everything this pane is handed before the stream goes quiet, which is the record a reconnect opens on.
+
+        A step that asks about what happens *next* reads this first: the replay is the whole recorded screen
+        (ADR-0140), so a needle the record already carried would answer a later question with an earlier fact.
+        """
+        collected, close = b"", None
+        while True:
+            part, close = self.drawn(quiet)
+            collected += part
+            if close is not None or not part:
+                return collected, close
+
+
+def size(pane, expect=None, tries=20):
+    """The grid the terminal reports, read **through the pty** and not from anything Holosmith keeps.
+
+    `stty size` is typed at the pane, so the program on the other end of the pty asks the kernel for its winsize and
+    prints the answer: the one reader of the grid that cannot be reading a server's own bookkeeping. Retried until
+    it is `expect`, because a resize crosses a socket, a registry and a frame before it reaches the terminal.
+    """
+    seen = ""
+    for _ in range(tries):
+        pane.type("stty size\n")
+        drawn, _ = pane.drawn(0.5)
+        for line in drawn.replace(b"\r", b"").split(b"\n"):
+            words = line.decode(errors="replace").split()
+            if len(words) == 2 and all(word.isdigit() for word in words):
+                seen = " ".join(words)
+        if expect is None or seen == expect:
+            return seen
+    return seen
+PYPANE
+}
+
+# A session's terminal, driven from the artifact at the pane's own channel: a real container on this machine's
+# daemon, a pty inside it, and bytes both ways (ADR-0138, ADR-0144). Five groups of fact, and each is read back from
+# **the terminal** rather than from Holosmith's own bookkeeping:
+#
+# - **both directions, on one pane.** A known string typed at the pane comes back in what the terminal drew — the
+#   pty's own echo of what it received — and the shell command that string is moves the answer with it, so what comes
+#   back a second time is a program's output in the container and not an echo;
+# - **a resize**, read with `stty size` through the pty: the pane reports a grid as a text message, and what answers
+#   is the kernel's winsize for that pty;
+# - **a replay**: the pane closes, a new one opens, and the marker written before the reconnect is in the bytes the
+#   new pane is handed, because a pane opens on the session's whole recorded screen (ADR-0140);
+# - **two panes at two widths**: the session's grid is the per-dimension minimum over the panes that reported
+#   (ADR-0139), so the wider pane writes the narrower grid and both still see one terminal — what the narrow pane
+#   types, the wide one reads — and when the narrow one leaves the survivor gets its own grid back;
+# - **the empty states**: an evicted session's container goes, and a pane opened afterwards is handed the recorded
+#   screen and then closed with the code and sentence that say the terminal has ended; `resume` gives the pane back.
+#
+# What it is not: a browser. No emulator is in this case, so "the screen" is nobody's measurement here — the bytes
+# are, and so is the grid the kernel was told (ADR-0144).
+#
+# The stand-in `pi` is an image this case builds from the machine's own base: a real session's `pi` is whatever the
+# image supplies, so this case supplies one that answers `--version` with `pins/pi.txt` (this file reads the pin rather
+# than repeating it) and then **runs what is typed at it** on the pty. That is what makes `stty size` a question about
+# the terminal rather than about the product: the shell on the other end of the pty answers it. No provider key and no
+# network is needed, because the typed lines are shell commands.
+#
+# It boots its own server, like `case_terminal_chunks`: `base_image` is a config key, and the shared boot must keep the
+# machine's own so its creates are not built on this case's stand-in. Its root is under `target/` because it is a mount
+# source (a `mktemp -d` under a tmpfs `/tmp` is an empty directory the daemon cannot see, not an error), and its socket
+# is `start_serve`'s own under `$WORK` — never under this checkout, whose path alone can overrun AF_UNIX's cap
+# (AGENTS.md).
+case_terminal_pane() {
+  local name=case_terminal_pane base image root projects repo data id second body gone
+  base="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  root="$repo_root/target/verify-terminal-pane-$$"
+  projects="$root/projects"
+  repo="$projects/holosmith"
+  data="$root/data"
+  image="hs-verify-pane:$$"
+  # The socket budget first, because it is the one guard a deep checkout fails and it costs nothing: `start_serve`
+  # binds its admin socket under `$WORK`, so a work dir this deep is a machine where the case cannot measure its
+  # fact — a SKIP naming the bytes and the cap, not a FAIL naming a missing socket.
+  unix_socket_fits "$name" "$WORK/data/run/drain.sock" || return 0
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    return 0
+  fi
+  if ! docker image inspect "$base" >/dev/null 2>&1; then
+    printf 'SKIP %s: no image %s to build the stand-in pi from (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'SKIP %s: no python3 to speak the pane'"'"'s WebSocket (tests/terminal.rs speaks it against the real App)\n' \
+      "$name"
+    return 0
+  fi
+  stop_serve
+  rm -rf "$root"
+  mkdir -p "$root/image" "$repo" || fail "$name/mkdir" "could not create $root"
+  git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
+  git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
+    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
+  # The stand-in pi: a shell on the pty. Its banner is the first bytes the launch waits for — a program that printed
+  # nothing would leave the session `starting` — and after it every line typed at the terminal is *run*, which is what
+  # lets the case ask the terminal for its grid with `stty size`.
+  cat >"$root/image/pi" <<PI
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  printf '%s\\n' '$(cat pins/pi.txt)'
+  exit 0
+fi
+printf 'the pane terminal is open\\r\\n'
+while IFS= read -r line; do
+  eval "\$line" 2>&1
+done
+PI
+  chmod 0644 "$root/image/pi"
+  # `USER root` before the `COPY`, for `case_terminal_chunks`'s reason: a base image may run as an unprivileged user
+  # and `docker build` honours it, so a `COPY` into `/usr/local/bin` as that user is a permission denied at build time.
+  printf 'FROM %s\nUSER root\nCOPY pi /usr/local/bin/pi\nRUN chmod 0755 /usr/local/bin/pi\n' "$base" \
+    >"$root/image/Dockerfile"
+  docker build --quiet --tag "$image" "$root/image" >"$WORK/terminal-pane-image.log" 2>&1 ||
+    fail "$name/image" "could not build $image from $base: $(tail -n 5 "$WORK/terminal-pane-image.log")"
+  scratch_image="$image"
+  # The image is the session's, and so is every limit: `idle_stop_min = 0` because this boot lasts seconds and a
+  # sweeper would only be noise.
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$projects" "$image" >"$WORK/config-terminal-pane.toml"
+  start_serve "$WORK/config-terminal-pane.toml" "$data"
+
+  fetch_body "${name}_create" POST /api/sessions \
+    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-terminal-pane-1" ||
+    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
+  expect_status "${name}_create" "$(answer "${name}_create")" 202
+  body="$(cat "$WORK/responses/${name}_create.body")"
+  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
+  docker_session_id="$id"
+  wait_for_idle_docker "${name}_idle" "$id"
+
+  pane_client
+  # ---- both directions, and a resize the terminal itself answers ------------------------------------------------
+  # One pane, opened on a session a real `docker run` made. Every `key value` line below is a fact about the pty:
+  # what it echoed, what the program on it printed, and what the kernel says its grid is.
+  python3 - "$WORK" "$port" "$id" "$control_origin" >"$WORK/pane-open.txt" 2>&1 <<'PY' ||
+import sys
+sys.path.insert(0, sys.argv[1])
+import pane
+
+one = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+print("handshake " + one.status)
+# The record a fresh session already has is the banner the launch waited for, so this reads it and gets out of the
+# way of what the case types next.
+first, _ = one.settle()
+print("banner " + ("yes" if b"the pane terminal is open" in first else "no"))
+# A known string, and a command the string is: the pty echoes what it received, and the shell the input reached
+# prints `HOLO-MARK-42`. Two facts from one write — the bytes went in, and the container's program moved the answer.
+one.type("echo HOLO-MARK-$((6*7))\n")
+drawn, _ = one.drawn(20.0, until=b"HOLO-MARK-42")
+print("echoed " + ("yes" if b"HOLO-MARK-$((6*7))" in drawn else "no"))
+print("computed " + ("yes" if b"HOLO-MARK-42" in drawn else "no"))
+# The resize: a grid reported as the one control frame, and read back with `stty size` run by the program on the pty.
+one.report(100, 30)
+print("grid " + pane.size(one, expect="30 100"))
+one.close()
+PY
+    fail "$name/pane" "the pane's first connection failed: $(cat "$WORK/pane-open.txt")"
+  check "$name/handshake" "HTTP/1.1 101 Switching Protocols" "$(sed -n 's/^handshake //p' "$WORK/pane-open.txt")"
+  check "$name/banner" yes "$(sed -n 's/^banner //p' "$WORK/pane-open.txt")"
+  check "$name/echoed" yes "$(sed -n 's/^echoed //p' "$WORK/pane-open.txt")"
+  check "$name/computed" yes "$(sed -n 's/^computed //p' "$WORK/pane-open.txt")"
+  check "$name/grid" "30 100" "$(sed -n 's/^grid //p' "$WORK/pane-open.txt")"
+
+  # ---- the replay, and two panes at two widths ------------------------------------------------------------------
+  # The first connection is gone, so this is a reconnect: what it is handed before it says anything is the record,
+  # and the marker typed above is in it. Then the **narrow** pane reports its grid first and the wide one reports
+  # after it, so the `12 40` the pty answers is only the per-dimension minimum over the panes that reported — a grid
+  # that took the newest report would answer `40 120`. The wide pane, the one that has to letterbox, reads that
+  # minimum back from the pty, reads what the narrow pane typed, and gets its own grid back when the narrow pane
+  # leaves.
+  python3 - "$WORK" "$port" "$id" "$control_origin" >"$WORK/pane-two.txt" 2>&1 <<'PY' ||
+import sys
+sys.path.insert(0, sys.argv[1])
+import pane
+
+big = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+replayed, _ = big.settle()
+print("replayed " + ("yes" if b"HOLO-MARK-42" in replayed else "no"))
+small = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+small.settle()
+small.report(40, 12)
+big.report(120, 40)
+# The per-dimension minimum over the panes that reported, written by the wider pane and answered by the kernel. The
+# narrower grid went in first, so `12 40` is what a minimum answers and `40 120` is what "the newest report wins"
+# would.
+print("smallest " + pane.size(big, expect="12 40"))
+# One pty and two panes: what the narrow one types, the wide one reads, which is the loser's screen still coherent.
+small.type("echo TWO-PANES-$((5+5))\n")
+shared, _ = big.drawn(20.0, until=b"TWO-PANES-10")
+print("shared " + ("yes" if b"TWO-PANES-10" in shared else "no"))
+small.close()
+print("restored " + pane.size(big, expect="40 120"))
+big.close()
+PY
+    fail "$name/panes" "the reconnect and the two-pane step failed: $(cat "$WORK/pane-two.txt")"
+  check "$name/replayed" yes "$(sed -n 's/^replayed //p' "$WORK/pane-two.txt")"
+  check "$name/smallest" "12 40" "$(sed -n 's/^smallest //p' "$WORK/pane-two.txt")"
+  check "$name/shared" yes "$(sed -n 's/^shared //p' "$WORK/pane-two.txt")"
+  check "$name/restored" "40 120" "$(sed -n 's/^restored //p' "$WORK/pane-two.txt")"
+
+  # ---- the empty states: a stopped session's pane, and the pane `resume` gives back --------------------------------
+  # A second create at the cap of one evicts the first, which is the one request in the API that stops a session: its
+  # container goes, so its terminal ends, and a pane opened afterwards is answered with the screen it drew and then
+  # closed (ADR-0140).
+  fetch_body "${name}_second" POST /api/sessions \
+    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-terminal-pane-2" ||
+    fail "${name}_second/no_answer" "POST /api/sessions did not answer"
+  expect_status "${name}_second" "$(answer "${name}_second")" 202
+  body="$(cat "$WORK/responses/${name}_second.body")"
+  second="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$second" ] || fail "${name}_second/id" "the response names no id: $body"
+  docker_second_session_id="$second"
+  wait_for_stopped_id "${name}_evicted" "$id"
+  printf '%s\n' "$(cat "$WORK/responses/${name}_evicted.body")" | grep -qF '"status_reason":"evicted"' ||
+    fail "${name}_evicted/reason" "the eviction recorded no reason: $(cat "$WORK/responses/${name}_evicted.body")"
+  assertions=$((assertions + 1))
+  # The stop is a task of its own that runs *after* the row moves (ADR-0024's ordering), so a row that says
+  # `stopped` is not yet a promise that the container has gone: the name is polled, like every other fact this gate
+  # reads that a background task writes.
+  gone=no
+  for _ in $(seq 1 300); do
+    if ! docker container inspect "s_$id" >/dev/null 2>&1; then
+      gone=yes
+      break
+    fi
+    sleep 0.1
+  done
+  check "$name/evicted/container_gone" yes "$gone"
+  # The pane on a terminal that has ended: it is handed the record — the screen the session drew, marker and all —
+  # and then closed with the one code and sentence that say so (ADR-0140). That is the empty state, and it is
+  # deliberately not `no_terminal`: that code is a session whose terminal never launched at all, while a stopped
+  # session's screen is kept until the session is deleted, so the pane that asks for it is answered and then ended.
+  python3 - "$WORK" "$port" "$id" "$control_origin" >"$WORK/pane-stopped.txt" 2>&1 <<'PY' ||
+import sys
+sys.path.insert(0, sys.argv[1])
+import pane
+
+ended = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+drawn, close = ended.drawn(30.0)
+print("kept " + ("yes" if b"HOLO-MARK-42" in drawn else "no"))
+print("close " + ("" if close is None else "%d %s" % (int.from_bytes(close[:2], "big"), close[2:].decode(errors="replace"))))
+PY
+    fail "$name/stopped" "the ended terminal's pane could not be read: $(cat "$WORK/pane-stopped.txt")"
+  check "$name/stopped/kept" yes "$(sed -n 's/^kept //p' "$WORK/pane-stopped.txt")"
+  check "$name/stopped/close" "1000 the session's terminal has ended" \
+    "$(sed -n 's/^close //p' "$WORK/pane-stopped.txt")"
+
+  # The slot the second session took is the resume's first need (the cap is checked before the transition), and then
+  # the pane is back: a new container, a new pty, and the same two facts about it.
+  remove_session "${name}_second_removed" "$second"
+  docker_second_session_id=""
+  fetch_body "${name}_resume" POST "/api/sessions/$id/resume" '' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_resume/no_answer" "POST /api/sessions/$id/resume did not answer"
+  expect_status "${name}_resume" "$(answer "${name}_resume")" 202
+  wait_for_idle_docker "${name}_resumed" "$id"
+  python3 - "$WORK" "$port" "$id" "$control_origin" >"$WORK/pane-resumed.txt" 2>&1 <<'PY' ||
+import sys
+sys.path.insert(0, sys.argv[1])
+import pane
+
+again = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+again.settle()
+again.type("echo HOLO-RESUMED-$((5+5))\n")
+drawn, _ = again.drawn(20.0, until=b"HOLO-RESUMED-10")
+print("resumed " + ("yes" if b"HOLO-RESUMED-10" in drawn else "no"))
+again.close()
+PY
+    fail "$name/resumed" "the resumed session's pane failed: $(cat "$WORK/pane-resumed.txt")"
+  check "$name/resumed" yes "$(sed -n 's/^resumed //p' "$WORK/pane-resumed.txt")"
+
+  # What this case made of the machine, it takes back; its server is left running, for `case_terminal_chunks`'s
+  # reason (`phase_serve` stops whatever is up after the last case, and the next booting case stops this one itself).
+  remove_session "${name}_removed" "$id" force
+  docker_session_id=""
+  docker image rm --force "$image" >/dev/null 2>&1 || true
+  scratch_image=""
   rm -rf "$root"
 }
 
@@ -2200,135 +2640,6 @@ case_session_detail() {
   expect_status "$name" "$response" 404
   expect_header "$name" "$response" content-type "application/json"
   expect_code "$name" "$response" not_found
-}
-
-# one tool call's full output is a file, and the route serves it — while a name that cannot be a
-# filename is refused rather than joined to a path. The file is written here because the stub's turn calls no
-# tool: `tests/rpc.rs` is where a real turn's tool output is stored by the pump, and `tests/tool_output.rs`
-# where the route's answers are asserted beside it. What only the shipped artifact can add is that the route
-# is in *this* binary's table, off *this* data root, with the guards as they ship.
-case_tool_output() {
-  local name=case_tool_output response tool dir size
-  tool=call_00_9hlt8we6459oa420spsp3mju
-  dir="$WORK/data/sessions/$created_id/tool"
-  mkdir -p "$dir" || fail "$name/mkdir" "could not create $dir"
-  # Two megabytes, so the served answer is far larger than any payload and the read stays bounded.
-  dd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\0' 'x' >"$dir/$tool.txt" ||
-    fail "$name/write" "could not write $dir/$tool.txt"
-  # The canary one level up, where a join without the id rule lands.
-  printf 'not yours' >"$WORK/data/sessions/leak.txt" ||
-    fail "$name/canary" "could not write the traversal canary"
-
-  fetch "$name" GET "/api/sessions/$created_id/tool-output/$tool" "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET the tool-output route did not answer"
-  # The header block alone, read out of the saved answer: `expect_header` pipes its argument through `sed
-  # '/^\r$/q'`, which quits at the blank line, so a two-megabyte body in a shell variable would leave the
-  # writer with SIGPIPE — and `set -o pipefail` turns that into the whole run exiting 141 (measured here).
-  response="$(sed '/^\r$/q' "$WORK/responses/$name.http")"
-  expect_status "$name" "$response" 200
-  expect_header "$name" "$response" content-type "text/plain; charset=utf-8"
-  size="$(wc -c <"$WORK/responses/$name.body")"
-  check "$name/bytes" 2097152 "$(printf '%s' "$size" | tr -d ' ')"
-
-  # A name that cannot be a filename is not a path to join: each of these is the envelope's `not_found`, and
-  # none of them reaches a file outside the session's tool directory. The stored name is `<id>.txt`, so the id
-  # must leave the extension off: `..%2F..%2Fleak` from `sessions/<id>/tool/` is `sessions/leak.txt`, which is
-  # where the canary below is — a canary further away could never be reached and every check would pass with the
-  # id rule deleted (this story's review's point, and axum really does decode a `%2F` inside a segment).
-  name=case_tool_output_traversal
-  local id
-  for id in '..' '..%2F..%2Fleak' '%2e%2e%2f%2e%2e%2fleak' 'a%2Fb' '%2e%2e' 'with%20space'; do
-    fetch "$name" GET "/api/sessions/$created_id/tool-output/$id" "Host: 127.0.0.1" ||
-      fail "$name/no_answer" "GET a traversal ($id) did not answer"
-    response="$(answer "$name")"
-    expect_status "$name" "$response" 404
-    expect_header "$name" "$response" content-type "application/json"
-    expect_code "$name" "$response" not_found
-    case "$(cat "$WORK/responses/$name.body")" in
-      *"not yours"*)
-        fail "$name/leak" "a traversal reached a file outside the session's tool directory"
-        ;;
-      *)
-        assertions=$((assertions + 1))
-        ;;
-    esac
-  done
-
-  # An output nobody stored, on a session that exists: the same code, its own sentence.
-  name=case_tool_output_missing
-  fetch "$name" GET "/api/sessions/$created_id/tool-output/call_nothing_here" "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET a stored-nothing output did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 404
-  expect_code "$name" "$response" not_found
-}
-
-# an image in a tool result is a file beside the output, and the route serves its bytes with the
-# type the file has — not the text route's `text/plain` and not an envelope. The file is planted here for
-# the reason `case_tool_output`'s is: the stub's turn calls no tool, so `tests/rpc.rs` is where a real turn's
-# image is stored by the pump, and `tests/tool_output.rs` where the route's answers are asserted beside it.
-# What only the shipped artifact can add is that the route is in *this* binary's table, off *this* data root,
-# that the answer is the picture rather than a description of it, and that a name which cannot be a filename
-# is refused instead of joined.
-case_tool_image() {
-  local name=case_tool_image response tool index dir image
-  tool=call_00_9hlt8we6459oa420spsp3mju
-  index=1
-  dir="$WORK/data/sessions/$created_id/tool"
-  image="$dir/$tool-$index.png"
-  mkdir -p "$dir" || fail "$name/mkdir" "could not create $dir"
-  # A PNG's eight-byte signature and a few bytes after it: enough that a base64 body served verbatim, or the
-  # wrong content type, cannot pass.
-  printf '\211PNG\r\n\032\n\000\000\000\015IHDRpixels' >"$image" ||
-    fail "$name/write" "could not write $image"
-  # The canary exactly where a join without the id rule lands: the stored name is `<id>-<index>.png`, so the id
-  # `..%2Fleak` becomes `<data>/sessions/<id>/tool/../leak-1.png`.
-  printf 'not yours' >"$WORK/data/sessions/$created_id/leak-1.png" ||
-    fail "$name/canary" "could not write the traversal canary"
-
-  fetch "$name" GET "/api/sessions/$created_id/tool-image/$tool/$index" "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET the tool-image route did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 200
-  expect_header "$name" "$response" content-type "image/png"
-  cmp -s "$WORK/responses/$name.body" "$image" ||
-    fail "$name/bytes" "the served answer is not the file's own bytes"
-  assertions=$((assertions + 1))
-
-  # An index nobody stored, on a session that exists: the same code as a missing row, and its own sentence.
-  name=case_tool_image_missing
-  fetch "$name" GET "/api/sessions/$created_id/tool-image/$tool/7" "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET an unstored image did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 404
-  expect_code "$name" "$response" not_found
-  # An index that is not a number is not a name this store wrote, so it is the same answer rather than a
-  # second code an operator has to learn.
-  name=case_tool_image_bad_index
-  fetch "$name" GET "/api/sessions/$created_id/tool-image/$tool/one" "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET a non-numeric index did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 404
-  expect_code "$name" "$response" not_found
-
-  name=case_tool_image_traversal
-  local id
-  for id in '..' '..%2Fleak' '%2e%2e%2fleak' 'a%2Fb' '%2e%2e' 'with%20space'; do
-    fetch "$name" GET "/api/sessions/$created_id/tool-image/$id/$index" "Host: 127.0.0.1" ||
-      fail "$name/no_answer" "GET a traversal ($id) did not answer"
-    response="$(answer "$name")"
-    expect_status "$name" "$response" 404
-    expect_header "$name" "$response" content-type "application/json"
-    expect_code "$name" "$response" not_found
-    case "$(cat "$WORK/responses/$name.body")" in
-      *"not yours"*)
-        fail "$name/leak" "a traversal reached a file outside the session's tool directory"
-        ;;
-      *)
-        assertions=$((assertions + 1))
-        ;;
-    esac
-  done
 }
 
 # the other half, on a real daemon: the names a crash leaves behind that no row owns. The live session's
@@ -4041,137 +4352,6 @@ case_session_screen() {
   cmp -s "$WORK/responses/$name.body" web/dist/index.html ||
     fail "$name/index_html" "the screen path is not this tree's web/dist/index.html"
   assertions=$((assertions + 1))
-}
-
-# one prompt, one turn. The 202 is the row, now `running`, and the stream read until the
-# event that says `idle` is the whole script: a turn boundary, a message's deltas, a tool call and
-# its output, the message's end and the closing boundary, then the settle that ends the turn.
-case_prompt_turn() {
-  local name=case_prompt_turn response body kinds
-  fetch_body "$name" POST "/api/sessions/$created_id/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST /api/sessions/$created_id/prompt did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 202
-  body="$(cat "$WORK/responses/$name.body")"
-  case "$body" in
-    *'"status":"running"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/status" "the answer is not a running session: $body"
-      ;;
-  esac
-
-  # The stub paces its turn, so the settle arrives after the 202: read the same session's stream
-  # until the event that reports it, and the turn's frames are in the replay before it.
-  name=case_prompt_stream
-  fetch_sse_until "$name" "/api/sessions/$created_id/events" '"from":"running","to":"idle"' \
-    "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET /api/sessions/$created_id/events did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 200
-  body="$(cat "$WORK/responses/$name.body")"
-  # One pass over the body, one event name per line, so the order is the stream's own: every frame
-  # of the turn, in the order the script emitted them.
-  kinds="$(printf '%s\n' "$body" | tr -d '\r' | sed -n 's/^event: *//p' |
-    grep -E '^(turn\.start|message\.delta|tool\.start|tool\.end|message\.end|turn\.end)$' |
-    tr '\n' ' ' | sed 's/ $//')"
-  # Seven deltas: three thinking, then two text, then two more after the tool call. Seven because the run's
-  # stub paces one frame per 200 ms and the writer commits every 25 ms, so no two deltas share a commit and
-  # coalescing has nothing to merge; a slower window would make this a shorter list.
-  check "$name/kinds" \
-    "turn.start message.delta message.delta message.delta message.delta message.delta tool.start tool.end message.delta message.delta message.end turn.end" \
-    "$kinds"
-  case "$body" in
-    *'"from":"idle","to":"running"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/running" "no event reports the prompt's transition: $body"
-      ;;
-  esac
-  case "$body" in
-    *'"from":"running","to":"idle","step":null'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/idle" "no event reports the turn settled: $body"
-      ;;
-  esac
-}
-
-# the proof from the artifact: a turn's log holds one delta row per run of deltas the writer
-# committed together — never more rows than the script emitted — and every word the script said is still
-# there, in order, under one message id.
-#
-# What this case cannot show is the merge itself. The stub paces one frame per 200 ms, eight commit windows
-# apart, so nothing here is coalesced: the merge is `tests/turns.rs`'s (seven scripted deltas -> three rows
-# at a pace below the window) and `tests/events.rs`'s (5,000 -> three). What the shipped artifact can prove
-# is the contract a merge must keep, which is what a burst producer is held to.
-#
-# It creates its own session and deletes it, and it runs **before** `case_create_session`: the run's cap is one
-# live session, so a create here after the shared one exists would evict it and every later case that prompts
-# `created_id` would answer `409 session_stopped` (measured: exactly that, the first time this case was
-# placed after `case_prompt_turn`).
-case_event_coalescing() {
-  local name=case_event_coalescing response body id deltas texts
-  fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-coalescing-1" ||
-    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  body="$(cat "$WORK/responses/${name}_create.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
-  wait_for_idle_id "${name}_idle" "$id"
-
-  fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$id/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-  fetch_sse_until "${name}_stream" "/api/sessions/$id/events" '"from":"running","to":"idle"' \
-    "Host: 127.0.0.1" || fail "${name}_stream/no_answer" "the stream did not answer"
-  body="$(cat "$WORK/responses/${name}_stream.body")"
-
-  # The replay is the log, so an empty one would make every assertion below vacuous.
-  deltas="$(printf '%s\n' "$body" | tr -d '\r' | grep -c '^event: *message\.delta' || true)"
-  [ "${deltas:-0}" -gt 0 ] ||
-    fail "${name}/deltas" "the replay holds no delta, so nothing below can say anything"
-  assertions=$((assertions + 1))
-  # A merge can only ever remove rows: more delta rows than the script's seven deltas would be a coalescer
-  # that invented events.
-  [ "$deltas" -le 7 ] ||
-    fail "${name}/rows" "the turn wrote $deltas delta rows for seven scripted deltas"
-  assertions=$((assertions + 1))
-  # One message id per turn, on every delta's payload — the shape a merge must keep (ADR-0018).
-  texts="$(printf '%s\n' "$body" | tr -d '\r' | grep '^data: ' | sed -n 's/^data: .*"message_id":"\([^"]*\)".*/\1/p' | sort -u | wc -l | tr -d ' ')"
-  [ "$texts" = "1" ] ||
-    fail "${name}/message_id" "the turn's deltas name $texts message ids, not one"
-  assertions=$((assertions + 1))
-  # Nothing is lost and nothing is reordered: the first thinking sentence and the last text sentence are in
-  # the replay, in that order, once the text is read back the way the transcript reads it.
-  texts="$(printf '%s\n' "$body" | tr -d '\r' | grep '^data: ' |
-    sed -n 's/^data: .*"text":"\(.*\)"}$/\1/p' | tr -d '\n')"
-  case "$texts" in
-    *"The prompt names the app shell."*"Nothing else in it moved."*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}/text" "the replay's text is not the script's, in order: $texts"
-      ;;
-  esac
-
-  # Leave nothing behind: this session is the case's, not a candidate for a later case's eviction.
-  fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_delete/no_answer" "DELETE /api/sessions/$id did not answer"
-  expect_status "${name}_delete" "$(answer "${name}_delete")" 202
-  wait_for_gone "${name}_gone" "$id"
 }
 
 # a prompt's body is one non-empty `prompt`, and a body that is not is 422 `bad_body` — the
@@ -7576,7 +7756,7 @@ run_drain() {
 }
 
 # drain_row <database> <id>: `<status> <reason> <expected_stop>` for one row, which is the two facts no client
-# is sent. `mode=ro` like `usage_of`, and `none` for a row that is gone.
+# is sent. `mode=ro` like `terminal_record_of`, and `none` for a row that is gone.
 drain_row() {
   python3 - "$1" "$2" <<'PY'
 import sqlite3, sys
@@ -8170,115 +8350,12 @@ case_token_budget() {
   esac
 }
 
-# usage_of <data dir> <session id>: print the row's two token counts as `<in> <out>`, or `none` when the
-# row is gone.
-#
-# The tally is a row fact no client sees — `Session` is pinned to its fifteen keys and phase 1b may not change
-# the API (ADR-0038) — so `app.db` is the only place to read it, with the same `python3` reader
-# `expected_stop_of` and `case_compaction` use, and the same reason a case SKIPs without one.
-usage_of() {
-  python3 - "$1/app.db" "$2" <<'PY'
-import sqlite3, sys
-database, session = sys.argv[1], sys.argv[2]
-connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-row = connection.execute(
-    "select usage_in, usage_out from sessions where id = ?", (session,)
-).fetchone()
-print("none" if row is None else f"{row[0]} {row[1]}")
-PY
-}
-
-# the proof from the shipped artifact: a session's spend is a column that survives the two things this
-# machine really does to a session — an eviction that stops it, and a resume that brings it back. The numbers
-# come from the stub's script (1200 in, 340 out per turn), and they are read out of `app.db` because the API
-# does not carry them: `Session` is pinned to its fifteen keys (ADR-0038), so the row is the honest witness.
-#
-# Its own boot, for the reason `case_token_budget` has one: the shared config has a cap of one live session and
-# a case that owns both of its rows can evict one without guessing what came before it.
-case_usage_survives_resume() {
-  local name=case_usage_survives_resume body first second counts
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read app.db\n' "$name"
-    return 0
-  fi
-  # Leave the shared boot, as `case_token_budget` does, and leave this one running for whatever follows.
-  stop_serve
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\n' "$owner" >"$WORK/config-usage.toml"
-  start_serve "$WORK/config-usage.toml" "$WORK/data-usage"
-
-  fetch_body "${name}_first" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-usage-first" ||
-    fail "${name}_first/no_answer" "POST /api/sessions did not answer"
-  expect_status "${name}_first" "$(answer "${name}_first")" 202
-  body="$(cat "$WORK/responses/${name}_first.body")"
-  first="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$first" ] || fail "${name}_first/id" "the response names no id: $body"
-  wait_for_idle_id "${name}_first_idle" "$first"
-
-  fetch_body "${name}_prompt" POST "/api/sessions/$first/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$first/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-  wait_for_idle_id "${name}_spent" "$first"
-
-  # The row the turn's `message.end` was added to. Polled, because the writer commits on its own tick: a read
-  # taken the instant the row says `idle` can be one frame short.
-  counts=none
-  for _ in $(seq 1 100); do
-    counts="$(usage_of "$WORK/data-usage" "$first")"
-    [ "$counts" = "none" ] || [ "$counts" = "0 0" ] || break
-    sleep 0.1
-  done
-  check "${name}_spent" "1200 340" "$counts"
-
-  # Evicted by the cap: a second create takes the only slot, and the first session is *stopped* rather than
-  # deleted, which is what leaves a row to resume.
-  fetch_body "${name}_second" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-usage-second" ||
-    fail "${name}_second/no_answer" "the second POST /api/sessions did not answer"
-  expect_status "${name}_second" "$(answer "${name}_second")" 202
-  body="$(cat "$WORK/responses/${name}_second.body")"
-  second="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$second" ] || fail "${name}_second/id" "the response names no id: $body"
-  # `wait_for_reason_id` is the *turn* policies' shape (back to `idle` with a reason); an eviction leaves the
-  # row `stopped`, which is what makes it resumable.
-  wait_for_stopped_id "${name}_evicted" "$first"
-  case "$(cat "$WORK/responses/${name}_evicted.body")" in
-    *'"status_reason":"evicted"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}_evicted/reason" "the evicted session's row names no reason: $(cat "$WORK/responses/${name}_evicted.body")"
-      ;;
-  esac
-
-  # The cap is checked before the transition (ADR-0022: a resume refuses rather than evicting), so the second
-  # session has to go before the first can come back. `case_delete_session` is the delete's own case; here the
-  # delete is the slot's, and `remove_session` is the house way to take one.
-  remove_session "${name}_delete" "$second"
-
-  fetch_body "${name}_resume" POST "/api/sessions/$first/resume" "" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_resume/no_answer" "POST /api/sessions/$first/resume did not answer"
-  expect_status "${name}_resume" "$(answer "${name}_resume")" 202
-  wait_for_idle_id "${name}_resumed" "$first"
-
-  counts="$(usage_of "$WORK/data-usage" "$first")"
-  check "${name}_resumed" "1200 340" "$counts"
-}
-
 # expected_stop_of <database> <session>: print one row's expected-stop flag, or `none` when the row is
 # gone.
 #
 # The flag is a row fact no client sees (ADR-0038: `Session` is pinned to its fifteen keys and phase 1b may
 # not change the API), so the database is the only place it can be read from — the same `python3` reader
-# `age_session_events` uses, and the same reason the case SKIPs without one.
+# `terminal_record_of` uses, and the same reason the case SKIPs without one.
 expected_stop_of() {
   python3 - "$1" "$2" <<'PY'
 import sqlite3, sys
@@ -8290,235 +8367,11 @@ print("none" if row is None else row[0])
 PY
 }
 
-# age_session_events <database> <session> <seconds>: push one session's whole log into the past.
-#
-# The one thing the gate cannot do through the API. An event's `created_at` is the **producer's**, and the
-# shipped stub writes `now`, so "completed more than 24 hours ago" (spec item 15) cannot be produced by a
-# request. `python3` with stdlib `sqlite3` is the tool this machine has, and it needs no dependency — the
-# case SKIPs without it rather than asserting less (AGENTS.md's optional-tool rule).
-age_session_events() {
-  python3 - "$1" "$2" "$3" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-connection.execute(
-    "UPDATE events SET created_at = created_at - ? WHERE session_id = ?",
-    (int(sys.argv[3]), sys.argv[2]))
-connection.commit()
-connection.close()
-PY
-}
-
-# wait_for_snapshot <label> <database> <session>: poll the log until a `message.snapshot` row exists, then
-# print "<snapshots> <deltas>".
-#
-# A poll and not a wait: the pass is immediate at startup but it runs beside the listener, so "the banner
-# printed" does not mean "the fold committed". The counts are printed rather than asserted here so the case
-# can `check` them, which is what keeps a failure's message about the rows.
-wait_for_snapshot() {
-  local label="$1" database="$2" session="$3" counts
-  for _ in $(seq 1 100); do
-    counts="$(python3 - "$database" "$session" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-rows = dict(connection.execute(
-    "SELECT type, count(*) FROM events WHERE session_id = ? GROUP BY type",
-    (sys.argv[2],)).fetchall())
-connection.close()
-print(rows.get("message.snapshot", 0), rows.get("message.delta", 0))
-PY
-)"
-    case "$counts" in
-      0\ *) sleep 0.1 ;;
-      *) printf '%s\n' "$counts" && return 0 ;;
-    esac
-  done
-  fail "$label/snapshot" "no message.snapshot row appeared in $database"
-}
-
-# the proof from the artifact: a message completed more than a day ago becomes one
-# `message.snapshot`, and a client that connects afterwards is replayed the snapshot instead of the deltas.
-#
-# It boots its own server, like `case_token_budget`, and for a reason the story forces: the window is the
-# spec's fixed 24 hours (ADR-0032 — not a config key), so the only way to show it from a shipped artifact is
-# to stop the server, age the log it wrote, and start it again. That restart is also the story's own demo.
-case_compaction() {
-  local name=case_compaction response body id counts
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-  local database="$WORK/data-compaction/app.db"
-  local whole='The shell is the session screen and the list. Reading it now.The composer posts the prompt for real now. Nothing else in it moved.'
-
-  # The guard before `stop_serve`, for the reason `case_worktree` gives: a case that skipped after stopping
-  # the run's server would leave `phase_serve`'s own `stop_serve` with no pid, and `kill -TERM ""` fails the
-  # gate with a message about SIGTERM.
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to age the log and read it back (tests/compaction.rs covers this)\n' "$name"
-    return 0
-  fi
-
-  stop_serve
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\n' "$owner" \
-    >"$WORK/config-compaction.toml"
-  start_serve "$WORK/config-compaction.toml" "$WORK/data-compaction"
-
-  fetch_body "$name" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-compaction-1" ||
-    fail "$name/no_answer" "POST /api/sessions did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 202
-  body="$(cat "$WORK/responses/$name.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "$name/id" "the response names no id: $body"
-  wait_for_idle_id "${name}_idle" "$id"
-
-  fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$id/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-  # The settle is the last frame of the turn, so waiting for it is waiting for the whole message to be
-  # committed — and it is the needle the replay below uses again.
-  fetch_sse_until "${name}_turn" "/api/sessions/$id/events" '"from":"running","to":"idle"' \
-    "Host: 127.0.0.1" ||
-    fail "${name}_turn/no_answer" "GET /api/sessions/$id/events did not answer"
-
-  stop_serve
-  age_session_events "$database" "$id" 90000
-  start_serve "$WORK/config-compaction.toml" "$WORK/data-compaction"
-  counts="$(wait_for_snapshot "$name" "$database" "$id")"
-  # One snapshot, no deltas left: the story's first two acceptance lines, on the rows.
-  check "$name/rows" "1 0" "$counts"
-
-  # The wire half: a client connecting after the boundary is replayed one snapshot holding the whole
-  # message, and the frames compaction must not touch are still there.
-  fetch_sse_until "${name}_replay" "/api/sessions/$id/events" '"from":"running","to":"idle"' \
-    "Host: 127.0.0.1" ||
-    fail "${name}_replay/no_answer" "GET /api/sessions/$id/events did not answer"
-  expect_status "${name}_replay" "$(answer "${name}_replay")" 200
-  body="$(cat "$WORK/responses/${name}_replay.body")"
-  case "$body" in
-    *message.snapshot*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_replay/snapshot" "the replay carries no snapshot frame: $body" ;;
-  esac
-  case "$body" in
-    *"\"text\":\"$whole\""*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_replay/text" "the snapshot does not hold the whole message: $body" ;;
-  esac
-  case "$body" in
-    *message.delta*) fail "${name}_replay/delta" "a delta frame reached a client after compaction: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  case "$body" in
-    *message.end*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_replay/end" "compaction took the message's end frame with it: $body" ;;
-  esac
-}
-
-# the two halves from the artifact: a client that opens the stream with no `Last-Event-ID` gets the
-# newest `history_window` messages and a `history.truncated` frame naming where its replay starts, and
-# `GET .../events/history?before=` answers the page below that cursor.
-#
-# It boots its own server, like `case_compaction`: the window is a config key, and the shared boot must keep
-# the default window so that its replay reaches the beginning of its own log. `history_window = 1` makes the
-# smallest log that truncates — two turns — which is also the cheapest one to drive.
-case_history() {
-  local name=case_history response body id cut first
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-
-  stop_serve
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nhistory_window = 1\n' "$owner" \
-    >"$WORK/config-history.toml"
-  start_serve "$WORK/config-history.toml" "$WORK/data-history"
-
-  fetch_body "${name}_create" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-history-1" ||
-    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  body="$(cat "$WORK/responses/${name}_create.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
-  wait_for_idle_id "${name}_idle" "$id"
-
-  # Two turns, so the window of one has something to cut. Each prompt's 202 has already moved the row to
-  # `running`, so polling it is what waits for that turn rather than for an earlier one's settle frame.
-  local turn
-  for turn in 1 2; do
-    fetch_body "${name}_prompt_$turn" POST "/api/sessions/$id/prompt" '{"prompt":"read the app shell"}' \
-      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-      fail "${name}_prompt_$turn/no_answer" "POST /api/sessions/$id/prompt did not answer"
-    expect_status "${name}_prompt_$turn" "$(answer "${name}_prompt_$turn")" 202
-    wait_for_idle_id "${name}_idle_$turn" "$id"
-  done
-
-  # No `Last-Event-ID`: the case the story is about. The needle is the frame's own payload, because the
-  # `event:` line alone would end the read before the cursor it names.
-  fetch_sse_until "${name}_stream" "/api/sessions/$id/events" '"before_seq"' "Host: 127.0.0.1" ||
-    fail "${name}_stream/no_answer" "GET /api/sessions/$id/events did not answer"
-  expect_status "${name}_stream" "$(answer "${name}_stream")" 200
-  body="$(cat "$WORK/responses/${name}_stream.body")"
-  case "$body" in
-    *history.truncated*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_stream/truncated" "a replay of two messages under a window of one sent no truncation frame: $body" ;;
-  esac
-  # Both turns' boundaries sit below the cut, because the cut is the second turn's own message: the frame
-  # says two turns came before the replay, which is what keeps its turn labels true.
-  case "$body" in
-    *'"turns_before":2'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_stream/turns_before" "the truncation frame did not count the turns it skipped: $body" ;;
-  esac
-  cut="$(printf '%s\n' "$body" | sed -n 's/.*"before_seq":\([0-9][0-9]*\).*/\1/p' | sed -n '1p')"
-  [ -n "$cut" ] || fail "${name}_stream/cursor" "the truncation frame named no cursor: $body"
-
-  # The replay begins exactly where the frame said: the first `id:` in the stream is the cut. Read to the
-  # second turn's settle, which is unique here because the first turn is below the cut.
-  fetch_sse_until "${name}_replay" "/api/sessions/$id/events" '"reason":"agent_settled"' "Host: 127.0.0.1" ||
-    fail "${name}_replay/no_answer" "GET /api/sessions/$id/events did not answer"
-  body="$(cat "$WORK/responses/${name}_replay.body")"
-  first="$(printf '%s\n' "$body" | sed -n 's/^id: *//p' | sed -n '1p')"
-  check "${name}_replay/first_seq" "$cut" "$first"
-
-  # The page below that cursor: the first turn, which the replay did not carry.
-  fetch "${name}_page" GET "/api/sessions/$id/events/history?before=$cut&limit=200" "Host: 127.0.0.1" ||
-    fail "${name}_page/no_answer" "GET /api/sessions/$id/events/history did not answer"
-  response="$(answer "${name}_page")"
-  expect_status "${name}_page" "$response" 200
-  expect_header "${name}_page" "$response" content-type application/json
-  body="$(cat "$WORK/responses/${name}_page.body")"
-  case "$body" in
-    *'"type":"message.delta"'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_page/delta" "the page below the cursor carries no message: $body" ;;
-  esac
-  case "$body" in
-    *'"has_more":false'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_page/has_more" "the whole of a one-turn page claimed there was more: $body" ;;
-  esac
-  # The page starts at the log's first row, so no turn boundary sits below it.
-  case "$body" in
-    *'"turns_before":0'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_page/turns_before" "a page beginning at seq 1 counted a turn before it: $body" ;;
-  esac
-  case "$body" in
-    *'"before_seq":1'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_page/before_seq" "the page did not name its own lowest seq as the next cursor: $body" ;;
-  esac
-
-  # A cursor that names no place in the log is refused with the envelope, not silently defaulted: "the
-  # newest page" is what the stream already gave the client.
-  fetch "${name}_bad_before" GET "/api/sessions/$id/events/history?before=0" "Host: 127.0.0.1" ||
-    fail "${name}_bad_before/no_answer" "GET /api/sessions/$id/events/history did not answer"
-  response="$(answer "${name}_bad_before")"
-  expect_status "${name}_bad_before" "$response" 422
-  expect_header "${name}_bad_before" "$response" content-type application/json
-  expect_code "${name}_bad_before" "$response" bad_query
-}
-
 # the proof from the artifact: with `project_backup` on, the first session of a day bundles the
 # project repository once, a second session on the same day adds nothing, the bundle is one git can
 # restore, and the prune keeps the last seven days per project.
 #
-# It boots its own server, like `case_history`: `project_backup` is a config key, and the shared boot must
+# It boots its own server, like `case_token_budget`: `project_backup` is a config key, and the shared boot must
 # keep the default (off) so its creates cost nothing. The backend is `stub`, so the create needs no daemon
 # and no worktree — the bundle is of the host checkout, which is the same path a Docker run would use.
 case_backup() {

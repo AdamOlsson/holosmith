@@ -47,7 +47,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
 | `embed` | `scripts/check-embed.sh` | 45 s | app present, app absent (placeholder), app required and absent (red) |
-| `serve` | every case in `serve_cases` (112) against `dist/<host-triple>/holosmith` | 619 s | the shipped artifact serves: the boot, the API, the event log, the container paths, every proxy, the deploy script's four modes |
+| `serve` | every case in `serve_cases` (106) against `dist/<host-triple>/holosmith` | 619 s | the shipped artifact serves: the boot, the API, the event log, the container paths, every proxy, the deploy script's four modes |
 
 A full green run on this host is therefore **1149 s, about nineteen minutes**: 405 s of source-level phases, 125 s
 of artifact phases, and 619 s of `serve` — **over half of the gate is the serve phase** — and more than a third of that
@@ -59,7 +59,7 @@ The build phase ends with a check that the artifact's `git_tag` is *this tree's*
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
 commit, and that is where it says so.
 
-## The serve phase: one booted artifact, 112 cases
+## The serve phase: one booted artifact, 106 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
 `backend = "stub"`, `idle_stop_min = 1`) and a temp data root, runs `serve_cases` in order, and
@@ -71,16 +71,20 @@ passed, so the log names the check behind every verdict.
 | --- | --- | --- | --- |
 | boot and shell | 6 | under 1 s | `/api/health`, the schema version in the banner and the DB, both tables, the app shell, the 404 envelope |
 | browser-facing guards | 7 | under 1 s | `bad_host`, `bad_origin`, `bad_client`, `bad_owner`, the pass, the loopback spelling, and `health` exempt |
-| event log and transcript | 10 | 25 s | deltas coalesced, the stream, tool output, a tool result carrying an image, history, compaction, usage across a resume, the token budget, a newer schema, a snapshot |
-| session lifecycle over HTTP | 29 | 98 s | create/202/409/422, idempotence, list, detail, the session screen, a prompt's turn, bad body, unknown id, abort, steer, the resume refusals, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction and refusal, exit classification |
+| event log | 4 | ~8 s | the stream, the token budget on a boot of its own, a boot over a newer schema, and a snapshot |
+| session lifecycle over HTTP | 28 | ~98 s | create/202/409/422, idempotence, list, detail, the session screen, a prompt's bad body, unknown id, abort, steer, the resume refusals, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction and refusal, exit classification |
 | pwa, push and machines | 7 | 34 s | the manifest and the install sentence, one notification per session, `hosts`, forwarding, machine trust, `computers`, a cross-machine read |
 | git and worktree | 11 | 13 s | a real repository: worktree and its refusals, changes, diffs, the screen, merge and its three strategies and guards, publish, backup, and a delete that keeps the work |
-| docker backend | 9 | 35 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), the terminal's recorded chunks, a resume, a prompt's one-sentence ending and the resume that makes its advice true, reconcile and its orphan sweep, the isolation selftest |
+| docker backend | 10 | ~54 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), the terminal's recorded chunks, a pane on a real pty — typed bytes and the command they run, a resize read back with `stty size`, a reconnect's replay, two panes at two widths, and the pane a stopped session ends and a resume brings back (`case_terminal_pane`, ADR-0144) — a resume, a prompt's one-sentence ending and the resume that makes its advice true, reconcile and its orphan sweep, the isolation selftest |
 | proxies | 7 | 12 s | key, MCP and egress proxies by their bytes (with a stand-in `openssl`), the Internet-access toggle on two real networks, the preview listener |
 | doctor and disk | 5 | 22 s | `--quick`, the tool-key finding, `--full`, the disk floor and the disk quota |
 | images and builds | 8 | 316 s | the two product images and this repository's own project image, an image build's pinned fetch that did not answer classified as exit 4 rather than as a broken recipe, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent, a build in the session's shape on a fixture project, the verb's own `docker run`, and the smoke run |
 | promotion and release | 2 | 22 s | the release tree's order and report, and a promotion pressed from the app: the route pair, the report it polls and the restart it survives |
 | deploy and service | 11 | 37 s | the script's whole lifecycle, one case per mode — install (a machine of its own in a container, the unit booted by a `systemctl` stand-in), repair (nothing written, a fingerprint identical), upgrade (a candidate that never answers, then a real promotion, then a prune), rollback (the tree's own order and four refusals that write nothing), the three plans diffed byte for byte, the gate as a phase in front of the promotion, and the four-file `--ssh` copy — then the root refusal, `status`, `logs` and `uninstall` |
+
+A `~` on a group's cost is a group whose case count moved with ADR-0144 and whose spend no run has
+re-measured since: `case_terminal_pane`'s own 19 s is measured, and the transcript's six cases that went are not
+replaced in the other groups' figures by anything but a subtraction. Every unmarked cell is the run above's own.
 
 ### Where the time actually is
 
@@ -97,7 +101,8 @@ passed, so the log names the check behind every verdict.
 | `case_deploy_install` | one container boot, ten phases | the artifact run as a machine of its own in a container, with real `install`, `chmod` and `openssl` children and a `systemctl` stand-in that parses the unit it booted |
 | `case_internet_toggle` | 11 s | the Internet-access toggle, on two real networks compared by endpoint count |
 | `case_stopped_expiry`, `case_reconcile_orphans` | 10 s each | an aged row swept; containers and networks swept |
-| `case_history`, `case_project_image_failure` | 9 s each | a page of a long transcript; a recipe whose `RUN` exits non-zero, leaving its tail on the row and its whole log on disk |
+| `case_terminal_pane` | 19 s | one session, five panes and an image built from the base: that layer is cached here, and the four container starts (create, evict, resume, version) are the rest |
+| `case_project_image_failure` | 9 s | a recipe whose `RUN` exits non-zero, leaving its tail on the row and its whole log on disk |
 
 Everything else is at or under 8 s, and most of the `serve` cases are at or under 1 s — they are HTTP and file facts
 about an artifact that is already running.
@@ -134,15 +139,15 @@ measure a `docker build` this program started *on a session's behalf* rather tha
 ## What a case needs, and what a SKIP means
 
 A `SKIP` with its reason is a fact about *this machine*, never a defect in the tree: the case measured nothing, and its
-`ok` line is withheld, so the run's last line counts them (`SKIP 2 of 112 cases measured nothing`, both of them this
+`ok` line is withheld, so the run's last line counts them (`SKIP 2 of 106 cases measured nothing`, both of them this
 worktree's socket paths, below).
 
 | Needs | Which cases |
 | --- | --- |
 | nothing beyond the artifact | the boot, guard, event-log, session-lifecycle, git and deploy cases — this is the cheap majority |
-| a Docker daemon | the container, isolation, image and build cases, five of the seven deploy cases in their container, and `case_docker_preflight` |
-| `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the mount and reconcile cases, and the five deploy cases that boot a machine in a container |
-| python3 | the cases that read a database or speak a socket by hand, and `case_web_update` (it needs `free_port`) |
+| a Docker daemon | the container, isolation, image and build cases, the session's terminal with a pane on it, five of the seven deploy cases in their container, and `case_docker_preflight` |
+| `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the mount and reconcile cases, the two terminal cases (which build a stand-in `pi` over it), and the five deploy cases that boot a machine in a container |
+| python3 | the cases that read a database or speak a socket by hand, `case_terminal_pane` (the pane's WebSocket), and `case_web_update` (it needs `free_port`) |
 | a network for one pinned base | the two product images and the project image: a host that cannot fetch is red here, not quiet |
 | a path short enough for `AF_UNIX` | `case_web_update`, whose drain socket is under the checkout, and `case_deploy_ssh` and `case_deploy_with_gate`, whose own sockets are under `$WORK`: each prints `SKIP … the socket path is <n> bytes and AF_UNIX caps one at 107` rather than failing. The five other deploy cases bind inside a container, where the tree is mounted a second time at a short path (`deploy_short_tree`) |
 

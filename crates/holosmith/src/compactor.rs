@@ -92,8 +92,8 @@ impl Compactor {
     /// Sweep, then sleep, until the task is aborted.
     ///
     /// The first sweep is immediate, and that is load-bearing rather than tidy: a process that restarted
-    /// with a day-old log folds it now instead of a minute from now, which is also what makes the gate's
-    /// own case affordable (`case_compaction` restarts the artifact and reads the replay).
+    /// with a day-old log folds it now instead of a minute from now, which is what makes the fold reach a
+    /// client's replay on the first boot after the window passed.
     pub async fn run(&self) {
         loop {
             self.sweep().await;
@@ -206,10 +206,10 @@ impl Compactor {
 /// with it. What is left is every state in which the log is final for now — **including `starting`**, since
 /// a row being provisioned has no turn running (a prompt needs `idle`) and no removal in flight, and
 /// the startup reconcile makes every live row `starting` for as long as its re-provision takes. Excluding it
-/// would mean a restarted machine with a day-old log folded nothing until the next tick — the gate's own
-/// `case_compaction` caught exactly that. The safety argument is ADR-0032's either way: the pass holds the
-/// database mutex the transitioner takes, so a session either was `starting` when the pass read it or became
-/// so after the pass committed.
+/// would mean a restarted machine with a day-old log folded nothing until the next tick — a fact a gate case
+/// caught once, and `a_turn_in_flight_is_never_folded` holds it now. The safety argument is ADR-0032's either
+/// way: the pass holds the database mutex the transitioner takes, so a session either was `starting` when the
+/// pass read it or became so after the pass committed.
 fn foldable(status: Status) -> bool {
     matches!(
         status,

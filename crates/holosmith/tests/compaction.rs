@@ -7,7 +7,9 @@
 //! **No test ages a row.** The window is a constructor argument rather than a config key (ADR-0032), and an
 //! event's `created_at` is the *producer's*, so a test writes its message with an instant two hours old and
 //! "older than the window" is a fact instead of a wait. The shipped artifact cannot do that — it writes
-//! `now` — which is why `case_compaction` in `scripts/verify.sh` is the one that ages rows in a database.
+//! `now` — so nothing ages an **event** row in a database at the artifact's level: this file is the fold's
+//! whole measurement (ADR-0144). What the gate does age is `case_stopped_expiry`'s `stopped_at`, which is a
+//! session's clock and not an event's.
 
 use std::collections::HashMap;
 use std::sync::Arc;
