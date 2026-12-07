@@ -32,7 +32,7 @@ API. Every role answers the same paths.
 
 **Sessions are a state machine.** A create answers `202` and the provisioner walks `starting → idle` (or `error`),
 creating the network, worktree, container and agent. Turns move `idle → running → idle`; abort, steer, resume,
-delete, idle-stop, timeout, token budget and disk caps all apply transitions through one table. Crash recovery
+delete, idle-stop, drain, disk cap and expiry all apply transitions through one table. Crash recovery
 reconciles rows and containers on boot. The session screen is where you prompt it, steer or abort a turn, read the
 changes view (the diff of `agent/<id>` against the base) and merge into one of `merge.targets` — `main` and `master`
 by default.

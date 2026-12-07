@@ -68,13 +68,13 @@ fn the_terminal_flag_draws_one_line_and_exits_cleanly() {
     );
 }
 
-/// The frames the shipped mapping makes of the replayed records: a delta, a tool pair with one id, and usage.
+/// The frames the shipped mapping makes of the replayed records: a delta and a tool pair with one id.
 ///
-/// This is the arm the acceptance names — "including deltas, a tool call and usage" — put through
+/// This is the arm the acceptance names — "including deltas and a tool call" — put through
 /// [`holosmith::rpc::Mapping`], the same function `pump` uses in a served turn. It is the one test here that would
 /// catch a replay whose records were well-formed but out of the order the mapping needs.
 #[test]
-fn the_replayed_records_map_to_a_delta_a_tool_pair_and_a_usage() {
+fn the_replayed_records_map_to_a_delta_and_a_tool_pair() {
     let output = Command::new(env!("CARGO_BIN_EXE_holosmith"))
         .args(["container", "fake-pi"])
         .stdin(std::process::Stdio::piped())
@@ -144,15 +144,16 @@ fn the_replayed_records_map_to_a_delta_a_tool_pair_and_a_usage() {
         starts[0]["tool_id"], ends[0]["tool_id"],
         "the pair's id is what makes one block, not two"
     );
-    let usage = frames
+    // What the message cost is not among the frames: the mapping keeps the message's id, its reason and its
+    // tool names, and the counts pi reports stay pi's (ADR-0146).
+    let end = frames
         .iter()
-        .filter(|(kind, _)| kind == "message.end")
-        .filter_map(|(_, payload)| payload.get("usage"))
-        .next()
-        .expect("a message.end carries usage");
+        .find(|(kind, _)| kind == "message.end")
+        .expect("the recorded turn ends a message");
     assert!(
-        usage["in"].as_u64().unwrap_or(0) > 0,
-        "the usage frame counts what the turn read: {usage}"
+        end.1.get("usage").is_none(),
+        "a message.end carried a cost the screen no longer draws: {}",
+        end.1
     );
 }
 

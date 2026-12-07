@@ -1,5 +1,13 @@
 # The token budget counts a column the writer adds to, and the runner is what trips it
 
+**Superseded in part by ADR-0146:** the tally has no source and the ceiling has no tally. The counts arrived as
+`message.end`'s `usage`, that key retired with the transcript's records, so `usage_in`/`usage_out` stop being added to
+and `max_session_tokens` is gone from the config — along with `Turn::over_budget`, the runner's poll and
+`tests/token_budget.rs`. A configured bound that can never fire is the failure mode ADR-0135's D7 said the next
+change must not leave behind. The columns stay, because a schema is forward-only, and so does the reason word
+`budget_exceeded`, as one more free-form `status_reason` a climb may carry. The paragraphs below are the record of
+what was decided here, not the shipped design.
+
 This is spec item 13's second row: at `max_session_tokens` the turn is aborted through the shared ladder
 with reason `budget_exceeded`. Two questions had to be answered before any code — **where the tally is
 written**, and **who compares it with the ceiling** — and a third, smaller one about a turn that settles

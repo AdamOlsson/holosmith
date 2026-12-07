@@ -181,8 +181,8 @@ the config while nothing reads them is the failure mode this ADR is warning the 
 **Amended by ADR-0141:** the sweeper asks it now. Its candidates come from `idle_before` and are then filtered on two
 facts — the newest chunk the session's recording holds is older than the bound, and `AppState.panes` counts no attached
 pane — so a terminal still printing, or one somebody is reading, is never swept. The turn timeout went in the same
-change, with no trigger left to give it; the token budget is still open, and `idle_stop_min` is what bounds a session
-that prints nothing.
+change, with no trigger left to give it; the token budget was open here and ADR-0146 answered it — it left the
+config — and `idle_stop_min` is what bounds a session that prints nothing.
 
 ## D6 — there is no prompt box, no steer button and no send
 
@@ -223,6 +223,11 @@ looking at rather than in a line Holosmith composed above it.
 The token budget (ADR-0027) loses its tally with the same stroke, and that is the second half of the cost: the
 column that the ceiling compared against stops being added to, so `max_session_tokens` becomes a bound that can
 never fire. What becomes of the key is named in "what these answers leave open", for D5's reason.
+
+**Amended by ADR-0146:** built, and the key left the config. The frame carries no `usage`, the writer adds nothing to
+the two columns, `max_session_tokens` and the runner's poll went with the tally, and the two columns and the reason word
+`budget_exceeded` stayed for the reasons that ADR gives. The screen's half is what D7 asked for: no spend line, no
+`in N · out N` under a message, and no sentence about a report that never came.
 
 ## D8 — the pty's child is pi, and the launch line stays Holosmith's
 

@@ -1,5 +1,12 @@
 # What a token count is, and what "no usage" means
 
+**Superseded by ADR-0146:** there is nothing left to count. The arithmetic below is right and its subject is gone:
+`usage` came on `message.end`, the records retired with the transcript (ADR-0135), and Holosmith no longer computes a
+spend at all — so `rpc::usage()`'s three-counter sum, the `usage` key on the frame, the writer's tally of it and the
+screen's sentence about a report that never came are all deleted, and the equality this file's test asserted is deleted
+with the arithmetic it checked. pi still counts its own tokens and draws them in the terminal, which is where an
+operator reads them. The paragraphs below are the record of what a count was, not of anything the tree computes.
+
  built the budget against the stub, and its own review recorded the hole: the ceiling was exercised
 against a script's numbers, so nothing had yet said what a *provider's* numbers mean. This is that story,
 and it turns out to be two decisions and one piece of evidence.

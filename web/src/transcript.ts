@@ -1,8 +1,9 @@
 // The transcript: what a session screen knows about the agent's output, and nothing about the DOM.
 //
 // The stream is the only source (ADR-0014): a delta arrives per message id, a snapshot replaces a
-// message by id, a tool call arrives as its own start and end keyed by tool id, a message's usage
-// arrives as its end, and a turn's start and end arrive as their own events. This file turns one SSE
+// message by id, a tool call arrives as its own start and end keyed by tool id, and a turn's start and
+// end arrive as their own events. What the agent spent on a message is not here: that number is pi's
+// and the screen does not restate it (ADR-0042, ADR-0146). This file turns one SSE
 // frame into the list of DOM changes it implies, so the rules can be tested without a browser by
 // folding synthetic frames through it (`transcript.test.ts`, ADR-0018). It touches no `document`,
 // no `fetch` and no `EventSource`.
@@ -33,7 +34,6 @@ export type ToolImage = {
 export type Frame =
   | { type: "delta"; messageId: string; delta: DeltaKind; text: string }
   | { type: "snapshot"; messageId: string; text: string; thinking: string }
-  | { type: "usage"; messageId: string; input: number; output: number }
   | { type: "tool-start"; toolId: string; name: string; arguments: string }
   | {
       type: "tool-end";
@@ -69,7 +69,6 @@ export type Change =
   | { op: "message"; messageId: string }
   | { op: "delta"; messageId: string; delta: DeltaKind; text: string }
   | { op: "snapshot"; messageId: string; text: string; thinking: string }
-  | { op: "usage"; messageId: string; input: number; output: number }
   | { op: "tool"; toolId: string }
   | { op: "tool-start"; toolId: string; name: string; arguments: string }
   | {
@@ -86,11 +85,10 @@ export type Change =
   | { op: "error"; reason: string; method: string }
   | { op: "session-error"; code: string; message: string };
 
-// The SSE event names. Four are pinned by ADR-0018; `message.end`, `tool.start` and `tool.end` are
-// that story's, and the payloads are the plan's D8.
+// The SSE event names. Four are pinned by ADR-0018; `tool.start` and `tool.end` are that story's, and
+// the payloads are the plan's D8.
 const DELTA = "message.delta";
 const SNAPSHOT = "message.snapshot";
-const MESSAGE_END = "message.end";
 const TOOL_START = "tool.start";
 const TOOL_END = "tool.end";
 const TURN_START = "turn.start";
@@ -125,7 +123,6 @@ export const HISTORY_PAGE_LIMIT = 200;
 export const TRANSCRIPT_EVENTS: readonly string[] = [
   DELTA,
   SNAPSHOT,
-  MESSAGE_END,
   TOOL_START,
   TOOL_END,
   TURN_START,
@@ -153,35 +150,10 @@ function toolId(payload: Record<string, unknown>): string | null {
   return typeof id === "string" && id !== "" ? id : null;
 }
 
-// One token count: a non-negative integer, which is what the API's own tally adds up.
+// A count the wire carries: a non-negative integer, whether it is a whole number of milliseconds or
+// a picture's index in pi's result.
 function count(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-
-// A message's usage: the two counts `message.end` carries. A `message.end` without them names no
-// usage, so it is dropped rather than rendered as `in 0 · out 0`.
-function usage(payload: Record<string, unknown>): { input: number; output: number } | null {
-  const counts = payload["usage"];
-  if (typeof counts !== "object" || counts === null || Array.isArray(counts)) {
-    return null;
-  }
-  const fields = counts as Record<string, unknown>;
-  const input = fields["in"];
-  const output = fields["out"];
-  // A count is a count: a negative or fractional value is refused rather than rendered, and the writer
-  // that adds the same numbers to the session's spend refuses exactly these (`as_u64`). One rule
-  // in two languages is a second spelling, so the two are written the same way on purpose — a screen that
-  // showed `in -5` would be showing a cost the budget never counted.
-  if (!count(input) || !count(output)) {
-    return null;
-  }
-  // A report of nothing is not a report (ADR-0042): the producer omits the key for a zero sum, and the same
-  // rule here means a *durable* row written before that rule cannot smuggle a zero past the notice either. One
-  // fact in two places, spelled the same way.
-  if (input === 0 && output === 0) {
-    return null;
-  }
-  return { input, output };
 }
 
 // A tool result's pictures: the entries that name a path, in the order the frame gave them.
@@ -211,7 +183,7 @@ function toolImages(value: unknown): ToolImage[] {
 }
 
 // One SSE frame as a `Frame`, or `null` for anything this screen does not render. An unknown event
-// type is not an error:, and add kinds (`tool.*`, usage) to the same stream,
+// type is not an error, and a stream that adds kinds (`tool.*`) is the same stream,
 // and a page that refused what it did not know would need a release to render a tool call.
 export function parseFrame(eventType: string, data: string): Frame | null {
   if (eventType === TURN_START || eventType === TURN_END) {
@@ -223,7 +195,6 @@ export function parseFrame(eventType: string, data: string): Frame | null {
     eventType !== ERROR &&
     eventType !== DELTA &&
     eventType !== SNAPSHOT &&
-    eventType !== MESSAGE_END &&
     eventType !== TOOL_START &&
     eventType !== TOOL_END
   ) {
@@ -296,12 +267,6 @@ export function parseFrame(eventType: string, data: string): Frame | null {
   if (id === null) {
     return null;
   }
-  if (eventType === MESSAGE_END) {
-    const counts = usage(fields);
-    return counts === null
-      ? null
-      : { type: "usage", messageId: id, input: counts.input, output: counts.output };
-  }
   if (eventType === DELTA) {
     const kind = fields["kind"];
     if (kind !== "text" && kind !== "thinking") {
@@ -333,10 +298,6 @@ export class Transcript {
   private readonly tools: string[] = [];
   private readonly toolsSeen = new Set<string>();
   private turn = 0;
-  // What the stream has said about cost: the turns that closed and whether any message
-  // declared what it spent. Both are facts about the log, so a replay re-establishes them.
-  private settled = 0;
-  private usage = false;
 
   // How many turns closed before the first frame this transcript will see.
   //
@@ -354,8 +315,6 @@ export class Transcript {
     if (frame.type === "boundary") {
       if (frame.boundary === "start") {
         this.turn += 1;
-      } else {
-        this.settled += 1;
       }
       return [{ op: "boundary", boundary: frame.boundary, turn: this.turn }];
     }
@@ -418,18 +377,6 @@ export class Transcript {
       }
       return changes;
     }
-    if (frame.type === "usage") {
-      // A `message.end` without usage never becomes a frame (`parseFrame` drops it), so reaching here
-      // is the only way the model learns the agent said what a message cost.
-      this.usage = true;
-      changes.push({
-        op: "usage",
-        messageId: frame.messageId,
-        input: frame.input,
-        output: frame.output,
-      });
-      return changes;
-    }
     changes.push({
       op: "snapshot",
       messageId: frame.messageId,
@@ -450,35 +397,6 @@ export class Transcript {
   toolOrder(): readonly string[] {
     return this.tools;
   }
-
-  // What the stream has said about cost, for `budgetNotice`.
-  spend(): Spend {
-    return { settled: this.settled, usage: this.usage };
-  }
-}
-
-// What the stream has said about what the agent spent: how many turns have closed, and
-// whether any message declared what it cost.
-export type Spend = { settled: number; usage: boolean };
-
-// The sentence a session screen says when the backend told it nothing about usage, or `null` when it
-// has nothing to say.
-//
-// The token budget counts `usage_in + usage_out`, which the writer accumulates from `message.end`
-// a backend that sends no `usage` leaves the budget nothing to count, and spec item 13's
-// contingency says the operator is told so rather than shown a zero. Two facts decide it, and neither
-// is the row's total: a *settled turn* is what makes usage expected at all ("no turn has run yet" is
-// not "the backend reports nothing"), and *a usage frame* is what makes it reported. Both are read
-// from the log, which the page replays on every load, so the sentence is the same after a reload as it
-// was live — and a row whose two columns are 0 cannot say which of the two cases it is in. A replay
-// truncated to the newest messages carries the settled turns *inside* the window, which is
-// why `history.truncated`'s `turns_before` exists: a turn count that started at zero would say "no turn
-// has run yet" about a session that has run forty.
-export function budgetNotice(spend: Spend): string | null {
-  if (spend.settled === 0 || spend.usage) {
-    return null;
-  }
-  return "no usage reported — the token budget has nothing to count";
 }
 
 // Whether a session offers Resume: the transition table's only two `resume` rows are `stopped` and `error`, and

@@ -77,7 +77,7 @@ async fn turn(state: &AppState, session: &Session, message: &str, text: &str) {
         state,
         session,
         MESSAGE_END,
-        format!("{{\"message_id\":\"{message}\",\"usage\":{{\"in\":1,\"out\":1}}}}"),
+        format!("{{\"message_id\":\"{message}\",\"stop_reason\":\"stop\"}}"),
     )
     .await;
     append(state, session, TURN_END, "{}".to_string()).await;

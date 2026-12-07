@@ -115,6 +115,12 @@ and their claims live where they can fail without a daemon:
 | `case_history` | a replay under `history_window` is cut with a `history.truncated` frame naming the cursor, and `events/history?before=` answers the page below it | `tests/history.rs` (`a_new_client_gets_the_windows_oldest_message_and_a_truncation_frame`, `a_page_returns_the_events_below_the_cursor_in_order`, `a_page_does_not_shift_when_events_arrive_above_it`) |
 | `case_usage_survives_resume` | the turn's two token counts are a column that survives an eviction and a resume | `tests/token_budget.rs` (`counts_survive_a_stop_and_a_resume`) |
 
+**Amended by ADR-0146:** the last row's claim owns nothing now. `tests/token_budget.rs` went with the tally it measured
+— the frame that added to it retired with the transcript's other records, so `usage_in`/`usage_out` are read and never
+written — and with the columns frozen there is no count left for an eviction and a resume to survive. What is measured
+in their place is the row itself: the two keys stay in the body's pinned key set (`tests/sessions_api.rs`,
+`tests/session_repository.rs`), which is a claim about a client's API and not about a tally.
+
 **Three helpers went with them**, because each had exactly one caller among the seven and none elsewhere:
 `usage_of` (the tally reader), `age_session_events` (the one thing the gate could not do through the API — push a log
 into the past) and `wait_for_snapshot` (the fold's poll). Their two surviving siblings — `terminal_record_of` and
@@ -146,6 +152,8 @@ each decided, so this file is where a reader meets the deletion, and the code co
 
 **What did not go.** `case_token_budget` stays, because its subject is a policy about spend and not the transcript: a
 ceiling ends the turn that spends it, and the case asserts the reason and the row's counts, not the frames.
+**Amended by ADR-0146:** it went too — `max_session_tokens` left the config with the tally it compared against, so the
+case and its subject were deleted together rather than emptied.
 `case_terminal_chunks` stays untouched: the recording with no pane attached is the other half of the terminal and is
 not a transcript claim.
 

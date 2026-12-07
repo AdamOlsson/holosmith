@@ -81,8 +81,13 @@ pub use crate::events::ERROR;
 /// word the row carries, whichever policy wrote it.
 pub const TURN_TIMEOUT: &str = "turn_timeout";
 
-/// A turn that spent the session's whole budget: the reason word **is** the kind word.
-pub use crate::turn::BUDGET_EXCEEDED;
+/// A session stopped with the reason word `budget_exceeded`: the reason word **is** the kind word.
+///
+/// The ceiling that word described is gone with the spend tally it compared against (ADR-0146) — a session's
+/// messages no longer report what they cost, so nothing adds to the columns and no policy could ever trip — and
+/// the word stays for [`TURN_TIMEOUT`]'s reason: a free-form `status_reason` any climb may be asked to record,
+/// which the watcher passes through so a client reads one vocabulary and not two.
+pub const BUDGET_EXCEEDED: &str = "budget_exceeded";
 
 /// The program every push child runs, named once.
 ///
@@ -748,11 +753,10 @@ mod tests {
         assert_eq!(ERROR, "error");
         assert_eq!(TURN_TIMEOUT, "turn_timeout");
         assert_eq!(BUDGET_EXCEEDED, "budget_exceeded");
-        // The budget's reason word is the same string `turn` records on the row, which is what makes the payload's
-        // `kind` and the session's `status_reason` one vocabulary (ADR-0008). `turn_timeout` is spelled here rather
-        // than there because no policy of this build writes it any more (ADR-0141): it is a free-form reason word the
-        // watcher passes through, so the constant is the watcher's own.
-        assert_eq!(BUDGET_EXCEEDED, crate::turn::BUDGET_EXCEEDED);
+        // The three reason words are spelled here rather than where their policies used to live, because no policy
+        // of this build writes two of them any more (ADR-0141, ADR-0146): a `status_reason` is free-form, and the
+        // watcher passes whatever word it carries through, so the constant is the watcher's own. The payload's
+        // `kind` and the session's `status_reason` stay one vocabulary that way (ADR-0008).
         assert_eq!(ERROR, crate::events::ERROR);
         assert_eq!(
             LONG_TURN,

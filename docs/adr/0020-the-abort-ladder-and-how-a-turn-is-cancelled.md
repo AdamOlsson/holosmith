@@ -218,8 +218,9 @@ and a 202 that does nothing is indistinguishable from a ladder that failed.
   that button is gone with the composer. The operator's abort is Ctrl-C in the session's terminal — one byte the line
   discipline turns into `SIGINT`, with no request at all — and rung 1 has nothing to ask a terminal-hosted agent:
   `clear_queue` and `abort` answer `NO_PROMPT_CHANNEL` there, so a climb goes straight to the grace and then to rung 2
-  (ADR-0137, ADR-0141). Rung 2 is untouched and is still climbed by the delete, the disk cap and the token budget, none
-  of which has a keyboard to press.
+  (ADR-0137, ADR-0141). Rung 2 is untouched and is still climbed by the delete and the disk cap, neither of which has a
+  keyboard to press. **Amended by ADR-0146:** the token budget was the third, and it went with the tally it compared
+  against.
 - `SessionBackend` is now ten methods. `steer` and `resume` had no caller when this was written;
   gave `steer` one (**see ADR-0021**) and a later change owns `resume`, which is why the methods were added with
   the trait rather than with their callers.

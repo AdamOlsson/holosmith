@@ -366,12 +366,12 @@ _Avoid_: Interrupt, inject, redirect
 **Abort**:
 Ending a turn early. For a session whose agent is on a **terminal** the operator's path is Ctrl-C, one byte the line
 discipline turns into `SIGINT` for the program that owns the pty, and no request is made at all; the **abort ladder**'s
-rung 2 is what ends a turn nothing can type into — a delete, the **session disk cap**, the **token budget** — through
+rung 2 is what ends a turn nothing can type into — a delete, the **session disk cap** — through
 `Ladder::end_turn` (ADR-0143).
 _Avoid_: Cancel, kill, stop
 
 **Abort ladder**:
-The two-rung routine that ends a turn which will not end itself: rung 1 clears the agent's queue and then asks it to abort; rung 2 is reached when the row is still `running` after the grace, and kills the container and records the reason. Its machine names are the `Ladder` type and its two entry points: `Ladder::climb` (the rungs and then the way back, so rung 2 resumes the session at once) and `Ladder::end_turn` (the rungs alone, which is what a delete climbs, because resuming a session that is being removed would provision a container in order to delete it). The reason rung 2 records is the caller's — `forced_abort` for an abort, `deleted` for a delete, the token budget's and the **session disk cap**'s own words (`budget_exceeded`, `disk_quota`), and any other free-form word a caller passes — `turn_timeout` is one, and no policy of this build writes it any more (ADR-0141). It ends **the turn it was asked about and no other**: a climb carries the row's **turn generation**, and one that arrives after another turn has taken the row answers `Ending::Superseded` and does nothing.
+The two-rung routine that ends a turn which will not end itself: rung 1 clears the agent's queue and then asks it to abort; rung 2 is reached when the row is still `running` after the grace, and kills the container and records the reason. Its machine names are the `Ladder` type and its two entry points: `Ladder::climb` (the rungs and then the way back, so rung 2 resumes the session at once) and `Ladder::end_turn` (the rungs alone, which is what a delete climbs, because resuming a session that is being removed would provision a container in order to delete it). The reason rung 2 records is the caller's — `forced_abort` for an abort, `deleted` for a delete, the **session disk cap**'s own word (`disk_quota`), and any other free-form word a caller passes — `turn_timeout` and `budget_exceeded` are two, and no policy of this build writes either any more (ADR-0141, ADR-0146). It ends **the turn it was asked about and no other**: a climb carries the row's **turn generation**, and one that arrives after another turn has taken the row answers `Ending::Superseded` and does nothing.
 _Avoid_: Kill path, escape hatch, force stop, cancel chain
 
 **Turn generation**:
@@ -784,30 +784,24 @@ tool's name and its arguments, and `tool.end`, which carries its output. A call 
 _Avoid_: Tool use, function call, invocation, action
 
 **Usage**:
-The token counts a message ends with: `in`, the tokens the message consumed, and `out`, the tokens it
-produced. They arrive on `message.end` as `{"usage": {"in": …, "out": …}}`, and the screen shows them as
-one `in N · out N` line inside the message's block. They are added to the session's **spend** by the event
-writer, inside the transaction that assigns the event its seq, and a `message.end` that carries none is a
-message whose cost is unknown — never a free one. Drawing the totals on the session screen is that story's.
-_Avoid_: Cost, tokens, billing, price
+The token counts pi reports for a message, and **not** a number Holosmith prints. Those counts are pi's own and the
+operator reads them inside the terminal, where pi draws them; what retired is Holosmith's copy — `message.end`'s
+`{"usage": {"in", "out"}}` key, the session screen's `in N · out N` line and its "no usage reported" sentence, and
+the event writer's addition of each message's counts to a session total (ADR-0042, ADR-0146). The two columns
+`usage_in` and `usage_out` are still in the table and still in the row's body, because a schema is forward-only, and
+they hold what a session spent under a release before this one: **nothing adds to them any more**, so a session
+created now reads `0` for ever and an older one keeps the number it stopped at.
+_Avoid_: Cost, tokens, billing, price, spend
 
-**Spend**:
-What a session has cost so far: its two `usage` columns summed, `usage_in + usage_out`, which is the one
-number the **token budget** compares with its ceiling. It accumulates over the session's life — every
-`message.end` adds its own counts — and a resume does not reset it, because the spec's ceiling is per
-session and a resumed session is the same work. Its machine name is `SessionRepository::spend`, and the add
-is `SessionRepository::add_usage`, whose one caller is the event writer's batch.
-_Avoid_: Total cost, running total, counter, budget used
-
-**Token budget**:
-The ceiling `max_session_tokens` puts on a session's **spend**, so one runaway loop cannot drain the quota.
-At or over it — reached, not overshot — the turn runner ends the turn through the shared ladder with reason
-`budget_exceeded`, from a task of its own; a turn that settles between two polls instead records the reason
-on its own ending, and the next turn trips on its first poll. Unset is unlimited, and it is the one key in
-item 13's table whose absence is the off switch, where the timers use `0` instead. A backend that reports no
-**usage** leaves the budget with nothing to count, so what it counts is what was *reported*, and the
-session screen says so in a sentence rather than showing a zero. Its machine names are
-`max_session_tokens`, `Turn::over_budget` and the reason `BUDGET_EXCEEDED`.
+**Token budget** (retired):
+The ceiling `max_session_tokens` used to put on what a session had spent, ended through the **abort ladder** with reason
+`budget_exceeded` when the tally reached it. It retired because it lost its tally (ADR-0146): the counts came on
+`message.end`, the records retired with the transcript, and a session's messages have nothing to add to the columns
+any more — so a configured bound could never fire, and leaving the key in the config is the failure mode ADR-0135's D5 and
+D7 named. What bounds a session that prints nothing is the **idle stop**'s quiet rule
+(ADR-0141). The key, `Turn::over_budget` and the runner's poll are gone; the reason word survives as a free-form
+`status_reason` any climb may record, and its one machine name is `push::BUDGET_EXCEEDED`, the notification kind the
+watcher passes it through as.
 _Avoid_: Limit, quota, cap (the cap is `max_live_sessions`), ceiling
 
 **Delta kind**:

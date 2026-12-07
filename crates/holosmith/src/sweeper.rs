@@ -184,7 +184,7 @@ impl Sweeper {
                     continue;
                 }
                 // A read that cannot be answered is not evidence of quiet: the session is left for the next
-                // tick, which is the same choice `over_budget` makes about a budget it could not read. Ending
+                // tick, which is the same choice the sweeper makes about a tick it could not read. Ending
                 // a session because a *read* failed would be the sweep inventing the fact it exists to read.
                 Err(error) => {
                     tracing::warn!(

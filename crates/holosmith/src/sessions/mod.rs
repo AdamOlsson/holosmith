@@ -118,6 +118,12 @@ pub struct Session {
     /// `Some` exactly while the status is `stopped`: set when it becomes stopped, cleared when
     /// the session resumes (spec item 15).
     pub stopped_at: Option<i64>,
+    /// What this session's messages spent before Holosmith stopped counting, and `0` after.
+    ///
+    /// The writer added each `message.end`'s `usage` to the pair (ADR-0027, ADR-0042) and the token budget
+    /// compared their sum with a ceiling; both went with the turn's records (ADR-0146). The columns stay —
+    /// a schema is forward-only — so a row a release before this one wrote still carries its counts, and
+    /// the body keeps the two keys the API has had since its first release. Nothing adds to them any more.
     pub usage_in: u64,
     pub usage_out: u64,
 }

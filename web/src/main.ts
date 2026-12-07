@@ -43,7 +43,6 @@ import {
   awaySentence,
   isAwayCode,
   apiPath,
-  budgetNotice,
   ciWarning,
   createFailure,
   createTargets,
@@ -110,7 +109,6 @@ import {
   type Merged,
   type Published,
   type SessionState,
-  type Spend,
 } from "./transcript";
 import { bottomLatch, type ScrollPane } from "./scroll";
 import {
@@ -213,7 +211,7 @@ type SessionDetail = Session & {
 type BlockNodes = Record<DeltaKind, HTMLElement>;
 
 // One message's block on screen and the nodes inside it. The element is kept as well as the nodes
-// because the usage line is appended to the block itself.
+// because the block is what the page appends to the transcript.
 type MessageBlock = { element: HTMLElement; nodes: BlockNodes };
 
 // One tool call's block: its name and, once it ends, its output.
@@ -1541,10 +1539,6 @@ function applyChange(
     appendPiece(block.nodes[change.delta], change.text);
     return;
   }
-  if (change.op === "usage") {
-    block.element.append(make("div", "usage", `in ${change.input} · out ${change.output}`));
-    return;
-  }
   replaceKind(block.nodes.text, change.text);
   replaceKind(block.nodes.thinking, change.thinking);
 }
@@ -1568,7 +1562,6 @@ type StreamTarget = {
   // fourth reader on it, and a fifth copy of "where a state is written" is what the blocker was). The pane is not a
   // reader: a terminal's state is its bytes.
   showState: (state: SessionState, reason: string | null) => void;
-  showSpend: (spend: Spend) => void;
   // The line that says the machine stopped answering under an open page, hidden until it does.
   lost: HTMLElement;
 };
@@ -1591,7 +1584,7 @@ function transcriptPane(element: HTMLElement): ScrollPane {
 }
 
 function openSessionStream(host: string, id: string, target: StreamTarget): void {
-  const { transcript, placeholder, earlier, showState, showSpend, lost } = target;
+  const { transcript, placeholder, earlier, showState, lost } = target;
   const model = new Transcript();
   // The pane follows its newest block until the operator scrolls away from it, and follows again when they come
   // back. The rule lives in `scroll.ts` and is tested without a DOM; these three listeners and the two `follow()`
@@ -1719,9 +1712,6 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
       // The frame is on screen, so the newest block is now below where the pane was: latched keeps up, unlatched
       // writes nothing.
       latch.follow();
-      // One pure rule over what the stream has said about cost, applied after every frame: the
-      // sentence is the same one the screen builds with.
-      showSpend(model.spend());
     });
   }
   source.addEventListener("session.status", (event) => {
@@ -2867,8 +2857,8 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 // the terminal, so the screen composes no keystroke and no prompt of its own — the Changes sheet still posts its own
 // three requests from this same page, because merge, publish and the agent's commit are the sheet's actions rather than
 // the terminal's (ADR-0135 D6, ADR-0143). The old composer's abort/resume ladder went with the prompt box, and what
-// survives of the server's abort ladder is rung 2 — a delete, the disk cap and the token budget still end a turn through
-// `Ladder::end_turn`, because none of them has a keyboard to press — while the operator's own cheap path is Ctrl-C in the
+// survives of the server's abort ladder is rung 2 — a delete and the disk cap still end a turn through
+// `Ladder::end_turn`, because neither has a keyboard to press — while the operator's own cheap path is Ctrl-C in the
 // pane, one byte the kernel turns into `SIGINT` (ADR-0020, ADR-0143).
 //
 // **Resume is here as well as on the row** (ADR-0145): a session with no terminal has a box whose sentence is the whole
@@ -2898,16 +2888,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const badge = make("span", "state", stateText(session.status, session.status_reason));
   head.append(back, make("span", "project", session.project), badge);
 
-  // What the stream says about the cost of the turns, and nothing else: the totals themselves are
-  // that story's. The span is drawn by the same function the stream patches it with, so an operator who
-  // reloads sees what a live one saw.
-  const budget = make("span", "budget");
-  const showSpend = (spend: Spend): void => {
-    const notice = budgetNotice(spend);
-    budget.textContent = notice ?? "";
-    budget.hidden = notice === null;
-  };
-
   // The link to what the agent built, on the preview listener's own origin (spec item 3). It is drawn
   // from the state, so a session whose container is gone does not offer a page nobody is serving — and it is
   // patched by the same callback that patches the badge, so a session that stops stops offering it.
@@ -2926,11 +2906,9 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     make("span", "level", `thinking ${session.thinking}`),
     make("span", "network", networkText(session.network)),
     make("span", "activity", `active ${relativeTime(session.last_active_at, secondsNow())}`),
-    budget,
     preview,
   );
   preview.hidden = !previewShown(session.status, host, health.role);
-  showSpend({ settled: 0, usage: false });
 
   const lost = make("p", "notice");
   lost.id = "stream-lost";
@@ -3210,7 +3188,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     placeholder,
     earlier,
     showState,
-    showSpend,
     lost,
   });
 }

@@ -215,12 +215,6 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_idle_stop_min,
     },
     KeySpec {
-        path: "max_session_tokens",
-        section: None,
-        kind: Kind::Integer,
-        set: set_max_session_tokens,
-    },
-    KeySpec {
         path: "abort_grace",
         section: None,
         kind: Kind::Duration,
@@ -728,11 +722,6 @@ fn set_idle_stop_min(config: &mut Config, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn set_max_session_tokens(config: &mut Config, value: &Value) -> Result<(), String> {
-    config.max_session_tokens = Some(u64_setting(value)?);
-    Ok(())
-}
-
 fn set_abort_grace(config: &mut Config, value: &Value) -> Result<(), String> {
     config.abort_grace = Duration::from_str(string(value)?)?;
     Ok(())
@@ -914,7 +903,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 38);
+        assert_eq!(KNOWN_KEYS.len(), 37);
     }
 
     #[test]

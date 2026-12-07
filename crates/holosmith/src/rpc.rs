@@ -381,7 +381,7 @@ impl Mapping {
         )
     }
 
-    /// One `message_end`: the assistant message's whole result, which is where usage comes from.
+    /// One `message_end`: the assistant message's whole result, as the transcript's last frame for it.
     fn end(&mut self, record: &Value) -> Mapped {
         let Some(message) = record.get("message").filter(|message| message.is_object()) else {
             return self.note_unknown();
@@ -394,9 +394,6 @@ impl Mapping {
         let message_id = self.ended_id("a message ended with no message started");
         let mut payload = serde_json::Map::new();
         payload.insert("message_id".to_string(), Value::String(message_id));
-        if let Some(usage) = usage(message) {
-            payload.insert("usage".to_string(), usage);
-        }
         if let Some(reason) = message.get("stopReason").and_then(Value::as_str) {
             payload.insert("stop_reason".to_string(), Value::String(reason.to_string()));
         }
@@ -622,31 +619,6 @@ fn result_images(result: Option<&Value>) -> Vec<tool::Image> {
         .collect()
 }
 
-/// An assistant message's usage as the contract's two counts, or `None` when the agent reported nothing.
-///
-/// **A prompt's cached part is part of what it cost** (ADR-0042). pi reports `input`, `output`,
-/// `cacheRead`, `cacheWrite`, `reasoning` and `totalTokens`, and a conversation with a warm prompt is mostly
-/// cache reads: counting only `input` would make the budget a fraction of the bill. So
-/// `in = input + cacheRead + cacheWrite` and `out = output`. `reasoning` is **not** added: the fixtures show it
-/// already inside `output` (the thinking turn reports 1492 in, 10 out and `reasoning: 4`, with
-/// `totalTokens: 1502`). The arithmetic is not this comment's to assert — `tests/rpc.rs` checks
-/// `in + out == totalTokens` on every record of every committed fixture, which is what makes a provider that
-/// changes its mind visible.
-///
-/// **A report of nothing is not a report.** A provider that answers zeroes would otherwise leave the screen
-/// unable to say "no usage reported" and the budget counting a zero for ever, so a sum of zero answers `None`
-/// — the same answer as a message with no `usage` at all. Spec item 13 has one condition, not two.
-fn usage(message: &Value) -> Option<Value> {
-    let counts = message.get("usage")?;
-    let part = |field: &str| counts.get(field).and_then(Value::as_u64).unwrap_or(0);
-    let input = part("input") + part("cacheRead") + part("cacheWrite");
-    let output = part("output");
-    if input == 0 && output == 0 {
-        return None;
-    }
-    Some(json!({ "in": input, "out": output }))
-}
-
 /// The names of the message's tool calls, in the order the provider emitted them.
 ///
 /// A *summary*: the acceptance asks `message.end` to carry one, and the arguments and the output belong to
@@ -761,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_assistant_message_ends_with_usage_stop_reason_and_tool_calls() {
+    fn a_completed_assistant_message_ends_with_stop_reason_and_tool_calls() {
         let mut mapping = mapping();
         let (frames, _) = run(
             &mut mapping,
@@ -783,63 +755,17 @@ mod tests {
         let (kind, payload) = frames.last().expect("the message ended");
         assert_eq!(kind, MESSAGE_END);
         assert_eq!(payload["message_id"], frames[0].1["message_id"]);
-        assert_eq!(
-            payload["usage"],
-            json!({"in": 1003, "out": 4}),
-            "991 prompt tokens plus the 12 the message reports as cache reads"
+        assert!(
+            payload.get("usage").is_none(),
+            "the message's cost is not the transcript's: {}",
+            payload
         );
         assert_eq!(payload["stop_reason"], "toolUse");
         assert_eq!(payload["tool_calls"], json!(["bash", "read"]));
     }
 
     #[test]
-    fn a_usage_of_nothing_is_no_usage_at_all() {
-        // Spec item 13's condition is one: "if pi does not report usage, the token budget is disabled". A
-        // provider that answers zeroes is reporting nothing, and a `usage` key of zeroes would leave the screen
-        // unable to say so and the budget counting for ever.
-        let mut mapping = mapping();
-        let (frames, _) = run(
-            &mut mapping,
-            &[json!({"type": "message_end", "message": {
-                "role": "assistant",
-                "stopReason": "stop",
-                "content": [],
-                "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0},
-            }})],
-        );
-        assert_eq!(frames[0].0, MESSAGE_END);
-        assert!(
-            frames[0].1.get("usage").is_none(),
-            "a zero report became a usage key: {}",
-            frames[0].1
-        );
-        // And a message whose prompt was all cache still reports something: the cache is what it cost.
-        let (frames, _) = run(
-            &mut mapping,
-            &[json!({"type": "message_end", "message": {
-                "role": "assistant", "stopReason": "stop", "content": [],
-                "usage": {"input": 0, "output": 0, "cacheRead": 512, "cacheWrite": 0, "totalTokens": 512},
-            }})],
-        );
-        assert_eq!(frames[0].1["usage"], json!({"in": 512, "out": 0}));
-        // And the third counter, which no committed fixture exercises: without this arm, deleting
-        // `cacheWrite` from the sum would leave the whole suite green.
-        let (frames, _) = run(
-            &mut mapping,
-            &[json!({"type": "message_end", "message": {
-                "role": "assistant", "stopReason": "stop", "content": [],
-                "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 512, "totalTokens": 512},
-            }})],
-        );
-        assert_eq!(
-            frames[0].1["usage"],
-            json!({"in": 512, "out": 0}),
-            "a prompt the provider had to write to its cache still cost something"
-        );
-    }
-
-    #[test]
-    fn a_message_with_no_usage_ends_without_the_key() {
+    fn a_message_end_with_no_tool_calls_still_names_the_message_and_its_reason() {
         let mut mapping = mapping();
         let (frames, _) = run(
             &mut mapping,
@@ -848,7 +774,6 @@ mod tests {
             }})],
         );
         assert_eq!(frames[0].0, MESSAGE_END);
-        assert!(frames[0].1.get("usage").is_none(), "{}", frames[0].1);
         assert_eq!(frames[0].1["stop_reason"], "stop");
         assert_eq!(frames[0].1["tool_calls"], json!([]));
     }

@@ -14,6 +14,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::{NewSession, RepoError, Session, SessionTurn, Status, TurnGeneration};
 
 /// Every column, in the order `row_to_session` reads them.
+///
+/// `usage_in` and `usage_out` are read and never added to: the tally they held was the event writer's, and
+/// the ceiling that compared against it is gone with the turn runner (ADR-0146). They stay because a schema
+/// is forward-only — a release that stops writing a column still has to read the rows the one before it
+/// wrote — so the row carries the two counts a session spent before this release, and the API's body keeps
+/// its pinned key set.
 const COLUMNS: &str = "id, project, model, thinking, worktree, base_commit, status, status_reason, \
      client_key, network, created_at, last_active_at, stopped_at, usage_in, usage_out";
 
@@ -53,16 +59,6 @@ const TOUCH: &str = "UPDATE sessions SET last_active_at = ?2 WHERE id = ?1";
 /// (ADR-0019) and because the base commit has to stay the one the branch started at even after the
 /// branch has moved — `ahead` is measured from it.
 const SET_WORKTREE: &str = "UPDATE sessions SET worktree = ?2, base_commit = ?3 WHERE id = ?1";
-
-/// What one `message.end` adds to the tally. An add rather than a set, because the counts
-/// accumulate over the session's life and a turn reports only its own; a column that was *set* would
-/// lose every turn but the last.
-const ADD_USAGE: &str =
-    "UPDATE sessions SET usage_in = usage_in + ?2, usage_out = usage_out + ?3 WHERE id = ?1";
-
-/// The one number the token budget compares: the two counts summed in SQL, so the ceiling is one
-/// comparison against one value and no reader has to add two columns and remember to.
-const SPEND: &str = "SELECT usage_in + usage_out FROM sessions WHERE id = ?1";
 
 /// The expected-stop flag: one bit that says "we asked this session's container to stop".
 /// `?2` is `true`/`false` as SQLite's `1`/`0`.
@@ -440,37 +436,6 @@ impl<'a> SessionRepository<'a> {
             .execute(SET_WORKTREE, params![id, worktree, base_commit])
             .map_err(|error| RepoError::sqlite("set_worktree", error))?;
         Ok(())
-    }
-
-    /// Add one message's token counts to the session's tally.
-    ///
-    /// The one production caller is [`crate::events::EventRepository::insert_batch`], which runs this
-    /// inside the transaction that assigns the seq: the event log and the row's tally therefore commit
-    /// together, and the tally is durable before the frame is broadcast (ADR-0013). That is why this
-    /// is not a state change and does not go through the transitioner — nothing about the state moves,
-    /// and the row is what a client reads the spend from.
-    ///
-    /// A row that has gone is not an error: the events writer drops an event whose session was removed
-    /// under it, and this is called for an event that survived.
-    pub fn add_usage(&self, id: &str, input: u64, output: u64) -> Result<(), RepoError> {
-        self.connection
-            .execute(ADD_USAGE, params![id, input, output])
-            .map_err(|error| RepoError::sqlite("add_usage", error))?;
-        Ok(())
-    }
-
-    /// What the session has spent, `usage_in + usage_out`, or `None` when there is no such row
-    ///
-    ///
-    /// One number rather than the two columns, because the token budget's question is "is the session
-    /// over its ceiling" and the answer is a comparison, not two counts a caller has to add. A session
-    /// the backend reports no usage for answers `Some(0)`, which is different from `None`: the first is
-    /// a session that has spent nothing, the second is a row that is not there.
-    pub fn spend(&self, id: &str) -> Result<Option<u64>, RepoError> {
-        self.connection
-            .query_row(SPEND, [id], |row| row.get(0))
-            .optional()
-            .map_err(|error| RepoError::sqlite("spend", error))
     }
 
     /// Remove this session's row and its event log, in **one** transaction.
