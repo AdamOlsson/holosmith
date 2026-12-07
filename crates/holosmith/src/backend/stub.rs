@@ -14,7 +14,7 @@
 //! (ADR-0006's table is machine settings).
 //!
 //! A turn is a *script*: the stub emits the frames ADR-0018 and pin — a boundary, thinking and
-//! text deltas on one message id, a tool call, usage and the closing boundary — so the API, the
+//! text deltas on one message id, a tool call and the closing boundary — so the API, the
 //! stream and every rendering path of the session screen are exercisable with no agent process. The
 //! words live in [`StubBackend::script`] and nowhere else.
 
@@ -43,7 +43,7 @@ pub const DEFAULT_STEP_DELAY: Duration = Duration::from_millis(200);
 // The kinds a turn's script emits, in the order `StubBackend::script` emits them: three are
 // ADR-0018's (`turn.start`, `message.delta`, `turn.end`), and `tool.start`, `tool.end` and
 // `message.end` are the payloads for the rendering paths and fill in. The names
-// themselves live in `crate::events`, because the writer reads `message.end`'s usage.
+// themselves live in `crate::events`, where a producer and a reader meet one spelling.
 
 /// The stub's turn counter, and the instant it was first asked to mint one.
 ///
@@ -114,9 +114,6 @@ struct StubState {
     ignores_abort: bool,
     /// Whether a `snapshot` fails, which is how a test produces the `409 unsaved_work`.
     fails_snapshot: bool,
-    /// Whether a turn's `message.end` carries no usage, which is how a test produces the backend
-    /// spec item 13 says the token budget cannot count.
-    omits_usage: bool,
     /// A scripted process end for [`SessionBackend::supervise`], if a test asked for one.
     exits: Mutex<Option<super::ProcessEnd>>,
     /// Sessions this stub has already handed a watcher for: one process, one exit.
@@ -148,7 +145,6 @@ impl StubBackend {
                 stopping: Mutex::new(HashSet::new()),
                 ignores_abort: false,
                 fails_snapshot: false,
-                omits_usage: false,
                 exits: Mutex::new(None),
                 supervised: Mutex::new(HashSet::new()),
                 terminals: Mutex::new(None),
@@ -195,22 +191,6 @@ impl StubBackend {
         Arc::get_mut(&mut self.state)
             .expect("a stub that has not been cloned yet is mutable")
             .fails_snapshot = true;
-        self
-    }
-
-    /// The same stub, with turns that report no usage — the backend spec item 13's contingency is
-    /// about, where the agent cannot say what a message cost.
-    ///
-    /// The frame is still emitted, with its message id and without the `usage` object, which is what a
-    /// real backend mapping a protocol that reports nothing would send: the message ended, and its cost
-    /// is unknown. The screen then says so rather than showing zeros, and the budget has nothing to
-    /// count. Like [`Self::failing_at`], [`Self::ignoring_abort`] and [`Self::failing_snapshot`] this is
-    /// a constructor argument and not a config key: nothing an operator runs should be able to blind the
-    /// budget.
-    pub fn omitting_usage(mut self) -> Self {
-        Arc::get_mut(&mut self.state)
-            .expect("a stub that has not been cloned yet is mutable")
-            .omits_usage = true;
         self
     }
 
@@ -367,14 +347,12 @@ impl StubBackend {
 
 impl StubBackend {
     /// One turn's frames, in the order a browser sees them: the two boundaries, thinking and text on
-    /// one message id, one tool call with its output, the message's end with its usage, and the
-    /// closing boundary.
+    /// one message id, one tool call with its output, the message's end, and the closing boundary.
     ///
     /// The payloads are `serde_json`'s, so the words an event carries live once. `turn` is the
     /// counter's value: it names the message (`msg-<turn>`) and the tool call (`tool-<turn>`), so a
-    /// second turn is a second block in the transcript. `usage` is `false` for
-    /// [`StubBackend::omitting_usage`]'s stub, whose `message.end` carries no counts at all.
-    fn script(turn: u64, usage: bool) -> Vec<(&'static str, String)> {
+    /// second turn is a second block in the transcript.
+    fn script(turn: u64) -> Vec<(&'static str, String)> {
         // `<process instant>-<turn>`: unique within the session's log (the counter) and disjoint
         // across restarts (the instant), which is the whole of what ADR-0018 asks of an id.
         let message = format!("msg-{}-{turn}", minted_instant());
@@ -420,14 +398,7 @@ impl StubBackend {
                 delta("text", "The composer posts the prompt for real now."),
             ),
             (MESSAGE_DELTA, delta("text", " Nothing else in it moved.")),
-            (
-                MESSAGE_END,
-                if usage {
-                    json!({"message_id": message, "usage": {"in": 1200, "out": 340}}).to_string()
-                } else {
-                    json!({"message_id": message}).to_string()
-                },
-            ),
+            (MESSAGE_END, json!({"message_id": message}).to_string()),
             (TURN_END, json!({}).to_string()),
         ]
     }
@@ -474,7 +445,7 @@ impl SessionBackend for StubBackend {
         // wrong and instant.
         self.take_stop_request(&session.id);
         let turn = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
-        for (kind, payload) in Self::script(turn, !self.state.omits_usage) {
+        for (kind, payload) in Self::script(turn) {
             tokio::time::sleep(self.state.step_delay).await;
             // The one place a turn can be cut short: between frames, because a frame already
             // emitted is a frame the screen has, and a real agent's abort lands between messages
@@ -631,8 +602,8 @@ mod tests {
         // text into the previous turn's block. The process's own instant is what makes the two
         // ranges disjoint, so it must be part of each id — this test would fail on the first
         // version of the script, whose ids were `msg-<n>` and `tool-<n>`.
-        let first = StubBackend::script(1, true);
-        let second = StubBackend::script(2, true);
+        let first = StubBackend::script(1);
+        let second = StubBackend::script(2);
         let payload = |script: &[(&'static str, String)], kind: &str| {
             script
                 .iter()

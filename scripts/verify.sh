@@ -36,8 +36,7 @@
 # stream, an abort down to `abort_completed`, a steer's own frame, a resume's two
 # refusals, a delete from its 202 to the row that is gone, an idle session stopped by the sweeper with
 # its reason, its event and its log line, a create at the cap evicting the idle session before it
-# succeeds, the expected-stop flag an eviction records and a resume clears, a token budget on a boot of
-# its own ending the turn that spends it, a worktree made in a real
+# succeeds, the expected-stop flag an eviction records and a resume clears, a worktree made in a real
 # repository and taken back when the next step refuses, the three project refusals a create and a resume
 # answer with their own codes, the Internet-access checkbox measured on two real session networks (nothing
 # reachable directly, the proxy's alias resolvable in exactly one of them, and the flag as a network's endpoint
@@ -209,8 +208,8 @@ assertions=0
 docker_session_id=""
 docker_second_session_id=""
 # A case that runs a **process of its own** sets this, so `fail` — which exits the script, leaving the EXIT trap as
-# the only hook — takes it down too (the push receiver is the first: a `node` listener on a port and a data
-# root, which outlived two failing runs of `case_push` before the trap learned about it).
+# the only hook — takes it down too (`case_config_cli`'s editor stand-in and the deploy cases' promoted server are
+# two: a child that outlived a failing run once, before the trap learned about it).
 extra_pid=""
 # The relay `case_forward` stands in front of its peer, for the row that must name the peer's host on another port.
 # It has a slot of its own rather than `extra_pid`, which that case has already spent on the silent stand-in: a `fail`
@@ -259,7 +258,7 @@ cleanup() {
   for leftover in $(docker network ls -q --filter 'name=smoke_' 2>/dev/null || true); do
     docker network rm "$leftover" >/dev/null 2>&1 || true
   done
-  # And a case's own process, for the same reason (`case_push`'s receiver).
+  # And a case's own process, for the same reason (`case_config_cli`'s editor stand-in).
   if [ -n "$extra_pid" ] && kill -0 "$extra_pid" 2>/dev/null; then
     kill "$extra_pid" 2>/dev/null || true
     wait "$extra_pid" 2>/dev/null || true
@@ -643,7 +642,6 @@ serve_cases=(
   case_create_at_cap_evicts
   case_exit_classification
   case_create_at_cap_refused
-  case_token_budget
   case_backup
   case_worktree
   case_changes
@@ -4947,169 +4945,39 @@ PY
   start_serve
 }
 
-# the Web Push notification (spec item 11). A **daemon-free** case: the stub backend, a real TLS
-# receiver written in `node`, and the artifact's own sender talking to it over TLS.
+# the Web Push subscription **store** (spec item 11). A **daemon-free** case: the stub backend and a data root of
+# its own, and nothing else.
 #
-# What it measures, and why each half needs the ingredient it uses:
+# What it measures: the store, through the API. A subscribe is one row keyed by its endpoint; a re-subscribe of the
+# same endpoint is still one row, with the new secret and the original `created_at`, because a browser re-subscribing
+# does not make itself a second device; three subscribes are three rows; and the four refusals a request can earn are
+# each their own code — `bad_endpoint` (not HTTPS, and a URL with no host), `bad_subscription_key` (a `p256dh` that is
+# not a 65-octet uncompressed point, an `auth` that is not 16 octets), `unknown_field` (a fourth body key) and
+# `bad_query` (a `DELETE` that names no endpoint). Then the `DELETE` itself: one row out of three, `204`, and `404`
+# for the same endpoint a second time, which is the row being gone rather than a request that failed twice.
 #
-# - **The request a push service receives.** A `node:https` listener on `localhost` prints its port, answers
-#   `201`/`410`/`403` by path and appends one JSON line per request. It verifies the VAPID token's ES256
-#   signature **against the pair this case generated** (`crypto.verify` with a `P-256` JWK), decrypts the body
-#   per RFC 8291 with the subscription's own private key, and reports whether the `aud` claim is its own origin.
-#   That makes "signed with the machine's pair and encrypted to the subscription" a measurement rather than a
-#   claim: nothing here trusts the sender's word.
-# - **The store, through the API.** A subscribe, a re-subscribe of the same endpoint (one row, new keys, the
-#   original `created_at`), the `422` refusals, and a `DELETE` that removes the row and then answers `404`.
-# - **The stream-open rule** (item 11's "unless an SSE stream for that session is open") and **one trigger the
-#   stub can reach from HTTP**: the token budget. A session whose `max_session_tokens` is one spends its budget
-#   on the stub turn's own `message.end`, so a prompt ends with reason `budget_exceeded` — which is item 11's
-#   fourth named trigger. The stream pair is measured by prompting twice: once with the stream held (no line
-#   arrives) and once without it (exactly one line, with `kind`, `session_id`, `host` and both checks true).
-# - **The disposition table at the far end.** The `/gone/` endpoint answers `410` and its row disappears; the
-#   `/keyed/` endpoint answers `403` and its row stays, because a `403` is a *key* problem rather than a dead
-#   endpoint (ADR-0071's D9).
+# What it does **not** measure, and why: **that a notification is delivered, or suppressed.** This case used to reach
+# a `budget_exceeded` from the stub's own turn, with a `node` receiver standing in for the phone so the token's
+# signature, the sealed body and the payload's three keys were measured rather than claimed. That trigger was the
+# token budget, and it went with the tally it counted, so a stub-only boot can produce none of the four triggers the
+# watcher names: `error` needs a container, `turn_timeout` and `budget_exceeded` are words no policy of this build
+# writes, and a long turn is twenty seconds of spec with no pace to shorten. The stream-open rule needs a delivery to
+# suppress, so it has no subject either. Those halves are `tests/push.rs`'s:
+# `the_trigger_table_fires_on_four_shapes_and_nothing_else` for the four triggers,
+# `three_triggers_and_the_negative_reach_the_recorder` for the request a push service reads and the payload's
+# `{host, session_id, kind}`, `a_pair_a_real_ecparam_child_generated_signs_a_token_a_second_child_verifies` for the
+# signature, and `an_open_stream_suppresses_the_send_and_a_machine_with_no_pair_sends_nothing` with
+# `a_gone_endpoint_loses_its_row_and_a_key_problem_keeps_it` for the two arms that need a send. A real push service
+# and a real browser subscription are nobody's test environment.
 #
-# What it does **not** measure, and why: the long-turn and `error` triggers. The stub's turn is a fixed script
-# with no failure mode reachable over HTTP, and `long_turn` is twenty seconds of spec with no config key to
-# shorten it — those two are `tests/push.rs`'s (`three_triggers_and_the_negative_reach_the_recorder`). A real
-# push service and a real browser subscription are nobody's test environment; the receiver stands in for both,
-# and `AGENTS.md` says so.
+# The keys below are python3's own base64 of bytes this case chooses, not an `openssl` key pair: nothing here signs
+# or verifies, and the route checks the two shapes — a 65-octet point, 16 octets of `auth` — rather than a curve.
+# The SEC1 walk: a 121-octet `openssl ecparam` key read as the two base64url strings a `vapid.toml` holds.
+# `python3` reads the DER rather than a second hand parser in bash, and a long-form length is refused rather than
+# misread — the same rule `vapid::from_der` keeps in Rust.
 #
-# `SSL_CERT_FILE` is exported around the boot and unset immediately after: `openssl s_client` honours it for its
-# default trust store, which is what lets a private CA be configured the way every other tool is configured —
-# the reason the sender passes no `-CAfile` (ADR-0071's D2). An exported override must not leak into another
-# case's boot.
-# The push receiver: the *browser* in a push exchange, written once for the two cases that need one.
-#
-# the `case_push` reads one machine's payload: the token, the record, the disposition for each answer a
-# push service can give. the `case_cross_machine` reads the same three fields from a **peer's** payload
-# through a hub, so it needs the same arithmetic with different keys — and a second copy of this file would be
-# a second thing to keep right (this script already found its own two bugs: a JWK without `format: 'jwk'` and
-# an auth tag set after `final()`).
-write_push_receiver() {
-  cat >"$WORK/push-receiver.mjs" <<'JS'
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import https from 'node:https';
-
-// The *browser* in this exchange: it verifies the token against the case's own application-server key and
-// decrypts the record with its own subscription keys, using nothing but node's crypto. A receiver written with
-// the sender's arithmetic would agree with any mistake the sender made, which is why this half is separate code
-// in another language.
-const [certFile, keyFile, logFile, vapidPublicB64, uaPrivateHex, uaPublicHex, authHex] = process.argv.slice(2);
-const b64 = (text) => Buffer.from(String(text).replace(/=+/g, ''), 'base64url');
-const vapidPublic = b64(vapidPublicB64);
-const uaPrivate = Buffer.from(uaPrivateHex, 'hex');
-const uaPublic = Buffer.from(uaPublicHex, 'hex');
-const auth = Buffer.from(authHex, 'hex');
-// A KeyObject, not a bare JWK: `crypto.verify` takes a JWK object only with `format: 'jwk'`, and a receiver that
-// passed it bare would report "the machine's signature does not verify" for a signature that does (measured --
-// this is what `case_push`'s first run said).
-const vapidKey = crypto.createPublicKey({
-  key: {
-    kty: 'EC',
-    crv: 'P-256',
-    x: vapidPublic.subarray(1, 33).toString('base64url'),
-    y: vapidPublic.subarray(33, 65).toString('base64url'),
-  },
-  format: 'jwk',
-});
-const hmac = (key, ...parts) => {
-  const h = crypto.createHmac('sha256', key);
-  for (const part of parts) h.update(part);
-  return h.digest();
-};
-
-// RFC 8291 §3.4 from the receiver's side: one ECDH, three HMAC chains and one AES-128-GCM record.
-function decrypt(body) {
-  try {
-    const salt = body.subarray(0, 16);
-    const idlen = body[20];
-    const asPublic = body.subarray(21, 21 + idlen);
-    if (asPublic.length !== 65) return null;
-    const tag = body.subarray(body.length - 16);
-    const ciphertext = body.subarray(21 + idlen, body.length - 16);
-    const ecdh = crypto.createECDH('prime256v1');
-    ecdh.setPrivateKey(uaPrivate);
-    const secret = ecdh.computeSecret(asPublic);
-    const prkKey = hmac(auth, secret);
-    const ikm = hmac(prkKey, Buffer.from('WebPush: info\0'), uaPublic, asPublic, Buffer.from([1]));
-    const prk = hmac(salt, ikm);
-    const hk = (info, n) =>
-      hmac(prk, Buffer.from(info + '\0'), Buffer.from([1])).subarray(0, n);
-    const decipher = crypto.createDecipheriv(
-      'aes-128-gcm',
-      hk('Content-Encoding: aes128gcm', 16),
-      hk('Content-Encoding: nonce', 12),
-    );
-    decipher.setAuthTag(tag);
-    const record = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    // RFC 8188's padding: zero octets, then the delimiter -- `0x02` on the last record.
-    let end = record.length;
-    while (end > 0 && record[end - 1] === 0) end -= 1;
-    if (end === 0 || record[end - 1] !== 0x02) return null;
-    return JSON.parse(record.subarray(0, end - 1).toString('utf8'));
-  } catch {
-    return null;
-  }
-}
-
-const server = https.createServer(
-  { cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile) },
-  (request, response) => {
-    const chunks = [];
-    request.on('data', (chunk) => chunks.push(chunk));
-    request.on('end', () => {
-      const body = Buffer.concat(chunks);
-      const authorization = request.headers.authorization ?? '';
-      // `Authorization: vapid t=<jwt>, k=<key>`
-      const match = /^vapid\s+t=([^,\s]+)\s*,\s*k=(\S+)$/.exec(authorization);
-      let jwtOk = false;
-      let audOk = false;
-      if (match) {
-        const parts = match[1].split('.');
-        if (parts.length === 3) {
-          try {
-            jwtOk = crypto.verify(
-              'sha256',
-              Buffer.from(`${parts[0]}.${parts[1]}`),
-              { key: vapidKey, dsaEncoding: 'ieee-p1363' },
-              b64(parts[2]),
-            );
-            const claims = JSON.parse(b64(parts[1]).toString('utf8'));
-            audOk = claims.aud === `https://localhost:${server.address().port}`;
-          } catch {
-            jwtOk = false;
-          }
-        }
-      }
-      const line = {
-        path: request.url,
-        authorized: Boolean(match),
-        ttl: request.headers.ttl ?? null,
-        encoding: request.headers['content-encoding'] ?? null,
-        jwt_ok: jwtOk,
-        aud_ok: audOk,
-        payload: decrypt(body),
-      };
-      fs.appendFileSync(logFile, `${JSON.stringify(line)}\n`);
-      const answer = request.url.startsWith('/gone/') ? 410 : request.url.startsWith('/keyed/') ? 403 : 201;
-      response.writeHead(answer, { 'Content-Length': 0 });
-      response.end();
-    });
-  },
-);
-server.listen(0, '127.0.0.1', () => {
-  console.log(`PORT ${server.address().port}`);
-});
-JS
-}
-
-# The SEC1 walk: a 121-octet `openssl ecparam` key read as the two base64url strings a `vapid.toml` holds and
-# the two hex strings a receiver needs. `python3` reads the DER rather than a second hand parser in bash.
-#
-# One writer, two cases: the peer's pair, the
-# subscription's pair and a hub's own pair are the same three questions about the same 121 octets.
+# One writer, one case (`case_cross_machine`'s peer, whose pair has to be a real point for the hop's answer to be
+# compared byte for byte). The two hex halves it once printed went with the receiver that needed the private scalar.
 write_sec1_walk() {
   cat >"$WORK/sec1.py" <<'PY'
 import base64, sys
@@ -5140,129 +5008,47 @@ point = der[start + 1:after_bits]
 assert len(point) == 65 and point[0] == 0x04, "not an uncompressed point"
 assert after_bits == end, "trailing octets after the public key"
 b64 = lambda value: base64.urlsafe_b64encode(value).rstrip(b"=").decode()
-print(b64(point), b64(scalar), scalar.hex(), point.hex())
+print(b64(point), b64(scalar))
 PY
 }
 
 case_push() {
   local name=case_push
   local root="$repo_root/target/verify-push-$$"
-  local repo="$root/projects/holosmith"
   local data="$root/data"
-  local tls="$root/tls"
-  local response body id fresh created_at rows port_line push_port=""
-  local before sent
-  local vapid_public vapid_private subscription_public subscription_private_hex
-  local subscription_public_hex auth_b64 auth_hex rotated rotated_hex
-  local ok_endpoint gone_endpoint keyed_endpoint
-  local line
-  if ! command -v openssl >/dev/null 2>&1; then
-    printf 'SKIP %s: no openssl to sign a token or serve TLS (tests/push.rs covers the JWT and RFC 8291)\n' "$name"
-    return 0
-  fi
-  if ! command -v node >/dev/null 2>&1; then
-    printf 'SKIP %s: no node to run the TLS receiver (tests/push.rs covers the sender)\n' "$name"
-    return 0
-  fi
+  local body rows created_at short_point short_auth
+  local arm arm_endpoint arm_point arm_auth arm_code
+  local subscription_public auth_b64 rotated
+  local first_endpoint second_endpoint third_endpoint
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read the SEC1 keys and the database (tests/push.rs covers the rows)\n' "$name"
+    printf 'SKIP %s: no python3 to build the subscription keys and read the store (tests/push.rs covers the rows)\n' "$name"
     return 0
   fi
   stop_serve
   rm -rf "$root"
-  mkdir -p "$repo" "$tls" "$data/secrets" ||
-    fail "$name/mkdir" "could not create $root"
-  chmod 0700 "$data/secrets"
-  git -C "$repo" init --quiet -b main . || fail "$name/git" "git init did not work in $repo"
-  git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
-    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work"
+  mkdir -p "$data" || fail "$name/mkdir" "could not create $root"
 
-  # The SEC1 walk, in one place: `openssl ecparam … -outform DER` writes 121 octets and the two strings a
-  # `vapid.toml` holds are its scenic halves. `python3` reads the DER rather than a second hand parser in bash.
-  write_sec1_walk
+  # The subscription's own two keys, in the shapes a browser sends: `p256dh` is an uncompressed P-256 point (65
+  # octets, base64url, no padding) and `auth` is 16 octets of secret. The values are this case's choice — the route
+  # checks the shapes, not the curve — and `rotated` is what the re-subscribe arm re-keys the row with.
+  subscription_public="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04" + bytes(range(1, 65))).rstrip(b"=").decode())')"
+  auth_b64="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(16))).rstrip(b"=").decode())')"
+  rotated="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(16, 32))).rstrip(b"=").decode())')"
+  short_point="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04"*64).rstrip(b"=").decode())')"
+  short_auth="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x00"*15).rstrip(b"=").decode())')"
+  first_endpoint="https://push.example/one/1"
+  second_endpoint="https://push.example/two/1"
+  third_endpoint="https://push.example/three/1"
 
-  # The machine's own pair, generated the way `server deploy` generates it and written the way `vapid::render`
-  # writes it — header line included, because a file an operator may open should say what it is.
-  openssl ecparam -name prime256v1 -genkey -noout -outform DER -out "$tls/vapid.der" ||
-    fail "$name/ecparam" "openssl ecparam did not write a key"
-  read -r vapid_public vapid_private _ _ < <(python3 "$WORK/sec1.py" "$tls/vapid.der")
-  [ -n "$vapid_public" ] && [ -n "$vapid_private" ] ||
-    fail "$name/vapid" "the generated pair did not parse"
-  printf '# The machine'"'"'s Web Push key pair. `holosmith key vapid` writes this once and never rewrites it.\npublic_key = "%s"\nprivate_key = "%s"\n' \
-    "$vapid_public" "$vapid_private" >"$data/secrets/vapid.toml" ||
-    fail "$name/vapid" "could not write $data/secrets/vapid.toml"
-  chmod 0600 "$data/secrets/vapid.toml"
-
-  # The subscription: its own pair, and sixteen octets of `auth`. Both go to the receiver, because the
-  # receiver is the *browser* in this exchange and only it can read what the machine sealed.
-  openssl ecparam -name prime256v1 -genkey -noout -outform DER -out "$tls/subscription.der" ||
-    fail "$name/ecparam" "openssl ecparam did not write the subscription's key"
-  read -r subscription_public _ subscription_private_hex subscription_public_hex \
-    < <(python3 "$WORK/sec1.py" "$tls/subscription.der")
-  auth_hex="$(openssl rand -hex 16)"
-  auth_b64="$(printf '%s' "$auth_hex" | python3 -c \
-    'import base64, sys; print(base64.urlsafe_b64encode(bytes.fromhex(sys.stdin.read())).rstrip(b"=").decode())')"
-  [ -n "$auth_b64" ] || fail "$name/auth" "openssl rand did not answer 16 octets"
-  # The secret the *re-subscribe* arm rotates to. The receiver holds this one, because it plays the browser that
-  # re-subscribed: `/ok/`'s body therefore only decrypts if the machine really stored the new secret.
-  rotated_hex="$(openssl rand -hex 16)"
-  rotated="$(printf '%s' "$rotated_hex" | python3 -c \
-    'import base64, sys; print(base64.urlsafe_b64encode(bytes.fromhex(sys.stdin.read())).rstrip(b"=").decode())')"
-
-  # The TLS material: a CA and a `localhost` certificate with a `DNS:` SAN, because `-verify_hostname` matches
-  # the name in the certificate and an IP SAN would not do.
-  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tls/ca.key" -out "$tls/ca.pem" -days 1 \
-    -subj /CN=VerifyPushCA >/dev/null 2>&1 ||
-    fail "$name/ca" "openssl req did not write a CA"
-  openssl req -newkey rsa:2048 -nodes -keyout "$tls/server.key" -out "$tls/server.csr" \
-    -subj /CN=localhost >/dev/null 2>&1 ||
-    fail "$name/cert" "openssl req did not write a CSR"
-  printf 'subjectAltName=DNS:localhost\n' >"$tls/server.ext"
-  openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
-    -CAcreateserial -out "$tls/server.pem" -days 1 -extfile "$tls/server.ext" >/dev/null 2>&1 ||
-    fail "$name/cert" "openssl x509 did not sign the server certificate"
-
-  # The receiver. It is the browser: it verifies the token against the **case's** VAPID public key, decrypts the
-  # record with its own private key, and appends one JSON line per request so the assertions below read what
-  # arrived rather than what the sender said it sent.
-  write_push_receiver
-
-  rm -f "$WORK/push-received.jsonl"
-  : >"$WORK/push-received.jsonl"
-  node "$WORK/push-receiver.mjs" "$tls/server.pem" "$tls/server.key" "$WORK/push-received.jsonl" \
-    "$vapid_public" "$subscription_private_hex" "$subscription_public_hex" "$rotated_hex" \
-    >"$WORK/push-receiver.out" 2>"$WORK/push-receiver.err" &
-  local receiver_pid=$!
-  # Registered with the trap as well as held here: a `fail` below exits the script, and this is the only other
-  # thing that would leave a `node` listener behind on a port the next run could bind.
-  extra_pid=$receiver_pid
-  for _ in $(seq 1 100); do
-    port_line="$(sed -n 's/^PORT \([0-9]*\)$/\1/p' "$WORK/push-receiver.out" | sed -n '1p')"
-    [ -n "$port_line" ] && break
-    kill -0 "$receiver_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  if [ -z "$port_line" ]; then
-    kill "$receiver_pid" 2>/dev/null || true
-    fail "$name/receiver" "the push receiver did not bind: $(cat "$WORK/push-receiver.err")"
-  fi
-  push_port="$port_line"
-  ok_endpoint="https://localhost:$push_port/ok/1"
-  gone_endpoint="https://localhost:$push_port/gone/1"
-  keyed_endpoint="https://localhost:$push_port/keyed/1"
-
-  # The boot: the stub backend, a budget of one token so the stub turn's own `message.end` trips it, no idle
-  # stop, and this case's own roots. `SSL_CERT_FILE` is exported for exactly this `start_serve` and unset at
-  # once.
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nmax_session_tokens = 1\nidle_stop_min = 0\nprojects_root = "%s"\nmin_free_gb = 1\n' \
+  # The boot: the stub backend, no idle stop (nothing here is left idle long enough to matter), and a data root of
+  # this case's own, which is what makes the table empty when the first subscribe lands.
+  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nidle_stop_min = 0\nprojects_root = "%s"\nmin_free_gb = 1\n' \
     "$owner" "$root/projects" >"$WORK/config-push.toml"
-  export SSL_CERT_FILE="$tls/ca.pem"
   start_serve "$WORK/config-push.toml" "$data"
-  unset SSL_CERT_FILE
 
   # 1. The store, through the API. One subscribe is one row.
   fetch_body "${name}_sub" POST /api/push/subscribe \
-    "{\"endpoint\":\"$ok_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$auth_b64\"}" \
+    "{\"endpoint\":\"$first_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$auth_b64\"}" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_sub/no_answer" "POST /api/push/subscribe did not answer"
@@ -5283,12 +5069,12 @@ PY
   # A re-subscribe of the same endpoint with a rotated `auth`: still one row, the new secret, the original
   # `created_at` — a browser re-subscribing does not make itself a second device.
   fetch_body "${name}_resub" POST /api/push/subscribe \
-    "{\"endpoint\":\"$ok_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
+    "{\"endpoint\":\"$first_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_resub/no_answer" "the re-subscribe did not answer"
   expect_status "${name}_resub" "$(answer "${name}_resub")" 204
-  check "${name}/resub_row" "$ok_endpoint|$subscription_public|$rotated|$created_at" \
+  check "${name}/resub_row" "$first_endpoint|$subscription_public|$rotated|$created_at" \
     "$(python3 - "$data/app.db" <<'PY'
 import sqlite3, sys
 connection = sqlite3.connect(sys.argv[1])
@@ -5298,30 +5084,31 @@ print("|".join(str(value) for value in rows[0]) if len(rows) == 1 else ", ".join
 PY
 )"
 
-  # The other two subscriptions the disposition table needs, plus the `422` arms.
-  fetch_body "${name}_gone" POST /api/push/subscribe \
-    "{\"endpoint\":\"$gone_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_gone/no_answer" "the second subscribe did not answer"
-  expect_status "${name}_gone" "$(answer "${name}_gone")" 204
-  fetch_body "${name}_keyed" POST /api/push/subscribe \
-    "{\"endpoint\":\"$keyed_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_keyed/no_answer" "the third subscribe did not answer"
-  expect_status "${name}_keyed" "$(answer "${name}_keyed")" 204
+  # Two more subscriptions, which is what makes the `DELETE`'s count a fact about one row out of three.
+  for arm_endpoint in "$second_endpoint" "$third_endpoint"; do
+    fetch_body "${name}_more" POST /api/push/subscribe \
+      "{\"endpoint\":\"$arm_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
+      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+      fail "${name}_more/no_answer" "a second subscribe did not answer"
+    expect_status "${name}_more" "$(answer "${name}_more")" 204
+  done
+  check "${name}/three_rows" 3 \
+    "$(python3 - "$data/app.db" <<'PY'
+import sqlite3, sys
+connection = sqlite3.connect(sys.argv[1])
+print(str(connection.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]))
+connection.close()
+PY
+)"
 
-  local short_point short_auth
-  short_point="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04"*64).rstrip(b"=").decode())')"
-  short_auth="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x00"*15).rstrip(b"=").decode())')"
+  # 2. The refusals, one code each, because each code names a different fix.
   local -a refusals=(
-    "http://localhost:$push_port/ok/1|$subscription_public|$rotated|bad_endpoint"
+    "http://localhost/one/1|$subscription_public|$rotated|bad_endpoint"
     "https://|$subscription_public|$rotated|bad_endpoint"
-    "$ok_endpoint|$short_point|$rotated|bad_subscription_key"
-    "$ok_endpoint|$subscription_public|$short_auth|bad_subscription_key"
+    "$first_endpoint|$short_point|$rotated|bad_subscription_key"
+    "$first_endpoint|$subscription_public|$short_auth|bad_subscription_key"
   )
-  local arm arm_endpoint arm_point arm_auth arm_code
   for arm in "${refusals[@]}"; do
     IFS='|' read -r arm_endpoint arm_point arm_auth arm_code <<<"$arm"
     fetch_body "${name}_bad" POST /api/push/subscribe \
@@ -5338,7 +5125,7 @@ PY
   done
   # A fourth key, and a `DELETE` that names nothing.
   fetch_body "${name}_extra" POST /api/push/subscribe \
-    "{\"endpoint\":\"$ok_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\",\"keys\":{}}" \
+    "{\"endpoint\":\"$first_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\",\"keys\":{}}" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_extra/no_answer" "a subscribe with a fourth key did not answer"
@@ -5358,166 +5145,32 @@ PY
     *) fail "${name}/noendpoint" "a DELETE with no endpoint is not bad_query: $body" ;;
   esac
 
-  # 2. The stream pair and the one trigger the stub can reach. A session, prompted twice: once with its stream
-  #    held (item 11's "unless an SSE stream for that session is open") and once without.
-  fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-push-1" ||
-    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  body="$(cat "$WORK/responses/${name}_create.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
-  wait_for_idle_id "${name}_create" "$id"
-
-  # The stream is **held open across the turn**, which is the whole of item 11's "unless an SSE stream for that
-  # session is open": `fetch_stream` closes its socket after the header block, so the guard would be released
-  # before the prompt and this arm would measure nothing. The file descriptor therefore stays open here: the
-  # header block is read (which is what proves the handler registered), the prompt runs, the budget fires, and
-  # only then is the socket closed. The frames that arrive meanwhile are not read, which is what a locked phone
-  # looks like from this side.
-  local stream_fd stream_line
-  exec {stream_fd}<> "/dev/tcp/127.0.0.1/$port" || fail "${name}_stream/open" "no connection to the events route"
-  printf 'GET /api/sessions/%s/events HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: %s\r\nX-Holosmith-Client: 1\r\nTailscale-User-Login: %s\r\nConnection: close\r\n\r\n' \
-    "$id" "$control_origin" "$owner" >&"$stream_fd" ||
-    fail "${name}_stream/request" "the events request was not written"
-  : >"$WORK/responses/${name}_stream.http"
-  while IFS= read -r -t 5 stream_line <&"$stream_fd"; do
-    printf '%s\n' "$stream_line" >>"$WORK/responses/${name}_stream.http"
-    [ "$stream_line" != $'\r' ] || break
-  done
-  sed '1,/^\r$/d' "$WORK/responses/${name}_stream.http" >"$WORK/responses/${name}_stream.body"
-  expect_status "${name}_stream" "$(answer "${name}_stream")" 200
-  fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"spend it"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST a prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-  wait_for_reason_id "${name}_held_row" "$id" budget_exceeded
-  # A moment's grace so a send that raced the guard would land in the receiver's log before it is read.
-  sleep 1
-  exec {stream_fd}<&-
-  # The stream was open for that turn, so nothing may have been sent for this session.
-  if grep -qF "\"session_id\":\"$id\"" "$WORK/push-received.jsonl"; then
-    fail "${name}/stream_suppressed" \
-      "a notification was sent while a stream was open: $(cat "$WORK/push-received.jsonl")"
-  fi
-  assertions=$((assertions + 1))
-
-  # And without a stream: one message **per subscription** arrives — three rows, three sends — and the receiver's
-  # own checks say each is really this machine's. The tail is scoped to the lines this turn added, so the count is
-  # a fact about this prompt rather than about the file.
-  before="$(wc -l <"$WORK/push-received.jsonl")"
-  fetch_body "${name}_prompt2" POST "/api/sessions/$id/prompt" '{"prompt":"spend it again"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt2/no_answer" "POST a second prompt did not answer"
-  expect_status "${name}_prompt2" "$(answer "${name}_prompt2")" 202
-  wait_for_reason_id "${name}_free_row" "$id" budget_exceeded
-  for _ in $(seq 1 200); do
-    [ "$(wc -l <"$WORK/push-received.jsonl")" -ge $((before + 3)) ] && break
-    sleep 0.1
-  done
-  sent="$(sed -n "$((before + 1)),\$p" "$WORK/push-received.jsonl")"
-  [ -n "$sent" ] ||
-    fail "${name}/delivered" \
-      "no notification arrived for $id: $(tail -5 "$WORK/push-received.jsonl" 2>/dev/null)"
-  # One message per row, and the one `/ok/` endpoint's is the line the six payload checks read.
-  check "${name}/count" 3 "$(printf '%s\n' "$sent" | grep -cF "\"session_id\":\"$id\"")"
-  check "${name}/paths" 3 \
-    "$(printf '%s\n' "$sent" | grep -cE '\"path\":\"/(ok|gone|keyed)/1\"')"
-  line="$(printf '%s\n' "$sent" | grep -F '"path":"/ok/1"' | sed -n '1p')"
-  [ -n "$line" ] || fail "${name}/ok_line" "the /ok/ endpoint was not delivered to: $sent"
-  # The payload is `{host, session_id, kind}` — three keys, and the words spec item 11 names.
-  check "${name}/kind" "budget_exceeded" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["payload"]["kind"])' "$line")"
-  check "${name}/host" "local" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["payload"]["host"])' "$line")"
-  check "${name}/keys" "host,kind,session_id" \
-    "$(python3 -c 'import json,sys; print(",".join(sorted(json.loads(sys.argv[1])["payload"])))' "$line")"
-  # The request's own four facts, as the receiver read them.
-  check "${name}/authorized" "True" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["authorized"])' "$line")"
-  check "${name}/jwt_ok" "True" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["jwt_ok"])' "$line")"
-  check "${name}/aud_ok" "True" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["aud_ok"])' "$line")"
-  check "${name}/ttl" "3600" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["ttl"])' "$line")"
-  check "${name}/encoding" "aes128gcm" \
-    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["encoding"])' "$line")"
-
-  # 3. The disposition table at the far end, which the previous arm already exercised: `/ok/` answered `201` and
-  #    kept its row, `/gone/` answered `410` and lost it, `/keyed/` answered `403` and kept it. The last two
-  #    prompts are asserted here, and the fourth one proves the surviving pair is still delivered to — two rows,
-  #    two more messages, and neither removed.
-  before="$(wc -l <"$WORK/push-received.jsonl")"
-  fetch_body "${name}_prompt3" POST "/api/sessions/$id/prompt" '{"prompt":"one more"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt3/no_answer" "POST a third prompt did not answer"
-  expect_status "${name}_prompt3" "$(answer "${name}_prompt3")" 202
-  wait_for_reason_id "${name}_rows_row" "$id" budget_exceeded
-  # The `410` endpoint's row is removed without a request asking for it (the task's own `forget`), which is
-  # spec item 11's "dead endpoints are removed".
-  for _ in $(seq 1 200); do
-    rows="$(python3 - "$data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-for (endpoint,) in connection.execute("SELECT endpoint FROM push_subscriptions ORDER BY endpoint"):
-    print(endpoint)
-connection.close()
-PY
-)"
-    printf '%s\n' "$rows" | grep -qF "$gone_endpoint" || break
-    sleep 0.1
-  done
-  # The dead endpoint's row is gone...
-  if printf '%s\n' "$rows" | grep -qF "$gone_endpoint"; then
-    fail "${name}/gone" "the 410 endpoint's row is still stored: $rows"
-  fi
-  assertions=$((assertions + 1))
-  # ...and the two others are not: a 201 delivered, and a 403 is a key problem rather than a dead endpoint.
-  printf '%s\n' "$rows" | grep -qF "$ok_endpoint" ||
-    fail "${name}/kept_ok" "the delivered endpoint's row was removed: $rows"
-  assertions=$((assertions + 1))
-  printf '%s\n' "$rows" | grep -qF "$keyed_endpoint" ||
-    fail "${name}/kept_keyed" "the 403 endpoint's row was removed: $rows"
-  assertions=$((assertions + 1))
-  # The receiver's own record of those two answers, so "it answered 403" is not the case's opinion — and the
-  # count is scoped to the lines the turn that followed the removal added, which is what makes "the gone row was
-  # not tried again" a measurement.
-  check "${name}/keyed_delivered" 1 \
-    "$(printf '%s\n' "$sent" | grep -cF '"/keyed/1"')"
-  check "${name}/gone_delivered" 1 \
-    "$(printf '%s\n' "$sent" | grep -cF '"/gone/1"')"
-  for _ in $(seq 1 200); do
-    [ "$(wc -l <"$WORK/push-received.jsonl")" -ge $((before + 2)) ] && break
-    sleep 0.1
-  done
-  check "${name}/surviving_rows" 2 \
-    "$(sed -n "$((before + 1)),\$p" "$WORK/push-received.jsonl" | grep -cF "\"session_id\":\"$id\"")"
-  check "${name}/gone_untried" 0 \
-    "$(sed -n "$((before + 1)),\$p" "$WORK/push-received.jsonl" | grep -cF '"/gone/1"')"
-
-  # 4. The `DELETE`, last, because it is the one that removes a subscription the earlier arms need.
-  fetch "${name}_delete" DELETE "/api/push/subscribe?endpoint=$ok_endpoint" \
+  # 3. The `DELETE`: one row removed, and the same endpoint a second time is `404` — the row is gone rather than the
+  # request having failed twice. The endpoint is percent-quoted, which is what its `/` segments need.
+  local quoted
+  quoted="$(printf '%s' "$first_endpoint" | python3 -c \
+    'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')"
+  fetch "${name}_delete" DELETE "/api/push/subscribe?endpoint=$quoted" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_delete/no_answer" "DELETE /api/push/subscribe did not answer"
   expect_status "${name}_delete" "$(answer "${name}_delete")" 204
-  fetch "${name}_delete2" DELETE "/api/push/subscribe?endpoint=$ok_endpoint" \
+  check "${name}/one_left" 2 \
+    "$(python3 - "$data/app.db" <<'PY'
+import sqlite3, sys
+connection = sqlite3.connect(sys.argv[1])
+print(str(connection.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]))
+connection.close()
+PY
+)"
+  fetch "${name}_delete2" DELETE "/api/push/subscribe?endpoint=$quoted" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_delete2/no_answer" "the second DELETE did not answer"
   expect_status "${name}_delete2" "$(answer "${name}_delete2")" 404
 
-  # The whole table is the case's: it removes what it made and gives the shared boot back, so the next case's
-  # `stop_serve` finds a pid (`case_disk_quota`'s idiom).
-  kill "$receiver_pid" 2>/dev/null || true
-  wait "$receiver_pid" 2>/dev/null || true
-  extra_pid=""
+  # The case's own machine is put back, so the next case's `stop_serve` finds the run's server (`case_disk_quota`'s
+  # idiom).
   rm -rf "$root"
   stop_serve
   start_serve
@@ -5730,9 +5383,9 @@ case_pwa() {
 #
 # What is stood in: a `python3` process that binds **three** TLS listeners on loopback, answering a healthy payload,
 # a `302`, and a payload with no `name`. Its certificate comes from a private CA that `SSL_CERT_FILE` points at for
-# exactly two `start_serve` calls — the same trick `case_push` owns, and it works only because `hosts::probe` passes
-# **no** `-CAfile` (ADR-0071's rule): a machine with a private CA configures `openssl` the way it configures every
-# other tool.
+# exactly two `start_serve` calls — one config exported around each, because an exported override must not leak into
+# another case's boot — and it works only because `hosts::probe` passes **no** `-CAfile` (ADR-0071's rule): a machine
+# with a private CA configures `openssl` the way it configures every other tool.
 #
 # What it measures, in items:
 #
@@ -5783,8 +5436,9 @@ PY
   }
 
   # The CA and a `localhost` certificate with a `DNS:` SAN: `-verify_hostname` matches the name in the certificate,
-  # so an IP SAN would not do and the URL has to name `localhost` (case_push's measurement, and the seed is not
-  # filtered by the host predicate, so `localhost` in a seed row is legal — ADR-0073 D9).
+  # so an IP SAN would not do and the URL has to name `localhost` (this case's own measurement, through
+  # `hosts::probe`, and the seed is not filtered by the host predicate, so `localhost` in a seed row is legal —
+  # ADR-0073 D9).
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tls/ca.key" -out "$tls/ca.pem" -days 1 \
     -subj /CN=VerifyHostsCA >/dev/null 2>&1 || fail "$name/ca" "openssl req did not write a CA"
   openssl req -newkey rsa:2048 -nodes -keyout "$tls/server.key" -out "$tls/server.csr" \
@@ -6702,53 +6356,52 @@ PYWS
 # What it cannot measure, and does not pretend to: the DOM. A needle in a bundle is not a rendered element — the
 # weak half is why each sentence is a `web/test/transcript.test.ts` function with its own test — and the demo is
 # what watches the page draw.
-# one session list and one notification stream across machines.
+# one session list and one subscription store across machines.
 #
-# Two machines on one box — `case_computers`' two boots, `case_push`'s receiver — and the four values this story adds:
-# what a machine calls itself in a payload, which machine a create names, which machine each subscription belongs to,
-# and what a machine that is away says per session. The peer is a `server` with `machine_name = "workshop"` and a
-# budget of one token, so its own stub turn trips `budget_exceeded` and its own pusher signs the notification; the hub
-# is a `hub` whose `hosts.toml` names that peer `workshop`, which is the name the tap's path is built from.
-#
-# What is stood in for the phone: the TLS receiver below, the same one `case_push` runs, with two endpoints and one
-# browser key — a real phone mints a *second* subscription key per machine's application server key, and what this
-# case measures is the store (two rows, two databases) and the wire (the peer's own pair signs, the peer's own
-# endpoint receives), not the browser's key schedule.
+# Two machines on one box — `case_computers`' two boots — and the values this story adds: what a machine calls itself
+# in a health answer, which machine a create names, which machine each subscription belongs to, and what a machine
+# that is away says per session. The peer is a `server` with `machine_name = "workshop"`, so the word the hub's
+# registry row carries and the word the peer answers with are the same one; the hub is a `hub` whose `hosts.toml` names
+# that peer `workshop`, which is the segment a session's path is built from.
 #
 # What it measures, in the acceptance's own order:
 #
-#   1. each machine keeps its own subscriptions: a subscribe through the hop writes **one row in the peer's
-#      `app.db`** and the hub's own subscribe writes one in the hub's, and the peer's key read through the hop is
-#      the peer's own pair;
-#   2. the payload's `host` is the peer's own name and its `session_id` is the session the hub created — so a tap
-#      opens `/hosts/workshop/sessions/<id>` (`web/test/push.test.ts` asserts the path rule itself);
-#   3. a create through the hub names its machine in the **path**, and the peer's own list holds the row;
+#   1. each machine's own name and its own key: the hub names no machine, so it is `local`, and the peer's health
+#      read through the hop carries the peer's `machine_name` and its own application-server key;
+#   2. each machine keeps its own subscriptions: a subscribe through the hop writes **one row in the peer's
+#      `app.db`** and the hub's own subscribe writes one in the hub's;
+#   3. a create through the hub names its machine in the **path**, and the peer's own route answers the row;
 #   4. the peer stopping is a `502 upstream_unreachable` naming the machine, not an empty list;
-#   5. deleting a subscription removes it from the machine that stored it (the page loops; the route pair is what a
-#      gate can measure).
+#   5. the hub's own create is still refused, and deleting a subscription removes it from the machine that stored it
+#      (the page loops; the route pair is what a gate can measure).
 #
-# It needs `openssl` (the CA, the certificate and the subscription's key), `node` (the receiver) and `python3` (the
-# SEC1 walk and two `app.db` reads), and no daemon and no image.
+# What it does **not** measure, and why: **the notification a session on the peer used to earn.** This case used to
+# subscribe with a `node` receiver standing in for the phone and prompt the created session, so the payload's `host`
+# and `session_id` were measured rather than claimed. The trigger was the peer's `max_session_tokens = 1` and its stub
+# turn's `budget_exceeded`, and that key went with the tally it counted: a stub-backed peer can produce none of the
+# four triggers the watcher names, and `case_push`'s header says why for each. So the payload's three keys, the
+# signature, the sealed body and the two dispositions are `tests/push.rs`'s until whatever sends a notification
+# regains a trigger. The tap's path — `/hosts/workshop/sessions/<id>`, the same name this case's hop measures — is
+# `web/test/push.test.ts`'s, which is the half no gate can see anyway.
+#
+# It needs `openssl` (the peer's real pair) and `python3` (the four ports and the two `app.db` reads), and no daemon,
+# no image and no `node`.
 case_cross_machine() {
   local name=case_cross_machine root="$repo_root/target/verify-cross-$$"
   local hub_root="$root/hub" peer_root="$root/peer"
   local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
   local hub_data="$hub_root/data" peer_data="$peer_root/data"
   local seed="$hub_root/hosts.toml" tls="$root/tls" projects="$peer_root/projects"
-  local hub_control hub_preview peer_control peer_preview push_port="" port_line
-  local vapid_public vapid_private subscription_public subscription_private_hex subscription_public_hex
-  local auth_b64 auth_hex response body id peer_endpoint hub_endpoint rows received try
+  local hub_control hub_preview peer_control peer_preview
+  local vapid_public vapid_private subscription_public
+  local auth_b64 response body id peer_endpoint hub_endpoint rows try
 
   if ! command -v openssl >/dev/null 2>&1; then
-    printf 'SKIP %s: no openssl to make the receiver certificate and the subscription key (tests/push.rs covers the payload)\n' "$name"
-    return 0
-  fi
-  if ! command -v node >/dev/null 2>&1; then
-    printf 'SKIP %s: no node to run the TLS receiver (tests/push.rs covers the payload keys)\n' "$name"
+    printf 'SKIP %s: no openssl to generate the peer'"'"'s pair (tests/push.rs covers the keys and the signing)\n' "$name"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to ask for four ports, walk the SEC1 keys and read two app.db files\n' "$name"
+    printf 'SKIP %s: no python3 to ask for four ports, walk the SEC1 key and read two app.db files\n' "$name"
     return 0
   fi
 
@@ -6766,14 +6419,13 @@ case_cross_machine() {
   peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   peer_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
 
-  # The peer's pair is **real** — `ecparam`'s own point, walked in `write_sec1_walk` — because the receiver verifies
-  # the token against it and node validates the point (`case_pwa`'s hand-written literal is a *shape*, which is all
-  # that case needs and not enough for this one: `ERR_CRYPTO_INVALID_JWK` is what that difference looks like). The
-  # hub's is the literal, since nothing signs with it here.
+  # The peer's pair is **real** — `ecparam`'s own point, walked in `write_sec1_walk` — because the assertion below
+  # compares the hop's key with the file byte for byte, and a pair that is a shape rather than a point would make that
+  # comparison a claim about a string. The hub's is the literal, since nothing reads it here.
   openssl ecparam -name prime256v1 -genkey -noout -outform DER -out "$tls/vapid.der" ||
     fail "$name/ecparam" "openssl ecparam did not write a key"
   write_sec1_walk
-  read -r vapid_public vapid_private _ _ < <(python3 "$WORK/sec1.py" "$tls/vapid.der")
+  read -r vapid_public vapid_private < <(python3 "$WORK/sec1.py" "$tls/vapid.der")
   [ -n "$vapid_public" ] && [ -n "$vapid_private" ] ||
     fail "$name/vapid" "the generated pair did not parse"
   printf 'public_key = "%s"\nprivate_key = "%s"\n' "$vapid_public" "$vapid_private" \
@@ -6784,31 +6436,15 @@ case_cross_machine() {
     fail "$name/vapid" "could not write the hub's pair"
   chmod 0600 "$peer_data/secrets/vapid.toml" "$hub_data/secrets/vapid.toml"
 
-  # The subscription's own pair: the browser's, and only the receiver can use the private half.
-  openssl ecparam -name prime256v1 -genkey -noout -outform DER -out "$tls/subscription.der" ||
-    fail "$name/ecparam" "openssl ecparam did not write the subscription's key"
-  read -r subscription_public _ subscription_private_hex subscription_public_hex \
-    < <(python3 "$WORK/sec1.py" "$tls/subscription.der")
-  [ -n "$subscription_public" ] && [ -n "$subscription_public_hex" ] ||
-    fail "$name/subscription" "the subscription's key did not parse"
-  auth_hex="$(openssl rand -hex 16)"
-  auth_b64="$(printf '%s' "$auth_hex" | python3 -c \
-    'import base64, sys; print(base64.urlsafe_b64encode(bytes.fromhex(sys.stdin.read())).rstrip(b"=").decode())')"
-  [ -n "$auth_b64" ] || fail "$name/auth" "openssl rand did not answer 16 octets"
+  # The subscription's two keys, in the shapes a browser sends them: an uncompressed P-256 point and 16 octets of
+  # `auth`. Nothing here signs or decrypts — the store is what this case measures — so the values are this case's
+  # choice.
+  subscription_public="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04" + bytes(range(1, 65))).rstrip(b"=").decode())')"
+  auth_b64="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(16))).rstrip(b"=").decode())')"
+  peer_endpoint="https://push.example/peer/1"
+  hub_endpoint="https://push.example/hub/1"
 
-  # The TLS material: a CA and a `localhost` certificate with a `DNS:` SAN (`-verify_hostname` matches the SAN, not
-  # the CN — the landmine).
-  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tls/ca.key" -out "$tls/ca.pem" -days 1 \
-    -subj /CN=VerifyCrossCA >/dev/null 2>&1 || fail "$name/ca" "openssl req did not write a CA"
-  openssl req -newkey rsa:2048 -nodes -keyout "$tls/server.key" -out "$tls/server.csr" \
-    -subj /CN=localhost >/dev/null 2>&1 || fail "$name/cert" "openssl req did not write a CSR"
-  printf 'subjectAltName=DNS:localhost\n' >"$tls/server.ext"
-  openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
-    -CAcreateserial -out "$tls/server.pem" -days 1 -extfile "$tls/server.ext" >/dev/null 2>&1 ||
-    fail "$name/cert" "openssl x509 did not sign the server certificate"
-
-  # The two machines. The peer's own name is the value this story adds, and its budget of one token is what makes its
-  # stub turn end with `budget_exceeded` — the trigger that needs no clock and no real agent.
+  # The two machines. The peer's own name is the value this story adds.
   cat >"$peer_config" <<EOF
 role = "server"
 backend = "stub"
@@ -6818,7 +6454,6 @@ preview_listen = "127.0.0.1:$peer_preview"
 preview_origin = "http://127.0.0.1:$peer_preview"
 projects_root = "$projects"
 max_live_sessions = 2
-max_session_tokens = 1
 idle_stop_min = 0
 min_free_gb = 1
 EOF
@@ -6838,37 +6473,8 @@ idle_stop_min = 0
 min_free_gb = 1
 EOF
 
-  write_push_receiver
-  rm -f "$WORK/cross-received.jsonl"
-  : >"$WORK/cross-received.jsonl"
-  # The receiver's seven arguments are `case_push`'s: the certificate, its key, the log, the **peer's** application
-  # server key (the machine that signs), the subscription's private and public halves, and the `auth` secret the row
-  # was stored with — the same one, because this case subscribes once and never rotates it.
-  node "$WORK/push-receiver.mjs" "$tls/server.pem" "$tls/server.key" "$WORK/cross-received.jsonl" \
-    "$vapid_public" "$subscription_private_hex" "$subscription_public_hex" "$auth_hex" \
-    >"$WORK/cross-receiver.out" 2>"$WORK/cross-receiver.err" &
-  local receiver_pid=$!
-  extra_pid=$receiver_pid
-  for _ in $(seq 1 100); do
-    port_line="$(sed -n 's/^PORT \([0-9]*\)$/\1/p' "$WORK/cross-receiver.out" | sed -n '1p')"
-    [ -n "$port_line" ] && break
-    kill -0 "$receiver_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  if [ -z "$port_line" ]; then
-    kill "$receiver_pid" 2>/dev/null || true
-    fail "$name/receiver" "the push receiver did not bind: $(cat "$WORK/cross-receiver.err")"
-  fi
-  push_port="$port_line"
-  peer_endpoint="https://localhost:$push_port/peer/1"
-  hub_endpoint="https://localhost:$push_port/hub/1"
-
-  # The peer first: its sender is the machine that has to trust a private CA (`SSL_CERT_FILE`, exported for exactly
-  # this boot — the sender passes no `-CAfile` on purpose, ADR-0071). The hub second, because its registry probes the
-  # seeded row at startup.
-  export SSL_CERT_FILE="$tls/ca.pem"
+  # The peer first, because the hub's registry probes the seeded row at startup.
   start_peer "$peer_config" "$peer_data" "$peer_control"
-  unset SSL_CERT_FILE
   start_serve "$hub_config" "$hub_data" "$hub_control"
 
   # ---- 1. each machine's own name and its own key, read through the hop ---------------------------
@@ -6907,7 +6513,7 @@ EOF
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "$name/hub-sub" "POST /api/push/subscribe did not answer"
-  expect_status "$name-hub-sub" "$(answer "$name-hub-sub")" 204
+  expect_status "$name/hub-sub" "$(answer "$name-hub-sub")" 204
   rows="$(python3 - "$peer_data/app.db" <<'PY'
 import sqlite3, sys
 connection = sqlite3.connect(sys.argv[1])
@@ -6954,34 +6560,7 @@ PY
     *) fail "$name/peer-row/status" "the session did not provision on the peer: $body" ;;
   esac
 
-  # ---- 4. a turn on the peer notifies the receiver with the peer's name --------------------------
-  fetch_body "$name-prompt" POST "/api/hosts/workshop/sessions/$id/prompt" \
-    '{"prompt":"go"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name-prompt" "POST /api/hosts/workshop/sessions/$id/prompt did not answer"
-  expect_status "$name-prompt" "$(answer "$name-prompt")" 202
-  received=""
-  for try in $(seq 1 300); do
-    received="$(python3 - "$WORK/cross-received.jsonl" <<'PY'
-import json, sys
-lines = []
-for line in open(sys.argv[1]):
-    record = json.loads(line)
-    payload = record.get("payload")
-    if isinstance(payload, dict) and payload.get("session_id"):
-        lines.append("%s|%s|%s" % (payload.get("host"), payload.get("session_id"), payload.get("kind")))
-print(",".join(lines))
-PY
-)"
-    [ -n "$received" ] && break
-    sleep 0.1
-  done
-  # The payload's `host` is the peer's own name and the id is the session the **hub** created, so the tap's path is
-  # `/hosts/workshop/sessions/<id>` — one machine's session, opened from the hub's origin.
-  check "$name/payload" "workshop|$id|budget_exceeded" "$received"
-
-  # ---- 5. the peer going away is a sentence per session, not an empty list ------------------------
+  # ---- 4. the peer going away is a sentence per session, not an empty list ------------------------
   stop_peer
   fetch "$name-gone" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" \
     "Origin: $control_origin" "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -6997,7 +6576,7 @@ PY
     *) fail "$name/gone/sentence" "the refusal does not name the machine: $body" ;;
   esac
 
-  # ---- 6. the hub's own create is still refused, and a delete still reaches the machine ----------
+  # ---- 5. the hub's own create is still refused, and a delete still reaches the machine ----------
   # The decision this story took: a create names its machine in the **path**, so the hub's own route keeps its
   # `403 sessions_disabled` rather than becoming a proxy (ADR-0074 D3, ADR-0079 D2).
   fetch_body "$name-hub-create" POST /api/sessions \
@@ -7021,7 +6600,7 @@ PY
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "$name/delete-peer" "DELETE on the peer did not answer"
-  expect_status "$name-delete-peer" "$(answer "$name-delete-peer")" 204
+  expect_status "$name/delete-peer" "$(answer "$name-delete-peer")" 204
   rows="$(python3 - "$peer_data/app.db" <<'PY'
 import sqlite3, sys
 connection = sqlite3.connect(sys.argv[1])
@@ -7036,16 +6615,9 @@ PY
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "$name/delete-hub" "DELETE on the hub did not answer"
-  expect_status "$name-delete-hub" "$(answer "$name-delete-hub")" 204
+  expect_status "$name/delete-hub" "$(answer "$name-delete-hub")" 204
 
-  # The two machines are this case's, and the shared boot goes back for the cases after it. So is the receiver: it
-  # has a slot of its own for the teardown even though `extra_pid` was set at its spawn, because *that* slot is one
-  # variable several cases reuse — `case_push` clears it when it is done, and a later case's `extra_pid` is not this
-  # case's node listener. A receiver left here outlives the run on the *green* path and is what the gate found on this
-  # machine five times over (ADR-0089).
-  kill "$receiver_pid" 2>/dev/null || true
-  wait "$receiver_pid" 2>/dev/null || true
-  extra_pid=""
+  # The two machines are this case's, and the shared boot goes back for the cases after it.
   stop_peer
   rm -rf "$root"
   stop_serve
@@ -8291,65 +7863,6 @@ case_exit_classification() {
   remove_session "${name}_removed_victim" "$victim"
 }
 
-# the proof from the artifact: a ceiling under one turn's spend ends the turn that spends it, and
-# the spend is persisted on the row.
-#
-# The ceiling cannot live in the one config the cases above share — with `max_session_tokens` set there,
-# every prompt above would end `budget_exceeded` and a dozen assertions would be reading the budget
-# instead of what they are named for. So this case stops the server and boots the same artifact again on
-# a config and a data root of its own, which is also what makes it own every row it asserts: nothing
-# before it is on that machine, and nothing after it may assume the first boot's state.
-case_token_budget() {
-  local name=case_token_budget response body id
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-
-  stop_serve
-  # The stub's turn reports 1540 tokens (1200 in, 340 out), so 1000 is spent by its `message.end` and
-  # the turn that reported it is the one that ends. No `idle_stop_min`: this boot is
-  # about one policy, and the idle timer would only make the wait longer.
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nmax_session_tokens = 1000\n' "$owner" \
-    >"$WORK/config-budget.toml"
-  start_serve "$WORK/config-budget.toml" "$WORK/data-budget"
-
-  fetch_body "$name" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-budget-1" ||
-    fail "$name/no_answer" "POST /api/sessions did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 202
-  body="$(cat "$WORK/responses/$name.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "$name/id" "the response names no id: $body"
-  wait_for_idle_id "${name}_idle" "$id"
-
-  fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$id/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-
-  # The reason reaches the log, which is the transcript's copy of it. Which of the two endings records
-  # it is the poll's to decide (it may not fall between the message's end and the turn's), so the case
-  # asserts the reason and not the path it took — that half is `tests/token_budget.rs`.
-  fetch_sse_until "${name}_stream" "/api/sessions/$id/events" '"reason":"budget_exceeded"' \
-    "Host: 127.0.0.1" ||
-    fail "${name}_stream/no_answer" "GET /api/sessions/$id/events did not answer"
-  expect_status "${name}_stream" "$(answer "${name}_stream")" 200
-
-  # The row: the reason, the session back in `idle`, and the two counts the writer persisted from the
-  # `message.end` the turn reported.
-  wait_for_reason_id "${name}_row" "$id" budget_exceeded
-  body="$(cat "$WORK/responses/${name}_row.body")"
-  case "$body" in
-    *'"usage_in":1200'*'"usage_out":340'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}_row/usage" "the turn's usage was not persisted on the row: $body"
-      ;;
-  esac
-}
-
 # expected_stop_of <database> <session>: print one row's expected-stop flag, or `none` when the row is
 # gone.
 #
@@ -8371,7 +7884,7 @@ PY
 # project repository once, a second session on the same day adds nothing, the bundle is one git can
 # restore, and the prune keeps the last seven days per project.
 #
-# It boots its own server, like `case_token_budget`: `project_backup` is a config key, and the shared boot must
+# It boots its own server, like `case_push`: `project_backup` is a config key, and the shared boot must
 # keep the default (off) so its creates cost nothing. The backend is `stub`, so the create needs no daemon
 # and no worktree — the bundle is of the host checkout, which is the same path a Docker run would use.
 case_backup() {
@@ -8686,7 +8199,7 @@ SHIM
 # clean. (Before the network step refused outright, naming its story in the reason; now it fails on a
 # daemon that cannot create a network, so the reason names the step instead of a story number.)
 #
-# It boots its own server, like `case_token_budget`: the backend is `docker` and the projects root has to be a
+# It boots its own server, like `case_push`: the backend is `docker` and the projects root has to be a
 # real repository, which the shared boot's stub neither needs nor should carry.
 case_worktree() {
   local name=case_worktree response body id base
@@ -12693,7 +12206,7 @@ case_image_run() {
 # has no daemon, because a note withholds the `ok` line that says something was measured.
 case_smoke() {
   local name=case_smoke root="$repo_root/target/verify-smoke-$$" bin fake
-  local answer code pin usage containers networks proxies_before proxies_after first
+  local answer code pin containers networks proxies_before proxies_after first
   # A second statement, because `local a=$x b=$a/b` expands every word *before* it assigns anything: under `set -u`
   # that is `b: unbound variable`, which is how this case first failed.
   bin="$root/bin"
@@ -12742,9 +12255,6 @@ case_smoke() {
     *) fail "$name/tool" "the replayed turn holds no tool call" ;;
   esac
   check "$name/settled" '{"type":"agent_settled","aborted":false}' "$(printf '%s\n' "$fake" | tail -1)"
-  usage="$(printf '%s\n' "$fake" | grep -o '"totalTokens":[0-9]*' | sed 's/.*://' | sort -n | tail -1)"
-  [ -n "$usage" ] && [ "$usage" -gt 0 ] ||
-    fail "$name/usage" "the replayed turn reports no usage: '$usage'"
 
   # Arm 2: a daemon that answers about itself and refuses to build the smoke image. Exit **1**, the harness's own
   # sentence, and the smoke config on disk carrying the four settings that keep the run off the machine's state.
@@ -16385,10 +15895,10 @@ ensure_projects_root() {
   chmod 0644 "$config" || fail "serve/config" "could not set $config to 0644"
 }
 
-# start_serve [config] [data dir]: boot the artifact and read the values the cases need from its
-# banner. `case_token_budget` boots a second time with a config of its own, so both files are
-# parameters, and so is the banner it reads: a case that ran against the first boot must not read the
-# second's.
+# start_serve [config] [data dir] [port]: boot the artifact and read the values the cases need from its
+# banner. Both files (and a pinned port, for a case that has to name this boot in another machine's config) are
+# parameters because many cases boot a machine of their own, and so is the banner those values are read from: a case
+# that ran against the first boot must not read the second's.
 start_serve() {
   local config="${1:-$WORK/config.toml}" data="${2:-$WORK/data}" listen="${3:-0}" tag=serve
   [ "$data" = "$WORK/data" ] || tag="serve-$(basename "$data")"

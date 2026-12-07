@@ -24,7 +24,7 @@ pub use writer::spawn;
 // The kinds whose payload ADR-0018 and ADR-0019 pin, and the only spelling of each.
 //
 // They live here rather than next to their producer because two modules now name one of them: the stub
-// emits every kind, and the writer reads a `message.end`'s `usage` to keep the session's tally.
+// emits every kind, and the mapping layer names the same kinds for pi's records.
 // A kind its own producer alone names would not need a constant; these do, and a second literal is how
 // the renderer and the producer drift apart. `session.status` is not here: the transitioner is its only
 // producer and `sessions::state::SESSION_STATUS` is its name.
@@ -39,15 +39,14 @@ pub const MESSAGE_SNAPSHOT: &str = "message.snapshot";
 pub const TOOL_START: &str = "tool.start";
 /// A tool call finishing: `{"tool_id", "name", "output"}`.
 pub const TOOL_END: &str = "tool.end";
-/// A message finishing: `{"message_id", "usage": {"in", "out"}, "stop_reason", "tool_calls"}`. The
-/// `usage` is what the writer adds to the session's tally, and it is optional: a backend that cannot
-/// report it — **or that reports a sum of zero**, which is the same thing said twice — emits the frame
-/// without it (ADR-0042). Its two numbers are the message's *cost*: `in` is the prompt including
-/// whatever the provider served from its cache, which is why pi's `cacheRead`/`cacheWrite` are folded into
-/// it (ADR-0042). `stop_reason` and `tool_calls` (the message's
-/// tool-call names, in order) are additive keys added for pi's answers — ADR-0040, amending
-/// ADR-0019's table, and nothing reads them yet: the arguments and output of a call are
-/// `tool.start`/`tool.end`.
+/// A message finishing: `{"message_id", "stop_reason", "tool_calls"}`.
+///
+/// What the message cost is **not** in it. The frame carried a `usage` of pi's own counts, and the writer
+/// added it to the session's two spend columns on every `message.end` (ADR-0027, ADR-0042); with no turn
+/// runner left to compare that tally and no screen that prints it, the key has no reader and no producer
+/// (ADR-0146). `stop_reason` and `tool_calls` (the message's tool-call names, in order) are additive keys
+/// added for pi's answers — ADR-0040, amending ADR-0019's table, and nothing reads them yet: the arguments
+/// and output of a call are `tool.start`/`tool.end`.
 pub const MESSAGE_END: &str = "message.end";
 /// A turn ending: `{}`.
 pub const TURN_END: &str = "turn.end";

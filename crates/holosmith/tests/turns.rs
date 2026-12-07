@@ -305,7 +305,7 @@ async fn the_stream_carries_the_scripts_six_kinds_in_order_and_the_turn_settles(
     );
     assert_eq!(settled, frames.len() - 1, "the settle is the last frame");
 
-    // One message id for the turn, one tool id for its tool call, and the usage on the message.
+    // One message id for the turn and one tool id for its tool call.
     let payload = |index: usize| -> Value {
         serde_json::from_str(&frames[index].data).expect("a payload is JSON")
     };
@@ -358,8 +358,6 @@ async fn the_stream_carries_the_scripts_six_kinds_in_order_and_the_turn_settles(
         .position(|frame| frame.kind.as_deref() == Some("message.end"))
         .expect("a message ends");
     assert_eq!(payload(ended)["message_id"], first.as_str());
-    assert_eq!(payload(ended)["usage"]["in"], 1200);
-    assert_eq!(payload(ended)["usage"]["out"], 340);
 
     served.finish().await.expect("a clean shutdown");
 }
@@ -427,15 +425,13 @@ async fn running(state: &AppState, key: &str) -> Session {
     created
 }
 
-/// The runner a served process would build, with the grace `AppState` gave it and no token ceiling: this
-/// section is about a turn's ownership, and `tests/token_budget.rs` owns the budget.
+/// The runner a served process would build: this section is about a turn's ownership, and the runner has no
+/// policy of its own to configure.
 fn runner(state: &AppState, stub: &StubBackend) -> Turn {
     Turn::new(
         Backends::Stub(stub.clone()),
         Arc::clone(&state.database),
         state.events.clone(),
-        GRACE,
-        None,
     )
 }
 

@@ -391,10 +391,10 @@ mod tests {
         );
     }
 
-    /// The turn itself: deltas, one tool round trip and usage — the three facts the acceptance names, counted over
-    /// the records rather than over the mapping (the mapping is `tests/fake_pi.rs`'s subject).
+    /// The turn itself: deltas and one tool round trip — the two facts the acceptance names, counted over the records
+    /// rather than over the mapping (the mapping is `tests/fake_pi.rs`'s subject).
     #[test]
-    fn a_prompt_replays_a_turn_with_deltas_a_tool_call_and_usage() {
+    fn a_prompt_replays_a_turn_with_deltas_and_a_tool_call() {
         let records = ran("{\"id\":\"turn-1\",\"type\":\"prompt\",\"message\":\"hi\"}\n");
         let count = |kind: &str| {
             records
@@ -410,13 +410,6 @@ mod tests {
             Some(json!("agent_settled")),
             "the turn did not settle"
         );
-        let usage = records
-            .iter()
-            .filter_map(|record| record["message"].get("usage"))
-            .filter_map(|usage| usage.get("totalTokens").and_then(Value::as_u64))
-            .max()
-            .expect("the recording reports usage");
-        assert!(usage > 0, "the recorded usage is all zeroes");
     }
 
     /// EOF is an orderly end, not an error: a delete closes stdin, and the exit classifier must see 0.

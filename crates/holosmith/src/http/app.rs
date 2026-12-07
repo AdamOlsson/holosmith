@@ -148,16 +148,12 @@ impl AppState {
     /// A turn runner wired to this state's backend, database and event writer.
     ///
     /// Here for the same reason as [`Self::provisioner`]: the prompt handler clones the three
-    /// handles a background turn needs in one place. Since it also carries `abort_grace` — the
-    /// ladder's grace, which a turn's ending needs — and the ceiling, a runner cannot be built with a
-    /// bound, or with a budget, the config did not ask for.
+    /// handles a background turn needs in one place, rather than each caller wiring its own.
     pub fn turner(&self) -> Turn {
         Turn::new(
             self.backend.clone(),
             Arc::clone(&self.database),
             self.events.clone(),
-            self.config.abort_grace.into(),
-            self.config.max_session_tokens,
         )
     }
 

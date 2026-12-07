@@ -1,8 +1,9 @@
 // The transcript's rules, folded over synthetic frames. There is no browser on the machine these
 // gates run on, so these are the tests the session screen gets: the wire format the producer
-// emits, the append-or-replace rule per message id, a tool call's own block and order, a message's
-// usage, the turn boundary, the row's resume rule, the sentence a session with no terminal shows in its box
-// (ADR-0145) and the 10k-delta budget (ADR-0018).
+// emits, the append-or-replace rule per message id, a tool call's own block and order, the turn
+// boundary, the row's resume rule, the sentence a session with no terminal shows in its box
+// (ADR-0145) and the 10k-delta budget (ADR-0018). A message's cost is not among them: the screen stops
+// showing a number Holosmith does not compute (ADR-0146).
 //
 // Run with `npm test` in `web/`: node 24's own test runner, which strips the types. No dependency and
 // no lock-file change (ADR-0017). This file sits outside `src`, so `tsc --noEmit` does not typecheck
@@ -42,7 +43,6 @@ import {
   REASON_MAX,
   RESUME_LABEL,
   Transcript,
-  budgetNotice,
   PROJECT_REFUSALS,
   CANCEL_LABEL,
   DELETE_LABEL,
@@ -203,45 +203,16 @@ test("a frame this screen cannot render is dropped, not rendered blank", () => {
     ["message.delta", '{"message_id":"m1","kind":"text"}'],
     // A snapshot without an id names no block, which is the one field it cannot omit.
     ["message.snapshot", '{"text":"done"}'],
-    // A tool call needs its own id, a `message.end` needs its usage, and a kind the page does not
-    // render — a later story's — is ignored without a release, which is the point.
+    // A tool call needs its own id, and a kind the page does not render — a later story's, or
+    // `message.end`, which still has a producer and nothing on this screen to draw — is ignored
+    // without a release, which is the point.
     ["tool.start", '{"message_id":"m1","name":"read_file"}'],
     ["tool.end", '{"tool_id":"","output":"x"}'],
-    ["message.end", '{"message_id":"m1"}'],
-    ["message.end", '{"message_id":"m1","usage":{"in":1}}'],
-    ["message.end", '{"message_id":"m1","usage":[1,2]}'],
-    ["usage", '{"in":1,"out":2}'],
+    ["message.end", '{"message_id":"m1","usage":{"in":1200,"out":340}}'],
     ["", ""],
   ] as const) {
     assert.equal(parseFrame(frame[0], frame[1]), null, `${frame[0]} ${frame[1]}`);
   }
-});
-
-test("a message's end carries its usage, keyed to the message it ends", () => {
-  assert.deepEqual(
-    parseFrame("message.end", '{"message_id":"m1","usage":{"in":1200,"out":340}}'),
-    { type: "usage", messageId: "m1", input: 1200, output: 340 },
-  );
-  const transcript = new Transcript();
-  transcript.apply(delta("m1", "text", "answered"));
-  assert.deepEqual(
-    transcript.apply({
-      type: "usage",
-      messageId: "m1",
-      input: 1200,
-      output: 340,
-    }),
-    [{ op: "usage", messageId: "m1", input: 1200, output: 340 }],
-    "the usage names the message it belongs to and creates no block of its own",
-  );
-  assert.deepEqual(transcript.order(), ["m1"]);
-  // A usage for a message never seen creates its block first, like a snapshot.
-  const unseen = transcript.apply({ type: "usage", messageId: "m2", input: 1, output: 2 });
-  assert.deepEqual(
-    unseen.map((change) => change.op),
-    ["message", "usage"],
-  );
-  assert.deepEqual(transcript.order(), ["m1", "m2"]);
 });
 
 test("a tool call is its own block, in its own order, never a message", () => {
@@ -916,77 +887,6 @@ test("10k deltas are 10k appends into one block, never a re-render", () => {
   assert.deepEqual(transcript.order(), ["m1"]);
 });
 
-test("the budget's sentence needs a settled turn and no reported usage", () => {
-  // Spec item 13's contingency, as a rule. Four cases, and the two that must stay silent are
-  // the two a row's totals cannot tell apart: "no turn has run yet" and "the agent did report usage".
-  assert.equal(
-    budgetNotice({ settled: 0, usage: false }),
-    null,
-    "a session no turn has run in says nothing about usage",
-  );
-  assert.equal(
-    budgetNotice({ settled: 1, usage: true }),
-    null,
-    "a session whose usage was reported says nothing",
-  );
-  assert.equal(budgetNotice({ settled: 2, usage: true }), null);
-  assert.equal(
-    budgetNotice({ settled: 1, usage: false }),
-    "no usage reported — the token budget has nothing to count",
-    "a settled turn that reported no usage is what the screen says so about",
-  );
-});
-
-test("the budget's sentence is not one of the stopped row's sentences", () => {
-  // Two vocabularies, one screen: `stoppedNotice` reassures about work that was preserved, and this
-  // one is about a guard that cannot count. Sharing a word would conflate the two policies.
-  const budget = budgetNotice({ settled: 1, usage: false });
-  assert.notEqual(budget, stoppedNotice("evicted"));
-  assert.notEqual(budget, stoppedNotice("idle_stop"));
-  assert.notEqual(budget, stoppedNotice("forced_abort"));
-});
-
-test("the model counts settled turns and notices a usage frame", () => {
-  // The two facts `budgetNotice` reads, folded from the stream: a `turn.start` is not a settle, a
-  // `message.end` with counts is what "usage was reported" means, and a `message.end` without them
-  // never becomes a frame at all.
-  const transcript = new Transcript();
-  assert.deepEqual(transcript.spend(), { settled: 0, usage: false });
-
-  transcript.apply({ type: "boundary", boundary: "start" });
-  assert.deepEqual(transcript.spend(), { settled: 0, usage: false }, "a turn that started has not settled");
-
-  transcript.apply({ type: "usage", messageId: "m1", input: 1200, output: 340 });
-  transcript.apply({ type: "boundary", boundary: "end" });
-  assert.deepEqual(transcript.spend(), { settled: 1, usage: true });
-  assert.equal(budgetNotice(transcript.spend()), null, "a turn that reported usage says nothing");
-
-  const quiet = new Transcript();
-  quiet.apply({ type: "boundary", boundary: "start" });
-  quiet.apply({ type: "boundary", boundary: "end" });
-  assert.deepEqual(quiet.spend(), { settled: 1, usage: false });
-  assert.equal(budgetNotice(quiet.spend()), "no usage reported — the token budget has nothing to count");
-});
-
-test("a message.end with no usage is dropped, so it cannot claim a spend of zero", () => {
-  // The parse rule the writer's tally and the screen share: no `usage` object is no frame, not a
-  // frame of zeros. A screen that rendered `in 0 · out 0` would say the message was free.
-  assert.equal(parseFrame("message.end", '{"message_id":"m1"}'), null);
-  assert.equal(parseFrame("message.end", '{"message_id":"m1","usage":{}}'), null);
-  assert.equal(parseFrame("message.end", '{"message_id":"m1","usage":{"in":"1","out":2}}'), null);
-  // A count is a non-negative integer, the same rule the writer's tally applies in Rust: a
-  // negative or fractional cost is not a cost, and rendering one would show a number the budget never
-  // added.
-  assert.equal(parseFrame("message.end", '{"message_id":"m1","usage":{"in":-5,"out":340}}'), null);
-  assert.equal(parseFrame("message.end", '{"message_id":"m1","usage":{"in":1.5,"out":340}}'), null);
-  assert.deepEqual(parseFrame("message.end", '{"message_id":"m1","usage":{"in":1200,"out":340}}'), {
-    type: "usage",
-    messageId: "m1",
-    input: 1200,
-    output: 340,
-  });
-});
-
 test("a project's refusal is its sentence alone, and every other answer keeps its code", () => {
   // the project's refusals are about the project, and the story asks the page to explain them in
   // one sentence rather than to show a code the phone cannot act on. The codes are the contract and
@@ -1138,7 +1038,7 @@ test("a tool.end carries the verdict, the duration and the output's own address"
     },
   );
   // A duration that is not a whole number of milliseconds is not a duration: both refusals are the same
-  // rule the usage counts follow (`count`), so a `1.5` renders as "the log did not say" rather than "1.5s".
+  // rule the picture indices follow (`count`), so a `1.5` renders as "the log did not say" rather than "1.5s".
   const fractional = parseFrame(
     "tool.end",
     '{"tool_id":"tool-1","output":"x","status":"ok","duration_ms":1.5}',
@@ -1178,24 +1078,6 @@ test("a tool.end carries the verdict, the duration and the output's own address"
     outputRef: "/api/sessions/0123456789abcdef/tool-output/tool-1",
     images: [],
   });
-});
-
-test("a message.end that reports nothing is the same as one that reports no usage", () => {
-  // ADR-0042's rule, on the client's side of the wire: the producer omits `usage` for a zero sum, so this
-  // parse is what keeps a *durable* row written before the rule from hiding "no usage reported".
-  assert.equal(
-    parseFrame("message.end", '{"message_id":"m1","usage":{"in":0,"out":0}}'),
-    null,
-  );
-  // A prompt served entirely from cache is a real cost, and one count of zero is not silence.
-  assert.deepEqual(parseFrame("message.end", '{"message_id":"m1","usage":{"in":512,"out":0}}'), {
-    type: "usage",
-    messageId: "m1",
-    input: 512,
-    output: 0,
-  });
-  // And the sentence the screen draws for it: a turn settled and nothing was reported.
-  assert.equal(budgetNotice({ settled: 1, usage: false }), "no usage reported — the token budget has nothing to count");
 });
 
 test("a tool.end names the pictures its result carried, and one it cannot link is dropped", () => {

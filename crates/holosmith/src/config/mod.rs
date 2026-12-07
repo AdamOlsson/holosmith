@@ -481,7 +481,6 @@ pub struct Config {
     pub max_live_sessions: u32,
     pub project_backup: bool,
     pub idle_stop_min: u64,
-    pub max_session_tokens: Option<u64>,
     pub abort_grace: Duration,
     pub min_free_gb: u64,
     /// The per-session disk soft cap, in whole GB (spec item 14): a session whose worktree grows past
@@ -550,7 +549,6 @@ impl Default for Config {
             max_live_sessions: 3,
             project_backup: false,
             idle_stop_min: 30,
-            max_session_tokens: None,
             abort_grace: Duration::from_millis(10_000),
             min_free_gb: 20,
             session_disk_soft_gb: 20,
@@ -923,16 +921,6 @@ fn semantic_problems(
              either — raise the number instead)",
         );
     }
-    if config.max_session_tokens == Some(0) {
-        report(
-            &mut problems,
-            document,
-            text,
-            "max_session_tokens",
-            "must be at least 1, or unset for unlimited",
-        );
-    }
-
     for name in &config.allowed_hosts {
         if !is_host_name(name) {
             report(
@@ -1319,7 +1307,6 @@ network_default = true
 max_live_sessions = 4
 project_backup = true
 idle_stop_min = 15
-max_session_tokens = 1000000
 abort_grace = "1500ms"
 min_free_gb = 5
 session_disk_soft_gb = 2
@@ -1491,7 +1478,6 @@ source = "/tmp"
         assert_eq!(config.max_live_sessions, 4);
         assert!(config.project_backup);
         assert_eq!(config.idle_stop_min, 15);
-        assert_eq!(config.max_session_tokens, Some(1_000_000));
         assert_eq!(config.abort_grace, Duration::from_millis(1500));
         assert_eq!(config.min_free_gb, 5);
         assert_eq!(config.session_disk_soft_gb, 2);
@@ -1740,15 +1726,6 @@ source = "/tmp"
         assert_eq!(
             problems_of("agent_toolchains = [\"node\"]\n"),
             "config.toml:1:1: agent_toolchains: unknown key\n1 problem in config.toml\n"
-        );
-    }
-
-    #[test]
-    fn max_session_tokens_must_be_positive_when_it_is_set() {
-        assert_eq!(
-            problems_of("max_session_tokens = 0\n"),
-            "config.toml:1:1: max_session_tokens: must be at least 1, or unset for unlimited\n\
-             1 problem in config.toml\n"
         );
     }
 
@@ -2116,7 +2093,6 @@ source = "/tmp"
         assert_eq!(config.owner, None);
         assert_eq!(config.docker_host, None);
         assert_eq!(config.hosts_seed, None);
-        assert_eq!(config.max_session_tokens, None);
     }
 
     #[test]

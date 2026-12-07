@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn every_unset_optional_is_a_comment_and_not_an_omission() {
         let rendered = rendered(&Config::default());
-        for key in ["owner", "docker_host", "hosts_seed", "max_session_tokens"] {
+        for key in ["owner", "docker_host", "hosts_seed"] {
             assert!(
                 rendered.contains(&format!("# {key} unset\n")),
                 "{key} is missing from:\n{rendered}"
@@ -252,18 +252,15 @@ mod tests {
     #[test]
     fn a_set_optional_renders_as_a_value() {
         let config = Config {
-            max_session_tokens: Some(1000),
+            docker_host: Some("unix:///run/user/1000/docker.sock".to_string()),
             ..Config::default()
         };
         let rendered = rendered(&config);
         assert!(
-            rendered.contains("max_session_tokens = 1000\n"),
+            rendered.contains("docker_host = \"unix:///run/user/1000/docker.sock\"\n"),
             "{rendered}"
         );
-        assert!(
-            !rendered.contains("# max_session_tokens unset"),
-            "{rendered}"
-        );
+        assert!(!rendered.contains("# docker_host unset"), "{rendered}");
     }
 
     #[test]

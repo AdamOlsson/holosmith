@@ -552,13 +552,6 @@ button:disabled {
   opacity: 0.8;
 }
 
-/* A message's usage: a quiet line inside the block it belongs to. */
-.usage {
-  font-size: 0.75rem;
-  opacity: 0.6;
-  margin-top: 0.25rem;
-}
-
 /* The operator's guidance, drawn where it landed in the turn: its own block, marked so it is
    never mistaken for something the agent said, and its text keeps the line breaks the guidance had — the same rule
    `.text` follows. Nothing on this screen sends one any more (steering is typing, ADR-0135 D6), so this block is the

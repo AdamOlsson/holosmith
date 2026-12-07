@@ -127,7 +127,7 @@ async fn message(
         state,
         session,
         MESSAGE_END,
-        json!({"message_id": id, "usage": {"in": 10, "out": 5}}),
+        json!({"message_id": id, "stop_reason": "stop"}),
         at,
     )
     .await;

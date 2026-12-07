@@ -445,7 +445,8 @@ V4, which still asks a container a question.
   create a session, let it reach `idle`, prompt it twice (one prompt that makes it call a tool, one that makes it
   think), and read the transcript back from
   `GET /api/sessions/<id>/events/history?before=<big>&limit=1000`: both `message.delta` kinds, one
-  `tool.start`/`tool.end` pair, `usage` on `message.end`. What is gone is the prompt and the transcript; what is
+  `tool.start`/`tool.end` pair, `usage` on `message.end`. What is gone is the prompt, the transcript and the whole
+  spend line — the frame carries no `usage` and no screen prints a cost (ADR-0146); what is
   **still worth running today** is the half that reads the container rather than the agent: `docker inspect s_<id>`
   must show no provider key in the environment, and the `pi-home` must carry the dummy. That half is a fact about the
   credential path and needs no turn.
