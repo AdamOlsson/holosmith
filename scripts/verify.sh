@@ -3905,14 +3905,13 @@ case_preview() {
   [ -n "$asset" ] || fail "$name/asset" "the app shell names no script: $(cat "$WORK/responses/$name-shell.body")"
   fetch "$name-asset" GET "$asset" "Host: 127.0.0.1" || fail "$name/asset" "GET $asset did not answer"
   expect_status "$name/asset" "$(answer "$name-asset")" 200
-  # Three bytes of the link, each of which a deleted feature takes away: the class the anchor is given
-  # (`className="preview"` — esbuild minifies identifiers, not string literals), the health key it builds its URL
-  # from (`t.preview_origin`), and the host segment itself (the bundle keeps it as `"local"`, and the template
-  # that uses it is one character of arithmetic away from unreadable — the *shape* of the path is
-  # `web/test/copy.test.ts`'s, which is where a rule is tested).
-  for ws in "preview_origin" '"local"' 'className="preview"'; do
-    if ! grep -q -F -- "$ws" "$WORK/responses/$name-asset.body"; then
-      fail "$name/link" "the shipped page carries no $ws: the session screen's preview link is not in it"
+  # The link the page used to draw is gone, and a deletion is measured by what it takes away: neither the health key
+  # it built its URL from (`t.preview_origin`) nor the class the anchor was given (`className="preview"` — esbuild
+  # minifies identifiers, not string literals) is in the shipped bundle any more (ADR-0150). The preview *listener* is
+  # not this case's subject: it is measured below, by its own requests.
+  for ws in "preview_origin" 'className="preview"'; do
+    if grep -q -F -- "$ws" "$WORK/responses/$name-asset.body"; then
+      fail "$name/link" "the shipped page still carries $ws: the session screen's preview link is back"
     fi
     assertions=$((assertions + 1))
   done
@@ -4691,7 +4690,7 @@ case_pwa() {
   # These needles spell `id="…"` while the source spells `element.id = "…"`: they match because Vite minifies the app
   # bundle by default, which strips the spaces. `nav-link` is a **class** and not an id: the header draws one link per
   # other screen, and an id two elements share is not an id.
-  for needle in 'id="nav"' 'nav-link' 'id="computers"' 'id="terminal"' 'id="frames"'; do
+  for needle in 'id="nav"' 'nav-link' 'id="computers"' 'id="terminal"' 'id="box-screen"'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "${name}_asset/settings" "the served bundle does not carry $needle"
     assertions=$((assertions + 1))

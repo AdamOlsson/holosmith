@@ -1,5 +1,10 @@
 # The Computers screen reads each machine over the hop it already forwards with
 
+**Amended by ADR-0150:** D4's rule is retired on the client side. The app draws no preview link, so `previewUrl`,
+`previewPath` and `previewShown` are gone; the listener, its config keys and the forwarding the rest of this ADR
+describes are untouched — the hop a browser can still take by hand is the server's, and `health.preview_origin` is
+still the fifth key of `/api/health`.
+
 This is item 4's *other* half. The registry landed, the forwarding, the trust — and
 the page still knew nothing about machines at all: `web/src/main.ts` fetched `/api/sessions` and
 `/api/sessions/<id>`, built the preview link from **this** machine's `health.preview_origin`, and every affordance

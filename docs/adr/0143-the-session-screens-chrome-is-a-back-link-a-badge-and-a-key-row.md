@@ -1,5 +1,12 @@
 # The session screen's chrome is a back link, a badge and a key row
 
+**Amended by ADR-0149:** nothing is drawn below the terminal. The machine's frames block and its placeholder are gone,
+and the pane's own sentence is the row above the box rather than the row under it — so the only row beneath the pane is
+D2's key row, which is the last row of the screen rather than one chrome row among several.
+
+**Amended by ADR-0150:** the meta row of facts and the preview link it ended in are gone from the session screen, so
+D1's "the meta row with the preview link ... stays where it was" no longer describes it.
+
 **Amended by ADR-0147:** `transcript.ts` no longer exists. The file it names as the home of a screen's rules is
 `web/src/copy.ts`, which keeps the sentences, labels and paths and loses the fold; `resumeOffered` and `stateText` live
 there, and the scroll latch the composer's removal left behind (`web/src/scroll.ts`) went with the transcript.

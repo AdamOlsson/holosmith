@@ -61,10 +61,6 @@ import {
   isLocalRow,
   lastCheckText,
   LOCAL_HOST,
-  networkText,
-  previewOffered,
-  previewPath,
-  previewUrl,
   sessionActionPath,
   sessionCounts,
   sessionCountsText,
@@ -80,7 +76,6 @@ import {
   uptimeText,
   relativeTime,
   reachText,
-  previewShown,
   type SessionState,
   CI_WARNING,
   DIRTY_MERGE_REASON,
@@ -465,63 +460,6 @@ test("the project refusals are four codes, not one code and four sentences", () 
       "worktree_config_enabled",
     ],
   );
-});
-
-test("the Internet-access phrase is two words, and neither promises a route", () => {
-  // spec item 2's checkbox is **topology**, so the page must not describe it as a setting with a direct
-  // route behind it. The assertions are about what each case *claims*, because a phrase that read the same either
-  // way would make the checkbox look inert — which is the bug the story is about.
-  assert.equal(networkText(true), "internet on");
-  assert.equal(networkText(false), "internet off");
-  assert.notEqual(networkText(true), networkText(false));
-  for (const phrase of [networkText(true), networkText(false)]) {
-    // The feature's name is the checkbox's label, not the state's: "internet access" would not say which way it
-    // is set, and it is not what the session screen's own span has ever said.
-    assert.doesNotMatch(phrase, /access/i, phrase);
-    // Nor a configuration: the environment is identical in both cases (ADR-0045), so naming one would be a lie
-    // about the difference and would send an operator looking for something to change.
-    assert.doesNotMatch(phrase, /HTTPS_PROXY|http_proxy|environment variable/i, phrase);
-  }
-});
-
-// ---- the preview link --------------------------------------------------------------
-
-// The session screen's link to what the agent built is the preview listener's own origin plus the path the
-// listener parses. Two rules, because either half can be wrong on its own: the host segment (that is the
-// listener's, not the page's) and which states offer a link at all.
-test("a preview path spells the host segment the listener parses", () => {
-  assert.equal(previewPath(LOCAL_HOST, "0123456789abcdef"), "/local/0123456789abcdef/");
-  assert.equal(LOCAL_HOST, "local");
-  assert.equal(previewPath(LOCAL_HOST, "0123456789abcdef").startsWith(`/${LOCAL_HOST}/`), true);
-  // Another machine's preview: the first segment is the **row's** name, because the listener that serves it is
-  // this machine's and it is the one that forwards (ADR-0076 D4).
-  assert.equal(previewPath("workshop", "0123456789abcdef"), "/workshop/0123456789abcdef/");
-});
-
-test("a preview URL is the origin and the path, with one slash between them", () => {
-  const id = "0123456789abcdef";
-  for (const origin of ["https://machine.tailnet.ts.net:8444", "https://machine.tailnet.ts.net:8444/"]) {
-    assert.equal(
-      previewUrl(origin, LOCAL_HOST, id),
-      `https://machine.tailnet.ts.net:8444/local/${id}/`,
-      origin,
-    );
-  }
-  assert.equal(
-    previewUrl("http://localhost:8081", LOCAL_HOST, id),
-    `http://localhost:8081/local/${id}/`,
-  );
-});
-
-test("a preview is offered exactly by the states that have a container", () => {
-  const offered: SessionState[] = ["starting", "running", "idle"];
-  const hidden: SessionState[] = ["stopped", "error", "deleting"];
-  for (const state of offered) {
-    assert.equal(previewOffered(state), true, state);
-  }
-  for (const state of hidden) {
-    assert.equal(previewOffered(state), false, state);
-  }
 });
 
 // ---- what a delete keeps (spec item 9) ------------------------------------------------
@@ -956,18 +894,11 @@ test("only a busy row earns the forced retry", () => {
   assert.notEqual(HOST_FORCE_LABEL, "Remove");
 });
 
-test("which roles forward, and therefore which offer a remote preview", () => {
+test("which roles forward another machine's requests", () => {
+  // A `server` forwards nothing, so the page shows it its own data only (ADR-0074). The other two are front doors.
   assert.equal(forwards("hub"), true);
   assert.equal(forwards("both"), true);
   assert.equal(forwards("server"), false);
-  for (const state of ["starting", "idle", "running"] as SessionState[]) {
-    assert.equal(previewShown(state, LOCAL_HOST, "server"), true, state);
-    assert.equal(previewShown(state, "workshop", "server"), false, state);
-    assert.equal(previewShown(state, "workshop", "hub"), true, state);
-  }
-  for (const state of ["stopped", "error", "deleting"] as SessionState[]) {
-    assert.equal(previewShown(state, LOCAL_HOST, "hub"), false, state);
-  }
 });
 
 test("a hub-only machine offers no new-session affordance for itself", () => {

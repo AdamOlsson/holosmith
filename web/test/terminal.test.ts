@@ -75,7 +75,12 @@ function declarations(text: string): Map<string, string> {
 }
 
 // What the stub emulator was made with and told, which is everything the pane's interface is.
-type Options = { theme: Record<string, string>; fontFamily: string; cursorBlink: boolean };
+type Options = {
+  theme: Record<string, string>;
+  fontFamily: string;
+  fontSize: number;
+  cursorBlink: boolean;
+};
 
 /**
  * The pane's four parts, all stubbed: the emulator (which records what it was made with and what it was written), the
@@ -281,6 +286,16 @@ test("the cell's font is the sheet's monospace stack", () => {
   open(BOX, seam);
   assert.equal(made[0].options.fontFamily, light.get("--mono"));
   assert.notEqual(light.get("--mono"), "");
+});
+
+test("the cell is smaller than the library's default, so a phone reads more of the screen", () => {
+  const { light } = sheet();
+  const { seam, made } = parts(640, light);
+  open(BOX, seam);
+  // The library's own cell is 15 px, and the pane asks for 70% of it at the nearest integer. A whole number because a
+  // cell is what the emulator divides its box by, and 10.5 px is not a cell.
+  assert.equal(made[0].options.fontSize, 11);
+  assert.equal(Number.isInteger(made[0].options.fontSize), true);
 });
 
 test("a byte written reaches the emulator unchanged, including one that is not text", () => {

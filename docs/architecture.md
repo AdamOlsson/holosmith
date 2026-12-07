@@ -77,5 +77,6 @@ unit, and the tailnet is the authority that presses — [ADR-0110](adr/0110-a-pr
 **A project is a repository directly inside `projects_root`** with a real `.git` directory; submodules and
 `extensions.worktreeConfig` are refused with `422 git_not_directory`, because those are the shapes that cannot be
 mounted safely. Worktrees are made under `<projects_root>/.worktrees/<id>`. The new-session form asks for the
-project's directory name, the model and thinking level, and whether the session gets Internet access; a dev server the
-agent starts is linked on the session screen (the preview listener, port 8081).
+project's directory name, the model and thinking level, and whether the session gets Internet access. A dev server the
+agent starts is served by the preview listener (`preview_listen`, port 8081) at `/<host>/<id>/…`; the app draws no
+link to it (ADR-0150), so reaching one is a URL an operator types.

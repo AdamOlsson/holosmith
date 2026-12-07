@@ -153,6 +153,11 @@ export type VisiblePage = {
   watch(element: HTMLElement, listener: () => void): () => void;
 };
 
+// The cell's size in pixels, and the one number that decides how much of the pty a phone can see: the emulator divides
+// its box by a cell, so a smaller cell is more columns and more rows of the agent's screen rather than a smaller picture
+// of the same one. The library's own default is 15 px, and 70% of it is 10.5 — 11 at the nearest integer.
+const CELL_FONT_PX = 11;
+
 /**
  * What a pane draws with.
  *
@@ -164,6 +169,7 @@ export type Seam = {
   terminal: new (options: {
     theme: ScreenTheme;
     fontFamily: string;
+    fontSize: number;
     cursorBlink: boolean;
   }) => Emulator;
   fit: new () => { fit(): void };
@@ -266,6 +272,7 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
   const emulator = new seam.terminal({
     theme: theme(palette(seam.styles)),
     fontFamily: mono(seam.styles),
+    fontSize: CELL_FONT_PX,
     cursorBlink: true,
   });
   const fitter = new seam.fit();

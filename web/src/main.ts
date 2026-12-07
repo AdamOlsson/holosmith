@@ -6,9 +6,9 @@
 //
 // The screen's words and paths are `copy.ts`'s — every sentence it prints is a pure function tested without a DOM.
 // The terminal's own rules are two modules: the pane is `terminal.ts`'s (ADR-0142) and the keystrokes a phone
-// cannot type are `keys.ts`'s (ADR-0143). What the event stream still carries is the machine's own frames — a
-// `session.status` per transition and an `error` per policy — and they are drawn beside the pane rather than folded
-// into a transcript (ADR-0147).
+// cannot type are `keys.ts`'s (ADR-0143). What the event stream still carries is `session.status`, one frame per
+// transition, and nothing the agent printed (ADR-0147): a screen reads it to patch the badge and the box, and the
+// agent's own output reaches it as bytes in the pane.
 
 import {
   CANCEL_LABEL,
@@ -54,12 +54,9 @@ import {
   mergeBlocked,
   mergedNotice,
   modelPrefill,
-  networkText,
   ownLabel,
   paneText,
   preselectedTarget,
-  previewShown,
-  previewUrl,
   publishQuestion,
   publishVisible,
   publishedNotice,
@@ -130,8 +127,6 @@ type Health = {
   // own. The create form's first option is labelled with it, so the string a forwarded call is built from is one the
   // operator can see.
   machine_name: string;
-  // The origin a session's preview is served on: the listener's own origin, never the control one.
-  preview_origin: string;
   // Whether this machine is refusing new work while it waits for its turns and a restart. The Service screen draws it
   // beside the version, and withholds the promotion button while it is set.
   draining: boolean;
@@ -1298,44 +1293,16 @@ function serviceSection(
 
 // ---- the session screen ----------------------------------------------------------
 
-// The one kind of frame this screen draws as a block: a machine policy ended or stopped something and said why.
-// `session.status` is the other kind it reads, and it patches the badge and the box rather than adding a block.
-// The kinds are `crates/holosmith/src/events/mod.rs`'s spellings; the transcript's other seven retired with it
-// (ADR-0147), so a page that still listened for them would be waiting for producers that no longer exist.
-const SESSION_ERROR = "error";
-
-// One `error` frame's payload, as the server composes it: the code (the same word the row's `status_reason` carries)
-// and the sentence a screen shows.
-type ErrorFrame = { code: string; message: string };
-
-// Parse one `error` payload, or `null` for anything this screen cannot draw. A frame with no sentence is dropped
-// rather than drawn as an empty block, and a missing `code` is `""` — the sentence is what the operator reads.
-function parseErrorFrame(data: string): ErrorFrame | null {
-  let fields: unknown;
-  try {
-    fields = JSON.parse(data);
-  } catch {
-    return null;
-  }
-  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
-    return null;
-  }
-  const record = fields as Record<string, unknown>;
-  const message = record["message"];
-  if (typeof message !== "string" || message === "") {
-    return null;
-  }
-  const code = record["code"];
-  return { code: typeof code === "string" ? code : "", message };
-}
-
-// The nodes the stream writes into, bundled so its signature says what it needs: the frame container and its
-// placeholder, the one way a state change patches the screen, and the line that says the machine stopped answering.
+// The nodes the stream writes into, bundled so its signature says what it needs: the one way a state change patches
+// the screen, and the line that says the machine stopped answering.
+//
+// **The one kind it reads is `session.status`**, and there is no second: the log's `error` frame, whose one producer is
+// the disk cap (ADR-0069), is answered by the `session.status` transition the same stop writes, and the sentence a
+// screen shows for it is the box's — the row's `status_reason` (ADR-0149). A page that folded a machine frame into a
+// block of its own would be a second renderer of the same news, below a terminal that is already the record.
 type StreamTarget = {
-  frames: HTMLElement;
-  placeholder: HTMLElement;
-  // The one way a `session.status` frame patches the screen: the badge, the preview link, the Changes sheet and the
-  // box. The pane is not a reader: a terminal's state is its bytes.
+  // The one way a `session.status` frame patches the screen: the badge, the Changes sheet and the box. The pane is not
+  // a reader: a terminal's state is its bytes.
   showState: (state: SessionState, reason: string | null) => void;
   lost: HTMLElement;
 };
@@ -1347,12 +1314,12 @@ type StreamTarget = {
 // There is no fold and no paging: the replay is the session's whole log, which holds a `session.status` per
 // transition and an `error` per policy — tens of rows, because nothing the agent printed is in it (ADR-0147).
 function openSessionStream(host: string, id: string, target: StreamTarget): void {
-  const { frames, placeholder, showState, lost } = target;
+  const { showState, lost } = target;
   const source = new EventSource(streamPath(host, id));
   openSources.add(source);
 
   // A connection that fails is not a frame: `EventSource` dispatches a plain `Event` named `error` and retries on
-  // its own, and a machine that went away leaves the frames below as the last thing it sent. The sentence says
+  // its own, and a machine that went away leaves the record below as the last thing it sent. The sentence says
   // exactly that rather than letting a stale screen read as live (ADR-0017).
   source.addEventListener("error", (event) => {
     if (!(event instanceof MessageEvent)) {
@@ -1362,31 +1329,6 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
   });
   source.addEventListener("open", () => {
     lost.hidden = true;
-  });
-
-  source.addEventListener(SESSION_ERROR, (event) => {
-    // `error` is the one name the platform uses as well as the server: an `EventSource` dispatches a plain `Event`
-    // of that type when its own connection fails, and that is not a stored frame.
-    if (!(event instanceof MessageEvent)) {
-      return;
-    }
-    const frame = parseErrorFrame(event.data as string);
-    if (frame === null) {
-      return;
-    }
-    if (placeholder.isConnected) {
-      placeholder.remove();
-    }
-    lost.hidden = true;
-    // One frame, one block, nothing continues it: the code is kept as a data attribute rather than shown, because
-    // `disk_quota` is a word for a client and the sentence is for the operator.
-    const block = make("article", "session-error");
-    block.dataset.code = frame.code;
-    block.append(
-      make("div", "session-error-label", "Stopped by the machine"),
-      make("div", "session-error-text", frame.message),
-    );
-    frames.append(block);
   });
 
   source.addEventListener("session.status", (event) => {
@@ -2423,9 +2365,9 @@ async function sendDelete(dialog: HTMLDialogElement, force: boolean): Promise<vo
   }
 }
 
-// `host` is the machine the session lives on, from the address: the preview link's first segment names
-// it, every request the screen makes is made against it, and the meta line says whose session this is — the list's
-// grouping is gone on a screen that shows one row.
+// `host` is the machine the session lives on, from the address: it is the segment between `hosts` and `sessions` in
+// the page's own path, and the first argument of every request the screen makes — a page spells nothing against a
+// machine it was not told about.
 // What a session's page draws when the machine that owns it did not answer.
 //
 // Not a bare notice: the operator came here from the list, so the screen keeps the way back and the name of the
@@ -2475,12 +2417,13 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 // answer and then patched by `session.status`, so a reconnect has nothing to reconcile; the row that is not live still
 // opens a stream, because this is the screen the operator asked by name.
 //
-// **What the chrome is, and what it is not.** A back link in the head, the badge and its reason, the meta row with the
-// preview link, the Changes sheet, the box (the sentence a state earns, and the terminal or its record under it), the
-// key row under a live pane, and the machine's own frames below it. What is *not* here is a prompt box: typing happens in
-// the terminal, so the screen composes no keystroke and no prompt of its own — and the Changes sheet no longer composes
-// one either: its two request buttons are Merge and Publish, and the agent's half (a commit, a resolved conflict) is
-// typed in the pane (ADR-0064 D10, ADR-0065 D4, ADR-0147 D5).
+// **What the chrome is, and what it is not.** A back link in the head, the badge and its reason, the Changes sheet,
+// the box (the sentence a state earns, and the terminal or its record under it), and the key row under a live pane —
+// which is the last thing on the screen, because nothing is drawn below the terminal (ADR-0149) and no facts row is
+// drawn above it (ADR-0150). What is *not* here is a prompt box: typing happens in the terminal, so the screen composes
+// no keystroke and no prompt of its own — and the Changes sheet no longer composes one either: its two request buttons
+// are Merge and Publish, and the agent's half (a commit, a resolved conflict) is typed in the pane (ADR-0064 D10,
+// ADR-0065 D4, ADR-0147 D5).
 //
 // **Resume is here as well as on the row** (ADR-0145): a session with no terminal has a box whose sentence is the whole
 // of what the screen can say about it, and an operator reading "a resume provisions it again" should not have to go back
@@ -2508,28 +2451,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const head = make("div", "session-head");
   const badge = make("span", "state", stateText(session.status, session.status_reason));
   head.append(back, make("span", "project", session.project), badge);
-
-  // The link to what the agent built, on the preview listener's own origin (spec item 3). It is drawn
-  // from the state, so a session whose container is gone does not offer a page nobody is serving — and it is
-  // patched by the same callback that patches the badge, so a session that stops stops offering it.
-  const preview = document.createElement("a");
-  preview.className = "preview";
-  preview.href = previewUrl(health.preview_origin, host, session.id);
-  preview.textContent = "preview ↗";
-  preview.rel = "noreferrer";
-  preview.target = "_blank";
-
-  const meta = make("div", "session-meta");
-  meta.append(
-    make("span", "host", hostLabel(host)),
-    make("span", "id", session.id),
-    make("span", "model", session.model),
-    make("span", "level", `thinking ${session.thinking}`),
-    make("span", "network", networkText(session.network)),
-    make("span", "activity", `active ${relativeTime(session.last_active_at, secondsNow())}`),
-    preview,
-  );
-  preview.hidden = !previewShown(session.status, host, health.role);
 
   const lost = make("p", "notice");
   lost.id = "stream-lost";
@@ -2563,13 +2484,14 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   boxScreen.id = "box-screen";
   terminal.append(boxHead, boxScreen);
 
-  // The line a pane's own sentences are written on, a sibling of the box and not a part of it: a close code is about the
-  // connection, and the box's header is about the session's state. Two of the pane's channels are answered from the
-  // state — the terminal's own ending, whose `1000` is the moment a stopped session's sentence describes, and the machine
-  // opening no pane at all — because the four states with a sentence of their own have already said what became of this
-  // session in the box's head; those two are written only where the state says nothing, and taken back when it says
-  // (`endedFromPane`, `refusedFromPane`, `noticeEnded`). A connection's sentence is the other way round: it speaks in
-  // every state, because a connection that dropped is news the row cannot carry.
+  // The line a pane's own sentences are written on, a sibling of the box and not a part of it, and **above** it rather
+  // than under it: a close code is about the connection, and the box's header is about the session's state — and a
+  // sentence drawn under the terminal is the one thing this screen does not do (ADR-0149). Two of the pane's channels
+  // are answered from the state — the terminal's own ending, whose `1000` is the moment a stopped session's sentence
+  // describes, and the machine opening no pane at all — because the four states with a sentence of their own have
+  // already said what became of this session in the box's head; those two are written only where the state says
+  // nothing, and taken back when it says (`endedFromPane`, `refusedFromPane`, `noticeEnded`). A connection's sentence is
+  // the other way round: it speaks in every state, because a connection that dropped is news the row cannot carry.
   const terminalNotice = make("p", "notice");
   terminalNotice.id = "terminal-notice";
   terminalNotice.hidden = true;
@@ -2587,17 +2509,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const drain = make("p", "notice");
   drain.id = "drain";
   drain.hidden = true;
-
-  // The machine's own frames, under the pane: a policy stop, or a drain, with the sentence the server composed. The
-  // agent's output is not here — it is the terminal above (ADR-0147).
-  const frames = make("div", "frames");
-  frames.id = "frames";
-  const placeholder = make(
-    "p",
-    "empty",
-    "Nothing yet: a session the machine itself stops — its disk cap, a restart — says so here. The agent's output is the terminal above.",
-  );
-  frames.append(placeholder);
 
   // The key row's arming, made once and shared with the pane: the keystrokes the *pane* reports spend it as well as the
   // row's own buttons, and two of them would be two keyboards. Nothing is drawn for a session on another machine — a key
@@ -2768,7 +2679,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     }
   }
 
-  // The one place a state change patches the screen: the badge, the preview link, the Changes sheet and the box. Two
+  // The one place a state change patches the screen: the badge, the Changes sheet and the box. Two
   // writers of one state is the blocker the review found, so it is one function — and the sheet is the reader that
   // *acts* on the transition: a turn ending is what moves the branch, so it re-reads. The delete affordance is not one
   // of the readers: it is a button on a list row, and the row it was pressed from is what the answer patches
@@ -2777,7 +2688,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     shown.status = state;
     shown.reason = reason;
     badge.textContent = stateText(state, reason);
-    preview.hidden = !previewShown(state, host, health.role);
     changes.update(state);
     changes.refresh();
     drawBox(state, reason);
@@ -2786,18 +2696,16 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
-  // The box, then the keys that type into it, then the pane's own notice: one block, in the order a phone reads it, and
-  // the box is the column's flexible child (`style.css`).
-  section.append(head, meta, drain, changes.element, lost, terminal, keys);
-  // The machine's frames are not a second renderer of the terminal's output: what the event stream still produces is
-  // the machine's own news, and the agent's output reaches the screen as bytes in the pane above.
-  section.append(terminalNotice, frames);
+  // The chrome, then the box, then the keys that type into it: one block, in the order a phone reads it, and the box is
+  // the column's flexible child (`style.css`). The pane's own notice is above the box and the key row is the last row
+  // of the screen, so a session that has a terminal has nothing under it but the keys (ADR-0149).
+  section.append(head, drain, changes.element, lost, terminalNotice, terminal, keys);
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
   // The box is decided here rather than with the nodes, for the same reason the pane opens here: a box that is not in the
   // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
   // says, so a reload and a transition go through one writer.
   drawBox(session.status, session.status_reason);
-  openSessionStream(host, session.id, { frames, placeholder, showState, lost });
+  openSessionStream(host, session.id, { showState, lost });
 }
 
 // The sessions list: one group per machine, and the create form only where this machine can create.

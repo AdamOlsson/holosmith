@@ -327,27 +327,10 @@ export function resumeSessionLabel(id: string): string {
   return `Resume session ${id}`;
 }
 
-// What a session's Internet access says on its screen.
+// The host name this machine uses for its own sessions (GLOSSARY's **Local**).
 //
-// Spec item 2's checkbox is **topology, not configuration** (ADR-0045, ADR-0046): the container carries the same
-// `HTTPS_PROXY` either way, and what changes is whether this machine's egress proxy is joined to the session's own
-// network. So the phrase is about the choice and not about a setting an operator could go and find — and it is a
-// function with a test rather than a ternary in `main.ts` because that is where this file keeps every sentence a
-// screen shows (`stateText`, `stoppedNotice`, `createFailure`), and because the two spellings of "on" and "off"
-// are exactly the pair a later edit drifts apart.
-export function networkText(network: boolean): string {
-  return network ? "internet on" : "internet off";
-}
-
-// The host name this machine uses for its own sessions (spec item 3, GLOSSARY's **Local**).
-//
-// The preview listener serves `/<host>/<id>/…` and refuses every other host name, so a link out of the session
-// screen has to spell the segment the way the listener parses it. That is why the name and the shape are
-// rules in this file rather than two strings in `main.ts`: a link and a listener that disagree are a 404 a
-// browser shows and nothing explains.
-//
-// Since the segment is also *whose* session it is: a hub's preview listener forwards `/<peer>/<id>/…` to
-// the machine that owns the session (ADR-0074), so one word is both "which machine" and "which listener".
+// It is the one word that means *this* machine: `apiPath` shortens it into `/api/…` and `sessionHref` into
+// `/sessions/…`, and the API agrees — `/api/hosts/local/<rest>` is a `308` to `/api/<rest>` (ADR-0076).
 export const LOCAL_HOST = "local";
 
 // --- the machine a request is for (ADR-0076) ---------------------------------------------
@@ -385,44 +368,10 @@ export function sessionHref(host: string, id: string): string {
     : `/hosts/${encodeURIComponent(host)}/sessions/${encodeURIComponent(id)}`;
 }
 
-// The path a session's preview is served at, on the preview origin.
-//
-// The first segment is the **row's** name, not always `local`: this machine's preview listener is the one the
-// browser talks to, and it is the listener that forwards a peer's previews (ADR-0074). A machine that forwards
-// nothing offers no remote preview at all — see `previewShown`.
-export function previewPath(host: string, id: string): string {
-  return `/${encodeURIComponent(host)}/${encodeURIComponent(id)}/`;
-}
-
-// The whole URL the session screen links to: the preview origin — which only the server knows, and which it
-// publishes as `GET /api/health`'s fifth key — and then the path. A trailing slash on the origin is folded so a
-// configured `https://host/` and `https://host` cannot make two different links.
-//
-// The origin is always **this** machine's: the hub's preview listener is the front door, and the row's measured
-// `preview` origin is where the *hub* forwards to, never where a browser goes (ADR-0076 D4).
-export function previewUrl(origin: string, host: string, id: string): string {
-  return `${origin.replace(/\/+$/, "")}${previewPath(host, id)}`;
-}
-
-// Whether the session screen offers a preview: a session that has (or is getting) a container may have a dev
-// server in it, and one that has none cannot. Offering a link to a session with no container would be a dead
-// page an operator has to diagnose; hiding it from a `starting` session would hide the one link they came for,
-// because the agent's build usually appears before the session settles.
-export function previewOffered(state: SessionState): boolean {
-  return state === "starting" || state === "running" || state === "idle";
-}
-
-// Which roles forward another machine's requests and previews (spec Roles, `Role` in the config).
+// Which roles forward another machine's requests (spec Roles, `Role` in the config). The app asks it wherever a
+// peer's data would otherwise be shown as if it were this machine's (ADR-0074).
 export function forwards(role: string): boolean {
   return role === "hub" || role === "both";
-}
-
-// Whether the session screen offers the preview link at all: this machine's own session always does, and another
-// machine's only where this machine is a front door for it. A `server` role forwards nothing (ADR-0074), so a
-// link from it into a peer's preview would be a page nobody serves — and the peer's own preview listener would
-// refuse the browser's address anyway (ADR-0075).
-export function previewShown(state: SessionState, host: string, role: string): boolean {
-  return previewOffered(state) && (host === LOCAL_HOST || forwards(role));
 }
 
 // Where the stream is. One spelling, so the list and the screen cannot ask for different paths,
@@ -997,7 +946,7 @@ export function registryMissing(sentence: string): string {
 
 // A session page whose machine went away **while the page was open**. The read that drew the screen
 // succeeded, so there is no reply to quote; the stream's own connection failing is the observation, and a screen kept
-// populated after it is a claim this machine cannot make (ADR-0017). The frames are left where they are — they are
-// what the machine last said — and this sentence says so above them.
+// populated after it is a claim this machine cannot make (ADR-0017). The record is left where it is — it is what the
+// machine last said — and this sentence says so above it.
 export const STREAM_LOST =
   "this machine stopped answering: what is below is the last thing it sent before it went";

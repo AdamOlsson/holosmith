@@ -72,10 +72,10 @@ body {
   color: var(--screen-ink);
 }
 
-/* No page-level scroll on the session screen (ADR-0143 D1): the terminal scrolls its own scrollback and the frames
-   their own few lines, and a page that also moved under a finger already scrolling the pane is two scrollers for one
-   gesture. `:has` rather than a class the screen sets, because every other screen *is* a document that scrolls: a class
-   left on `body` by a screen that forgot to remove it is a bug that only shows up on the screen after it. */
+/* No page-level scroll on the session screen (ADR-0143 D1): the terminal scrolls its own scrollback, and a page that
+   also moved under a finger already scrolling the pane is two scrollers for one gesture. `:has` rather than a class the
+   screen sets, because every other screen *is* a document that scrolls: a class left on `body` by a screen that forgot
+   to remove it is a bug that only shows up on the screen after it. */
 body:has(> #app > .session-screen) {
   overflow: hidden;
 }
@@ -208,6 +208,8 @@ section {
   text-align: right;
 }
 
+/* The session screen's facts row is gone (ADR-0150), and this is the *list* row's: the id, the model and when the
+   session was last active, in one dimmed line under the row's head. */
 .session-meta {
   display: flex;
   flex-wrap: wrap;
@@ -218,14 +220,6 @@ section {
 
 .id {
   font-family: ui-monospace, monospace;
-}
-
-/* The session screen's link to what the agent built, on the preview listener's own origin. It sits in
-   the meta row with the other facts about the session — and inherits that row's `opacity`, which a group setting
-   cannot be undone by a child, so the underline is what marks it as the one thing there you can open. It is
-   hidden by the page when the session has no container. */
-.preview {
-  text-decoration: underline;
 }
 
 .step,
@@ -297,7 +291,7 @@ button:disabled {
 }
 
 
-/* The session screen: the terminal, the chrome around it, and the machine's own frames beneath it (ADR-0143). */
+/* The session screen: the terminal, and the chrome around it (ADR-0143). */
 .session-link {
   color: inherit;
   text-decoration: none;
@@ -339,11 +333,11 @@ button:disabled {
    it are one surface. `overflow: hidden` is the box's own promise that the grid fits in it rather than spilling over
    the key row under it.
 
-   The floor is the pane's, and it is why the frames below yield rather than the other way round: `12rem` is a
+   The floor is the pane's, and it is what the chrome above yields to rather than the other way round: `12rem` is a
    desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the keys below have already
    taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
    `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a clipped
-   empty box with the frames keeping the height.
+   empty box with the chrome keeping the height.
 
    The box is a column of two rows since ADR-0145: the head, which is what a state with no terminal behind it says, and
    the screen the pane draws in. A live session's head is empty and costs nothing; a stopped or failed one draws its
@@ -410,15 +404,6 @@ button:disabled {
   overflow: hidden;
 }
 
-/* The machine's frames are the small half of this screen — a policy stop, a drain, and nothing the agent printed — so
-   the block is the child that gives its height away: it may grow to `6rem` of lines while it has content, and it
-   shrinks to nothing before the pane loses a row (ADR-0142 D6). */
-.session-screen > .frames {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 6rem;
-}
-
 .session-screen .session-head {
   align-items: baseline;
 }
@@ -459,37 +444,6 @@ button:disabled {
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
-}
-
-.frames {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 1rem 0;
-  max-height: 60vh;
-  overflow-y: auto;
-  /* A growing block must not push the keys off a phone's screen. */
-  overscroll-behavior: contain;
-}
-
-/* A machine policy ending the session: the per-session disk cap's `error` frame. Drawn like a turn
-   error's — the machine acted, not the operator — in the same red, because both are the server saying it had
-   to stop something. Its own class so the two can diverge, and so the label can say which policy it was. */
-.session-error {
-  border-left: 2px solid color-mix(in srgb, var(--danger) 55%, transparent);
-  padding-left: 0.75rem;
-  overflow-wrap: anywhere;
-}
-
-.session-error-label {
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  opacity: 0.6;
-}
-
-.session-error-text {
-  white-space: pre-wrap;
 }
 
 .turn-boundary {
