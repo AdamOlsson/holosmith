@@ -756,9 +756,9 @@ pub fn router(state: AppState) -> Routes {
     // methods read and which mutate without inventing a method it does not have. The method that travels is the
     // client's, unmapped, and `http::forward` is the one handler.
     //
-    // Only a machine that forwards has the route: `Roles` gives request and preview forwarding to a `hub` (and a
-    // `both`, which is the default), and a `server` answers the fallback's `404 not_found` — which is what makes "a
-    // server serves the session API" true of its path space rather than only of its intentions.
+    // Only a machine that forwards has the route: `Roles` gives request forwarding to a `hub` (and a `both`, which
+    // is the default), and a `server` answers the fallback's `404 not_found` — which is what makes "a server serves
+    // the session API" true of its path space rather than only of its intentions.
     let routes = if matches!(state.config.role, Role::Hub | Role::Both) {
         let handler = move |captured: Result<Path<(String, String)>, PathRejection>,
                             request: Request| {

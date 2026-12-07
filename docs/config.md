@@ -52,10 +52,7 @@ over a role.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `control_listen` | address | `"127.0.0.1:8080"` | The control listener: API, event streams, embedded app. Any `host:port`. Port `0` asks the kernel. |
-| `preview_listen` | address | `"127.0.0.1:8081"` | The preview listener, a second origin that serves only `/<host>/<id>/*`. Must differ from `control_listen` (two ports of `0` are not a collision). |
 | `control_origin` | origin | `"http://localhost:8080"` | The origin a browser reaches the control listener on. Every request that changes something must carry one of them as its `Origin`, and it is the origin the app is told to use. `http(s)://host[:port]`, no path, query or fragment. When the host is one of the loopback names (`localhost`, `127.0.0.1`, `[::1]`), the other two are accepted as well, so a bookmark by IP works; any other host is that one origin and nothing else. The `Host` allow-list is a separate rule: `[::1]` must also be listed in `allowed_hosts` before a request carrying that `Host` is answered. |
-| `preview_origin` | origin | `"http://localhost:8081"` | The same for the preview listener. Must differ from `control_origin`: a preview must not share the control origin (ADR-0051). |
-| `preview_upstream_port` | integer | `3000` | The port a session's own dev server listens on **inside its container**. The preview listener forwards to it over the session's private network; one key for every session, because each container has its own network namespace and the image declares no exposed port. |
 | `allowed_hosts` | string array | `[]` | The `Host` values this machine answers. Each is a bare name (`letters`, digits, `.`, `-`, `_`) or a bracketed IPv6 literal — no scheme, no path, no port. `localhost` and `127.0.0.1` are always allowed, so a default build serves its own app out of the box; `[::1]` is not, and a machine that wants it lists it. Duplicates are refused. |
 | `owner` | string | unset | The tailnet login requests must come from. When set, a request carrying a `Tailscale-User-Login` header must match it exactly, and two values for that header are refused. A request with no such header — direct access, not behind `tailscale serve` — passes, so this is a check on the proxy in front, not an alternative to tailnet ACLs. |
 | `machine_name` | string | `"local"` | What this machine calls itself: the path segment a forwarded call is built from (`/api/hosts/<name>/sessions/<id>`) and a key of `/api/health`, so a page can label its own row. Lowercase letters, digits and `-`, at most 63 characters. `local` is the reserved word for *the machine whose page this is*; a multi-machine deployment sets it to the registry row's own name, and a mismatch is a `404 unknown_host`. |
@@ -180,8 +177,6 @@ seed. A row's `url` must be `http(s)` with a MagicDNS name or an address in `100
 Each is reported at the key that broke it, and each mentions when the other value is a built-in default rather than
 one the file wrote:
 
-- `preview_listen` must differ from `control_listen`, unless one of them is port `0`.
-- `preview_origin` must differ from `control_origin`.
 - `data_root` and `projects_root` must be absolute and must not be equal, nested, or one a parent of the other. A `..`
   is folded before they are compared.
 - Every list refuses a duplicate.
@@ -199,10 +194,8 @@ is the shape a Headscale tailnet needs, since Headscale issues no node certifica
 role = "server"
 machine_name = "laptop"
 control_listen = "127.0.0.1:8080"
-preview_listen = "127.0.0.1:8081"
 control_origin = "https://holosmith.example.net"
-preview_origin = "https://preview.example.net"
-allowed_hosts = ["holosmith.example.net", "preview.example.net"]
+allowed_hosts = ["holosmith.example.net"]
 owner = "adamolsson"
 data_root = "/home/you/.local/share/holosmith/data"
 projects_root = "/home/you/.local/share/holosmith/projects"
@@ -242,7 +235,6 @@ node name.
 role = "hub"
 machine_name = "hub"
 control_origin = "https://hub.example.net"
-preview_origin = "https://hub.example.net:8444"
 allowed_hosts = ["hub.example.net"]
 owner = "adamolsson"
 ```
@@ -252,7 +244,6 @@ owner = "adamolsson"
 role = "server"
 machine_name = "laptop"
 control_origin = "https://laptop.example.net"
-preview_origin = "https://laptop.example.net:8444"
 allowed_hosts = ["laptop.example.net"]
 allowed_hubs = ["hub"]
 ```
@@ -283,6 +274,9 @@ still carries finds the answer.
 | `turn_timeout_min` | Nothing: the deadline it set has no subject. A session's container runs pi on a pty, and a pty does not say when a program finished a piece of work, so a served session has no turn for a deadline to bound. What bounds a session that prints nothing is `idle_stop_min`, which reads when the terminal last produced output (ADR-0141). `turn_timeout` survives as one more `status_reason` word a climb may carry. |
 | `abort_grace` | Nothing: the wait it bounded has no subject. It was the span an aborted turn's process got before the abort ladder's second rung, and the ladder retired with the turn it cancelled (ADR-0147). Ctrl-C in a terminal is what ends what the agent is doing, and a delete no longer waits for a turn. |
 | `history_window` | Nothing: the window it set counted messages. A replay now carries a session's whole log — a `session.status` per transition and an `error` per policy — so there is no cut to compute, no `history.truncated` frame and no history route (ADR-0147). |
+| `preview_listen` | Nothing: there is no second listener. It named the port a session's dev server was published on, under a second origin at `/<host>/<id>/*`; that listener, its route and the hub's hop through it are deleted, so a machine's surface is the control listener and its one origin (ADR-0151). A session's own process still listens on whatever port it chooses inside its container, and nothing in Holosmith publishes it. |
+| `preview_origin` | Nothing: the origin belonged to the listener above, and `/api/health` no longer carries it either. A machine has one origin — `control_origin` — which is the address a browser reaches the API and the app on (ADR-0151). |
+| `preview_upstream_port` | Nothing: the port it named was the one the deleted listener dialled inside a session's container. The container is no longer told a port (`HS_PREVIEW_PORT` is gone with it), so an agent's dev server binds whatever it would bind without Holosmith (ADR-0151). |
 | `agent_image` | The same value under the name `base_image`: the image Holosmith owns and projects extend, defaulting to `holosmith-base:<version>`, which is what a deploy's images phase builds and what a session runs when its project has no recipe (ADR-0117, ADR-0123). A project that needs more writes `<project root>/docker/Dockerfile` instead, and its sessions run `hs-<project>:<digest>` (ADR-0126). |
 
 ## Where the reasons are

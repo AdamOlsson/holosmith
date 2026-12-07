@@ -146,7 +146,6 @@ fn config(dir: &TempDir, docker_host: Option<String>) -> Config {
         projects_root: dir.path().join("projects"),
         docker_host,
         control_listen: "127.0.0.1:0".parse().expect("a listener address"),
-        preview_listen: "127.0.0.1:0".parse().expect("a listener address"),
         ..Config::default()
     }
 }
@@ -245,7 +244,7 @@ fn finding(report: &Report, check: Check) -> &Finding {
         .unwrap_or_else(|| panic!("no {check} finding in:\n{}", report.render()))
 }
 
-/// The `nth` finding whose check is `check` — the two ports, the three proxies.
+/// The `nth` finding whose check is `check` — the three proxies.
 fn nth(report: &Report, check: Check, index: usize) -> &Finding {
     let matches: Vec<&Finding> = report
         .findings
@@ -305,7 +304,6 @@ fn a_clean_machine_passes_quick_with_its_whole_list_in_order() {
             "disk",
             "tailscale",
             "ports",
-            "ports",
             "database",
             "release",
             "perms"
@@ -333,8 +331,8 @@ fn a_clean_machine_passes_quick_with_its_whole_list_in_order() {
     // The one honest line on a machine that has no systemd: not a failure (`serve` by hand is supported), and
     // not a pass either (a deploy needs it) — ADR-0054.
     assert_eq!(finding(&report, Check::Systemd).outcome, Outcome::Unknown);
-    // Port 0 is the kernel's, so both port checks are the "nothing to hold" arm rather than a pass to be proud
-    // of; the held-port arm is `a_held_port_is_a_failure_before_a_start_and_the_machine_serving_after_one`.
+    // Port 0 is the kernel's, so the port check is the "nothing to hold" arm rather than a pass to be proud of;
+    // the held-port arm is `a_held_port_is_a_failure_before_a_start_and_the_machine_serving_after_one`.
     assert_eq!(nth(&report, Check::Ports, 0).outcome, Outcome::Pass);
     // The release arm on a machine that has been deployed by nothing: no unit, no tree, so there is no fact about
     // what is live — `unknown`, which does not fail a boot (the four arms are the next test's).
@@ -346,7 +344,7 @@ fn a_clean_machine_passes_quick_with_its_whole_list_in_order() {
     );
     assert_eq!(
         report.render().lines().last(),
-        Some("doctor: 11 findings: 9 pass, 0 fail, 2 unknown, 0 info"),
+        Some("doctor: 10 findings: 8 pass, 0 fail, 2 unknown, 0 info"),
         "the tally is not one line of the report"
     );
 }
@@ -438,7 +436,7 @@ fn every_project_is_one_line_saying_which_image_its_sessions_run() {
     let tally = report.render();
     let tally = tally.lines().last().unwrap_or_default();
     assert!(
-        tally.ends_with("15 findings: 9 pass, 0 fail, 2 unknown, 4 info"),
+        tally.ends_with("14 findings: 8 pass, 0 fail, 2 unknown, 4 info"),
         "the tally does not count the four informations: {tally}"
     );
     assert!(
@@ -672,7 +670,7 @@ fn a_held_port_is_a_failure_before_a_start_and_the_machine_serving_after_one() {
                     let _ = stream.read(&mut request);
                     // The payload, not a bare 200: the reader parses it, so `{}` would be "a port
                     // somebody else holds" rather than this machine serving.
-                    let body = r#"{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}"#;
+                    let body = r#"{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"machine_name":"local","draining":false}"#;
                     let answer = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
                         body.len()

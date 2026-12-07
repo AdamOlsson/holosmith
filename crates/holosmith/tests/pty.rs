@@ -542,7 +542,7 @@ fn a_program_that_ignores_the_hangup_and_term_is_killed_with_its_children() {
 /// A program that exits normally while a child of its own still holds the terminal does not hold the helper open.
 ///
 /// The output pump ends at the master's end of file, which needs **every** slave closed, so a program that leaves a
-/// child behind — `sleep 300 & exit 0` is what a tool spawning a preview server or a watcher looks like — keeps that
+/// child behind — `sleep 300 & exit 0` is what a tool spawning a dev server or a watcher looks like — keeps that
 /// pump reading for as long as the child lives. The helper is a session's main process, so an unbounded join there is
 /// a session that never ends: the pump is waited for, then the program's process group is hung up and the pump waited
 /// for once more, and the status is still the program's own.

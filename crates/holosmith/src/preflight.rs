@@ -82,8 +82,7 @@ pub enum Check {
     Merge,
     /// Whether Tailscale is installed and logged in, which a hub needs and a LAN-only machine does not.
     Tailscale,
-    /// Whether the control and preview ports are free (before a start) or held by this machine's own `serve`
-    /// (after one).
+    /// Whether the control port is free (before a start) or held by this machine's own `serve` (after one).
     Ports,
     /// The database's schema against this binary's, read without migrating it (ADR-0047).
     Database,
@@ -293,8 +292,8 @@ impl fmt::Display for Finding {
 /// `du` is the per-session soft cap's watchdog, which is neither a request path nor a
 /// startup check — so the value rides here because this is the one place a test can own a program. `openssl` is
 /// the key proxy's certificate reader and the forwarding hop's TLS client, and it is here for the same reason.
-/// `tailscale` is machine-to-machine trust's: the whois both listeners run on a request path, which a
-/// test can only stand in for by naming a shim.
+/// `tailscale` is machine-to-machine trust's: the whois the one hop that reaches a peer runs on a request
+/// path, which a test can only stand in for by naming a shim.
 #[derive(Debug, Clone)]
 pub struct Tools {
     pub git: PathBuf,

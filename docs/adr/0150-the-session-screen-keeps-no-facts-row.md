@@ -1,5 +1,11 @@
 # The session screen keeps no facts row, and the app links nothing to the preview
 
+**Amended by ADR-0151:** the listener D2 deliberately left standing is gone. `preview_listen`, `preview_origin`,
+`preview_upstream_port`, `crates/holosmith/src/preview.rs` and the `/<host>/<id>/*` route were deleted, so a link D2
+kept out of the app would have had nothing to point at — and the block of `scripts/verify.sh`'s `case_preview` that
+read the shipped bundle for the deleted link's bytes retired with the case, leaving no bundle assertion behind it.
+D2's decision, that the app draws no preview link, is unchanged.
+
 ADR-0149 took the text off the *bottom* of the session screen. This takes the one row that was left above the box: the
 facts row, whose six dimmed spans ran from the machine's name (`local` on the machine running it) to `preview ↗` at the
 end. After ADR-0147 the screen's subject is one terminal and its bytes; after ADR-0149 nothing sits under it. The row

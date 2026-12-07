@@ -1164,8 +1164,9 @@ impl IntoResponse for ApiError {
 /// A machine-to-machine refusal, as the control listener's answer.
 ///
 /// The mapping lives here rather than in [`crate::trust`] for ADR-0008's reason: the codes are this module's, and a
-/// refusal that carried its own status and JSON would be a second envelope. The sentence is the trust check's own —
-/// one decision, two spellings — and it names no `allowed_hubs` entry (`crate::trust::Refusal`'s doc says why).
+/// refusal that carried its own status and JSON would be a second envelope. The decision is the trust check's and
+/// the spelling is this module's — one decision, one spelling — and it names no `allowed_hubs` entry
+/// (`crate::trust::Refusal`'s doc says why).
 impl From<&crate::trust::Refusal> for ApiError {
     fn from(refusal: &crate::trust::Refusal) -> Self {
         Self::new(

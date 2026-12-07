@@ -80,28 +80,10 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_control_listen,
     },
     KeySpec {
-        path: "preview_listen",
-        section: None,
-        kind: Kind::String,
-        set: set_preview_listen,
-    },
-    KeySpec {
         path: "control_origin",
         section: None,
         kind: Kind::String,
         set: set_control_origin,
-    },
-    KeySpec {
-        path: "preview_origin",
-        section: None,
-        kind: Kind::String,
-        set: set_preview_origin,
-    },
-    KeySpec {
-        path: "preview_upstream_port",
-        section: None,
-        kind: Kind::Integer,
-        set: set_preview_upstream_port,
     },
     KeySpec {
         path: "allowed_hosts",
@@ -517,18 +499,8 @@ fn set_control_listen(config: &mut Config, value: &Value) -> Result<(), String> 
     Ok(())
 }
 
-fn set_preview_listen(config: &mut Config, value: &Value) -> Result<(), String> {
-    config.preview_listen = socket_addr(value)?;
-    Ok(())
-}
-
 fn set_control_origin(config: &mut Config, value: &Value) -> Result<(), String> {
     config.control_origin = origin(value)?;
-    Ok(())
-}
-
-fn set_preview_origin(config: &mut Config, value: &Value) -> Result<(), String> {
-    config.preview_origin = origin(value)?;
     Ok(())
 }
 
@@ -591,13 +563,6 @@ fn positive(value: &Value, what: &str) -> Result<u64, String> {
         return Err(format!("must be at least 1 {what}, not {number}"));
     }
     Ok(number as u64)
-}
-
-fn set_preview_upstream_port(config: &mut Config, value: &Value) -> Result<(), String> {
-    let port = positive(value, "port")?;
-    config.preview_upstream_port = u16::try_from(port)
-        .map_err(|_| format!("must be a TCP port between 1 and 65535, not {port}"))?;
-    Ok(())
 }
 
 fn set_container_cpus(config: &mut Config, value: &Value) -> Result<(), String> {
@@ -878,7 +843,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 35);
+        assert_eq!(KNOWN_KEYS.len(), 32);
     }
 
     #[test]

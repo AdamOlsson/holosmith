@@ -251,7 +251,6 @@ fn settings(projects_root: &Path) -> ContainerSettings {
         limits: Limits::default(),
         container_prefix: String::new(),
         network_prefix: String::new(),
-        preview_port: 3000,
         mcp: LinearMcp::Off,
     }
 }
@@ -578,7 +577,6 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
         limits: TEST_LIMITS,
         container_prefix: String::new(),
         network_prefix: String::new(),
-        preview_port: 3000,
         mcp: LinearMcp::Off,
     };
     let helper = stand_in_helper(&scratch.path);
@@ -632,14 +630,6 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
     assert!(
         field("{{.Config.Env}}").contains(&format!("HS_SESSION_ID={ID_RUN}")),
         "the session id is not in the container's environment"
-    );
-    // the port the preview listener forwards to, so a dev server in the container knows where to listen.
-    // Read off the running container rather than out of the vector, because the vector is what a test wrote and the
-    // environment is what Docker gave the process.
-    assert!(
-        field("{{.Config.Env}}").contains("HS_PREVIEW_PORT=3000"),
-        "the preview port is not in the container's environment: {}",
-        field("{{.Config.Env}}")
     );
     // Spec item 6's run line: `--rm --init`, and the network it joins is its own.
     assert_eq!(field("{{.HostConfig.AutoRemove}}"), "true", "`--rm`");

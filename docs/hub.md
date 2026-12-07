@@ -23,5 +23,5 @@ holosmith hub host remove <name>        # forget one machine
 - **A url is the machine's control origin**: `http(s)`, a MagicDNS name or an address in `100.64.0.0/10`, and a port.
 - **A row that names this machine is refused while it has live sessions**, unless `--force` is given.
 
-A hub serves the app, the host registry, and forwards API and preview requests; a server runs sessions and owns the
-session API. Every role answers the same paths.
+A hub serves the app, the host registry, and forwards the session API; a server runs sessions and owns the session
+API. Every role answers the same paths.

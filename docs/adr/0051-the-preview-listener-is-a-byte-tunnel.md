@@ -1,5 +1,10 @@
 # The preview listener is a byte tunnel to the container's own address
 
+**Superseded by ADR-0151.** The listener this ADR designed, its three config keys, its route, its `Origin` rule and the
+hub's hop through it are deleted: Holosmith is one listener, one origin, one port. The measurement below still stands as
+a fact about a host reaching a container on an `--internal` network; what it no longer describes is anything this build
+serves. This file is kept as the record of what was decided here, not as the shipped design.
+
 This is spec item 3, and item 3's V7 is the measurement that decides its shape: *"that the host can reach a
 container's IP on an internal network (needed for the preview). Fallback: run the preview proxy as a container
 on the session network."*

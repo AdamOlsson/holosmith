@@ -63,13 +63,6 @@ pub const TERM_ENV: &str = "TERM";
 /// The value [`TERM_ENV`] carries: the terminal the pty is, described by the entries the image carries.
 pub const TERM_VALUE: &str = "xterm-256color";
 
-/// The variable that tells a session's container which port the preview listener forwards to.
-///
-/// The machine pins the number (`preview_upstream_port`) and the listener dials it, so an agent that picked a
-/// port of its own would build something nobody can open. One `--env` closes that: the number the config names
-/// is the number the container is told to serve on.
-pub const PREVIEW_PORT_ENV: &str = "HS_PREVIEW_PORT";
-
 /// The prefix of every container name: `s_<id>` (spec item 6).
 pub const NAME_PREFIX: &str = "s_";
 
@@ -452,10 +445,6 @@ pub struct ContainerSettings {
     pub container_prefix: String,
     /// The prefix in front of every session network name (`network_prefix`). Empty on a normal machine.
     pub network_prefix: String,
-    /// The port a session's dev server is expected to listen on inside its container, from
-    /// `preview_upstream_port`: the preview listener forwards `/<host>/<id>/…` to it, so the container
-    /// is told it as `HS_PREVIEW_PORT` rather than left to guess a number the listener would not forward to.
-    pub preview_port: u16,
     /// How much of Linear the session's agent is configured with, from `[linear] mcp`.
     ///
     /// The backend writes `pi-home/mcp.json` from it on every start and removes the file when it is `off`
@@ -499,7 +488,6 @@ impl ContainerSettings {
             },
             container_prefix: config.container_prefix.clone(),
             network_prefix: config.network_prefix.clone(),
-            preview_port: config.preview_upstream_port,
             mcp: config.linear.mcp,
         }
     }
@@ -636,9 +624,6 @@ pub struct SessionContainer {
     pub mounts: Mounts,
     /// The lifecycle, hardening, limits and identity every session's container shares ([`SessionShape`]).
     pub shape: SessionShape,
-    /// The port the preview listener forwards to inside this container, carried as
-    /// [`PREVIEW_PORT_ENV`].
-    pub preview_port: u16,
 }
 
 impl SessionContainer {
@@ -693,7 +678,6 @@ impl SessionContainer {
             thinking: session.thinking.clone(),
             mounts: Mounts::of(&worktree, home, helper),
             shape: SessionShape::of(&settings.data_root, settings.limits),
-            preview_port: settings.preview_port,
         })
     }
 
@@ -720,9 +704,6 @@ impl SessionContainer {
         arguments.extend(self.shape.hardening());
         arguments.push("--env".to_string());
         arguments.push(format!("{SESSION_ID_ENV}={}", self.session_id));
-        // What this session's dev server is expected to listen on: the machine's one preview port.
-        arguments.push("--env".to_string());
-        arguments.push(format!("{PREVIEW_PORT_ENV}={}", self.preview_port));
         arguments.extend(self.shape.limit_flags());
         // The identity, when the tree named one: the container is the owner of the data root, which is the user
         // `serve` runs as — so a file the agent writes is a file the host can commit (ADR-0087).
@@ -1109,7 +1090,6 @@ mod tests {
             limits: Limits::default(),
             container_prefix: String::new(),
             network_prefix: String::new(),
-            preview_port: 3000,
             mcp: LinearMcp::Off,
         }
     }
@@ -1692,12 +1672,11 @@ mod tests {
     }
 
     /// The launch variables of spec item 2 — the agent's directory and the four switches — the commit author's
-    /// file beside them, the one port adds, and the terminal's type: what the preview listener will forward to, so the
-    /// container is told rather than left to guess. The commit author's is ADR-0103's, and it is a path like the
+    /// file beside them, and the terminal's type. The commit author's is ADR-0103's, and it is a path like the
     /// first: a session's `git commit` has no author without it. `TERM` is the pty's, and it is the one value here
     /// that is about how the screen is drawn rather than about what the program may do.
     #[test]
-    fn the_launch_environment_is_the_agent_directory_the_gitconfig_the_switches_and_the_port() {
+    fn the_launch_environment_is_the_agent_directory_the_gitconfig_and_the_switches() {
         let container = container();
         let arguments = container.run_args();
         let mut environment: Vec<String> = Vec::new();
@@ -1710,7 +1689,6 @@ mod tests {
             environment,
             [
                 "HS_SESSION_ID=0123456789abcdef".to_string(),
-                "HS_PREVIEW_PORT=3000".to_string(),
                 "PI_CODING_AGENT_DIR=/var/lib/holosmith/sessions/0123456789abcdef/pi-home"
                     .to_string(),
                 // The terminal's type: a container started without a local terminal has none, and pi's screen is a

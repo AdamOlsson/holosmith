@@ -212,7 +212,6 @@ config_file=""
 config_path=""
 log=""
 image=""
-preview_port=""
 docker_cmd=()
 daemon_ready=0
 server_pid=""
@@ -473,21 +472,6 @@ make_project() {
   fi
 }
 
-# The preview listener needs a port of its own, because the config refuses the two listeners being the same address.
-# A bind-and-drop is not available without a helper program, so this is a connect-and-drop: a port nothing answers on
-# is taken, and losing the race costs the candidate a `warn` line rather than a failure.
-free_port() {
-  local port
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    port=$((RANDOM % 20000 + 20000))
-    if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-      printf '%s\n' "$port"
-      return 0
-    fi
-  done
-  return 1
-}
-
 # 4. The smoke config, as TOML: everything a run must own and nothing that could reach the machine's own state.
 #
 # `role = "server"` because a session needs the server half; `base_image` because the key is the machine's one session
@@ -507,17 +491,13 @@ write_config() {
   else
     docker_cmd=(docker)
   fi
-  preview_port="$(free_port)" ||
-    cannot_run "no loopback port could be found for the preview listener: the run asks for one and a machine with none free cannot start a candidate"
   {
     printf '%s\n' "$CONFIG_MARKER"
     cat <<CONFIG
 role = "server"
 backend = "docker"
 control_listen = "127.0.0.1:0"
-preview_listen = "127.0.0.1:$preview_port"
 control_origin = "http://127.0.0.1:8080"
-preview_origin = "http://127.0.0.1:$preview_port"
 data_root = "$root/data"
 projects_root = "$root/projects"
 base_image = "$image"

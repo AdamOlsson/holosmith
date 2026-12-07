@@ -1,6 +1,6 @@
 //! The hub's forwarding, as a client meets it (spec item 3, ADR-0074).
 //!
-//! Four groups, one per thing the story had to get right:
+//! Three groups, one per thing the story had to get right:
 //!
 //! - **The forwarded call** over the wire: one peer written by a stand-in, the request this machine sends it (its
 //!   own origin in `Host` and `Origin`, the caller's `Idempotency-Key` and `Last-Event-ID` verbatim), and the peer's
@@ -11,13 +11,9 @@
 //! - **The failures a client can tell apart**: a peer that is gone is `502 upstream_unreachable`, a peer that takes
 //!   the request and never answers is `504 upstream_timeout` — measured against a shortened bound, because waiting
 //!   five seconds to prove a constant is a slow test of a fast rule.
-//! - **The preview hop**, which needs no daemon: a stand-in peer's *preview listener* receives the request rewritten
-//!   into the peer's own spelling (`/local/<id>/…`) with the peer's preview origin in `Host` and `Origin`, and an
-//!   upgrade's `Origin` is the peer's rather than the hub's. The four refusals are here too.
 //!
-//! What is **not** here, and is the gate's `case_forward`: two real `serve` processes, the probe that learns a peer's
-//! preview origin from its health answer, a session created through the hub, an event stream relayed byte for byte,
-//! a peer killed mid-stream, and a real container's dev server behind an upgrade.
+//! What is **not** here, and is the gate's `case_forward`: two real `serve` processes, a session created through the
+//! hub, an event stream relayed byte for byte, and a peer killed mid-stream.
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
@@ -32,8 +28,6 @@ use holosmith::http::error::{
     UPSTREAM_UNREACHABLE,
 };
 use holosmith::http::{self, AppState};
-use holosmith::preflight::Tools;
-use holosmith::preview;
 
 mod support;
 use support::{Response, Served, TempDir, fast_stub, request, state_in, with_stub};
@@ -222,11 +216,10 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
     decoded
 }
 
-fn row(name: &str, origin: &str, preview: Option<&str>) -> Host {
+fn row(name: &str, origin: &str) -> Host {
     Host {
         name: name.to_string(),
         url: Origin::parse(origin).expect("a test origin"),
-        preview: preview.map(|preview| Origin::parse(preview).expect("a test preview origin")),
         reach: Reach::Reachable,
         version: Some("0.1.0".to_string()),
         last_error: None,
@@ -282,12 +275,7 @@ async fn a_forwarded_call_is_the_peers_answer_byte_for_byte() {
          connection: close\r\n\r\n{\"sessions\":[],\"live\":0,\"cap\":3,\"x\":1}",
     )
     .await;
-    let (served, _state) = hub(
-        &dir,
-        Config::default(),
-        &[row(PEER, &peer.origin(), Some("http://127.0.0.1:1"))],
-    )
-    .await;
+    let (served, _state) = hub(&dir, Config::default(), &[row(PEER, &peer.origin())]).await;
     let answer = get(served.addr, &format!("/api/hosts/{PEER}/sessions")).await;
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
@@ -327,12 +315,7 @@ async fn the_callers_idempotency_key_and_resume_point_survive_the_hop() {
          connection: close\r\n\r\n{}",
     )
     .await;
-    let (served, _state) = hub(
-        &dir,
-        Config::default(),
-        &[row(PEER, &peer.origin(), Some("http://127.0.0.1:1"))],
-    )
-    .await;
+    let (served, _state) = hub(&dir, Config::default(), &[row(PEER, &peer.origin())]).await;
     let answer = send(
         served.addr,
         "POST",
@@ -382,12 +365,7 @@ async fn a_stream_is_relayed_by_its_event_bytes() {
         )
     })
     .await;
-    let (served, _state) = hub(
-        &dir,
-        Config::default(),
-        &[row(PEER, &peer.origin(), Some("http://127.0.0.1:1"))],
-    )
-    .await;
+    let (served, _state) = hub(&dir, Config::default(), &[row(PEER, &peer.origin())]).await;
     let answer = request(
         served.addr,
         &format!(
@@ -421,12 +399,7 @@ async fn a_percent_encoded_tail_cannot_author_the_forwarded_head() {
     let dir = TempDir::new("forward-injected");
     let peer =
         Peer::answering("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
-    let (served, _state) = hub(
-        &dir,
-        Config::default(),
-        &[row(PEER, &peer.origin(), Some("http://127.0.0.1:1"))],
-    )
-    .await;
+    let (served, _state) = hub(&dir, Config::default(), &[row(PEER, &peer.origin())]).await;
     let answer = get(
         served.addr,
         &format!("/api/hosts/{PEER}/sessions%0d%0aX-Injected:%201"),
@@ -458,12 +431,7 @@ async fn a_reply_that_says_chunked_and_carries_a_length_keeps_the_chunks() {
          content-length: 3\r\nconnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
     )
     .await;
-    let (served, _state) = hub(
-        &dir,
-        Config::default(),
-        &[row(PEER, &peer.origin(), Some("http://127.0.0.1:1"))],
-    )
-    .await;
+    let (served, _state) = hub(&dir, Config::default(), &[row(PEER, &peer.origin())]).await;
     let answer = get(served.addr, &format!("/api/hosts/{PEER}/sessions")).await;
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(
@@ -586,11 +554,7 @@ async fn a_peer_that_is_gone_is_a_bad_gateway_with_its_name_in_the_sentence() {
     let (served, _state) = hub(
         &dir,
         Config::default(),
-        &[row(
-            PEER,
-            &format!("http://{gone}"),
-            Some("http://127.0.0.1:1"),
-        )],
+        &[row(PEER, &format!("http://{gone}"))],
     )
     .await;
     let answer = get(served.addr, &format!("/api/hosts/{PEER}/sessions")).await;
@@ -611,7 +575,7 @@ async fn a_peer_that_never_answers_is_a_gateway_timeout() {
         .lock()
         .expect("the lock is not poisoned")
         .hosts()
-        .upsert(&row(PEER, &peer.origin(), Some("http://127.0.0.1:1")))
+        .upsert(&row(PEER, &peer.origin()))
         .expect("the row is stored");
     let mut state = state;
     state.forwarding = Forwarding {
@@ -630,236 +594,4 @@ async fn a_peer_that_never_answers_is_a_gateway_timeout() {
     );
     assert_eq!(peer.asked_count(), 1, "the peer was asked once");
     served.finish().await.expect("a clean shutdown");
-}
-
-// ---- the preview hop ------------------------------------------------------------------------------
-
-/// A preview listener on a loopback port, serving this machine's previews as `role` says.
-struct Preview {
-    address: SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl Preview {
-    async fn start(dir: &TempDir, config: &Config, rows: &[Host]) -> Self {
-        use holosmith::preview::Upstream;
-        struct Never;
-        impl Upstream for Never {
-            fn address(&self, session: &str) -> Result<SocketAddr, preview::Refusal> {
-                Err(preview::Refusal::NoContainer {
-                    id: session.to_string(),
-                    detail: "this test has no containers".to_string(),
-                })
-            }
-        }
-        let state = state_in(dir, config.clone());
-        for row in rows {
-            state
-                .database
-                .lock()
-                .expect("the lock is not poisoned")
-                .hosts()
-                .upsert(row)
-                .expect("the row is stored");
-        }
-        let context = preview::Context {
-            origin: Origin::parse("http://localhost:8081").expect("a test origin"),
-            role: config.role,
-            database: Arc::clone(&state.database),
-            upstream: Arc::new(Never),
-            tools: Tools::default(),
-            // this test's machine lists no hubs, so its preview listener verifies nobody (the config's own
-            // default, and the arm the ACLs-only fallback is).
-            trust: holosmith::trust::Trust::of(config, &Tools::default()),
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback port is bindable");
-        let address = listener.local_addr().expect("a bound address");
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let handle = tokio::spawn(preview::serve(listener, Arc::new(context), async move {
-            let _ = stopped.await;
-        }));
-        Self {
-            address,
-            stop,
-            handle,
-        }
-    }
-
-    async fn finish(self) {
-        let _ = self.stop.send(());
-        self.handle.await.expect("the listener stops cleanly");
-    }
-}
-
-/// One request to a preview listener, read to the end.
-async fn preview_request(address: SocketAddr, text: &str) -> String {
-    let mut stream = tokio::net::TcpStream::connect(address)
-        .await
-        .expect("the listener accepts");
-    stream
-        .write_all(text.as_bytes())
-        .await
-        .expect("the request is written");
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .await
-        .expect("the answer is read");
-    String::from_utf8_lossy(&raw).to_string()
-}
-
-#[tokio::test]
-async fn a_forwarded_preview_asks_the_peer_in_its_own_words() {
-    let dir = TempDir::new("preview-forward");
-    let peer = Peer::answering(
-        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 5\r\n\
-         connection: close\r\n\r\nhello",
-    )
-    .await;
-    let config = Config::default();
-    let listener = Preview::start(
-        &dir,
-        &config,
-        &[row(PEER, "http://127.0.0.1:1", Some(&peer.origin()))],
-    )
-    .await;
-    let answer = preview_request(
-        listener.address,
-        &format!("GET /{PEER}/{ID}/js/app.js?x=1 HTTP/1.1\r\nHost: hub.example\r\n\r\n"),
-    )
-    .await;
-    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
-    assert!(answer.ends_with("hello"), "{answer}");
-    let asked = peer.asked();
-    // The peer's own spelling of its own session, and its own preview origin in `Host` (and in `Origin`, which this
-    // machine always authors — a `GET` is not refused for carrying one).
-    assert!(
-        asked.starts_with(&format!("GET /local/{ID}/js/app.js?x=1 HTTP/1.1\r\n")),
-        "{asked}"
-    );
-    assert!(
-        asked.contains(&format!("Host: {}\r\n", peer.address)),
-        "{asked}"
-    );
-    listener.finish().await;
-}
-
-#[tokio::test]
-async fn an_upgrade_reaches_the_peer_with_the_peers_own_origin() {
-    // The hub checks the browser's `Origin` against its own preview origin, and the peer checks its own again —
-    // which only works if this machine re-authors the header (ADR-0074 D5, and the reason `hosts.preview` exists).
-    let dir = TempDir::new("preview-forward-upgrade");
-    let peer = Peer::answering(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-         Sec-WebSocket-Accept: c3R1Yg==\r\n\r\n",
-    )
-    .await;
-    let config = Config::default();
-    let listener = Preview::start(
-        &dir,
-        &config,
-        &[row(PEER, "http://127.0.0.1:1", Some(&peer.origin()))],
-    )
-    .await;
-    let answer = preview_request(
-        listener.address,
-        &format!(
-            "GET /{PEER}/{ID}/ws HTTP/1.1\r\nHost: hub.example\r\nOrigin: http://localhost:8081\r\n\
-             Upgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
-        ),
-    )
-    .await;
-    assert!(answer.starts_with("HTTP/1.1 101"), "{answer}");
-    let asked = peer.asked();
-    assert!(
-        asked.contains(&format!("Origin: {}\r\n", peer.origin())),
-        "the peer must see its own origin: {asked}"
-    );
-    assert!(
-        !asked.contains("Origin: http://localhost:8081"),
-        "the hub's origin leaked to the peer: {asked}"
-    );
-    assert!(
-        asked.contains("Connection: Upgrade\r\n"),
-        "an upgrade keeps its connection header: {asked}"
-    );
-    listener.finish().await;
-}
-
-#[tokio::test]
-async fn a_previews_four_refusals_say_which_fact_is_missing() {
-    // A name the registry does not hold, a machine whose role forwards nothing, a row no probe has carried a
-    // preview origin for, and a peer that is not there: four answers, four codes, all plain text (this listener has
-    // no envelope).
-    let dir = TempDir::new("preview-forward-refusals");
-    let gone = closed_port();
-    let config = Config::default();
-    let listener = Preview::start(
-        &dir,
-        &config,
-        &[
-            row("silent", "http://127.0.0.1:1", None),
-            row(
-                "gone",
-                "http://127.0.0.1:1",
-                Some(&format!("http://{gone}")),
-            ),
-        ],
-    )
-    .await;
-    for (path, status, needle) in [
-        (
-            format!("/nobody/{ID}/"),
-            404,
-            "not a host in this machine's registry",
-        ),
-        (
-            format!("/silent/{ID}/"),
-            502,
-            "not where it serves previews",
-        ),
-        (format!("/gone/{ID}/"), 502, "could not be reached"),
-    ] {
-        let answer = preview_request(
-            listener.address,
-            &format!("GET {path} HTTP/1.1\r\nHost: hub.example\r\n\r\n"),
-        )
-        .await;
-        assert!(
-            answer.starts_with(&format!("HTTP/1.1 {status}")),
-            "{path}: {answer}"
-        );
-        assert!(
-            !answer.contains("\"code\""),
-            "{path} answered an envelope: {answer}"
-        );
-        assert!(answer.contains(needle), "{path}: {answer}");
-    }
-    listener.finish().await;
-
-    // And the role that forwards nothing: the same row, a machine that is a server.
-    let dir = TempDir::new("preview-forward-refusals-role");
-    let peer = Peer::answering("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
-    let config = Config {
-        role: Role::Server,
-        ..Config::default()
-    };
-    let listener = Preview::start(
-        &dir,
-        &config,
-        &[row(PEER, "http://127.0.0.1:1", Some(&peer.origin()))],
-    )
-    .await;
-    let answer = preview_request(
-        listener.address,
-        &format!("GET /{PEER}/{ID}/ HTTP/1.1\r\nHost: hub.example\r\n\r\n"),
-    )
-    .await;
-    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
-    assert!(answer.contains("runs no forwarding"), "{answer}");
-    assert_eq!(peer.asked_count(), 0, "a server dialled a peer");
-    listener.finish().await;
 }

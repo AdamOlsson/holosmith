@@ -74,7 +74,7 @@ the root from who ran it. These two paths are the build's: the root's default an
 _Avoid_: Install dir, home dir, prefix, install tree (when the whole root is meant — say root)
 
 **Hub**:
-The single entry point you open in a browser. Forwards requests and previews to servers. Runs no sessions.
+The single entry point you open in a browser. Forwards the session API to servers. Runs no sessions.
 _Avoid_: Controller, orchestrator, gateway
 
 **Hub deploy**:
@@ -122,9 +122,8 @@ _Avoid_: Log line, status line, output (a progress line is never part of the run
 Every entry point a machine may send a request to: one row per host, keyed by the **name** the operator gives it, which
 is the row's identity — so registering a machine twice replaces its row rather than adding a second. A row holds the
 **origin** it answers on (scheme, host and port; never a path), its **reach** (`reachable` or `unreachable`), the
-`version` the last answer reported, the sentence a failed probe gave (`last_error`), when anything last asked
-(`last_checked_at`), and where its **preview** listener answers (`preview`, an origin the probe reads out of that
-machine's own health answer and no caller may supply). A machine's own row is the one whose origin is its **control
+`version` the last answer reported, the sentence a failed probe gave (`last_error`), and when anything last asked
+(`last_checked_at`). A machine's own row is the one whose origin is its **control
 origin**; every other row is another machine's. Its table is `hosts`, its routes are `GET`/`POST /api/hosts` and
 `DELETE /api/hosts/{name}`, and its machine names are `hosts::{Host, Reach, register, merge, probe}`.
 _Avoid_: Host list, node table, inventory
@@ -188,16 +187,7 @@ bounded at the reply's **head** — 5 s, or 60 s for a merge, a publish and a de
 because a stream has no end. A path naming `local` is a `308` to `/api/<rest>` rather than a hop, and `/api/hosts/…`
 is never relayed: one hop is the whole promise. Its machine names are `forward::{request_head, Reply, Framing,
 BodyStream, Link, TIMEOUT, SLOW_TIMEOUT, Forwarding}`, `http::forward::respond`.
-_Avoid_: Proxy request, tunnel (a **preview** is the byte tunnel; this one is parsed and re-framed)
-
-**Preview forwarding**:
-One **preview** request a hub relays to another machine's preview listener (`/<name>/<id>/<rest>` → that machine's
-`/local/<id>/<rest>`), **including WebSocket upgrades**, as bytes: the hub does not read what a dev server emits, so a
-chunked body, an event stream and a `101` cannot be mangled. The peer's own preview origin — its `preview_origin`,
-learned from its health answer and stored on its registry row — is what the forwarded `Host` and `Origin` say, and the
-`Origin` matters twice: the peer's listener accepts an upgrade only from the origin it serves. A row with no preview
-origin refuses the hop with a sentence naming the probe rather than dialling a guess.
-_Avoid_: Preview proxy (the proxy is the container on the session network), tunnel routing
+_Avoid_: Proxy request, tunnel (this one is parsed and re-framed)
 
 ### Configuration
 
@@ -259,9 +249,8 @@ _Avoid_: Dashboard, home page, console, session list page
 
 **Session screen**:
 The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does
-not draw — a way back to the **sessions screen** in the head, the state badge with its reason, the meta row with the
-**preview** link, the **Changes sheet**, the **terminal keys** under a live pane, and the machine's own **frame**s below
-them (ADR-0143). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
+not draw — a way back to the **sessions screen** in the head, the state badge with its reason, the **Changes sheet**
+and the **terminal keys** under a live pane (ADR-0143, ADR-0150). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
 **Box** says why in a sentence and offers the **resume** where the table has one, and the recorded screen the route
 still serves is drawn under that sentence (ADR-0145). It composes no keystroke and no prompt of its own: there is no
 prompt box, steering is typing, and **abort** is Ctrl-C — the three requests it still posts are the **Changes sheet**'s
@@ -1030,20 +1019,12 @@ networks it produces, and the same choice after a resume). Its machine names are
 _Avoid_: Network flag, online mode
 
 **Control listener**:
-The HTTP listener that serves the app and the API.
+The HTTP listener that serves the app and the API. The machine's only one (ADR-0151).
 _Avoid_: API port, main port
-
-**Preview listener**:
-A second HTTP listener that serves only session previews, on its own origin.
-_Avoid_: Preview port, proxy port
 
 **Control origin**:
 The origin of the control listener, spelled the way a browser spells it: scheme and host, plus a port only when it is not the scheme's default (`Origin::with_port`).
 _Avoid_: App URL
-
-**Preview origin**:
-The origin of the preview listener. Never the same as the control origin.
-_Avoid_: Preview URL
 
 **App shell**:
 The page the control listener serves at `/`: the app's name, version, role and uptime, read from the health endpoint. It holds no sessions yet.
@@ -1274,7 +1255,7 @@ healthcheck
 
 **Smoke config**:
 The config file a **smoke run** writes before it asks the daemon anything, under its root: role `server`, backend
-`docker`, `control_listen = "127.0.0.1:0"` (the port is the kernel's), a `preview_listen` picked from a free port,
+`docker`, `control_listen = "127.0.0.1:0"` (the port is the kernel's),
 both roots under the run's own directory, `base_image` = the **smoke image**, `container_prefix` and `network_prefix`
 both `smoke_`, the disk floor and the per-session cap off, `idle_stop_min` 0 and `max_live_sessions` 1. "Cannot touch
 real state" is those four settings **and** the five names the two prefixes compose.

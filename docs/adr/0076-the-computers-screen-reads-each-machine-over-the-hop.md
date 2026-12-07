@@ -1,5 +1,9 @@
 # The Computers screen reads each machine over the hop it already forwards with
 
+**Amended by ADR-0151:** D4 is retired entirely. There is no preview link to offer, no peer preview origin to dial and
+no `hosts.preview` on a row: the listener D4 points at is deleted. The rest of this ADR — the health and sessions reads
+through the hop, and the card that degrades to a sentence — is untouched.
+
 **Amended by ADR-0150:** D4's rule is retired on the client side. The app draws no preview link, so `previewUrl`,
 `previewPath` and `previewShown` are gone; the listener, its config keys and the forwarding the rest of this ADR
 describes are untouched — the hop a browser can still take by hand is the server's, and `health.preview_origin` is

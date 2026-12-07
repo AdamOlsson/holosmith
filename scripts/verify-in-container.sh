@@ -24,10 +24,10 @@
 # measured on this host (Docker 29.9.2, Ubuntu 24.04) — the first six here, and `TMPDIR`'s directory in its own
 # paragraph below:
 #
-# * `--network host`. Four sites dial a container's own address on a Docker network: `case_preview`'s forward,
-#   `case_forward`'s container-up check, and `case_server_images`' two proxy checks. `--network none` answers `Network
-#   unreachable` at the first of them and a bridge `fetch failed`, because Docker drops container-to-container traffic
-#   between bridges; in the host's namespace the same fetch answers `HTTP/1.1 200 OK`.
+# * `--network host`. `case_server_images`' two proxy checks dial a container's own address on a Docker network.
+#   `--network none` answers `Network unreachable` at the first of them and a bridge `fetch failed`, because Docker
+#   drops container-to-container traffic between bridges; in the host's namespace the same fetch answers
+#   `HTTP/1.1 200 OK`.
 # * `--group-add`, with the socket's own group. Without it every `docker` call in there answers `permission denied
 #   while trying to connect to the docker API`. The group is read from the socket rather than named, because it is
 #   the socket's mode that decides it. A gid is only a number, so the machine's **group file** comes next — the

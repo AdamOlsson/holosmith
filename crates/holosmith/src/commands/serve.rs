@@ -20,7 +20,6 @@ use crate::docker::{Docker, EGRESS_NETWORK};
 use crate::events::{self, StreamRegistry, WriterOptions};
 use crate::http::{self, App, AppState, Guards};
 use crate::logging;
-use crate::preview;
 use crate::recording::{self, RecordingOptions};
 use crate::runtime::{Backend, Runtime};
 use crate::serve::{self, ServeOptions};
@@ -286,45 +285,14 @@ pub fn run(args: ServeArgs) -> ExitCode {
         if ephemeral_origin {
             loaded.config.control_origin = loaded.config.control_origin.with_port(bound.port());
         }
-        // The **preview listener** (spec item 3): the second listener, on its own origin, which serves
-        // only `/<host>/<id>/*` and no API. It binds here — before the banner, so the banner can print the
-        // address the kernel gave, exactly as the control line does — and a bind that fails is one `warn`
-        // rather than a refusal: the control UI is the screen an operator needs when something else on the
-        // machine already holds the preview port, and `config` already refuses `preview_listen ==
-        // control_listen`, which is the collision that is a mistake rather than an accident (ADR-0051).
-        let mut preview_listener = None;
-        let preview_line = match TcpListener::bind(loaded.config.preview_listen).await {
-            Ok(listener) => match listener.local_addr() {
-                Ok(address) => {
-                    preview_listener = Some(listener);
-                    address.to_string()
-                }
-                Err(error) => {
-                    unavailable(&loaded.config, &error);
-                    format!("unavailable ({}: {error})", loaded.config.preview_listen)
-                }
-            },
-            Err(error) => {
-                unavailable(&loaded.config, &error);
-                format!("unavailable ({}: {error})", loaded.config.preview_listen)
-            }
-        };
-        banner(
-            &filter,
-            &loaded,
-            &runtime,
-            &version,
-            bound,
-            &preview_line,
-            &database,
-        );
+        banner(&filter, &loaded, &runtime, &version, bound, &database);
         // The external programs this run's request paths use, named once: the guards resolve the trust
         // check from the same `Tools` the state carries, so a boot with a shim (a test's, or a machine whose
         // `tailscale` is elsewhere) is one value rather than two spellings of one.
         let tools = crate::preflight::Tools::default();
         let guards = Guards::from_config_with(&loaded.config, &tools);
         // Machine-to-machine trust is a fact about the config rather than about this boot, and the banner
-        // is exactly eight lines (`tests/serve_cli.rs`): so it is said at `debug!`, and the empty-list arm is a
+        // is exactly seven lines (`tests/serve_cli.rs`): so it is said at `debug!`, and the empty-list arm is a
         // recorded risk (ADR-0075) rather than a startup warning.
         tracing::debug!(
             target: "holosmith::serve",
@@ -397,7 +365,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
         //
         // Awaiting costs a couple of bounded daemon questions and one `git` per project; the *restarts* are
         // provisioner tasks, so provisioning still happens off the serving path. Its own state is a `debug!`
-        // line because the banner is the eight lines `tests/serve_cli.rs` pins byte for byte, and the order
+        // line because the banner is the seven lines `tests/serve_cli.rs` pins byte for byte, and the order
         // inside the pass is the contract: the crash transition, then the names no row owns, then the
         // restarts (see `crate::reconcile`).
         tracing::debug!(
@@ -408,7 +376,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
         state.reconciler().run().await;
         // Built before the state is handed to the router, because the sweeper is a task rather than a
         // route: `None` means `idle_stop_min = 0` turned it off. Both facts are `debug` lines and not
-        // banner lines: the startup contract is the eight lines `tests/serve_cli.rs` pins byte for
+        // banner lines: the startup contract is the seven lines `tests/serve_cli.rs` pins byte for
         // byte, and a policy's own state is diagnostics, which `HOLOSMITH_LOG` decides whether to show.
         let sweeper = match state.sweeper() {
             Some(sweeper) => {
@@ -432,7 +400,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
         // way and for the same reason: built before the state is handed to the router, spawned after the
         // reconcile so no row it reads is half-recovered, and absent (`None`) when `session_disk_soft_gb` is
         // `0`. Its own state is a `debug` line rather than a banner line, because the startup contract is the
-        // eight lines `tests/serve_cli.rs` pins byte for byte.
+        // seven lines `tests/serve_cli.rs` pins byte for byte.
         //
         // Its first pass is **not** immediate, unlike the sweeper's: the reconcile has just moved every live row
         // to `starting` and restarted its provisioning, so a pass taken now would measure nothing — and the
@@ -459,7 +427,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
         // The **stopped-session expiry** (spec item 15) is the fourth policy and is wired like the three
         // above: built before the state is handed to the router, spawned after the reconcile so no row it reads is
         // half-recovered, and reported by a `debug` line rather than a banner line — the startup contract is the
-        // eight lines `tests/serve_cli.rs` pins byte for byte.
+        // seven lines `tests/serve_cli.rs` pins byte for byte.
         //
         // Unlike the three it has no off switch (`stopped_ttl_days` refuses `0`), and unlike the disk cap its
         // first pass is **immediate**: the reconcile moves every *live* row to `starting`, and a `stopped` row is
@@ -476,15 +444,15 @@ pub fn run(args: ServeArgs) -> ExitCode {
         // in the build that is deliberately *not* an HTTP route — the API table says "not reachable over HTTP",
         // and a second listener outside `App` is what that sentence means. It is bound here, beside the two
         // policies and after the reconcile, so a drain that arrives during boot sees the rows the pass left
-        // rather than a half-reconciled machine. A bind that fails is one `warn` and not a refusal, for the
-        // preview listener's reason: the control UI is what an operator needs when something else on the machine
-        // is wrong. The path is the run's `--admin-dir`, or `<data root>/run`, which this process creates.
+        // rather than a half-reconciled machine. A bind that fails is one `warn` and not a refusal: the control
+        // UI is what an operator needs when something else on the machine is wrong. The path is the run's
+        // `--admin-dir`, or `<data root>/run`, which this process creates.
         let drain_socket = match crate::drain::listen(&admin_dir) {
             Ok(listener) => Some(crate::drain::spawn(listener, state.drainer())),
             // Every reason is one `warn`, because every one of them means this run has no admin socket; the
             // sentence is what tells them apart (a directory this user cannot write, a socket a live server
-            // already owns, a regular file at the path). `serve` keeps serving either way, for the preview
-            // listener's reason: the control UI is what an operator needs when something else is wrong.
+            // already owns, a regular file at the path). `serve` keeps serving either way: the control UI is what
+            // an operator needs when something else is wrong.
             Err(sentence) => {
                 tracing::warn!(
                     target: "holosmith::serve",
@@ -495,41 +463,14 @@ pub fn run(args: ServeArgs) -> ExitCode {
                 None
             }
         };
-        // The preview listener's own context: the origin an upgrade must come from, the rows, and the one
-        // question it cannot answer itself — where a session's container is on its own network.
-        let preview_context = preview::Context::of(
-            &loaded.config,
-            Arc::clone(&state.database),
-            Arc::new(preview::Containers {
-                docker: Docker::new(loaded.config.docker_host.clone()),
-                port: loaded.config.preview_upstream_port,
-                // The **raw** config prefixes: `network_name`/`container_name` compose them, and handing them a
-                // composed one asks the daemon about `s_s_<id>` — which is a 502 from the preview listener rather than
-                // a message anywhere (measured).
-                network_prefix: loaded.config.network_prefix.clone(),
-                container_prefix: loaded.config.container_prefix.clone(),
-            }),
-            &state.tools,
-        );
-        // **One signal handler, two listeners.** `serve::run` and `preview::serve` both take a shutdown future
-        // and both get theirs from this watch, so the process still has exactly one `StopSignal` and the two
-        // drains start together. The task that forwards it is what lets the control listener stay armed on the
-        // signal itself, which is the shape `tests/serve_cli.rs` pins.
+        // **One signal handler, one listener.** The control listener gets its shutdown future from this watch, so
+        // the process still has exactly one `StopSignal`: the task that forwards it is what lets the listener stay
+        // armed on the signal itself, which is the shape `tests/serve_cli.rs` pins.
         let (stopped, stop_watch) = tokio::sync::watch::channel(false);
         let signal = stopped.clone();
         let watcher = tokio::spawn(async move {
             stop.recv().await;
             let _ = signal.send(true);
-        });
-        let mut preview_stop = stop_watch.clone();
-        let preview_task = preview_listener.map(|listener| {
-            tokio::spawn(preview::serve(
-                listener,
-                Arc::new(preview_context),
-                async move {
-                    let _ = preview_stop.changed().await;
-                },
-            ))
         });
         let mut control_stop = stop_watch.clone();
         let app = App::new(http::router(state), guards);
@@ -537,19 +478,8 @@ pub fn run(args: ServeArgs) -> ExitCode {
             let _ = control_stop.changed().await;
         })
         .await;
-        // A listener that ended on its own — a bind that never answered, a control listener that failed — still
-        // stops the other: nothing a session start left behind may outlive the process that serves it.
         let _ = stopped.send(true);
         watcher.abort();
-        if let Some(task) = preview_task
-            && let Err(error) = task.await
-        {
-            tracing::warn!(
-                target: "holosmith::serve",
-                %error,
-                "the preview listener stopped unexpectedly"
-            );
-        }
         // The sweeper is a policy over rows, not part of serving: when the listener's drain is over,
         // the process has no more questions to ask, so its next tick must not hold anything up. The
         // runtime drops the task anyway; aborting says so, and makes the handle's purpose its comment.
@@ -592,17 +522,6 @@ pub fn run(args: ServeArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// The one `warn` a preview listener that could not bind prints: what it means for this run.
-fn unavailable(config: &Config, error: &std::io::Error) {
-    tracing::warn!(
-        target: "holosmith::serve",
-        listen = %config.preview_listen,
-        %error,
-        "the preview listener could not be bound: this run serves its sessions but no previews, and the control \
-         UI is unaffected"
-    );
 }
 
 /// Start the machine's egress proxy container, replacing one an earlier run left behind.
@@ -672,10 +591,10 @@ fn start_mcp_proxy(config: &Config) {
     }
 }
 
-/// The eight startup lines, in this order, on stderr.
+/// The seven startup lines, in this order, on stderr.
 ///
 /// They are written directly rather than logged as events so they survive any
-/// `HOLOSMITH_LOG` filter: an operator reading `journalctl` sees the addresses the process
+/// `HOLOSMITH_LOG` filter: an operator reading `journalctl` sees the address the process
 /// bound, the origin will compare a browser's `Origin` against, the config it read, and
 /// the database it opened and migrated, even when diagnostics are off.
 fn banner(
@@ -684,7 +603,6 @@ fn banner(
     runtime: &Runtime,
     version: &VersionInfo,
     bound: SocketAddr,
-    preview: &str,
     database: &Database,
 ) {
     eprintln!("log {filter}");
@@ -696,9 +614,6 @@ fn banner(
     eprintln!("data_root {}", loaded.config.data_root.display());
     eprintln!("control_listen {bound}");
     eprintln!("control_origin {}", loaded.config.control_origin.as_str());
-    //  binds it, so this line reports the address the kernel gave (a `127.0.0.1:0` preview is how a
-    // test asks for one) or, in as many words, that this run has no preview listener and why.
-    eprintln!("preview_listen {preview}");
     eprintln!(
         "database {} schema {}",
         database.path().display(),

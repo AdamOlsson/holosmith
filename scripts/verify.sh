@@ -194,9 +194,6 @@ socket_pid=""
 holder_pid=""
 serve_err="$WORK/serve.err"
 created_id=""
-# The preview listener's bound port, read from the banner: the config asks for port 0.
-preview_listen=""
-preview_port=""
 assertions=0
 
 # The only cleanup path: the work dir is removed on success, kept on failure (and with --keep),
@@ -453,30 +450,6 @@ fetch_body() {
   sed '1,/^\r$/d' "$WORK/responses/$label.http" >"$WORK/responses/$label.body"
 }
 
-# The same `/dev/tcp` fetch as `fetch`, against the **preview** listener rather than the control one.
-#
-# A second function rather than a port parameter, for the reason the script already has three fetch shapes: every
-# other case quotes its answers under a control label, and a preview answer saved under one of those would make
-# the CORS sweep and the assertion names lie about which listener said what.
-preview_fetch() {
-  local label="$1" method="$2" path="$3"
-  shift 3
-  local -a sent=("$@")
-  local request="$method $path HTTP/1.1"$'\r\n' fd header
-  for header in "${sent[@]}"; do
-    request+="$header"$'\r\n'
-  done
-  request+=$'Connection: close\r\n\r\n'
-  exec {fd}<>"/dev/tcp/127.0.0.1/${preview_port}" || return 1
-  printf '%s' "$request" >&"$fd"
-  if ! timeout 10 cat <&"$fd" >"$WORK/responses/$label.http"; then
-    exec {fd}<&-
-    return 1
-  fi
-  exec {fd}<&-
-  sed '1,/^\r$/d' "$WORK/responses/$label.http" >"$WORK/responses/$label.body"
-}
-
 # forward_fetch <port> <label> <method> <path> [Header: value]...: one request to a **named** machine's control
 # listener. `fetch` always talks to `$port`, and a case that runs two machines has to address both: the hub
 # through `fetch`, the server it forwards to through this.
@@ -684,7 +657,6 @@ serve_cases=(
   case_snapshot
   case_egress_proxy
   case_internet_toggle
-  case_preview
   case_schema_newer
   case_doctor_full
 )
@@ -1156,8 +1128,8 @@ PI
 # A function rather than an inline heredoc per step, because the framing is **one** idea and four connections use it:
 # a second copy of the mask, the three length forms and the close frame is a second thing to be wrong. What each step
 # keeps is its own reading of the bytes — the assertions stay in the shell, in `key value` lines a step prints and
-# `check` compares, which is `case_preview`'s one round trip grown to several (`tests/terminal.rs` carries the same
-# codec test-side rather than as a dev-dependency, ADR-0138).
+# `check` compares — several round trips of one hand-written codec (`tests/terminal.rs` carries the same codec
+# test-side rather than as a dev-dependency, ADR-0138).
 #
 # A pane is one WebSocket per pane of one session: a **binary** message down is bytes the pty receives, a binary
 # message up is bytes it drew, and a **text** message is the pane's grid (ADR-0139). Client frames are masked and
@@ -2614,7 +2586,7 @@ case_reconcile_orphans() {
 # control; what only the *shipped artifact* can add is that a real boot runs it, that the answer is in the log,
 # that the machine's own `egress` network is created (not internal — the proxies attach to it) and that the
 # temporary probe network does not outlive the boot. `HOLOSMITH_LOG=debug` for this boot alone: the pass is a
-# `debug` line, because a startup that says nothing is the shape `tests/serve_cli.rs` pins at eight lines.
+# `debug` line, because a startup that says nothing is the shape `tests/serve_cli.rs` pins at seven lines.
 case_network_selftest() {
   local name=case_network_selftest image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   local root="$repo_root/target/verify-selftest-$$"
@@ -3805,282 +3777,11 @@ PROBE
   rm -rf "$root"
 }
 
-# a database from a **newer** release. `serve` continues — item 10's rollback must not need a restore, and
+# case_schema_newer: a database from a **newer** release. `serve` continues — item 10's rollback must not need a restore, and
 # expand/contract is what makes continuing safe — and it says so in two places an operator reads: the banner's
 # `schema <n>` is the *recorded* number rather than the binary's, and one `warn` names both versions and the command
 # that refuses (`doctor`). This is the observable half of the acceptance's third bullet; the pure verdict
 # and its sentence are `tests/schema_previous.rs`'s.
-#  (spec item 3, V7): the preview listener. Two halves.
-#
-# The first needs nothing but the booted artifact: a **second listener** that serves only `/<host>/<id>/*`,
-# refuses every control API path (with a sentence, not the envelope), refuses another machine's host name,
-# refuses a session id no row holds, and refuses an upgrade whose `Origin` is not the preview origin.
-#
-# The second is V7 itself: a real container on an `--internal` network, fetched **from the host** through the
-# shipped artifact, plus a WebSocket round trip over the same path. It needs the daemon and a project image and
-# prints one SKIP line without them. The bug this case exists to catch — a preview listener that does not
-# proxy — fails the first half, so a SKIP for "no daemon" is not that bug (the rule in AGENTS.md).
-#
-# The container is the case's own `docker run` under the name and network the convention gives a session's
-# container (`s_<id>` on `agents_<id>`), because the shared boot's backend is the *stub*: the question here is
-# what the preview listener does with that address, not what the backend would have built there.
-case_preview() {
-  local name=case_preview response body id label image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local upstream_port asset ws
-
-  # This case needs a boot of its own, for two reasons a shared one cannot give it: a **stub** backend, so the
-  # create below needs no project on disk (a Docker boot refuses a project the machine does not hold, and which
-  # one the boot before this left running is not this case's business), and a data root of its own, so the row it
-  # makes is invisible to every other case. The shared boot is put back afterwards, because the cases after this
-  # one talk to `$port` and the sessions `$created_id` names.
-  printf 'backend = "stub"\npreview_listen = "127.0.0.1:0"\n' >"$WORK/config-preview.toml"
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    stop_serve
-  fi
-  start_serve "$WORK/config-preview.toml" "$WORK/data-preview"
-  [ -n "${preview_port:-}" ] ||
-    fail "$name/banner" "the banner named no preview listener: $(cat "$serve_err")"
-
-  # ---- the first half: what this listener is not -------------------------------------------------
-  preview_fetch "$name-api-health" GET /api/health ||
-    fail "$name/api_health" "GET /api/health did not answer on the preview port"
-  response="$(answer "$name-api-health")"
-  expect_status "$name/api_health" "$response" 404
-  body="$(cat "$WORK/responses/$name-api-health.body")"
-  case "$body" in
-    *'"code"'*) fail "$name/api_health" "the preview listener answered the control API's envelope: $body" ;;
-    *'/local/'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/api_health" "the refusal names no preview path: $body" ;;
-  esac
-  label="$name-api-sessions"
-  preview_fetch "$label" GET /api/sessions || fail "$label" "GET /api/sessions did not answer"
-  expect_status "$name/api_sessions" "$(answer "$label")" 404
-  label="$name-app-shell"
-  preview_fetch "$label" GET / || fail "$label" "GET / did not answer"
-  response="$(answer "$label")"
-  expect_status "$name/app_shell" "$response" 404
-  if cmp -s "$WORK/responses/$label.body" web/dist/index.html; then
-    fail "$name/app_shell" "the preview listener served the control UI's app shell"
-  fi
-  assertions=$((assertions + 1))
-
-  # Another machine's host name, a segment that is not a session id, and an id no row holds.
-  label="$name-other-host"
-  preview_fetch "$label" GET "/studio/0123456789abcdef/" || fail "$label" "did not answer"
-  expect_status "$name/other_host" "$(answer "$label")" 404
-  label="$name-bad-id"
-  preview_fetch "$label" GET "/local/notahexid/" || fail "$label" "did not answer"
-  expect_status "$name/bad_id" "$(answer "$label")" 404
-  label="$name-unknown-session"
-  preview_fetch "$label" GET "/local/0123456789abcdef/" || fail "$label" "did not answer"
-  expect_status "$name/unknown_session" "$(answer "$label")" 404
-
-  # Item 3's one rule: an upgrade's Origin must be the preview origin.
-  label="$name-foreign-origin"
-  preview_fetch "$label" GET "/local/0123456789abcdef/socket" \
-    "Origin: http://evil.example" "Upgrade: websocket" "Connection: Upgrade" ||
-    fail "$label" "did not answer"
-  response="$(answer "$label")"
-  expect_status "$name/foreign_origin" "$response" 403
-  body="$(cat "$WORK/responses/$label.body")"
-  case "$body" in
-    *"evil.example"*"http://localhost:8081"*) assertions=$((assertions + 1)) ;;
-    *)
-      case "$body" in
-        *"http://localhost:8081"*"evil.example"*) assertions=$((assertions + 1)) ;;
-        *) fail "$name/foreign_origin" "the refusal names neither origin: $body" ;;
-      esac
-      ;;
-  esac
-  label="$name-no-origin"
-  preview_fetch "$label" GET "/local/0123456789abcdef/socket" \
-    "Upgrade: websocket" "Connection: Upgrade" || fail "$label" "did not answer"
-  expect_status "$name/no_origin" "$(answer "$label")" 403
-
-  # The session screen's link: the shipped page's own script carries the path it builds and the origin key it
-  # reads. The link is drawn by the page, so the bytes to assert are the asset's, not the shell's.
-  fetch "$name-shell" GET / "Host: 127.0.0.1" || fail "$name/shell" "GET / did not answer"
-  asset="$(sed -n 's/.*<script[^>]*src="\([^"]*\.js\)".*/\1/p' "$WORK/responses/$name-shell.body" |
-    sed -n '1p')"
-  [ -n "$asset" ] || fail "$name/asset" "the app shell names no script: $(cat "$WORK/responses/$name-shell.body")"
-  fetch "$name-asset" GET "$asset" "Host: 127.0.0.1" || fail "$name/asset" "GET $asset did not answer"
-  expect_status "$name/asset" "$(answer "$name-asset")" 200
-  # The link the page used to draw is gone, and a deletion is measured by what it takes away: neither the health key
-  # it built its URL from (`t.preview_origin`) nor the class the anchor was given (`className="preview"` — esbuild
-  # minifies identifiers, not string literals) is in the shipped bundle any more (ADR-0150). The preview *listener* is
-  # not this case's subject: it is measured below, by its own requests.
-  for ws in "preview_origin" 'className="preview"'; do
-    if grep -q -F -- "$ws" "$WORK/responses/$name-asset.body"; then
-      fail "$name/link" "the shipped page still carries $ws: the session screen's preview link is back"
-    fi
-    assertions=$((assertions + 1))
-  done
-
-  # ---- the second half: V7 itself ----------------------------------------------------------------
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon, so V7 is not measured here (the first half ran)\n' "$name"
-    stop_serve
-    start_serve
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s, so V7 is not measured here (the first half ran)\n' "$name" "$image"
-    stop_serve
-    start_serve
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 for the WebSocket round trip (the first half ran)\n' "$name"
-    stop_serve
-    start_serve
-    return 0
-  fi
-  # From the config this case's own boot read, not the shared one: a stub listening on a port the listener does
-  # not forward to would report the disagreement as a preview failure.
-  upstream_port="$("$artifact" config show --config "$WORK/config-preview.toml" |
-    sed -n 's/^preview_upstream_port = \([0-9][0-9]*\)$/\1/p')"
-  [ -n "$upstream_port" ] ||
-    fail "$name/upstream_port" "config show names no preview_upstream_port"
-
-  # A session row, through the API: the id the preview path names, and the reason a refusal is not a 404.
-  fetch_body "$name-create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-preview-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "$name/create" "$(answer "$name-create")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-create.body" | sed -n '1p')"
-  [ -n "$id" ] || fail "$name/create" "the create names no id: $(cat "$WORK/responses/$name-create.body")"
-  # Scored for the trap, in the order a failure can happen: the container and the network are both ours.
-  docker_session_id="$id"
-
-  docker network create --internal "agents_$id" >/dev/null 2>&1 ||
-    fail "$name/network" "docker network create agents_$id did not work"
-  docker run --detach --rm --name "s_$id" --network "agents_$id" \
-    --env "HS_PREVIEW_TEST_PORT=$upstream_port" "$image" node -e '
-const http = require("http");
-const crypto = require("crypto");
-const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const server = http.createServer((request, response) => {
-  response.writeHead(200, { "content-type": "text/plain" });
-  response.end("hello from a container at " + request.url + "\n");
-});
-server.on("upgrade", (request, socket) => {
-  const key = request.headers["sec-websocket-key"] || "";
-  const accept = crypto.createHash("sha1").update(key + GUID).digest("base64");
-  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-    "Sec-WebSocket-Accept: " + accept + "\r\n\r\n");
-  socket.on("data", (buffer) => {
-    const opcode = buffer[0] & 0x0f;
-    const masked = (buffer[1] & 0x80) !== 0;
-    const length = buffer[1] & 0x7f;
-    if (!masked || length === 0) return;
-    const mask = buffer.subarray(2, 6);
-    const payload = Buffer.from(buffer.subarray(6, 6 + length));
-    for (let index = 0; index < payload.length; index += 1) payload[index] ^= mask[index % 4];
-    if (opcode === 0x8) { socket.end(); return; }
-    socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
-  });
-});
-server.listen(Number(process.env.HS_PREVIEW_TEST_PORT), "0.0.0.0");
-' >/dev/null 2>&1 || fail "$name/container" "docker run for s_$id did not work"
-  # The container's own address on its network is the only way to know it is up: `docker inspect` is where the
-  # real flags and addresses are visible (the landmine), and the container appears seconds after `run` returns.
-  local address="" waited=0
-  while [ "$waited" -lt 100 ]; do
-    address="$(docker inspect "s_$id" \
-      --format "{{with index .NetworkSettings.Networks \"agents_$id\"}}{{.IPAddress}}{{end}}" 2>/dev/null || true)"
-    [ -z "$address" ] || break
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  [ -n "$address" ] || fail "$name/address" "s_$id has no address on agents_$id"
-  # The same question the listener asks, answered by the host directly: V7's measurement, once more, before the
-  # listener's answer is read — so a failure says which half is wrong.
-  if ! timeout 5 python3 -c "
-import http.client, sys
-connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=4)
-connection.request('GET', '/')
-print(connection.getresponse().status)
-" "$address" "$upstream_port" >"$WORK/preview-direct.txt" 2>&1; then
-    fail "$name/host_reach" "the host could not reach $address:$upstream_port: $(cat "$WORK/preview-direct.txt")"
-  fi
-  check "$name/host_reach" 200 "$(cat "$WORK/preview-direct.txt")"
-
-  label="$name-through"
-  preview_fetch "$label" GET "/local/$id/" || fail "$label" "did not answer"
-  response="$(answer "$label")"
-  expect_status "$name/through" "$response" 200
-  body="$(cat "$WORK/responses/$label.body")"
-  # The body is the container's own bytes, chunk framing and all: a tunnel relays them rather than re-encoding
-  # them, so the assertion is that the sentence arrived, not that it is the whole body.
-  case "$body" in
-    *"hello from a container at /"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/through" "the container's answer did not arrive through the preview listener: $body" ;;
-  esac
-
-  # The WebSocket half: a hand-written handshake (the image has no `ws` package and this build has no WebSocket
-  # crate), one masked frame each way, and the preview origin as the `Origin`.
-  timeout 20 python3 - "$preview_port" "$id" "http://localhost:8081" >"$WORK/preview-websocket.txt" 2>&1 <<'PYWS' ||
-import base64
-import os
-import socket
-import sys
-
-port, session, origin = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-key = base64.b64encode(os.urandom(16)).decode()
-connection = socket.create_connection(("127.0.0.1", port), timeout=10)
-connection.sendall(
-    (
-        f"GET /local/{session}/socket HTTP/1.1\r\n"
-        f"Host: localhost:{port}\r\n"
-        f"Origin: {origin}\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Version: 13\r\n"
-        f"Sec-WebSocket-Key: {key}\r\n\r\n"
-    ).encode()
-)
-received = b""
-while b"\r\n\r\n" not in received:
-    received += connection.recv(4096)
-head, rest = received.split(b"\r\n\r\n", 1)
-status = head.split(b"\r\n")[0].decode()
-print(status)
-if "101" not in status:
-    print(head.decode(errors="replace"))
-    raise SystemExit(1)
-payload = b"ping-through-the-preview"
-mask = os.urandom(4)
-masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-connection.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + masked)
-while len(rest) < 2:
-    rest += connection.recv(4096)
-length = rest[1] & 0x7F
-while len(rest) < 2 + length:
-    rest += connection.recv(4096)
-print("echo " + rest[2 : 2 + length].decode())
-PYWS
-    fail "$name/websocket" "the WebSocket round trip failed: $(cat "$WORK/preview-websocket.txt")"
-  case "$(sed -n '1p' "$WORK/preview-websocket.txt")" in
-    "HTTP/1.1 101 Switching Protocols"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/websocket" "the handshake was not answered 101: $(cat "$WORK/preview-websocket.txt")" ;;
-  esac
-  if ! grep -qx 'echo ping-through-the-preview' "$WORK/preview-websocket.txt"; then
-    fail "$name/websocket" "no frame came back through the preview listener: $(cat "$WORK/preview-websocket.txt")"
-  fi
-  assertions=$((assertions + 1))
-
-  # What this case made of the machine, it takes back: the container and its network. No `DELETE` of the session
-  # is needed — this boot's data root dies with the work dir — but the container outlives the process, and a
-  # network with a live endpoint refuses to be removed, so the container goes first.
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
-  docker network rm "agents_$id" >/dev/null 2>&1 || true
-  docker_session_id=""
-  stop_serve
-  start_serve
-}
-
 case_schema_newer() {
   local name=case_schema_newer root="$repo_root/target/verify-schema-newer-$$"
   local line status
@@ -4096,7 +3797,7 @@ case_schema_newer() {
   # database rather than at the machine's `/data`.
   # A `hub` on purpose: its `doctor` list has no Docker or git check (item 10 §6), so the doctor run below is the
   # same on a machine with a daemon and on one without — the database is the only thing this case breaks.
-  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:0"\npreview_listen = "127.0.0.1:0"\nmin_free_gb = 1\n' \
+  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:0"\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" >"$WORK/config-schema-newer.toml"
   # One boot to create and migrate the database, then the row is rewritten to a version from the future.
   start_serve "$WORK/config-schema-newer.toml" "$root/data" >/dev/null
@@ -4618,7 +4319,7 @@ case_pwa() {
   rm -rf "$root"
   mkdir -p "$root/projects" "$data/secrets" || fail "$name/mkdir" "could not create $root"
   chmod 0700 "$data/secrets"
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nprojects_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\n' \
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nprojects_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$root/projects" >"$config"
   start_serve "$config" "$data"
 
@@ -4782,7 +4483,7 @@ import socket, ssl, sys, threading
 
 cert, key, log = sys.argv[1], sys.argv[2], sys.argv[3]
 healthy = (b'{"name":"holosmith","version":"verify","role":"server","uptime_s":0,'
-           b'"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}')
+           b'"machine_name":"local","draining":false}')
 nameless = b'{"version":"verify","role":"server","uptime_s":0}'
 
 def answer(status, body, location=None):
@@ -4856,7 +4557,7 @@ PY
   printf '[[hosts]]\nname = "redirect"\nurl = "https://localhost:%s"\n\n' "$redirect" >>"$seed"
   printf '[[hosts]]\nname = "nameless"\nurl = "https://localhost:%s"\n\n' "$nameless" >>"$seed"
   printf '[[hosts]]\nname = "nowhere"\nurl = "https://attic.tail1234.ts.net"\n' >>"$seed"
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 0\nprojects_root = "%s"\nmin_free_gb = 1\ncontrol_origin = "http://127.0.0.1:%s"\nhosts_seed = "%s"\npreview_listen = "127.0.0.1:0"\n' \
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 0\nprojects_root = "%s"\nmin_free_gb = 1\ncontrol_origin = "http://127.0.0.1:%s"\nhosts_seed = "%s"\n' \
     "$owner" "$root/projects" "$self_port" "$seed" >"$config"
 
   # `SSL_CERT_FILE` is exported for exactly this `start_serve` and unset at once: the probe's `s_client` child
@@ -5030,13 +4731,13 @@ PY
   stop_serve
   start_serve
 }
-# one origin that reaches every machine (spec item 3, item 16 and `Roles`; ADR-0074).
+# case_forward: the hub forwards one machine's session API to another, so the app sees one origin that reaches every
+# machine (spec item 3, item 16 and `Roles`; ADR-0074).
 #
-# Two artifacts on one box is what "two machines" means here: a `role = "server"` boot on a pinned control port and a
-# pinned preview port, and a `role = "hub"` boot whose `hosts.toml` names the server's control origin. **The API half
-# needs no daemon** — both boots are `backend = "stub"`, and a `hub` is not asked a Docker question at all — which is
-# worth saying because it is what makes this case run everywhere. The preview half needs the daemon and the image
-# (a real dev server in a container on the peer, reached through the hub's listener) and prints one SKIP without them.
+# Two artifacts on one box is what "two machines" means here: a `role = "server"` boot on a pinned control port, and a
+# `role = "hub"` boot whose `hosts.toml` names the server's control origin. **It needs no daemon** — both boots are
+# `backend = "stub"`, and a `hub` is not asked a Docker question at all — which is what makes this case run
+# everywhere.
 #
 # The seed naming `http://127.0.0.1:<port>` is legal where `POST /api/hosts` would answer `422 bad_host_url`: the
 # file is the operator's own and is filtered by `name_problem` and `Origin::parse` only, not by item 4's host rule
@@ -5044,7 +4745,7 @@ PY
 #
 # What it measures, in the order a failure reads best:
 #
-# 1. the probe measured the peer's **preview** origin from its own health answer (the row's new column);
+# 1. the peer's row is `reachable`, with the version its own health answer reported;
 # 2. a create through the hub, the same create again answering the peer's own row (the `Idempotency-Key` survived),
 #    and one row's body compared with the peer's own answer **byte for byte** (`cmp`: `Content-Length` is kept);
 # 3. the event stream: the hub's frames decoded and compared with the peer's own, `... | cmp`, plus a
@@ -5055,31 +4756,21 @@ PY
 #    has to be one the peer's guard **accepts**, which is its control origin or a loopback alias of it: another
 #    loopback spelling now reaches the handler, so only a port difference is still refused;
 # 5. a hub-only machine serving its reads and refusing the create (`403 sessions_disabled`, no row);
-# 6. the preview hop: a container's dev server through the hub's listener, and a hand-written `101` through it;
-# 7. a peer killed mid-stream: the client's socket **ends** (EOF, not a timeout) and the next request is the `502`.
+# 6. a peer killed mid-stream: the client's socket **ends** (EOF, not a timeout) and the next request is the `502`.
 case_forward() {
   local name=case_forward root="$repo_root/target/verify-forward-$$"
   local hub_root="$root/hub" peer_root="$root/peer"
   local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
   local hub_data="$hub_root/data" peer_data="$peer_root/data"
   local seed="$hub_root/hosts.toml" standin_pid="" response body id id2 label
-  local hub_control hub_preview peer_control peer_preview relay_port silent_port gone_port image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local rc=0 line fd upstream_port events
+  local hub_control peer_control relay_port silent_port gone_port
+  local rc=0 line fd events
 
-  # The guards first, before `stop_serve`: a case that skipped after stopping the run's server would leave
-  # `phase_serve`'s own `stop_serve` with no pid to signal. The API half below needs nothing, so only the preview
-  # arms are conditional — and they are decided once, here, so no half of this case runs a daemon question twice.
-  local preview_arms=1
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    preview_arms=0
-  elif ! docker image inspect "$image" >/dev/null 2>&1; then
-    preview_arms=0
-  fi
-  # `python3` decides three arms — the silent peer, the two decoded streams and the WebSocket handshake — so it is a
-  # flag rather than an early return: the create, the replay, the byte-for-byte row, four of the refusals and the whole
-  # of the mid-stream death have no business skipping because one tool is missing. What is not conditional is
-  # `free_port` and the relay in front of the peer: both are python3 this case cannot run without, so a machine with
-  # none fails at its first port rather than skipping anything here.
+  # `python3` decides two arms — the silent peer and the two decoded streams — so it is a flag rather than an early
+  # return: the create, the replay, the byte-for-byte row, four of the refusals and the whole of the mid-stream death
+  # have no business skipping because one tool is missing. What is not conditional is `free_port` and the relay in
+  # front of the peer: both are python3 this case cannot run without, so a machine with none fails at its first port
+  # rather than skipping anything here.
   local have_python3=1
   command -v python3 >/dev/null 2>&1 || have_python3=0
 
@@ -5087,12 +4778,10 @@ case_forward() {
   rm -rf "$root"
   mkdir -p "$peer_root/projects/proj" "$peer_data" "$hub_data" || fail "$name/mkdir" "could not create $root"
 
-  # Four pinned ports: two machines, each with a control listener and a preview listener. A row naming a machine has
-  # to spell the port it will bind, and the seed is written before either boot.
+  # Two pinned ports, one per machine. A row naming a machine has to spell the port it will bind, and the seed is
+  # written before either boot.
   hub_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  hub_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   silent_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   # The port a relay in front of the peer listens on: the row that must be refused names the peer's host on this
   # port rather than its own, because a loopback host spelling is an alias the peer's guard accepts — so the port is
@@ -5101,25 +4790,22 @@ case_forward() {
   # A port nothing will listen on: bound and released, so the kernel refuses the connection.
   gone_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
 
-  # The server: stub backend (so a create needs no project on disk and no container), its own two origins pinned so
-  # the hub's seed can name them before either boot.
+  # The server: stub backend (so a create needs no project on disk and no container), its own origin pinned so the
+  # hub's seed can name it before either boot.
   cat >"$peer_config" <<EOF
 role = "server"
 backend = "stub"
 control_origin = "http://127.0.0.1:$peer_control"
-preview_listen = "127.0.0.1:$peer_preview"
-preview_origin = "http://127.0.0.1:$peer_preview"
 EOF
 
-  # A **silent** peer: it answers `/api/health` (so the row is reachable and carries a preview origin) and holds
-  # every other request open without answering — which is the only way to measure the forwarding timeout without
-  # waiting for a slow route.
+  # A **silent** peer: it answers `/api/health` (so the row is reachable) and holds every other request open without
+  # answering — which is the only way to measure the forwarding timeout without waiting for a slow route.
   cat >"$root/silent.py" <<'PY'
 import socket, sys
 
 port = int(sys.argv[1])
 healthy = (b'{"name":"holosmith","version":"silent","role":"server","uptime_s":0,'
-           b'"preview_origin":"http://127.0.0.1:1","machine_name":"local","draining":false}')
+           b'"machine_name":"local","draining":false}')
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(("127.0.0.1", port))
@@ -5221,13 +4907,12 @@ EOF
 role = "hub"
 backend = "stub"
 control_origin = "http://127.0.0.1:$hub_control"
-preview_listen = "127.0.0.1:$hub_preview"
-preview_origin = "http://127.0.0.1:$hub_preview"
 hosts_seed = "$seed"
 EOF
 
   start_peer "$peer_config" "$peer_data" "$peer_control"
-  # The hub last, because its merge probes the rows: a hub booted before its server learns no preview origin.
+  # The hub last, because its merge probes the rows: a hub booted before its server would probe a port nothing
+  # answers on.
   start_serve "$hub_config" "$hub_data" "$hub_control"
 
   # Wait for the forwarded session to be `idle`, read through the hub: a create (and a prompt) is answered from the
@@ -5249,25 +4934,25 @@ EOF
     fail "$name/idle" "the forwarded session never reached idle: $(cat "$WORK/responses/$name-idle.body")"
   }
 
-  # ---- 1. the registry measured the peer's second listener --------------------------------------
+  # ---- 1. the registry measured the peer --------------------------------------------------------
   fetch "$name-hosts" GET /api/hosts "Host: 127.0.0.1" || fail "$name/hosts" "GET /api/hosts did not answer"
   expect_status "$name/hosts" "$(answer "$name-hosts")" 200
-  # One row's facts, as the JSON the struct writes: the field order is the struct's (name, url, preview, reach), so
+  # One row's facts, as the JSON the struct writes: the field order is the struct's (name, url, reach, version), so
   # one needle per row is one assertion per row and no `python3` is needed to find it. The needles are assembled in
   # one variable each because a `case` pattern of the form `*"a":"b"*` is a word shellcheck rightly calls ambiguous.
   body="$(cat "$WORK/responses/$name-hosts.body")"
   local want
-  want='"name":"workshop","url":"http://127.0.0.1:'"$peer_control"'","preview":"http://127.0.0.1:'"$peer_preview"'","reach":"reachable"'
+  want='"name":"workshop","url":"http://127.0.0.1:'"$peer_control"'","reach":"reachable"'
   case "$body" in
     *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/preview" "the peer's row carries no measured preview origin: $body" ;;
+    *) fail "$name/hosts/peer" "the peer's row is not reachable: $body" ;;
   esac
-  want='"name":"silent","url":"http://127.0.0.1:'"$silent_port"'","preview":"http://127.0.0.1:1"'
+  want='"name":"silent","url":"http://127.0.0.1:'"$silent_port"'","reach":"reachable"'
   case "$body" in
     *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/silent" "the silent peer's row lost its preview origin: $body" ;;
+    *) fail "$name/hosts/silent" "a peer that answers its health is not a reachable row: $body" ;;
   esac
-  want='"name":"gone","url":"http://127.0.0.1:'"$gone_port"'","preview":null,"reach":"unreachable"'
+  want='"name":"gone","url":"http://127.0.0.1:'"$gone_port"'","reach":"unreachable"'
   case "$body" in
     *"$want"*) assertions=$((assertions + 1)) ;;
     *) fail "$name/hosts/gone" "a peer that is not there is not one unreachable row: $body" ;;
@@ -5456,147 +5141,7 @@ PY
   expect_status "$name/hub_create" "$(answer "$name-hub-create")" 403
   expect_code "$name/hub_create" "$(answer "$name-hub-create")" sessions_disabled
 
-  # ---- 6. the preview hop: a container's dev server, and an upgrade, through the hub --------------
-  if [ "$preview_arms" -eq 0 ]; then
-    printf 'SKIP %s/preview: no Docker daemon or no image %s, so the preview hop is not measured here (the API half ran)\n' "$name" "$image"
-  elif [ "$have_python3" -eq 0 ]; then
-    printf 'SKIP %s/preview: no python3 for the WebSocket handshake or the container readiness probe (tests/forward.rs drives the peer hop against a stand-in)\n' "$name"
-  else
-    # The port the *peer's* listener dials inside a container, read from the peer's own config.
-    upstream_port="$("$artifact" config show --config "$peer_config" |
-      sed -n 's/^preview_upstream_port = \([0-9][0-9]*\)$/\1/p')"
-    [ -n "$upstream_port" ] || fail "$name/upstream_port" "config show names no preview_upstream_port"
-    docker_session_id="$id"
-    docker network create --internal "agents_$id" >/dev/null 2>&1 ||
-      fail "$name/network" "docker network create agents_$id did not work"
-    docker run --detach --rm --name "s_$id" --network "agents_$id" \
-      --env "HS_PREVIEW_TEST_PORT=$upstream_port" "$image" node -e '
-const http = require("http");
-const crypto = require("crypto");
-const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const server = http.createServer((request, response) => {
-  response.writeHead(200, { "content-type": "text/plain" });
-  response.end("hello through two machines at " + request.url + "\n");
-});
-server.on("upgrade", (request, socket) => {
-  const key = request.headers["sec-websocket-key"] || "";
-  const accept = crypto.createHash("sha1").update(key + GUID).digest("base64");
-  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-    "Sec-WebSocket-Accept: " + accept + "\r\n\r\n");
-  socket.on("data", (buffer) => {
-    const opcode = buffer[0] & 0x0f;
-    const masked = (buffer[1] & 0x80) !== 0;
-    const length = buffer[1] & 0x7f;
-    if (!masked || length === 0) return;
-    const mask = buffer.subarray(2, 6);
-    const payload = Buffer.from(buffer.subarray(6, 6 + length));
-    for (let index = 0; index < payload.length; index += 1) payload[index] ^= mask[index % 4];
-    if (opcode === 0x8) { socket.end(); return; }
-    socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
-  });
-});
-server.listen(Number(process.env.HS_PREVIEW_TEST_PORT), "0.0.0.0");
-' >/dev/null 2>&1 || fail "$name/container" "docker run for s_$id did not work"
-    local address="" waited=0
-    while [ "$waited" -lt 100 ]; do
-      address="$(docker inspect "s_$id" \
-        --format "{{with index .NetworkSettings.Networks \"agents_$id\"}}{{.IPAddress}}{{end}}" 2>/dev/null || true)"
-      [ -z "$address" ] || break
-      sleep 0.1
-      waited=$((waited + 1))
-    done
-    [ -n "$address" ] || fail "$name/address" "s_$id has no address on agents_$id"
-    # A container answers a second or two after `docker run` returns, and the *host* can reach one on an
-    # `--internal` network (V7, measured): asking it directly first is what makes a later refusal about the
-    # forwarding rather than about a socket that had not opened yet.
-    local up=0 tries=0
-    while [ "$tries" -lt 60 ]; do
-      if timeout 3 python3 -c "
-import http.client, sys
-connection = http.client.HTTPConnection(sys.argv[1], int(sys.argv[2]), timeout=2)
-connection.request('GET', '/')
-print(connection.getresponse().status)
-" "$address" "$upstream_port" >"$WORK/forward-container.txt" 2>&1 &&
-        grep -qx 200 "$WORK/forward-container.txt"; then
-        up=1
-        break
-      fi
-      sleep 0.2
-      tries=$((tries + 1))
-    done
-    [ "$up" -eq 1 ] ||
-      fail "$name/container_up" "s_$id never answered on $address:$upstream_port: $(cat "$WORK/forward-container.txt")"
-    assertions=$((assertions + 1))
-
-    # The path the hub serves, with the peer's registered name in it: `/workshop/<id>/` reaches the peer as
-    # `/local/<id>/` and the container as `/`.
-    label="$name-preview"
-    preview_fetch "$label" GET "/workshop/$id/" || fail "$label" "did not answer"
-    expect_status "$name/preview" "$(answer "$label")" 200
-    body="$(cat "$WORK/responses/$label.body")"
-    case "$body" in
-      *"hello through two machines at /"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/preview" "the container's answer did not arrive through two listeners: $body" ;;
-    esac
-
-    # The upgrade: a hand-written handshake whose `Origin` is the **hub's** preview origin, rewritten to the peer's
-    # on the way out, and one masked frame each way through both tunnels.
-    timeout 20 python3 - "$preview_port" "$id" "$peer_preview_port" >"$WORK/forward-websocket.txt" 2>&1 <<'PYWS' ||
-import base64
-import os
-import socket
-import sys
-
-hub_port, session, peer_port = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
-key = base64.b64encode(os.urandom(16)).decode()
-connection = socket.create_connection(("127.0.0.1", hub_port), timeout=10)
-connection.sendall(
-    (
-        f"GET /workshop/{session}/socket HTTP/1.1\r\n"
-        f"Host: 127.0.0.1:{hub_port}\r\n"
-        f"Origin: http://127.0.0.1:{hub_port}\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Version: 13\r\n"
-        f"Sec-WebSocket-Key: {key}\r\n\r\n"
-    ).encode()
-)
-received = b""
-while b"\r\n\r\n" not in received:
-    received += connection.recv(4096)
-head, rest = received.split(b"\r\n\r\n", 1)
-status = head.split(b"\r\n")[0].decode()
-print(status)
-if "101" not in status:
-    print(head.decode(errors="replace"))
-    raise SystemExit(1)
-payload = b"ping-through-two-machines"
-mask = os.urandom(4)
-masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-connection.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + masked)
-while len(rest) < 2:
-    rest += connection.recv(4096)
-length = rest[1] & 0x7F
-while len(rest) < 2 + length:
-    rest += connection.recv(4096)
-print("echo " + rest[2 : 2 + length].decode())
-PYWS
-      fail "$name/websocket" "the WebSocket round trip through two listeners failed: $(cat "$WORK/forward-websocket.txt")"
-    case "$(sed -n '1p' "$WORK/forward-websocket.txt")" in
-      "HTTP/1.1 101 Switching Protocols"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/websocket" "the handshake was not answered 101: $(cat "$WORK/forward-websocket.txt")" ;;
-    esac
-    if ! grep -qx 'echo ping-through-two-machines' "$WORK/forward-websocket.txt"; then
-      fail "$name/websocket" "no frame came back through two listeners: $(cat "$WORK/forward-websocket.txt")"
-    fi
-    assertions=$((assertions + 1))
-
-    docker rm --force "s_$id" >/dev/null 2>&1 || true
-    docker network rm "agents_$id" >/dev/null 2>&1 || true
-    docker_session_id=""
-  fi
-
-  # ---- 7. a peer that goes away mid-stream -------------------------------------------------------
+  # ---- 6. a peer that goes away mid-stream -------------------------------------------------------
   # An open stream on a session that has events, then the peer's process is killed. What the client must get is the
   # **close** — a `read` that returns 1 (EOF), not 142 (a timeout) — and the next request must be the `502`.
   exec {fd}<>"/dev/tcp/127.0.0.1/$port" || fail "$name/death" "could not open the stream"
@@ -5694,11 +5239,11 @@ case_cross_machine() {
   local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
   local hub_data="$hub_root/data" peer_data="$peer_root/data"
   local seed="$hub_root/hosts.toml" tls="$root/tls" projects="$peer_root/projects"
-  local hub_control hub_preview peer_control peer_preview
+  local hub_control peer_control
   local response body id rows try
 
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to ask for four ports and read an app.db\n' "$name"
+    printf 'SKIP %s: no python3 to ask for two ports and read an app.db\n' "$name"
     return 0
   fi
 
@@ -5712,9 +5257,7 @@ case_cross_machine() {
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work"
 
   hub_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  hub_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
 
   # The two machines. The peer's own name is the value this story adds.
   cat >"$peer_config" <<EOF
@@ -5722,8 +5265,6 @@ role = "server"
 backend = "stub"
 machine_name = "workshop"
 control_origin = "http://127.0.0.1:$peer_control"
-preview_listen = "127.0.0.1:$peer_preview"
-preview_origin = "http://127.0.0.1:$peer_preview"
 projects_root = "$projects"
 max_live_sessions = 2
 idle_stop_min = 0
@@ -5738,8 +5279,6 @@ EOF
 role = "hub"
 backend = "stub"
 control_origin = "http://127.0.0.1:$hub_control"
-preview_listen = "127.0.0.1:$hub_preview"
-preview_origin = "http://127.0.0.1:$hub_preview"
 hosts_seed = "$seed"
 idle_stop_min = 0
 min_free_gb = 1
@@ -5840,7 +5379,7 @@ case_computers() {
   local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
   local hub_data="$hub_root/data" peer_data="$peer_root/data"
   local seed="$hub_root/hosts.toml" peer_seed="$peer_root/hosts.toml"
-  local hub_control hub_preview peer_control peer_preview gone_port
+  local hub_control peer_control gone_port
   local response body id asset version want needle
 
   # The guard comes first, before `stop_serve`: a skipped case that stopped the run's server leaves the phase's own
@@ -5855,12 +5394,9 @@ case_computers() {
   rm -rf "$root"
   mkdir -p "$peer_root/projects/proj" "$peer_data" "$hub_data" || fail "$name/mkdir" "could not create $root"
 
-  # Four pinned ports and one nothing listens on: two machines, each with a control and a preview listener, and the
-  # row that stands in for a machine that is away.
+  # Two pinned ports and one nothing listens on: two machines, and the row that stands in for a machine that is away.
   hub_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  hub_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   gone_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
 
   # The peer is a `server` with a registry of its own named by a seed, because a seed is copied to **every** machine
@@ -5876,8 +5412,6 @@ EOF
 role = "server"
 backend = "stub"
 control_origin = "http://127.0.0.1:$peer_control"
-preview_listen = "127.0.0.1:$peer_preview"
-preview_origin = "http://127.0.0.1:$peer_preview"
 hosts_seed = "$peer_seed"
 EOF
 
@@ -5898,13 +5432,12 @@ EOF
 role = "hub"
 backend = "stub"
 control_origin = "http://127.0.0.1:$hub_control"
-preview_listen = "127.0.0.1:$hub_preview"
-preview_origin = "http://127.0.0.1:$hub_preview"
 hosts_seed = "$seed"
 EOF
 
   start_peer "$peer_config" "$peer_data" "$peer_control"
-  # The hub last, because its merge probes the rows (ADR-0073): a hub booted first would learn no preview origin.
+  # The hub last, because its merge probes the rows (ADR-0073): a hub booted first would probe a port nothing
+  # answers on.
   start_serve "$hub_config" "$hub_data" "$hub_control"
 
   # ---- 1. the hub's own answer: role, no sessions, and a refused create ---------------------------
@@ -5943,12 +5476,12 @@ EOF
   body="$(cat "$WORK/responses/$name-hosts.body")"
   # One needle per row, assembled in a variable because a `case` pattern of the form `*"a":"b"*` is ambiguous to a
   # reader. The field order is the struct's, so a needle can stop before the varying `last_checked_at`.
-  want='"name":"workshop","url":"http://127.0.0.1:'"$peer_control"'","preview":"http://127.0.0.1:'"$peer_preview"'","reach":"reachable"'
+  want='"name":"workshop","url":"http://127.0.0.1:'"$peer_control"'","reach":"reachable"'
   case "$body" in
     *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/peer" "the peer's row is not reachable with its measured preview origin: $body" ;;
+    *) fail "$name/hosts/peer" "the peer's row is not reachable: $body" ;;
   esac
-  want='"name":"gone","url":"http://127.0.0.1:'"$gone_port"'","preview":null,"reach":"unreachable"'
+  want='"name":"gone","url":"http://127.0.0.1:'"$gone_port"'","reach":"unreachable"'
   case "$body" in
     *"$want"*) assertions=$((assertions + 1)) ;;
     *) fail "$name/hosts/gone" "a machine that is not there is one unreachable row: $body" ;;
@@ -6174,8 +5707,8 @@ EOF
 # else, and the two facts that decide it are measured here against a real listener: the whois of the **address a
 # connection came from** (never a header the caller writes) and the `allowed_hubs` list that answer is compared
 # against. The three arms are the story's own: an empty list verifies nobody (the documented ACLs-only fallback), a
-# listed node is served, and another node — or an identity that cannot be read — is refused in each listener's own
-# words with one logged reason.
+# listed node is served, and another node — or an identity that cannot be read — is refused in the control
+# listener's own words with one logged reason.
 #
 # Two loopback boots cannot produce a tailnet peer, so this case stands two things in:
 #
@@ -6194,7 +5727,7 @@ case_machine_trust() {
   local peer_root="$root/peer"
   local config="$peer_root/config.toml" data="$peer_root/data"
   local bin="$root/bin" answer="$root/whois.json" failure="$root/whois.err" log="$root/whois.log"
-  local peer_control peer_preview saved_path body head
+  local peer_control saved_path body head
   local id=0123456789abcdef
   local have_python3=1
   command -v python3 >/dev/null 2>&1 || have_python3=0
@@ -6207,7 +5740,6 @@ case_machine_trust() {
   rm -rf "$root"
   mkdir -p "$peer_root/projects/proj" "$data" "$bin" || fail "$name/mkdir" "could not create $root"
   peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
 
   # The gate's tailscale: record the call, then answer from the state file, or fail in the words this machine's real
   # one prints. `tests/trust.rs` owns the same three answers as a decision table.
@@ -6239,8 +5771,6 @@ SHIM
 role = "server"
 backend = "stub"
 control_origin = "http://127.0.0.1:$peer_control"
-preview_listen = "127.0.0.1:$peer_preview"
-preview_origin = "http://127.0.0.1:$peer_preview"
 allowed_hubs = $hubs
 EOF
   }
@@ -6366,41 +5896,6 @@ PYCLIENT
   grep -q 'reason=peer_unverifiable' "$WORK/serve-peer.err" ||
     fail "$name/unverifiable/log" "the failure was not logged: $(cat "$WORK/serve-peer.err")"
   assertions=$((assertions + 1))
-
-  # ---- 7. the preview hop is gated by the same decision, in this listener's own words ---------------
-  # Two hops reach a peer (ADR-0074 D1), and a check on only one of them leaves the other open: the preview listener
-  # answers a **sentence** in plain text, and the accept arm reaches its own "no such session" — which is how "the
-  # machine check passed and the listener carried on" is measured rather than claimed.
-  printf '{"Node":{"Name":"workshop.tail1a2b.ts.net"}}\n' >"$answer"
-  as_peer "$name-preview-listed" 127.0.0.2 "$peer_preview_port" "/local/$id/"
-  expect_status "$name/preview_listed" "$(answer "$name-preview-listed")" 404
-  body="$(cat "$WORK/responses/$name-preview-listed.body")"
-  case "$body" in
-    *"no session is called $id"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/preview_listed" "a listed peer did not reach the listener's own answer: $body" ;;
-  esac
-
-  printf '{"Node":{"Name":"stranger.tail1a2b.ts.net"}}\n' >"$answer"
-  as_peer "$name-preview-stranger" 127.0.0.2 "$peer_preview_port" "/local/$id/"
-  expect_status "$name/preview_stranger" "$(answer "$name-preview-stranger")" 403
-  head="$(sed -n '1,/^\r$/p' "$WORK/responses/$name-preview-stranger.http")"
-  case "$head" in
-    *"text/plain"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/preview_stranger/plain" "a preview refusal must be plain text, not an envelope: $head" ;;
-  esac
-  body="$(cat "$WORK/responses/$name-preview-stranger.body")"
-  case "$body" in
-    *127.0.0.2*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/preview_stranger/peer" "the preview refusal names no peer address: $body" ;;
-  esac
-  case "$body" in
-    *workshop*) fail "$name/preview_stranger/leak" "the preview refusal names a configured hub: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  case "$body" in
-    *'"code"'*) fail "$name/preview_stranger/envelope" "this listener has no envelope: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
 
   # What this case made of the machine, it takes back — including the `PATH` the shim was on, so the shared boot
   # after it runs the machine's own `tailscale` and not the gate's.
@@ -6580,9 +6075,8 @@ case_drain() {
     stop_serve
   fi
   # Three live slots and no `idle_stop_min`: this case watches two sessions of its own and no second policy may
-  # take one of them. The preview listener asks the kernel for a port like every other boot (start_serve reads
-  # it, and a boot without it fails this case for a reason that is not its subject).
-  printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\npreview_listen = "127.0.0.1:0"\n' "$owner" \
+  # take one of them.
+  printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\n' "$owner" \
     >"$WORK/config-drain.toml"
   start_serve "$WORK/config-drain.toml" "$WORK/data-drain"
 
@@ -6823,7 +6317,7 @@ case_drain_restart() {
   if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
     stop_serve
   fi
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\npreview_listen = "127.0.0.1:0"\n' "$owner" \
+  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\n' "$owner" \
     >"$WORK/config-drain-restart.toml"
   start_serve "$WORK/config-drain-restart.toml" "$WORK/data-drain-restart"
 
@@ -9163,7 +8657,7 @@ case_docker_preflight() {
 
 # the `--quick`, from the shipped artifact, on a machine that needs no daemon: six checks that are the
 # preflight's own (`docker`, `git`, `disk` — and `merge`, V2's trial), and four doctor adds (`systemd`,
-# `tailscale`, the two `ports`, `database`). The daemon is a `_ping` socket this case answers, so the docker
+# `tailscale`, `ports`, `database`). The daemon is a `_ping` socket this case answers, so the docker
 # line is deterministic on every machine — including one with a real daemon — which is `case_docker_preflight`'s
 # determinism applied to a passing run. Three runs, each one a different fact:
 #
@@ -9180,18 +8674,16 @@ case_docker_preflight() {
 # The config a fresh host would have, written by the case rather than by the deploy: `data_root` is deliberately
 # left at its default, because `--root` is what prefixes it and a file that already named the prefixed path would
 # be prefixed twice (ADR-0056).
-# `role` is the sixth argument and defaults to `server`: the `hub deploy` takes the same machine with its own
-# half, and a second config writer would be a second spelling of the eleven fields a deploy reads.
+# `role` is the fifth argument and defaults to `server`: the `hub deploy` takes the same machine with its own
+# half, and a second config writer would be a second spelling of the ten fields a deploy reads.
 deploy_config() {
-  local path="$1" control="$2" preview="$3" docker_host="$4" image="$5" role="${6:-server}"
+  local path="$1" control="$2" docker_host="$3" image="$4" role="${5:-server}"
   cat >"$path" <<EOF
 owner = "$owner"
 role = "$role"
 backend = "stub"
 control_listen = "127.0.0.1:$control"
-preview_listen = "127.0.0.1:$preview"
 control_origin = "http://localhost:$control"
-preview_origin = "http://localhost:$preview"
 docker_host = "$docker_host"
 base_image = "$image"
 min_free_gb = 1
@@ -9395,7 +8887,7 @@ health_responder() {
   python3 - "$1" <<'PY' >/dev/null 2>&1 &
 import socket, sys
 
-body = b'{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"preview_origin":"http://localhost:8081"}'
+body = b'{"name":"holosmith","version":"verify","role":"server","uptime_s":0}'
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(("127.0.0.1", int(sys.argv[1])))
@@ -9418,7 +8910,7 @@ case_doctor_quick() {
   # The socket is `$WORK`'s and the tree is `target`'s: the stand-in and the `doctor` run under test are both host
   # processes, so no mount source is involved, and `$WORK` is short enough for `AF_UNIX` however deep the checkout is.
   local sock="$WORK/docker-doctor-quick.sock"
-  local control preview status word line
+  local control status word line
   # The guard is first, and before anything else that could fail: python3 is optional on a hub-class machine.
   if ! command -v python3 >/dev/null 2>&1; then
     printf 'SKIP %s: no python3 to pick ports and answer `_ping` (tests/doctor.rs covers every check)\n' "$name"
@@ -9433,7 +8925,6 @@ case_doctor_quick() {
   # machine the deploy leaves, not this shell's umask.
   install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   socket_pid="$(fake_docker_ping "$sock")"
   for _ in $(seq 1 100); do
     [ -S "$sock" ] && break
@@ -9443,8 +8934,8 @@ case_doctor_quick() {
 
   # `role = "server"` because that is who runs the Docker and git checks (item 10 §6 omits them for a hub),
   # and `backend = "stub"` so nothing in this case can start a container.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\npreview_listen = "127.0.0.1:%s"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\n' \
-    "$owner" "$control" "$preview" "$root/data" "$root/projects" "$sock" >"$WORK/config-doctor-quick.toml"
+  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\n' \
+    "$owner" "$control" "$root/data" "$root/projects" "$sock" >"$WORK/config-doctor-quick.toml"
   # `chmod` for the same reason `install -d -m 0755` made the data root: `perms` compares the config against the
   # 0644 `server deploy` writes, and this shell's umask leaves a redirect at 0664. The fixture has to be the machine
   # the deploy leaves. The file is the one `--config` names, so the check now really measures it — a config the deploy
@@ -9472,12 +8963,9 @@ case_doctor_quick() {
       fail "$name/$word/pass" "$word did not pass on this machine: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  # The two ports are the ones this case picked, so the sentence is asserted rather than the word alone.
+  # The port is the one this case picked, so the sentence is asserted rather than the word alone.
   grep -q "^ports: pass: control 127.0.0.1:$control is free" "$WORK/$name.out" ||
     fail "$name/control" "the control port is not reported free: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  grep -q "^ports: pass: preview 127.0.0.1:$preview is free" "$WORK/$name.out" ||
-    fail "$name/preview" "the preview port is not reported free: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
   # A machine that has never served has no database, which is a pass and not a finding.
   grep -q '^database: pass: .*no database' "$WORK/$name.out" ||
@@ -9606,7 +9094,7 @@ SH
   # `role = "server"` (a hub is asked nothing about a tool key, and that arm is `src/doctor.rs`'s unit test),
   # `backend = "stub"` so nothing here can start a container, and a `docker_host` that answers nothing so the daemon
   # question fails cheaply and in the sentence it fails with on a machine that has no daemon.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\npreview_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n' \
+  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" "$root" >"$config"
   chmod 0644 "$config" || fail "$name/chmod" "could not set the config to 0644"
 
@@ -10062,7 +9550,7 @@ case_disk_quota() {
 #   nothing   exactly one build was asked for — the proxy, which the proxies need — and the run stopped there, so the
 #             two product tags are the absent state `case_server_images` wants rather than one built from a half answer.
 #
-# It needs python3 (one `_ping` socket and two ports), the shipped artifact and nothing else: no daemon answers, nothing
+# It needs python3 (one `_ping` socket and a port), the shipped artifact and nothing else: no daemon answers, nothing
 # is fetched, and the `docker` on `PATH` is the stand-in. A machine without python3 prints one SKIP rather than
 # passing quietly.
 case_image_fetch() {
@@ -10070,23 +9558,22 @@ case_image_fetch() {
   # The `_ping` stand-in is a host process talking to a host process, so its socket lives in `$WORK` and its name is
   # audited like every other one (`unix_socket_fits`), whatever the checkout's depth.
   local sock="$WORK/docker-fetch.sock"
-  local bin="$root/bin" control preview status line asked version
+  local bin="$root/bin" control status line asked version
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer `_ping` and pick two ports\n' "$name"
+    printf 'SKIP %s: no python3 to answer `_ping` and pick a port\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
   rm -rf "$root"
   mkdir -p "$bin"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   socket_pid="$(fake_docker_ping "$sock")"
   for _ in $(seq 1 100); do
     [ -S "$sock" ] && break
     sleep 0.05
   done
   [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
-  deploy_config "$WORK/config-fetch.toml" "$control" "$preview" "unix://$sock" \
+  deploy_config "$WORK/config-fetch.toml" "$control" "unix://$sock" \
     "${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
   [ -n "$version" ] || fail "$name/version" "the artifact does not report a version"
@@ -10223,7 +9710,7 @@ case_server_images() {
   local name=case_server_images root="$repo_root/target/verify-images-$$"
   local proxy base project version tag pin plain status labels id_before line answer body
   local base_uid probe_uid invoking_uid image_uid package absent code
-  local egress_ip key_ip binds container control preview
+  local egress_ip key_ip binds container control
   if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1; then
     printf 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag and reads it back)\n' "$name"
     return 0
@@ -10266,8 +9753,7 @@ case_server_images() {
   install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
   mkdir -p "$root/data-projects" || fail "$name/mkdir" "could not create $root/data-projects"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  images_config "$WORK/config-images.toml" "$control" "$preview" "$version" "$root/data"
+  images_config "$WORK/config-images.toml" "$control" "$version" "$root/data"
 
   # ---- the build half: `image build --product`, the verb `scripts/deploy.sh`'s images phase runs ----------------
   status=0
@@ -11773,7 +11259,7 @@ SHIM
   # server's because a hub refuses this route outright (`promotable`), which is why the images phase below is answered by
   # a stand-in `docker` rather than skipped the way the `--role hub` deploy cases skip it.
   port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\ndata_root = "%s"\n[update]\nenabled = true\nsource = "%s"\n' \
+  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\ndata_root = "%s"\n[update]\nenabled = true\nsource = "%s"\n' \
     "$owner" "$port" "$port" "$projects" "$data" "$source" >"$config"
   chmod 0644 "$config"
 
@@ -12154,7 +11640,7 @@ case_releases() {
   chmod 0644 "$unit"
   # The config `--config` names, with no paths of its own: `--root` is what puts the **installed** ones in it, so
   # this file describes the tree the case built — and a hub role so the `doctor` runs ask no daemon question.
-  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\npreview_listen = "127.0.0.1:0"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\nkeep_releases = 2\n' \
+  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\nkeep_releases = 2\n' \
     "$owner" >"$config"
   chmod 0644 "$config"
 
@@ -12256,15 +11742,13 @@ case_releases() {
 # none, so the proxy arm of that case would measure nothing. A second function rather than an argument to
 # `deploy_config`, because that one's callers are the `scripts/deploy.sh` cases and this is not.
 images_config() {
-  local path="$1" control="$2" preview="$3" version="$4" data="$5"
+  local path="$1" control="$2" version="$3" data="$4"
   cat >"$path" <<EOF
 owner = "$owner"
 role = "server"
 backend = "docker"
 control_listen = "127.0.0.1:$control"
-preview_listen = "127.0.0.1:$preview"
 control_origin = "http://localhost:$control"
-preview_origin = "http://localhost:$preview"
 docker_host = "unix:///var/run/docker.sock"
 base_image = "holosmith-base:$version"
 data_root = "$data"
@@ -12337,7 +11821,7 @@ PYASK
 # really are this command's output — and that no child becomes a second account (ADR-0088), which the argv log is the
 # place to read.
 #
-# It needs `python3` (two ports and a `_ping` socket), the artifact, and the machine's `install`/`chmod`/`df`.
+# It needs `python3` (a port and a `_ping` socket), the artifact, and the machine's `install`/`chmod`/`df`.
 # It needs **no daemon and no image**.
 case_deploy_ssh() {
   local name=case_deploy_ssh root="$repo_root/target/verify-ssh-$$"
@@ -12347,18 +11831,17 @@ case_deploy_ssh() {
   # `socket_pid` is assigned up front on purpose: a `local` with no value is **unset** in bash, and the EXIT trap that
   # runs after a `fail` in this function still sees its locals — so an unset `socket_pid` here turns any failure into
   # `line N: socket_pid: unbound variable` and buries the sentence that mattered.
-  local control preview status line shims sshlog log state home
+  local control status line shims sshlog log state home
   local socket_pid=""
   local digest short hostarch other other_machine corrupt downloader copied script_digest
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports, answer `_ping` and hold the control port\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port, answer `_ping` and hold the control port\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
   rm -rf "$root"
   mkdir -p "$root"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   socket_pid="$(fake_docker_ping "$sock")"
   for _ in $(seq 1 100); do
     [ -S "$sock" ] && break
@@ -12409,7 +11892,7 @@ case_deploy_ssh() {
   # `_ping` socket this case answers, nothing is built, and `tree`/`release`/`switch` print what they would write while
   # `$root/tree` stays absent. Every line below is the **target's own**, streamed through the run child's inherited
   # stdout — the script's `deploy: mode:` and `deploy: <phase>:` lines, not a `server deploy` report's six steps.
-  deploy_config "$WORK/config-deploy-ssh.toml" "$control" "$preview" "unix://$sock" "pi-agent:local"
+  deploy_config "$WORK/config-deploy-ssh.toml" "$control" "unix://$sock" "pi-agent:local"
   status=0
   PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
     --root "$root/tree" --config "$WORK/config-deploy-ssh.toml" --binary "$artifact" \
@@ -12500,7 +11983,7 @@ WORDS
   # ---- 2. the half travels, and a second run overwrites rather than accumulates ---------------------
   # A **hub's** plan over the same transport: the role reaches the target, which is what `deploy: images: skipped`
   # says in the hub's own words, and the second run copies the same five files over the same names.
-  deploy_config "$WORK/config-deploy-ssh-hub.toml" "$control" "$preview" "unix:///var/run/docker.sock" "pi-agent:local" hub
+  deploy_config "$WORK/config-deploy-ssh-hub.toml" "$control" "unix:///var/run/docker.sock" "pi-agent:local" hub
   : >"$sshlog"
   status=0
   PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role hub --verbose --dry-run \
@@ -12630,7 +12113,7 @@ CAT
   # is the target's own refusal with its own exit code — which is the only way to measure that a child's non-zero
   # status becomes this command's, that the sentence it earns is on stderr, and that the local line naming the target's
   # run is the last thing on stdout.
-  deploy_config "$WORK/$name.bad-config.toml" "$control" "$preview" "unix://$sock" "pi-agent:local"
+  deploy_config "$WORK/$name.bad-config.toml" "$control" "unix://$sock" "pi-agent:local"
   printf 'listen = "127.0.0.1:1"\n' >>"$WORK/$name.bad-config.toml"
   : >"$sshlog"
   status=0
@@ -12705,7 +12188,7 @@ CAT
 #   deploy_root deploy_home deploy_config_path deploy_tree deploy_unit    where the machine is
 #   deploy_passwd deploy_shims deploy_logs                               the fixture's own files
 #   deploy_image deploy_image_path deploy_uid deploy_gid                 what the container runs as
-#   deploy_control deploy_preview                                        the two listeners its config names
+#   deploy_control                                                       the listener its config names
 #
 # `deploy_short_tree` is the tree's **second spelling**, inside the container: `deploy_run` mounts `$deploy_tree` at this
 # short path as well as at its own, because the drain socket a machine serves is `<data root>/run/drain.sock` and
@@ -12737,7 +12220,6 @@ deploy_stage_machine() {
   mkdir -p "$deploy_home/.config" "$deploy_shims" "$deploy_logs"
   install -d -m 0700 -- "$deploy_tree"
   deploy_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  deploy_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   deploy_image_path="$(image_container_path "$deploy_image")"
   # The account's own entry: the home the run resolves is this file's, never `$HOME`'s (`identity::home` reads the
   # password entry of the uid), and `operator` is the name the two manager programs are asked about.
@@ -12747,7 +12229,7 @@ deploy_stage_machine() {
   } >"$deploy_passwd"
   # `base_image` names the image the runner starts, so the config and the container agree on a machine whose
   # `HOLOSMITH_TEST_IMAGE` names something that is not the default.
-  deploy_config "$deploy_config_path" "$deploy_control" "$deploy_preview" "unix:///var/run/docker.sock" \
+  deploy_config "$deploy_config_path" "$deploy_control" "unix:///var/run/docker.sock" \
     "$deploy_image" "hub"
   deploy_machine_shims "$deploy_shims" "$deploy_logs/tailscale.log" "$deploy_logs/tailscale.state"
   # The room a gate would need, answered by the fixture rather than by the machine this gate runs on: `df -Pk` is asked
@@ -12841,7 +12323,7 @@ SHIM
 # and back at once — because the container is what keeps the process the unit started alive after the script exits. The
 # caller waits for the file the driver writes last and then kills the container.
 #
-# `--network host` so the two listeners are this machine's own loopback: the run's `status --wait` and this case's
+# `--network host` so the listener is this machine's own loopback: the run's `status --wait` and this case's
 # `/dev/tcp` fetch are then asking the same endpoint. `--user` is the account the fake password entry describes, every
 # path is mounted at its own absolute path on both sides so the tree the run writes and the unit it composes are the ones
 # this case reads, and `scripts/` is the one directory mounted out of the checkout — the script resolves its own root
@@ -12977,7 +12459,7 @@ case_deploy_install() {
   local container="hs_install_$$_case_deploy_install"
   local phase word tag
   # The guards are the harness's, not the command's: a machine with no daemon is a supported machine (AGENTS.md), and
-  # the image and python3 are what hand the run a home of its own and pick the two ports its config names.
+  # the image and python3 are what hand the run a home of its own and pick the port its config names.
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
     return 0
@@ -12987,7 +12469,7 @@ case_deploy_install() {
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13146,7 +12628,7 @@ case_deploy_repair() {
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13298,7 +12780,7 @@ case_deploy_upgrade() {
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13637,7 +13119,7 @@ case_deploy_rollback() {
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13837,7 +13319,7 @@ case_deploy_dry_run() {
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports the config names (free_port)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13999,7 +13481,7 @@ DRIVER
 case_deploy_with_gate() {
   local name=case_deploy_with_gate root
   local machine source tree config recorder codefile drainlog drain_socket
-  local report repair_report port preview digest watcher arm_path seen
+  local report repair_report port digest watcher arm_path seen
   local -a gate_args
   root="$WORK/$name"
   machine="$root/machine"
@@ -14013,9 +13495,9 @@ case_deploy_with_gate() {
   report="$machine/update.json"
   repair_report="$machine/repair.json"
   # The guards, before anything is written. python3 is not a convenience here: the report is JSON, the recorder is a
-  # unix socket, and the ports are the kernel's — a case that could not run any of them would measure nothing.
+  # unix socket, and the port is the kernel's — a case that could not run any of them would measure nothing.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read update.json, to hold the drain socket or to ask for two ports\n' "$name"
+    printf 'SKIP %s: no python3 to read update.json, to hold the drain socket or to ask for a port\n' "$name"
     return 0
   fi
   if ! command -v git >/dev/null 2>&1; then
@@ -14140,7 +13622,6 @@ print("steps=" + "|".join("%s %s" % (step["step"], step["ending"]) for step in r
 print("detail=%s" % ("null" if report["detail"] is None else "sentence:" + report["detail"]))
 PY
   port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   cat >"$config" <<CONFIG
 owner = "$owner"
 role = "hub"
@@ -14148,7 +13629,6 @@ backend = "stub"
 docker_host = "unix://$machine/holosmith-verify.sock"
 control_listen = "127.0.0.1:$port"
 control_origin = "http://127.0.0.1:$port"
-preview_listen = "127.0.0.1:$preview"
 data_root = "$tree/data"
 projects_root = "$machine/projects"
 min_free_gb = 0
@@ -14507,8 +13987,8 @@ case_root_refusal() {
 # `serve`'s boot started them, the ports are held by this machine's own server (the pass `--quick` fails on), and
 # the image's pi version is a fact about the image the config names.
 #
-# It stops the shared boot and leaves its own running, which is the shape `case_reconcile_orphans` and
-# `case_preview` established: the phase's final `stop_serve` is what ends the last server. The proxies outlive it,
+# It stops the shared boot and leaves its own running, which is the shape `case_reconcile_orphans` established: the
+# phase's final `stop_serve` is what ends the last server. The proxies outlive it,
 # as they outlive every server (`serve` starts them; nothing stops them), so they are read here and not removed —
 # `tests/container.rs` is the one test that minds, and it skips rather than replacing a live proxy.
 #
@@ -14519,7 +13999,7 @@ case_doctor_full() {
   local name=case_doctor_full image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   # Two `local`s, not one: `set -u` expands `$root` before `local` assigns it (hit again).
   local root="$repo_root/target/verify-doctor-full-$$"
-  local data="$root/data" control preview status=0 pinned networks proxy
+  local data="$root/data" control status=0 pinned networks proxy
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     printf 'SKIP %s: no Docker daemon answers (tests/doctor.rs drives the same checks over a fake machine)\n' "$name"
     return 0
@@ -14529,7 +14009,7 @@ case_doctor_full() {
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the two ports doctor must find held (tests/doctor.rs covers the arms)\n' "$name"
+    printf 'SKIP %s: no python3 to pick the port doctor must find held (tests/doctor.rs covers the arms)\n' "$name"
     return 0
   fi
   stop_serve
@@ -14540,13 +14020,12 @@ case_doctor_full() {
   install -d -m 0755 "$data" || fail "$name/mkdir" "could not create $data"
   mkdir -p "$root/projects"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   # The scratch lives under `target/` for ADR-0035's reason: the daemon resolves a mount's source in the host's
-  # namespace, and the proxies mount this binary at its own path. **The two listeners are in the file**, because
+  # namespace, and the proxies mount this binary at its own path. **The listener is in the file**, because
   # `serve --port 0` would leave the config naming a port nothing listens on; `--root "$root"` is what points
   # `doctor` at this case's tree, its four install paths being the root's (ADR-0086 D1).
-  printf 'owner = "%s"\nrole = "server"\nbackend = "docker"\nmax_live_sessions = 1\nprojects_root = "%s"\nbase_image = "%s"\ndata_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\npreview_listen = "127.0.0.1:%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
-    "$owner" "$root/projects" "$image" "$data" "$control" "$preview" >"$WORK/config-doctor-full.toml"
+  printf 'owner = "%s"\nrole = "server"\nbackend = "docker"\nmax_live_sessions = 1\nprojects_root = "%s"\nbase_image = "%s"\ndata_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$root/projects" "$image" "$data" "$control" >"$WORK/config-doctor-full.toml"
   # 0644 for the data root's reason above: `perms` compares the config against what `server deploy` writes, and a
   # redirect under this shell's umask is 0664. The file `--config` names is the file the check reads.
   chmod 0644 "$WORK/config-doctor-full.toml" || fail "$name/chmod" "could not set the config to 0644"
@@ -14599,9 +14078,6 @@ case_doctor_full() {
   grep -q '^ports: pass: control 127.0.0.1:[0-9]* is held by this machine' "$WORK/$name.out" ||
     fail "$name/control" "the serving control port is not a pass: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
-  grep -q '^ports: pass: preview 127.0.0.1:[0-9]* is held by this machine' "$WORK/$name.out" ||
-    fail "$name/preview" "the serving preview port is not a pass: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
   grep -q '^doctor: [0-9]* findings: [0-9]* pass, 0 fail, ' "$WORK/$name.out" ||
     fail "$name/tally" "the tally is not zero failures: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
@@ -14647,7 +14123,7 @@ case_no_cors_header() {
 # `machines` line naming — the story that will build the registry it cannot read yet.
 case_status() {
   local name=case_status root="$repo_root/target/verify-status-$$"
-  local control preview status body role_word uptime listed total line proxy state id
+  local control status body role_word uptime listed total line proxy state id
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
 
   if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
@@ -14656,11 +14132,10 @@ case_status() {
   rm -rf "$root"
   mkdir -p "$root"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
-  # `data_root`, both listeners and the control origin are in the *file*, because `status` reads the config and
+  # `data_root`, the listener and the control origin are in the *file*, because `status` reads the config and
   # nothing else (`--port` and `--data-dir` are `serve` overrides).
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\npreview_listen = "127.0.0.1:%s"\nidle_stop_min = 0\nmin_free_gb = 1\n' \
-    "$owner" "$root/data" "$root/projects" "$control" "$control" "$preview" >"$WORK/config-status.toml"
+  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nidle_stop_min = 0\nmin_free_gb = 1\n' \
+    "$owner" "$root/data" "$root/projects" "$control" "$control" >"$WORK/config-status.toml"
   serve_err="$WORK/serve-status.err"
   "$artifact" serve --config "$WORK/config-status.toml" --data-dir "$root/data" \
     --admin-dir "$WORK/data/run" \
@@ -14678,8 +14153,6 @@ case_status() {
   port="$control"
   control_listen="127.0.0.1:$control"
   control_origin="http://127.0.0.1:$control"
-  preview_port="$preview"
-  preview_listen="127.0.0.1:$preview"
 
   fetch "$name-health" GET /api/health "Host: 127.0.0.1" "Origin: $control_origin" ||
     fail "$name/health" "GET /api/health did not answer"
@@ -14928,7 +14401,7 @@ SHIM
 case_uninstall() {
   local name=case_uninstall root="$repo_root/target/verify-uninstall-$$"
   local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local tree status line id networks egress_before control preview unit shims
+  local tree status line id networks egress_before control unit shims
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
 
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -15080,7 +14553,6 @@ SHIM
     stop_serve
   fi
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a second port"
   # A boot of its own over the tree's data root: `--data-dir` is the override, and the tree's root is what the
   # `--root` uninstall will purge, so the row and the tree are the same install.
   start_serve "$WORK/config-uninstall.toml" "$tree/data"
@@ -15133,30 +14605,8 @@ SHIM
   rm -rf "$root"
 }
 
-# ensure_preview_listen <config>: give a fixture config that names no preview port an ephemeral one.
-#
-# The config default is `127.0.0.1:8081`, and this gate must run on a machine that is itself running Holosmith:
-# the product binds exactly that port for its own preview listener, so every fixture that took the default would
-# fail its boot with `Address in use` on the one host most likely to run this script. A case that pins a preview
-# port keeps it; only `start_serve`/`start_peer` fixtures that said nothing are rewritten.
-#
-# The insert is followed by an explicit `chmod 0644`, as `case_doctor_quick` does, so the mode claim is true by
-# construction rather than by trusting `sed`'s own behaviour: `doctor`'s `perms` check compares the file `--config`
-# names against the 0644 `server deploy` writes, and this shell's umask leaves a rewritten fixture at 0664. No case
-# yet both takes this insert and hands the file to `doctor`, so nothing here is exercised today — it is the shape a
-# future case would need, and asserting it would mean a case whose fixture is read by a check that is not its own.
-ensure_preview_listen() {
-  local config="$1"
-  if ! grep -qE '^[[:space:]]*preview_listen[[:space:]]*=' "$config"; then
-    sed -i '1i preview_listen = "127.0.0.1:0"' "$config" ||
-      fail "serve/config" "could not give $config an ephemeral preview port"
-    chmod 0644 "$config" ||
-      fail "serve/config" "could not set $config to 0644"
-  fi
-}
-
-# Every boot gets a projects root of its own when its config names none, for the same reason it gets a preview port:
-# a fixture must not inherit a fact from the machine it runs on.
+# Every boot gets a projects root of its own when its config names none: a fixture must not inherit a fact from the
+# machine it runs on.
 #
 # The fact here is the account's default `projects_root`, `<home>/.local/share/holosmith/projects`. A case's
 # `--data-dir` is the case's own directory under this repository's `target/`, and a gate run whose tree was cloned
@@ -15185,7 +14635,6 @@ ensure_projects_root() {
 start_serve() {
   local config="${1:-$WORK/config.toml}" data="${2:-$WORK/data}" listen="${3:-0}" tag=serve
   [ "$data" = "$WORK/data" ] || tag="serve-$(basename "$data")"
-  ensure_preview_listen "$config"
   ensure_projects_root "$config" "$data"
   serve_err="$WORK/$tag.err"
   # --port 0 asks the kernel for the port, and it is also what makes serve re-derive
@@ -15213,17 +14662,8 @@ start_serve() {
   control_origin="$(sed -n 's/^control_origin //p' "$serve_err" | sed -n '1p')"
   [ -n "$control_origin" ] ||
     fail "serve/banner" "serve printed no control_origin line: $(cat "$serve_err")"
-  # The preview listener's port too: the config asks for `127.0.0.1:0`, so this is the only place it can
-  # be read — and a boot whose preview could not bind is a fact this run has to know, not guess.
-  preview_listen="$(sed -n 's/^preview_listen //p' "$serve_err" | sed -n '1p')"
-  case "$preview_listen" in
-    127.0.0.1:[0-9]*) preview_port="${preview_listen##*:}" ;;
-    *)
-      fail "serve/banner" "the preview listener is not bound, and this run's cases need it: $preview_listen"
-      ;;
-  esac
-  printf 'ok serve/banner: listening on %s, control origin %s, preview %s\n' \
-    "$control_listen" "$control_origin" "$preview_listen"
+  printf 'ok serve/banner: listening on %s, control origin %s\n' \
+    "$control_listen" "$control_origin"
 }
 
 # SIGTERM is the stop signal systemd sends, and the artifact exits 0 on it (ADR-0007). No
@@ -15240,14 +14680,13 @@ stop_serve() {
 # start_peer <config> <data> <listen>: a **second** machine on this box, with its own admin directory and its own
 # `peer_*` globals.
 #
-# `start_serve` owns `serve_pid`, `port`, `control_origin`, `preview_port` and one admin socket under `$WORK`, and
+# `start_serve` owns `serve_pid`, `port`, `control_origin` and one admin socket under `$WORK`, and
 # its comment says why that is safe: "only one serve is up at a time". A case that runs a hub *and* the server it
 # forwards to breaks that, so the second machine gets its own function rather than a flag — and its own admin
 # directory, because two processes must not probe one socket. Everything else is `start_serve`'s shape, including
 # reading the bound ports from the banner rather than assuming them.
 start_peer() {
   local config="$1" data="$2" listen="$3"
-  ensure_preview_listen "$config"
   ensure_projects_root "$config" "$data"
   peer_err="$WORK/serve-peer.err"
   "$artifact" serve --config "$config" --port "$listen" --data-dir "$data" \
@@ -15266,15 +14705,8 @@ start_peer() {
   peer_control_origin="$(sed -n 's/^control_origin //p' "$peer_err" | sed -n '1p')"
   [ -n "$peer_control_origin" ] ||
     fail "peer/banner" "the peer printed no control_origin line: $(cat "$peer_err")"
-  peer_preview_listen="$(sed -n 's/^preview_listen //p' "$peer_err" | sed -n '1p')"
-  case "$peer_preview_listen" in
-    127.0.0.1:[0-9]*) peer_preview_port="${peer_preview_listen##*:}" ;;
-    *)
-      fail "peer/banner" "the peer's preview listener is not bound, and this run's cases need it: $peer_preview_listen"
-      ;;
-  esac
-  printf 'ok peer/banner: listening on %s, control origin %s, preview %s\n' \
-    "$peer_control_listen" "$peer_control_origin" "$peer_preview_listen"
+  printf 'ok peer/banner: listening on %s, control origin %s\n' \
+    "$peer_control_listen" "$peer_control_origin"
 }
 
 # stop_peer: the second machine's `SIGTERM`, for a case that stops its peer itself rather than watching it die.
@@ -15853,10 +15285,7 @@ phase_serve() {
   # `tests/serve_cli.rs` covers the flag). And the idle stop at its shortest bound, which is one
   # minute: `idle_stop_min` is whole minutes on purpose, so `case_idle_stop` costs that minute rather
   # than a knob that would be a second spelling of the policy (ADR-0025).
-  # `preview_listen` is asked for the kernel's port, like `--port 0` for the control listener: the case that
-  # exercises the preview listener reads the real port from the banner, and two boots on this machine (a case's own
-  # and this one) then cannot collide over 8081.
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 1\npreview_listen = "127.0.0.1:0"\n' "$owner"   \
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 1\n' "$owner"   \
     >"$WORK/config.toml"
 
   start_serve

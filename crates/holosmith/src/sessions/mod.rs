@@ -80,7 +80,7 @@ impl Serialize for Status {
 /// Whether `id` has the shape a session id has: sixteen lowercase hexadecimal characters (ADR-0011).
 ///
 /// One home, because more than one place asks the same question about a string that came from somewhere else —
-/// the preview listener's path, `container snapshot`'s `HS_SESSION_ID`, and anything that must decide
+/// a route's `{id}`, `container snapshot`'s `HS_SESSION_ID`, and anything that must decide
 /// "could this be a row" before it reads one. A second copy would be a second answer to "what is an id".
 pub fn is_id(id: &str) -> bool {
     id.len() == 16
