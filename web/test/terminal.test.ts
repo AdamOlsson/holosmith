@@ -1,10 +1,8 @@
 // The pane's interface, driven against a stub (ADR-0142). The module is one interface over an emulator, so what a test
-// can measure without a browser is that interface and the colour rule behind it: the nine functions, the one encode
-// between a keystroke and a byte, the grid a rotation moves, a grid read back when the fit changes nothing, the scheme a
-// running page switches under the pane, the eighteen colours read out of the sheet in both schemes, and the three
-// members the screen's chrome needs — a key button's bytes arriving as a keystroke, the keyboard being let go, and the
-// cursor-key mode read off the emulator (ADR-0143). Nothing here proves that xterm prints a character where a cursor
-// is — that is a browser fact, and the gate has no browser (ADR-0018's rule, one screen over).
+// can measure without a browser is that interface and the colour rule behind it: the six functions, the grid a rotation
+// moves, a grid read back when the fit changes nothing, the scheme a running page switches under the pane, and the
+// eighteen colours read out of the sheet in both schemes. Nothing here proves that xterm prints a character where a
+// cursor is — that is a browser fact, and the gate has no browser (ADR-0018's rule, one screen over).
 //
 // The stub is why the module takes what it draws: `web/test/` has no DOM, so an emulator, its two addons, the sheet and
 // the visible page are all passed in, and the plain object below is a pane's element because nothing here touches one.
@@ -111,12 +109,6 @@ function parts(height: number | null, colours: Map<string, string>) {
     addons: unknown[] = [];
     disposed = false;
     focused = 0;
-    blurred = 0;
-    // Every `input` call, with the flag it carried: the flag is a fact about the call rather than about the emulator's
-    // state, so the stub records the pair.
-    inputted: [string, boolean | undefined][] = [];
-    // The modes a program sets on the terminal: one of them changes what an arrow key means.
-    modes = { applicationCursorKeysMode: false };
     data: ((data: string) => void) | null = null;
     resize: ((size: Grid) => void) | null = null;
     constructor(options: Options) {
@@ -131,12 +123,6 @@ function parts(height: number | null, colours: Map<string, string>) {
     }
     focus(): void {
       this.focused += 1;
-    }
-    blur(): void {
-      this.blurred += 1;
-    }
-    input(data: string, wasUserInput?: boolean): void {
-      this.inputted.push([data, wasUserInput]);
     }
     dispose(): void {
       this.disposed = true;
@@ -428,45 +414,16 @@ test("the library is imported by one file, and it is the pane's", () => {
   assert.deepEqual(importers, ["terminal.ts"]);
 });
 
-test("a key button's bytes go into the emulator as a keystroke, and the keyboard can be let go", () => {
-  const { light } = sheet();
-  const { seam, made } = parts(640, light);
-  const pane = open(BOX, seam);
-  // The row's key is `input` and not a write to the socket: the pane's own path puts the bytes on `onData`, so the
-  // channel sees one kind of input. `true` is the flag that says these bytes are the operator's, and the stub records it
-  // because a stub cannot prove what the library does with it — that is a browser fact.
-  pane.input("\x1b[A", true);
-  assert.deepEqual(made[0].inputted, [["\x1b[A", true]]);
-  // The way back asks for this before it navigates: iOS leaves the visual viewport where the keyboard put it while the
-  // emulator's hidden textarea keeps focus.
-  pane.blur();
-  assert.equal(made[0].blurred, 1);
-});
-
-test("whether a program asked for application cursor keys is read off the emulator", () => {
-  const { light } = sheet();
-  const { seam, made } = parts(640, light);
-  const pane = open(BOX, seam);
-  // The mode is the program's, and it moves while the pane runs: a row that cached it would send a TUI the escape
-  // spelling of a keyboard that is not the one it asked for.
-  assert.equal(pane.applicationCursorKeys(), false);
-  made[0].modes.applicationCursorKeysMode = true;
-  assert.equal(pane.applicationCursorKeys(), true);
-});
-
 // A `Pane` is what `open` answers, and this is the assertion that an unchecked file still says so: the annotation is
-// erased by node's type stripping, and the nine functions are the ones `main.ts` calls.
+// erased by node's type stripping, and the six functions are the ones `main.ts` calls.
 test("open answers the interface, and nothing more", () => {
   const { light } = sheet();
   const { seam } = parts(640, light);
   const pane: Pane = open(BOX, seam);
   assert.deepEqual(Object.keys(pane).sort(), [
-    "applicationCursorKeys",
-    "blur",
     "dispose",
     "fit",
     "focus",
-    "input",
     "onData",
     "onResize",
     "write",

@@ -301,9 +301,9 @@ button:disabled {
   text-decoration: underline;
 }
 
-/* The way back to the sessions screen, and the only control on this page that is not about this session. It is 44
-   pixels tall because a thumb on a phone is the hand it is hit with, it does not shrink at all — a squeezed link wraps
-   into two lines of escape text — and it keeps its place in the head rather than scrolling away with the pane. */
+/* The way back to the sessions screen on the screen a machine did not answer for: `awayScreen` keeps it because that
+   page has no terminal and no other exit. It is 44 pixels tall because a thumb on a phone is the hand it is hit with,
+   it does not shrink at all — a squeezed link wraps into two lines of escape text — and it keeps its place in the head. */
 .back {
   display: inline-block;
   flex: none;
@@ -317,12 +317,15 @@ button:disabled {
 /* The session screen is the one screen whose body is a terminal, so it is a column of fixed chrome with a single
    flexible row: the pane. `flex: 1` on the screen and `min-height: 0` on both the screen and the pane are what give
    the emulator a definite height it can *lose* — a canvas sized in pixels never shrinks itself, so the one thing the
-   fit needs from the layout is a box that is already smaller than the screen's content (ADR-0142). */
+   fit needs from the layout is a box that is already smaller than the screen's content (ADR-0142). It is the page
+   rather than a section in a document, so it keeps none of `section`'s bottom margin: the pane is what the screen has
+   (ADR-0153). */
 .session-screen {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  margin-bottom: 0;
 }
 
 .session-screen > * {
@@ -331,11 +334,11 @@ button:disabled {
 
 /* The pane's box, and the paper the terminal is drawn on: the palette's, so the screen around it and the screen inside
    it are one surface. `overflow: hidden` is the box's own promise that the grid fits in it rather than spilling over
-   the key row under it.
+   the screen.
 
    The floor is the pane's, and it is what the chrome above yields to rather than the other way round: `12rem` is a
-   desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the keys below have already
-   taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
+   desktop's minimum and `25vh` is the same claim on a phone, where the chrome above has already taken most of a
+   375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
    `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a clipped
    empty box with the chrome keeping the height.
 
@@ -402,38 +405,6 @@ button:disabled {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-}
-
-.session-screen .session-head {
-  align-items: baseline;
-}
-
-/* The terminal's keys: the row under the pane, for the keystrokes a phone's keyboard cannot produce (ADR-0143). It
-   never wraps — a second row of keys eats the pane on exactly the phone that has least of it — so a screen too narrow
-   for eight keys scrolls the row sideways instead, and `overscroll-behavior-x` keeps that scroll from running on into
-   the page. Every key is the global `button`'s 44-pixel target, and `flex: none` is what keeps it that size. */
-.key-row {
-  display: flex;
-  gap: 0.25rem;
-  padding: 0.25rem 0;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-}
-
-.key-row .terminal-key {
-  flex: none;
-  min-width: 44px;
-  padding: 0 0.5rem;
-  font-weight: 500;
-}
-
-/* Ctrl is armed rather than pressed, and the arming has to be visible: the filled key is what says the next keystroke
-   is a control byte, and it is the same `aria-pressed` a screen reader is told. `aria-pressed` and not a class, because
-   the state is the arming's own and it moves in a place no button handler sees: `keys.ts`'s `Ctrl.watch` is what repaints
-   this, for a press and for the keystroke that spends the arming alike (ADR-0143 D2). */
-.key-row .terminal-key[aria-pressed="true"] {
-  background: color-mix(in srgb, currentColor 25%, transparent);
-  border-color: currentColor;
 }
 
 /* The sheet is the one child of this screen that can outgrow it: it folds open above the pane, and the page around it
@@ -585,9 +556,9 @@ button:disabled {
   border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
 }
 
-/* `hidden` is the one rule the layout above must not override, and it is stated *after* the two rules that set a
-   `display` of their own — `.key-row` and `.box-actions` — because an author rule of equal specificity that came later
-   would win, and a hidden row of keys or keys that were not hidden is a visible bug either way. */
+/* `hidden` is the one rule the layout above must not override, and it is stated *after* the rule that sets a
+   `display` of its own — `.box-actions` — because an author rule of equal specificity that came later would win, and
+   a row without its `hidden` is a visible bug. */
 [hidden] {
   display: none;
 }

@@ -1,5 +1,11 @@
 # The session screen's chrome is a back link, a badge and a key row
 
+**Amended by ADR-0152:** the head and the key row are gone. D1's back link, project name and state badge are no
+longer drawn, and D2's key row, its `keys.ts` and the pane seam's `blur`, `input` and `applicationCursorKeys` went
+with it, so what this ADR says about arming, arrow spellings and focus-preserving presses describes a row the screen
+no longer has. **ADR-0153 takes the page header too:** the session screen draws none, and the way back is a drag from
+the left edge.
+
 **Amended by ADR-0149:** nothing is drawn below the terminal. The machine's frames block and its placeholder are gone,
 and the pane's own sentence is the row above the box rather than the row under it — so the only row beneath the pane is
 D2's key row, which is the last row of the screen rather than one chrome row among several.

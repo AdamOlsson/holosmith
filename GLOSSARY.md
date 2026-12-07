@@ -249,8 +249,10 @@ _Avoid_: Dashboard, home page, console, session list page
 
 **Session screen**:
 The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does
-not draw — a way back to the **sessions screen** in the head, the state badge with its reason, the **Changes sheet**
-and the **terminal keys** under a live pane (ADR-0143, ADR-0150). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
+not draw — the **Changes sheet** and the **Box** that says why when there is no terminal behind it (ADR-0145,
+ADR-0152). It draws **no header**: not the machine's name and its facts, not the links to the other screens, and not a
+back link — the screen is the terminal and fills the page, and the way back to the **sessions screen** is a drag from
+the left edge of the screen (`web/src/swipe.ts`, ADR-0153). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
 **Box** says why in a sentence and offers the **resume** where the table has one, and the recorded screen the route
 still serves is drawn under that sentence (ADR-0145). It composes no keystroke and no prompt of its own: there is no
 prompt box, steering is typing, and **abort** is Ctrl-C — the three requests it still posts are the **Changes sheet**'s
@@ -299,22 +301,20 @@ Its rules are `web/src/service.ts`'s — `promoteOffered`, `candidateText`, `end
 `GET /api/update` `404` until a job of this release has written a report.
 _Avoid_: Update screen, deploy screen, promote page, release page
 
-**Terminal keys**:
-The row under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that asks the pane for the
-on-screen keyboard again. They are keystrokes and not a second input path — a key puts the same byte into the same
-stream a finger would, through the pane's own `onData` — and they are drawn only for a session this machine owns,
-because a key writes into the pane and a peer's session has none here (ADR-0143). Their rules are `web/src/keys.ts`'s
-and are tested with no DOM: what one key sends — an arrow is `ESC [ A` normally and `ESC O A` while a program asked for
-application cursor keys, which the pane is asked for at the moment of the press — and what a **sticky Ctrl** does.
+**Terminal keys** (retired):
+The row of keys that used to sit under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that
+asked the pane for the on-screen keyboard again, drawn only for a session this machine owns because a key wrote into
+the pane and a peer's session had none here. The row is gone (ADR-0152): the screen draws nothing under the terminal,
+and typing is the phone's or the machine's own keyboard. The rules it held — what one key sent, and **sticky Ctrl** —
+lived in `web/src/keys.ts`, which went with it.
 _Avoid_: Keyboard toolbar, key bar, shortcut bar, soft keyboard
 
-**Sticky Ctrl**:
-The **terminal keys**' one state: the Ctrl button arms it, and the next keystroke is turned into that keystroke's
+**Sticky Ctrl** (retired):
+The retired **terminal keys**' one state: the Ctrl button armed it, and the next keystroke became that keystroke's
 control byte — `c`/`C` → `0x03`, which is Ctrl-C and the byte a terminal's line discipline turns into `SIGINT`; `[` →
-`ESC`; `?` → `DEL`; any letter → `0x01`–`0x1a`. A phone keyboard produces letters and no control byte, so a chord has
-to be armed and spent rather than held. It is spent by every keystroke, including one with no control form (which is
-sent as it was typed rather than swallowed), and a key **button** lets it go and sends its own sequence untransformed.
-Its machine names are `Ctrl`, `controlByte` and `sequence` in `web/src/keys.ts` (ADR-0143).
+`ESC`; `?` → `DEL`; any letter → `0x01`–`0x1a`. It was spent by every keystroke, including one with no control form,
+which was sent as it was typed rather than swallowed. With the row gone there is nothing to arm it (ADR-0152), so a
+control byte is a hardware keyboard's or a phone keyboard's own.
 _Avoid_: Ctrl lock, modifier, meta key, chord
 
 **Turn** (retired):

@@ -1,5 +1,10 @@
 # The session screen ends at the terminal
 
+**Amended by ADR-0152:** the key row is gone, so the box is the last thing on the screen and nothing is drawn under it.
+D2's "the key row is untouched and stays where it is" and the column order it ends in — "head, meta row, drain, the
+Changes sheet, the stream's line, the pane's notice, the box, the keys" — describe the screen as it was before that
+ADR.
+
 ADR-0147 retired the transcript and made a session's record its terminal's bytes, but it left the screen's column
 under the pane alone: the machine's frames block, with a placeholder that explained in a sentence what it would hold,
 and the pane's own notice line. Both were what the transcript's block list had needed, and once the transcript was gone

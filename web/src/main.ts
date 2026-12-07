@@ -1,14 +1,13 @@
-// The app shell: the screens that share one header and one stream. `/` is the machine's health, the
-// session list and the new-session form; `/sessions/<id>` is one session's terminal and the chrome around it.
-// Every value either screen shows came from a response or from a stream frame, so a
-// reconnect has nothing to reconcile and there is no cache to invalidate (ADR-0017). The one value
-// the list keeps that is not on screen is the pending Idempotency-Key a retry has to repeat.
+// The app shell: the screens that share one stream, and the header every screen but the session screen draws. `/` is
+// the machine's health, the session list and the new-session form; `/hosts/<host>/sessions/<id>` is one session's
+// terminal alone, with a left-edge swipe as the way back (ADR-0153). Every value either screen shows came from a
+// response or from a stream frame, so a reconnect has nothing to reconcile and there is no cache to invalidate
+// (ADR-0017). The one value the list keeps that is not on screen is the pending Idempotency-Key a retry has to repeat.
 //
 // The screen's words and paths are `copy.ts`'s — every sentence it prints is a pure function tested without a DOM.
-// The terminal's own rules are two modules: the pane is `terminal.ts`'s (ADR-0142) and the keystrokes a phone
-// cannot type are `keys.ts`'s (ADR-0143). What the event stream still carries is `session.status`, one frame per
-// transition, and nothing the agent printed (ADR-0147): a screen reads it to patch the badge and the box, and the
-// agent's own output reaches it as bytes in the pane.
+// The terminal is `terminal.ts`'s behind one interface (ADR-0142). What the event stream still carries is
+// `session.status`, one frame per transition, and nothing the agent printed (ADR-0147): a screen reads it to patch the
+// badge and the box, and the agent's own output reaches it as bytes in the pane.
 
 import {
   CANCEL_LABEL,
@@ -111,12 +110,12 @@ import {
   type Candidate,
   type Report,
 } from "./service";
-// The pane's emulator, and the app's only import of it: every other module knows one by its nine functions
+// The pane's emulator, and the app's only import of it: every other module knows one by its six functions
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
-// The terminal's keys: what a key sends and what a sticky Ctrl does, which are rules a node test can measure and a
-// screen cannot show (`keys.ts`, ADR-0143).
-import { Ctrl, KEYS, sequence, type KeyId } from "./keys";
+// The session screen's one gesture: a drag from the left edge is the way back to the list, because the screen draws no
+// header and no back link (`swipe.ts`, ADR-0153).
+import { onBackSwipe } from "./swipe";
 
 type Health = {
   name: string;
@@ -779,10 +778,10 @@ function noCreateSection(): HTMLElement {
   return section;
 }
 
-// The header every screen shares: the machine's own facts, and the links between the screens. Which links exist is
-// `copy.ts`'s `navLinks` rule — one per screen other than this one — so another screen is a row in `SCREENS` and
-// not a branch here, and `case_pwa` sees the class in the served bundle. The links carry a **class** and no id
-// four screens mean three links on every page, and an id two elements share is not an id.
+// The header every screen but the session screen shares: the machine's own facts, and the links between the screens.
+// Which links exist is `copy.ts`'s `navLinks` rule — one per screen other than this one — so another screen is a row in
+// `SCREENS` and not a branch here, and `case_pwa` sees the class in the served bundle. The links carry a **class** and
+// no id four screens mean three links on every page, and an id two elements share is not an id.
 function header(health: Health, navs: NavLink[]): HTMLElement {
   const element = make("header", "machine");
   const nav_ = make("nav", "machine-nav");
@@ -1300,7 +1299,7 @@ function serviceSection(
 // screen shows for it is the box's — the row's `status_reason` (ADR-0149). A page that folded a machine frame into a
 // block of its own would be a second renderer of the same news, below a terminal that is already the record.
 type StreamTarget = {
-  // The one way a `session.status` frame patches the screen: the badge, the Changes sheet and the box. The pane is not
+  // The one way a `session.status` frame patches the screen: the Changes sheet and the box. The pane is not
   // a reader: a terminal's state is its bytes.
   showState: (state: SessionState, reason: string | null) => void;
   lost: HTMLElement;
@@ -1391,15 +1390,12 @@ function paneElsewhere(host: string): string {
 // screen is in the document, because a box that is not laid out has no size to divide into cells, and only for a
 // session this machine owns — a session on another machine has no pane here at all.
 //
-// It answers a handle rather than nothing, because the chrome around the pane has to reach the emulator the socket is
-// under: the way back lets the keyboard go, the key row writes into it (ADR-0143), and a state that has no terminal at
-// all lets the whole record go (ADR-0145). A reconnect disposes the emulator and opens another, so the handle reads
-// `pane` rather than holding it.
+// It answers a handle rather than nothing, because the screen has to reach the emulator the socket is under: a state
+// that has no terminal at all lets the whole record go (ADR-0145). A reconnect disposes the emulator and opens
+// another, so the handle reads `pane` rather than holding it.
 type TerminalView = {
   /** The pane as it is now, or `null` before the first connection and after a dispose. */
   pane(): Pane | null;
-  /** Let the keyboard go, as the link off this screen does before it navigates. */
-  blur(): void;
   /**
    * Let the terminal go — the socket, the emulator, and the box's record with them, because the session moved to a state
    * with no terminal at all. Nothing is explained: a close this call caused is not news, and a sentence about it would
@@ -1433,17 +1429,11 @@ function openTerminal(
   id: string,
   box: HTMLElement,
   news: PaneNews,
-  ctrl: Ctrl,
 ): TerminalView {
   // A pane's path is the route's (`sessionActionPath`) and the scheme is the page's: an `https` page cannot open a
   // `ws://` socket, so the origin's own scheme is the one that will be upgraded.
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   const url = `${scheme}//${location.host}${sessionActionPath(host, id, "terminal")}`;
-  // The terminal's keys are about characters and a keystroke arrives as bytes: `terminal.ts` encoded it a moment ago, so
-  // the decode is exact and the encode is the same one. Both are only on the armed path (see `Ctrl`), because an
-  // unarmed keystroke is already the bytes to send.
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
 
   let pane: Pane | null = null;
   let socket: WebSocket | null = null;
@@ -1523,10 +1513,7 @@ function openTerminal(
       if (socket === null || socket.readyState !== WebSocket.OPEN) {
         return;
       }
-      // With nothing armed the keystroke is exactly what the operator typed and goes up unchanged. With Ctrl armed it is
-      // spent here, on the first keystroke the emulator reports — which is what makes Ctrl-C reach a phone: the row arms
-      // the byte and the keyboard supplies the `c` (ADR-0143).
-      socket.send(ctrl.armed ? encoder.encode(ctrl.keystroke(decoder.decode(bytes))) : bytes);
+      socket.send(bytes);
     });
     pane.onResize((size) => {
       grid = size;
@@ -1567,7 +1554,6 @@ function openTerminal(
   connect();
   return {
     pane: () => pane,
-    blur: () => pane?.blur(),
     close: () => {
       released = true;
       if (socket !== null) {
@@ -1582,79 +1568,6 @@ function openTerminal(
   };
 }
 
-// The terminal's key row: the keystrokes a phone's keyboard cannot produce (ADR-0143). What each key sends and what a
-// sticky Ctrl does are `keys.ts`'s rules; this is the buttons, their labels and the one handler.
-//
-// The row is drawn under the pane it types into, only where this machine owns that pane and only while the box is a
-// live terminal, because a key is a write into the emulator: a session on another machine has no emulator here, a
-// stopped one has a pty that has ended, and a row of dead buttons is worse than none (ADR-0145).
-function keyRow(ctrl: Ctrl, pane: () => Pane | null): HTMLElement {
-  const row = make("div", "key-row");
-  const buttons = new Map<KeyId, HTMLButtonElement>();
-
-  // What the Ctrl button says, read from the state itself. It is a *watcher* and not a paint the press handler calls:
-  // the arming is spent by a keystroke too, and that path has no button in it, so a handler that painted from its own
-  // press would leave an armed key over a spent arming (ADR-0143 D2).
-  const drawArmed = (): void => {
-    buttons.get("ctrl")?.setAttribute("aria-pressed", String(ctrl.armed));
-  };
-
-  // One press of one key. Ctrl is the row's only state; the keyboard's key is the only press that sends nothing; and
-  // every other key spends the arming and sends its own sequence untransformed, because an escape sequence has no
-  // control byte and a row left armed under a button would be a keyboard armed for the keystroke after it.
-  const press = (id: KeyId): void => {
-    if (id === "ctrl") {
-      ctrl.toggle();
-      return;
-    }
-    ctrl.disarm();
-    const target = pane();
-    if (id === "keyboard") {
-      // The key that brings a dismissed on-screen keyboard back, and the round trip is the whole point: the phone's own
-      // dismiss button leaves the emulator's hidden textarea focused, so focusing it again asks for nothing. Letting go and
-      // taking it again inside one tap is the gesture both iOS and Android want before they show a keyboard again
-      // (ADR-0143 D2).
-      target?.blur();
-      target?.focus();
-      return;
-    }
-    const bytes = sequence(id, target?.applicationCursorKeys() ?? false);
-    if (bytes !== null) {
-      // `input(…, true)` and not a write to the socket: a key is a keystroke, so it takes the pane's own path to the
-      // channel — the same `onData` an operator's finger produces — and the page never opens a second way into the
-      // session (ADR-0143 D2).
-      target?.input(bytes, true);
-    }
-  };
-
-  for (const key of KEYS) {
-    const button = make("button", "terminal-key", key.label);
-    button.type = "button";
-    // The visible label is the key as a keyboard spells it (`Esc`, `↑`), which is not what a screen reader should say:
-    // the accessible name is the button's own, and it is why the row has two words per key.
-    button.setAttribute("aria-label", key.name);
-    button.dataset.key = key.id;
-    if (key.id === "ctrl") {
-      // The one key that is a state rather than a keystroke. `aria-pressed` is the statement of it — to a screen reader,
-      // and to the sheet's own rule for an armed button — and the watch below is what keeps it true.
-      button.setAttribute("aria-pressed", "false");
-    }
-    // A press must not cost the pane its focus. A button takes focus on the way down, and a phone blurs the emulator's
-    // hidden textarea to give it — which dismisses the keyboard the operator is typing on, exactly the state the ⌨ key
-    // exists to recover from somewhere else. Cancelling the pointer event's default keeps focus where it is: the
-    // keyboard survives a key press, and a key pressed while no keyboard is up does not open one, because nothing here
-    // asks for focus (ADR-0143 D2). The click still fires; what is cancelled is the focus move.
-    button.addEventListener("pointerdown", (event) => event.preventDefault());
-    button.addEventListener("click", () => press(key.id));
-    buttons.set(key.id, button);
-    row.append(button);
-  }
-  // No unsubscribe: the arming and the row are made by the same screen and live exactly as long as it does, so a
-  // listener the row had to drop would be the row outliving the thing it painted.
-  ctrl.watch(drawArmed);
-  return row;
-}
-
 // The Changes sheet (spec item 12's UI): item 12's screen, folded away behind one button.
 //
 // A section that draws itself from an answer and is patched by the one state callback the screen already has —
@@ -1665,8 +1578,7 @@ function keyRow(ctrl: Ctrl, pane: () => Pane | null): HTMLElement {
 //
 // Two closure variables hold what the server said — the last answer and the last row state — so the disabled
 // reason and the pickers are derived from the answer the body rendered rather than read back out of the DOM. They
-// are derived from the last update, with no lifetime of their own (ADR-0017), which is the rule `scroll.ts`'s latch
-// and `keys.ts`'s arming follow one screen over.
+// are derived from the last update, with no lifetime of their own (ADR-0017).
 type ChangesSheet = {
   element: HTMLElement;
   update: (state: SessionState) => void;
@@ -2396,7 +2308,7 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 
   const head = make("div", "session-head");
   // `state` is the badge's look; `machine-state` says which fact this badge is (a machine's reach, not a session's
-  // state) — `stateText`'s slot on the normal screen is the session's, and the two must not read as one vocabulary.
+  // state) — a list row's badge is the session's, and the two must not read as one vocabulary.
   head.append(
     make("span", "project", hostLabel(host)),
     make("span", "state machine-state", "unreachable"),
@@ -2412,17 +2324,18 @@ function awayScreen(health: Health, host: string, code: string, message: string)
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
 }
 
-// The session screen: the terminal, and the chrome the terminal does not draw. The state badge is drawn from the
+// The session screen: the terminal, and the chrome the terminal does not draw. The box is drawn from the
 // answer and then patched by `session.status`, so a reconnect has nothing to reconcile; the row that is not live still
 // opens a stream, because this is the screen the operator asked by name.
 //
-// **What the chrome is, and what it is not.** A back link in the head, the badge and its reason, the Changes sheet,
-// the box (the sentence a state earns, and the terminal or its record under it), and the key row under a live pane —
-// which is the last thing on the screen, because nothing is drawn below the terminal (ADR-0149) and no facts row is
-// drawn above it (ADR-0150). What is *not* here is a prompt box: typing happens in the terminal, so the screen composes
-// no keystroke and no prompt of its own — and the Changes sheet no longer composes one either: its two request buttons
-// are Merge and Publish, and the agent's half (a commit, a resolved conflict) is typed in the pane (ADR-0064 D10,
-// ADR-0065 D4, ADR-0147 D5).
+// **What is here, and what is not.** The Changes sheet, the box (the sentence a state earns, and the terminal or its
+// record under it), and nothing under the pane — because nothing is drawn below the terminal (ADR-0149) and no facts
+// row is drawn above it (ADR-0150). There is no header either: not the machine's name and its version and uptime, not
+// the links to the other screens, and not a back link — the screen is the terminal and fills the page, and the way
+// back is a drag from the left edge (`swipe.ts`, ADR-0153). What is *not* here is a
+// prompt box: typing happens in the terminal, so the screen composes no keystroke and no prompt of its own — and the
+// Changes sheet no longer composes one either: its two request buttons are Merge and Publish, and the agent's half
+// (a commit, a resolved conflict) is typed in the pane (ADR-0064 D10, ADR-0065 D4, ADR-0147 D5).
 //
 // **Resume is here as well as on the row** (ADR-0145): a session with no terminal has a box whose sentence is the whole
 // of what the screen can say about it, and an operator reading "a resume provisions it again" should not have to go back
@@ -2432,24 +2345,8 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   if (app === null) {
     return;
   }
-  // The pane's handle, filled in once the box is in the document (see `drawBox`) and read by the two things that need
-  // it before then: the way back, and the key row's buttons.
+  // The pane's handle, filled in once the box is in the document (see `drawBox`).
   let view: TerminalView | null = null;
-
-  // The way back is in the head, beside the badge, and it is the first thing in the chrome: the terminal is a
-  // component in a page and this is the only way out of it, so it cannot be below the fold or behind a fold.
-  const back = document.createElement("a");
-  back.className = "back";
-  back.href = "/";
-  back.textContent = "← All sessions";
-  // `blur()` before the page moves. iOS leaves the visual viewport where the keyboard put it while the emulator's
-  // hidden textarea keeps focus, so a page that navigated with the terminal still focused arrives shrunken and the session
-  // list is drawn into half a screen (ADR-0143).
-  back.addEventListener("click", () => view?.blur());
-
-  const head = make("div", "session-head");
-  const badge = make("span", "state", stateText(session.status, session.status_reason));
-  head.append(back, make("span", "project", session.project), badge);
 
   const lost = make("p", "notice");
   lost.id = "stream-lost";
@@ -2470,7 +2367,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const boxResume = make("button", "box-resume", RESUME_LABEL);
   boxResume.type = "button";
   // The accessible name carries the session's id, the row's own rule: a reader hears which session this button is about
-  // without the badge being read to them first (ADR-0145 reuses `resumeSessionLabel` rather than spelling a second one).
+  // without anything else being read first (ADR-0145 reuses `resumeSessionLabel` rather than spelling a second one).
   boxResume.setAttribute("aria-label", resumeSessionLabel(session.id));
   boxResume.addEventListener("click", () => void resumeFromBox(boxResume));
   boxActions.append(boxResume);
@@ -2503,22 +2400,16 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   }
 
   // The machine's own state, drawn from the health answer under the session's facts: a machine draining for a restart
-  // is about to stop this session under the operator and bring it back afterwards, which is the one fact the row and
-  // the badge cannot say. The sentence is `drainText`'s — the same one the Service screen shows.
+  // is about to stop this session under the operator and bring it back afterwards, which is the one fact the row cannot
+  // say. The sentence is `drainText`'s — the same one the Service screen shows.
   const drain = make("p", "notice");
   drain.id = "drain";
   drain.hidden = true;
 
-  // The key row's arming, made once and shared with the pane: the keystrokes the *pane* reports spend it as well as the
-  // row's own buttons, and two of them would be two keyboards. Nothing is drawn for a session on another machine — a key
-  // writes into the pane, and a peer's session has none here (ADR-0138, ADR-0143).
-  const ctrl = new Ctrl();
-  const keys = keyRow(ctrl, () => view?.pane() ?? null);
-
   const changes = changesSection(host, session.id, session.status);
 
-  // The state the screen is showing, so the things that are not the badge's — the box and the pane's notice — can ask
-  // what the current state says without the frame's own copy of it. One value, written by `showState`.
+  // The state the screen is showing, so the box and the pane's notice can ask what the current state says without the
+  // frame's own copy of it. One value, written by `showState`.
   const shown = { status: session.status, reason: session.status_reason };
 
   // Whether the notice holds a sentence the *state* owns: `PANE_ENDED` from `endedFromPane` or `PANE_UNSERVED` from
@@ -2527,17 +2418,13 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // sees this latch set. A connection's sentence is never in here, because it is not the state's to take back.
   let noticeEnded = false;
 
-  // The box's screen, drawn or not, and the key row that types into it. It is one function because two paths decide it —
-  // the rule's answer, and a handshake the machine refused (`giveUpScreen`) — and the three writes it owns
-  // (`boxScreen`'s `[hidden]`, `.no-screen`, which is the box's height, and the row's own `[hidden]`) are the set that has
-  // to agree about whether there is a terminal here: a row left drawn over a box a refusal collapsed is every key a
-  // button whose whole action is `null` (`keyRow`). `sentenceOwned` is the state's answer, and it is the caller's because
-  // only the caller knows which question it asked — `drawBox` passes the rule's, `giveUpScreen` the one the state was
-  // drawn for. The claim that narrows to this is the box's *presentation*: the state itself is still `showState`'s alone.
-  function showScreen(drawn: boolean, sentenceOwned: boolean): void {
+  // The box's screen, drawn or not. It is one function because two paths decide it — the rule's answer, and a
+  // handshake the machine refused (`giveUpScreen`) — and the two writes it owns (`boxScreen`'s `[hidden]` and
+  // `.no-screen`, which is the box's height) are the set that has to agree about whether there is a terminal here. The
+  // claim that narrows to this is the box's *presentation*: the state itself is still `showState`'s alone.
+  function showScreen(drawn: boolean): void {
     boxScreen.hidden = !drawn;
     terminal.classList.toggle("no-screen", !drawn);
-    keys.hidden = !ownsPane || !drawn || sentenceOwned;
   }
 
   // The record goes: the emulator, the handle and the bytes in the box. A close this page causes explains nothing, so
@@ -2582,20 +2469,15 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
       // press causes — so the record goes with it rather than sitting under the sentence as a stale screen.
       releaseScreen();
     }
-    // The keys write into a live terminal, so the row is drawn exactly where the box is one — a stopped session's record
-    // is a pty that has ended, and a key pressed into it is a keystroke into nothing (ADR-0145). Its visibility is
-    // `showScreen`'s so that the screen and the row cannot disagree.
-    showScreen(drawsRecord, text.sentence !== null);
+    showScreen(drawsRecord);
     if (drawsRecord && view === null) {
       // The pane is opened once: a live state moving to another live state is the same terminal, and a stopped one is a
       // record that has already been sent.
-      view = openTerminal(
-        host,
-        session.id,
-        boxScreen,
-        { says: sayFromPane, ended: endedFromPane, refused: refusedFromPane },
-        ctrl,
-      );
+      view = openTerminal(host, session.id, boxScreen, {
+        says: sayFromPane,
+        ended: endedFromPane,
+        refused: refusedFromPane,
+      });
     }
     // The box's sentence is the state's own, so the pane's sentence about the same fact — the terminal's ending, or the
     // machine opening no pane — is not a second one: the notice the state owns is taken back once the state says it. A
@@ -2638,7 +2520,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // emulator back whatever the state says, because nothing will ever be sent to it.
   function refusedFromPane(): void {
     const text = paneText({ status: shown.status, reason: shown.reason, draining: health.draining });
-    giveUpScreen(text.sentence !== null);
+    giveUpScreen();
     if (text.sentence !== null) {
       return;
     }
@@ -2651,12 +2533,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // answers `no_terminal` — so the box gives the emulator back rather than drawing an empty screen under nothing. What
   // is left is whatever the box's head says, and the box is the height of that; the sentence beside it, where the head
   // says nothing, is `refusedFromPane`'s rather than this one's. The handle is released with it, so a state that later has
-  // a terminal — the resume's own `idle` — opens a pane of its own. `sentenceOwned` is handed to `showScreen` rather than
-  // read here: this is the one path that collapses the box outside the rule, and the key row has to follow the screen —
-  // with no screen there is nothing for a key to type into, however silent the state is.
-  function giveUpScreen(sentenceOwned: boolean): void {
+  // a terminal — the resume's own `idle` — opens a pane of its own.
+  function giveUpScreen(): void {
     releaseScreen();
-    showScreen(false, sentenceOwned);
+    showScreen(false);
   }
 
   // The box's Resume: the row's own request, shared with the sessions screen (see `postResume`). The 202 carries the
@@ -2678,7 +2558,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     }
   }
 
-  // The one place a state change patches the screen: the badge, the Changes sheet and the box. Two
+  // The one place a state change patches the screen: the Changes sheet and the box. Two
   // writers of one state is the blocker the review found, so it is one function — and the sheet is the reader that
   // *acts* on the transition: a turn ending is what moves the branch, so it re-reads. The delete affordance is not one
   // of the readers: it is a button on a list row, and the row it was pressed from is what the answer patches
@@ -2686,7 +2566,6 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   function showState(state: SessionState, reason: string | null): void {
     shown.status = state;
     shown.reason = reason;
-    badge.textContent = stateText(state, reason);
     changes.update(state);
     changes.refresh();
     drawBox(state, reason);
@@ -2695,11 +2574,16 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
-  // The chrome, then the box, then the keys that type into it: one block, in the order a phone reads it, and the box is
-  // the column's flexible child (`style.css`). The pane's own notice is above the box and the key row is the last row
-  // of the screen, so a session that has a terminal has nothing under it but the keys (ADR-0149).
-  section.append(head, drain, changes.element, lost, terminalNotice, terminal, keys);
-  app.replaceChildren(header(health, navLinks(location.pathname)), section);
+  // The box, in the order a phone reads it, and the box is the column's flexible child (`style.css`). The pane's own
+  // notice is above the box and nothing is under it, so a session that has a terminal has nothing below the terminal
+  // (ADR-0149, ADR-0152).
+  section.append(drain, changes.element, lost, terminalNotice, terminal);
+  // The session screen draws **no header**: not the machine's name, not its version and uptime, not the links to the
+  // other screens. It is the terminal, full height, and the header is one screen back — the swipe below (ADR-0153).
+  app.replaceChildren(section);
+  // The gesture listens on the document, because the edge it starts at is the viewport's and this screen's box is a
+  // centred column with the page's padding around it (ADR-0153).
+  onBackSwipe(document, () => location.assign("/"));
   // The box is decided here rather than with the nodes, for the same reason the pane opens here: a box that is not in the
   // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
   // says, so a reload and a transition go through one writer.
@@ -2782,7 +2666,7 @@ async function show(): Promise<void> {
       // A machine that is away is a **state of this session**, not a page that failed to load (, item 11's
       // "degrades to a clear state per session rather than an empty list"): the hub's own `502 upstream_unreachable`
       // and `504 upstream_timeout` say the machine did not answer, and everything this page could offer —
-      // the pane, the keys, the delete, the Changes sheet — is a request to that same machine. So the screen
+      // the pane, the delete, the Changes sheet — is a request to that same machine. So the screen
       // says whose session it is and what happened, and offers one thing that can now work: the same read again.
       // Anything else (a `404`, a refusal) keeps the plain notice, because the page has nothing to add to it.
       if (isAwayCode(session.code)) {

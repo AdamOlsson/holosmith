@@ -1,5 +1,8 @@
 # The box says why when a session has no terminal, and keeps the record under it
 
+**Amended by ADR-0152:** the key row that D5 draws and hides is gone, so nothing is drawn under the box and a state's
+sentence is the whole of what a box with no terminal says.
+
 ADR-0143 made the session screen a page around a terminal and moved Resume to the row, with one sentence for the
 reason: "a resume is a request about a session whose container is gone, not a keystroke". ADR-0142 D6 decided what an
 *ended* terminal looks like — the record is sent and "the screen stays", with a sibling sentence saying a resume gives
