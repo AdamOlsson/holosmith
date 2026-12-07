@@ -464,33 +464,35 @@ report_end() {
 
 # ---- another machine: `--ssh` ---------------------------------------------------------------------
 #
-# `crate::remote`'s rules, in this script's hands (ADR-0078): **this script, its two templates and the artifact it would
-# install** are copied to the target, every copy's digest is read back **there** and compared with the bytes that left,
-# and the same script runs on the target as the **ssh login's own account** — no `sudo`, no second account, nothing to
-# become (ADR-0088). A machine with an installed release and no checkout upgrades by carrying them, which is why the
+# `crate::remote`'s rules, in this script's hands (ADR-0078): **this script, its two templates, the smoke script and the
+# artifact it would install** are copied to the target, every copy's digest is read back **there** and compared with the
+# bytes that left, and the same script runs on the target as the **ssh login's own account** — no `sudo`, no second
+# account, nothing to become (ADR-0088). A machine with an installed release and no checkout upgrades by carrying them, which is why the
 # thing sent is the script rather than a verb compiled into the binary: a fix to this file reaches a machine whose
 # binary predates it.
 #
-# Seven children, and each one is a question whose answer decides whether the next runs:
+# Eight children, and each one is a question whose answer decides whether the next runs:
 #
 #   1. `ssh … uname -m`            the target's architecture, asked **before** a byte is copied, so a build for another
 #                                  machine costs nothing but one round trip
 #   2. `ssh … 'mkdir -p … && cat > … && chmod 0755 …'`   one per file — the script, the config template, the unit
-#                                  template and the artifact — because a child carries one file on its stdin. One round
-#                                  trip each is the price of that, and there is no `scp`, which is a second program to
-#                                  require of the target and cannot carry the mode
-#   3. `ssh … 'sha256sum <script> <config.in> <unit.in> <artifact>'`   the four digests of what arrived, compared with
-#                                  the four computed here from the bytes that left: the only measurement that tells a
-#                                  truncated pipe from a good copy
+#                                  template, the smoke script and the artifact — because a child carries one file on its
+#                                  stdin. One round trip each is the price of that, and there is no `scp`, which is a
+#                                  second program to require of the target and cannot carry the mode
+#   3. `ssh … 'sha256sum <script> <config.in> <unit.in> <smoke.sh> <artifact>'`   the five digests of what arrived,
+#                                  compared with the five computed here from the bytes that left: the only measurement
+#                                  that tells a truncated pipe from a good copy
 #   4. `ssh [-t] … <dir>/scripts/deploy.sh --role …`   the target's own run of this script, with its stdio
 #                                  **inherited** so its lines arrive as they are written, un-parsed and not reprinted
 #
 # **The copy is a tree, in the shape this script already reads**, which is what makes the target a checkout-shaped tree
-# without a clone: `<dir>/scripts/deploy.sh`, `<dir>/scripts/deploy/{config.toml.in,holosmith.service.in}` and
-# `<dir>/dist/<triple>/holosmith`. `repo_root` is the script's own parent and is derived from `BASH_SOURCE`, so every
-# `$repo_root/…` this file reads — the two templates today, a `dist/` lookup or a `scripts/` read tomorrow — resolves on
-# the target by the same rule as on a checkout. The templates travel because the tree phase renders the config and the
-# unit **from them**: a copy of the script alone would install a machine whose unit nothing could write.
+# without a clone: `<dir>/scripts/deploy.sh`, `<dir>/scripts/deploy/{config.toml.in,holosmith.service.in}`,
+# `<dir>/scripts/smoke.sh` and `<dir>/dist/<triple>/holosmith`. `repo_root` is the script's own parent and is derived
+# from `BASH_SOURCE`, so every `$repo_root/…` this file reads — the two templates and the smoke script today, a `dist/`
+# lookup or a `scripts/` read tomorrow — resolves on the target by the same rule as on a checkout. The templates travel because the tree phase
+# renders the config and the unit **from them**, and the smoke script travels because the smoke phase **runs** it: a
+# copy of the script alone would install a machine whose unit nothing could write and whose candidate nothing could
+# prove.
 #
 # The copies land under `"$HOME"/.cache/holosmith/deploy-<12 hex of the artifact's digest>`, named by the artifact's
 # digest so a re-run overwrites the same tree rather than leaving a second one behind. **Not `/tmp`**: a temporary
@@ -610,9 +612,10 @@ is_sha256() {
 # sentence (exit 1), or exits with the status of the run the target's own copy of this script made.
 remote_deploy() {
   local bin_path dir shown short size digest self_path word status=0 run_flags=() remote_argv
-  local script_digest config_digest unit_digest config_template unit_template template
-  local script_path template_dir dist_dir artifact_path
-  local arrived_script arrived_config arrived_unit arrived_artifact
+  local script_digest config_digest unit_digest smoke_digest config_template unit_template template
+  local smoke_script
+  local script_path template_dir smoke_path dist_dir artifact_path
+  local arrived_script arrived_config arrived_unit arrived_smoke arrived_artifact
   # 1. the target, as one rule: emptiness, a leading `-` (ssh would read it as its own option) and any whitespace (the
   # host is joined into the remote command line) are the three shapes that are not a machine name.
   case "$ssh_target" in
@@ -662,6 +665,14 @@ remote_deploy() {
     refuse "$config_template could not be read, so there is no digest to compare its copy with: --ssh sends this script with both templates, and the target renders its config from them"
   is_sha256 "$unit_digest" ||
     refuse "$unit_template could not be read, so there is no digest to compare its copy with: --ssh sends this script with both templates, and the target renders its unit from them"
+  # The candidate check the target's smoke phase runs, and the fifth file. Read here for the templates' reason: a tree
+  # that has lost it refuses before anything is sent rather than on the target.
+  smoke_script="$repo_root/scripts/smoke.sh"
+  [ -f "$smoke_script" ] ||
+    refuse "$smoke_script is not there, so the target's smoke phase would have nothing to run: --ssh sends this script with the smoke script beside it, and a copy without it could not prove a candidate. Nothing has run"
+  smoke_digest="$(sha256sum -- "$smoke_script" 2>/dev/null | cut -d' ' -f1)"
+  is_sha256 "$smoke_digest" ||
+    refuse "$smoke_script could not be read, so there is no digest to compare its copy with: --ssh sends this script with the smoke script, and the target proves its candidate with it"
   # 3. the target's architecture, before a byte is copied.
   ssh_ask "the target's architecture is the first thing this deploy asks, because a build for another one cannot run there" \
     "${ssh_batch[@]}" "$ssh_target" 'uname -m'
@@ -676,37 +687,41 @@ remote_deploy() {
   if [ "$word" != "$elf_word" ]; then
     refuse "$ssh_target is $word, and the binary to send ($bin_path) is $elf_word: this deploy refuses before copying anything, because a $elf_word build cannot run there — build holosmith for $word and run this command again, or pass --binary with a build for it"
   fi
-  # 4. the four copies, and then the digests of what arrived. The tree the target reads is the shape a checkout has, so
+  # 4. the five copies, and then the digests of what arrived. The tree the target reads is the shape a checkout has, so
   # every path here is one `repo_root` derives: the script at `<dir>/scripts/deploy.sh`, its two templates beside it in
-  # `<dir>/scripts/deploy/`, and the artifact where a build leaves one.
+  # `<dir>/scripts/deploy/`, the smoke script at `<dir>/scripts/smoke.sh`, and the artifact where a build leaves one.
   short="${digest:0:12}"
   dir="$ssh_copy_dir/deploy-$short"
   shown="~/.cache/holosmith/deploy-$short"
   script_path="$dir/scripts/deploy.sh"
   template_dir="$dir/scripts/deploy"
+  smoke_path="$dir/scripts/smoke.sh"
   dist_dir="$dir/dist/$word-unknown-linux-musl"
   artifact_path="$dist_dir/holosmith"
   ssh_copy "$self_path" "$dir/scripts" deploy.sh script
   ssh_copy "$repo_root/scripts/deploy/config.toml.in" "$template_dir" config.toml.in "config template"
   ssh_copy "$repo_root/scripts/deploy/holosmith.service.in" "$template_dir" holosmith.service.in "unit template"
+  ssh_copy "$smoke_script" "$dir/scripts" smoke.sh "smoke script"
   ssh_copy "$bin_path" "$dist_dir" holosmith artifact
   ssh_ask "the copies on $ssh_target could not be measured, so nothing there has run" \
     "${ssh_batch[@]}" "$ssh_target" \
-    "sha256sum $script_path $template_dir/config.toml.in $template_dir/holosmith.service.in $artifact_path"
+    "sha256sum $script_path $template_dir/config.toml.in $template_dir/holosmith.service.in $smoke_path $artifact_path"
   # One line per file, in the order this side named them, so a mismatch names the file it is about.
   arrived_script="$(printf '%s\n' "$output" | sed -n '1s/ .*//p' | tr '[:upper:]' '[:lower:]')"
   arrived_config="$(printf '%s\n' "$output" | sed -n '2s/ .*//p' | tr '[:upper:]' '[:lower:]')"
   arrived_unit="$(printf '%s\n' "$output" | sed -n '3s/ .*//p' | tr '[:upper:]' '[:lower:]')"
-  arrived_artifact="$(printf '%s\n' "$output" | sed -n '4s/ .*//p' | tr '[:upper:]' '[:lower:]')"
+  arrived_smoke="$(printf '%s\n' "$output" | sed -n '4s/ .*//p' | tr '[:upper:]' '[:lower:]')"
+  arrived_artifact="$(printf '%s\n' "$output" | sed -n '5s/ .*//p' | tr '[:upper:]' '[:lower:]')"
   verified_copy "$arrived_script" "$script_digest" "$shown/scripts/deploy.sh" "$self_path" "the script's"
   verified_copy "$arrived_config" "$config_digest" "$shown/scripts/deploy/config.toml.in" "$config_template" \
     "the config template's"
   verified_copy "$arrived_unit" "$unit_digest" "$shown/scripts/deploy/holosmith.service.in" "$unit_template" \
     "the unit template's"
+  verified_copy "$arrived_smoke" "$smoke_digest" "$shown/scripts/smoke.sh" "$smoke_script" "the smoke script's"
   verified_copy "$arrived_artifact" "$digest" "$shown/dist/$word-unknown-linux-musl/holosmith" "$bin_path" \
     "the artifact's"
-  remote_line "$ssh_target is $elf_word; copied the script and its two templates ($script_digest) with $size bytes ($digest) to $shown"
-  remote_line "the target's \`sha256sum\` answered all four digests, so $shown holds the bytes that were sent, each mode 0755"
+  remote_line "$ssh_target is $elf_word; copied the script, its two templates and the smoke script ($script_digest) with $size bytes ($digest) to $shown"
+  remote_line "the target's \`sha256sum\` answered all five digests, so $shown holds the bytes that were sent, each mode 0755"
   # 5. the command the target runs: **this script**, the half `--role` names, the artifact where a build leaves one, and
   # the two flags that name **its** paths, verbatim and shell-quoted. `--binary` and `--no-build` say what the copied
   # tree cannot: nothing here builds anything, and the artifact is the one this run verified.
@@ -1433,36 +1448,44 @@ phase_images() {
 
 # ---- smoke ----------------------------------------------------------------------------------------
 #
-# The candidate proven while this machine still serves the release it replaces: `holosmith smoke` creates a session,
-# launches it and asserts the terminal's first bytes and a clean exit, so a candidate that fails it cannot serve anything
-# and a promotion must not switch to it (ADR-0081).
+# The candidate proven while this machine still serves the release it replaces: `scripts/smoke.sh` starts `$bin` as a
+# `serve` with its own config, creates a session, launches it and judges the launch line, the terminal's bytes and a
+# clean exit, so a candidate that fails it cannot serve anything and a promotion must not switch to it (ADR-0081,
+# ADR-0148).
 #
 # The child's three codes are mapped one to one, because they are three different facts: **0** the candidate passed;
 # **1** a measurement failed, which ends the run — nothing was drained, nothing was switched and nothing was written;
 # and **2** this machine could not judge it (no daemon, no git, an artifact for another CPU), which is `skipped` with
-# the child's own sentence and **the run goes on**. That last arm is the script's `skipped` in its own sense — the
-# machine did not measure this — rather than `holosmith upgrade`'s, which refuses a candidate it cannot judge; a run
-# whose smoke line says `skipped` has not proven its candidate and the line says so.
+# the script's own sentence and **the run goes on**. That last arm is the script's `skipped` in its own sense — the
+# machine did not measure this — rather than a refusal of a candidate it cannot judge; a run whose smoke line says
+# `skipped` has not proven its candidate and the line says so.
 #
 # **`--root` names a path the daemon can see**: the smoke run's config, its data root and its scratch repository live
-# under it, which is why the promotion puts them at `<data>/smoke` and so does this.
+# under it, which is why the promotion puts them at `<data>/smoke` and so does this. `--config` is passed only when the
+# file is there, the same rule `holosmith()` above states: the script reads one fact from it, `docker_host`.
 phase_smoke() {
   local status=0 said
   if [ "$dry_run" = 1 ]; then
     say smoke skipped "a plan runs nothing: $bin is proven by a session, its terminal's bytes and its exit, and a plan starts no container"
     return 0
   fi
-  holosmith smoke --binary "$bin" --root "$data/smoke" || status=$?
-  # The child's own sentence, not its first line: `holosmith smoke` narrates what it is about to do (`smoke: binary:`,
-  # `smoke: root:`) and prints the refusal itself as `holosmith: smoke: <sentence>`, with the candidate's log under it
-  # when a measurement failed.
-  said="$(printf '%s\n' "$output" | sed -n 's/^holosmith: smoke: //p' | head -1)"
-  [ -n "$said" ] || said="$(first_line "$output")"
+  [ -f "$repo_root/scripts/smoke.sh" ] ||
+    failed smoke "the candidate's smoke run is scripts/smoke.sh, and $repo_root/scripts/smoke.sh is not there: this run has no way to prove $bin, and a deploy that cannot measure its candidate must not switch to it"
+  if [ -f "$config" ]; then
+    run "$repo_root/scripts/smoke.sh" --binary "$bin" --root "$data/smoke" --config "$config" || status=$?
+  else
+    run "$repo_root/scripts/smoke.sh" --binary "$bin" --root "$data/smoke" || status=$?
+  fi
+  # The child's own sentence, not its first line: the script narrates one line per step (`smoke: binary:`, `smoke:
+  # image:`) and ends with `smoke: failed: <sentence>` or `smoke: cannot run: <sentence>`, with the candidate's log
+  # under the former.
+  said="$(printf '%s\n' "$output" | sed -n -e 's/^smoke: failed: //p' -e 's/^smoke: cannot run: //p' | head -1)"
+  [ -n "$said" ] || said="$(last_line "$output")"
   case "$status" in
     0) say smoke ok "the candidate ran a session, its terminal's bytes and its exit, under $data/smoke" ;;
     1) failed smoke "the candidate failed its smoke test, so nothing was drained, nothing was switched and nothing was written: $said" ;;
     2) say smoke skipped "$said" ;;
-    *) failed smoke "\`holosmith smoke\` answered $status, which is not one of its three codes: $said" ;;
+    *) failed smoke "\`scripts/smoke.sh\` answered $status, which is not one of its three codes: $said" ;;
   esac
 }
 

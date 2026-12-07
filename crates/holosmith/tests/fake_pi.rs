@@ -9,6 +9,7 @@
 //! [`holosmith::fake_pi::TERMINAL_FLAG`]. A program that decided by looking at its own stdout would be a fake that
 //! behaves differently in a gate than in production, so nothing here asks the kernel.
 
+use std::path::Path;
 use std::process::Command;
 
 /// The image's `pi` answers the pinned version, which is what keeps `agent::version_check` measured in a smoke run.
@@ -60,5 +61,30 @@ fn the_terminal_flag_draws_one_line_and_exits_cleanly() {
         0,
         "the fake said something on stderr: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The smoke script and this binary agree about the three strings both of them spell: the line the fake draws, the
+/// reason a clean exit carries and the file a session's terminal is kept in.
+///
+/// The promotion's candidate check is `scripts/smoke.sh` (ADR-0148), so the sentence one side writes and the other
+/// asserts now live in two files. This is what holds them to one spelling instead of two that happen to match today:
+/// a renamed constant fails here rather than turning a promotion red with a sentence about a log that does not have
+/// the drawing in it.
+#[test]
+fn the_smoke_script_spells_the_fakes_line_the_exit_reason_and_the_log_file() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/smoke.sh");
+    let text = std::fs::read_to_string(&script).expect("scripts/smoke.sh is readable");
+    assert!(
+        text.contains(holosmith::fake_pi::TERMINAL_LINE),
+        "{script:?} does not carry the fake's terminal line"
+    );
+    assert!(
+        text.contains(&format!("PI_EXIT={}", holosmith::exit::PI_EXIT)),
+        "{script:?} does not spell the clean exit's reason as this binary does"
+    );
+    assert!(
+        text.contains(&format!("LOG_FILE={}", holosmith::exit::LOG_FILE)),
+        "{script:?} does not name the session's log file as this binary does"
     );
 }

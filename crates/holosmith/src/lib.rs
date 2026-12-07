@@ -65,7 +65,6 @@ pub mod schema;
 pub mod selftest;
 pub mod serve;
 pub mod sessions;
-pub mod smoke;
 pub mod snapshot;
 mod sql;
 pub mod status;

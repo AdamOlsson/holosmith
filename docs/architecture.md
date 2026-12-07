@@ -65,7 +65,8 @@ the project's tag after, one build at a time per machine, with the whole log und
 
 **Release and self-development.** The binary embeds the web app, migrations and the Docker build recipes. A release
 artifact is built by the tree's own `scripts/build.sh`, which leaves `dist/<triple>/holosmith` and its digest beside it;
-`smoke` proves a candidate against the real daemon with a recorded turn; and the machine's lifecycle is
+`scripts/smoke.sh` proves a candidate against the real daemon — a session whose container runs the helper with a
+fake pi on its terminal — and the machine's lifecycle is
 **`scripts/deploy.sh`**, a repository script rather than a verb — the binary is the server (ADR-0134). One run decides
 its mode from bytes and walks that mode's phases: an **upgrade** is the candidate's gate (`--with-gate`), smoke, the
 image builds, a drain, the release directory, the switch, a restart and a twenty-second poll, then the prune; a

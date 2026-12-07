@@ -12,7 +12,6 @@ pub mod project;
 pub mod proxy;
 pub mod pty;
 pub mod serve;
-pub mod smoke;
 pub mod status;
 pub mod uninstall;
 pub mod version;

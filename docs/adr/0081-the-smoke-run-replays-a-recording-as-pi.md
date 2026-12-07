@@ -1,5 +1,11 @@
 # The smoke run replays a recording as `pi`, and owns every name it makes
 
+**Superseded by ADR-0148:** the candidate check is `scripts/smoke.sh`, a script beside `scripts/deploy.sh`, and the
+binary has no `smoke` verb. D1's refusal of a script — "a script is not the product and would be a second entry point to
+the pipeline" — rested on the spec's "item 10's steps are implemented by `holosmith upgrade <binary>`", and that reason
+retired with `upgrade` (ADR-0134). What this ADR decides about **what the check measures** — the smoke config, the
+`smoke_` prefixes, the image label, the three exit codes, no provider call — is unchanged and is carried by that script.
+
 **Half of it is gone (ADR-0147):** the first smoke arm drove the fake pi's RPC replay through the mapping, and the
 replay went with the mapping. What `case_smoke` measures is the launch, the terminal's bytes and the exit.
 

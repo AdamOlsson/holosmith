@@ -146,7 +146,10 @@ machine are all legitimate without a gate pass — and it is what `--no-build` a
 possible is the thing the flag existed to prevent: a promotion that skipped the proof. There is no flag to skip it,
 because the run that proves nothing is not a promotion; it is an upgrade of bytes you built.
 
-## D6 — the remote copy is a tree of four files, and the templates travel
+## D6 — the remote copy is a tree of files, and the templates travel
+
+**Five as of ADR-0148**, which made the candidate check a script the smoke phase runs and so a file the copy carries;
+the paragraph below is this decision's own count.
 
 `--ssh USER@HOST` copies **four files** to `"$HOME"/.cache/holosmith/deploy-<12 hex of the artifact's digest>/`, reads
 all four digests back **there** with one `sha256sum`, compares them with the bytes that left, and runs the same script
@@ -158,6 +161,8 @@ as the ssh login's own account:
 <dir>/scripts/deploy/holosmith.service.in
 <dir>/dist/<triple>/holosmith
 ```
+
+(and, since ADR-0148, `<dir>/scripts/smoke.sh`).
 
 That is the shape `repo_root` already derives from `BASH_SOURCE`, so every `$repo_root/…` the script reads resolves on
 the target by the same rule as on a checkout, and the target is a checkout-shaped tree without a clone. **The templates
@@ -280,8 +285,8 @@ Two measurements keep it honest:
   daemon's own sentence, and `scripts/verify.sh` on a host is where it measures. What covers its subject in the container
   shape is `case_deploy_with_gate`'s (the script's gate phase, its nine statuses and every ending's report, over a
   config whose `docker_host` names nothing) and `tests/update_api.rs`'s (the two handlers' own shape).
-- **A machine with no checkout has no measured path beyond `--ssh`.** The four-file copy is measured over a stand-in
-  `ssh`; an operator's `scp -r scripts dist/ other:` is the same tree by another route and is nobody's case.
+- **A machine with no checkout has no measured path beyond `--ssh`.** The copy is measured over a stand-in `ssh`; an
+  operator's `scp -r scripts dist/ other:` is the same tree by another route and is nobody's case.
 
 ## Consequences
 

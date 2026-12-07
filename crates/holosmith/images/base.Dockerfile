@@ -17,10 +17,12 @@
 #   `GIT_CONFIG_GLOBAL`, which is what lets a plain `git commit` work in a container with no author to stamp
 #   (ADR-0103).
 # - **ca-certificates**, for the egress proxy's allow-listed HTTPS.
-# - **openssl**, which a git-over-HTTPS path needs, and **procps**, which is `/bin/kill`: `smoke`'s liveness check and
-#   its stop spawn `kill -0` and `kill -TERM` as children (`src/smoke.rs`), and a shell builtin is not a program
-#   `Command::new` can find. That sentence is why `procps` is in this repository's own project recipe too
-#   (`docker/Dockerfile`).
+# - **openssl**, which a git-over-HTTPS path needs, and **procps**, which is `/bin/kill`. The second was added for
+#   `holosmith smoke`: the retired verb spawned `kill -0` and `kill -TERM` as children, and a shell builtin is not a
+#   program `Command::new` can find. The candidate check is `scripts/smoke.sh` now and it uses the shell's own `kill`,
+#   so nothing in this tree spawns a `kill` child today — the package stays because it is what the recipes were given,
+#   and `tests/images.rs` holds it in the list so a base built without it fails the gate rather than a promotion. That
+#   is why `procps` is in this repository's own project recipe too (`docker/Dockerfile`).
 #
 # **What is absent is as deliberate as what is present**, and it is measured rather than asserted: no
 # `build-essential`, no `file`, no rustc or cargo, no cross linker, no `/opt/cargo-vendor`, no `/opt/npm-cache` and no
@@ -37,9 +39,9 @@
 #
 # **The base is the smoke image's, by the same manifest-list digest**, so a session that moves between the two does not
 # move to another distribution. That digest is now the whole of what pins the smoke image's environment — the smoke
-# recipe installs no package, so its base is all of that environment. `the_smoke_recipe_names_the_base_images_base` in
-# `crates/holosmith/src/smoke.rs` is the test that holds the two last `FROM` lines together, this file's and the smoke
-# recipe's. `crates/holosmith/tests/images.rs` is what keeps this line carrying a digest rather than a bare tag. It is
+# recipe installs no package, so its base is all of that environment. `scripts/verify.sh`'s smoke case holds the two
+# last `FROM` lines together, this file's and the recipe `scripts/smoke.sh` writes, so neither can move without the
+# other. `crates/holosmith/tests/images.rs` is what keeps this line carrying a digest rather than a bare tag. It is
 # the whole of that pin because this repository's own session image is a project's recipe, `FROM ${HOLOSMITH_BASE_IMAGE}`,
 # so it holds no node digest of its own (ADR-0126 D5). The **digest** rather than the tag is the pin: a tag re-resolves on
 # the next pull, and one manifest list resolves to the daemon's own architecture.

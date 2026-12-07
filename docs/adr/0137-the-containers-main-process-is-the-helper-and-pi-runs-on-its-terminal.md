@@ -167,4 +167,5 @@ writes no file of this machine's, and every other verb stays refused (ADR-0090's
 - **ADR-0081** — the smoke run's subject: it asserted the frames a recorded turn produced through the history page
   (`smoke::assert_frames`), and it now asserts the launch line, the terminal's bytes and the row's clean exit
   (`smoke::assert_terminal`). The command's exit codes, the smoke config, the recipe label and the "no provider call"
-  promise are unchanged.
+  promise are unchanged. **The function is `scripts/smoke.sh`'s `judge` now (ADR-0148)** — same three facts, same three
+  sentences — and the codes, the config and the label moved with it.

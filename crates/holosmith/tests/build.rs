@@ -2,7 +2,7 @@
 //! be.
 //!
 //! What is *pure* is tested where it lives: `default_target`'s answer and `target_of`'s mapping at the end of this
-//! file, beside the constants they read, and the tail in `src/builder.rs`'s own `mod tests`.
+//! file, beside the constants they read.
 //! What is here is what only a real file can show: a directory that already holds a different binary, an artifact for
 //! the wrong machine, and a directory that already holds exactly these bytes.
 

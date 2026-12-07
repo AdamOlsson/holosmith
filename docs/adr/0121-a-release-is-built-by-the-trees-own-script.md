@@ -42,12 +42,14 @@ container, and it is the container's tree, not this binary's embedded copy, that
   **writer** of a release directory and implements those three outcomes itself — so the function and its `Placement`
   are kept as the statement of the rule, measured by `crates/holosmith/tests/build.rs`;
 - `artifact_problem` and `default_target`, which read an ELF header for the machine it is for and the interpreter it
-  must not name — `e_machine`, `ET_EXEC`, no `PT_INTERP` — so `holosmith smoke` and the promotion itself can refuse a
-  candidate that is not this machine's static build.
+  must not name — `e_machine`, `ET_EXEC`, no `PT_INTERP` — so a candidate that is not this machine's static build can be
+  refused. `artifact_problem`'s only caller is `tests/build.rs` now that the smoke run is a script (ADR-0148), and it is
+  kept as the rule stated once.
 
-Two container helpers stay with them because `holosmith smoke` is a second caller and has been since ADR-0081:
+Two container helpers stayed with them because `holosmith smoke` was a second caller and had been since ADR-0081:
 `daemon_problem`, one sentence for a machine whose daemon did not answer, and `tail`, the end of a child's output
-rather than its head. The module is a release-directory module now, and a reader who opens it looking for a Dockerfile
+rather than its head. **Both retired with that verb (ADR-0148)**: the script's own `failed` prints the log's tail with
+`tail -n`, and its daemon sentence is the script's. The module is a release-directory module now, and a reader who opens it looking for a Dockerfile
 finds its opening paragraph saying where the artifact comes from instead.
 
 Promotion is otherwise untouched, and it already guarded what the verb used to: the candidate's ELF machine, its
