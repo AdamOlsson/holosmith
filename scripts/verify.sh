@@ -75,7 +75,7 @@
 # until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
 # never half-written, and `--report` without a gate writing a repair's and a rollback's steps; the unit's bytes and the
 # tree's modes are that first case's tree section, and `doctor`'s `perms` arms are `case_doctor_quick`'s), and
-# `case_deploy_ssh`: the transport — four copies over a stand-in `ssh`, four digests read back on the target, and the
+# `case_deploy_ssh`: the transport — five copies over a stand-in `ssh`, five digests read back on the target, and the
 # target's own run of the same script streamed back (ADR-0078). The three service commands (`case_status`: one line per fact, with
 # the uptime read from the endpoint the boot answers; `case_logs`: the journald child's argv through a stand-in and a
 # session's log printed byte for byte; `case_uninstall`: the unit and the three proxies gone, the data kept, a second
@@ -87,11 +87,12 @@
 # product images' own build against the daemon and — with no daemon and no network at all — the one failure that is
 # not a verdict about the tree
 # (`case_server_images`; `case_image_fetch`: a `docker` stand-in whose `build` prints musl.cc gone, so the deploy must
-# answer 4, name the fetch and tag nothing), the smoke run in three arms and with
+# answer 4, name the fetch and tag nothing), the smoke run in five arms and with
 # no skip (`case_smoke`: the artifact's own `container fake-pi --version` answering the pin, a `docker` stand-in that
-# refuses the smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose
-# terminal's bytes and clean exit are asserted,
-# then deleted, with the machine's three proxies compared by id before and after), a session's terminal on a real
+# refuses the smoke image and must be exit 1 with the smoke config on disk, a `--binary` that is not this machine's
+# build and must be exit 2 before anything is started, the script's judgement over three synthetic session logs, and
+# the real run — a session whose terminal's bytes and clean exit are asserted, then deleted, with the machine's three
+# proxies compared by id before and after), a session's terminal on a real
 # daemon (`case_terminal_chunks`: the recorded output of a session no pane ever attached, read out of `app.db` and
 # removed with the row; `case_terminal_pane`: a pane on a real pty — a typed string and the command it runs, a resize
 # read back with `stty size` through the terminal, a reconnect's replay, two panes at two widths and the grid that
@@ -9343,7 +9344,7 @@ deploy_ssh_shim() {
   local dir="$1"
   cat >"$dir/ssh" <<'SHIM'
 #!/bin/sh
-# Record every argv first: the log is the only place the four children are measurable.
+# Record every argv first: the log is the only place the children are measurable.
 set -eu
 {
   printf 'ssh'
@@ -11405,16 +11406,24 @@ case_image_run() {
 
 # the smoke run — a candidate binary proving itself against the real daemon through a fake pi.
 #
-# Three arms and **no SKIP**. The first two are daemon-free and always run, so deleting the verb, the subcommand or the
-# smoke config fails this case on any machine: the artifact's own `container fake-pi --version` answering the pin, and
-# a `docker` stand-in that answers about itself and refuses the image build, which must be exit **1** with the
-# harness's own sentence and a smoke config on disk with the four settings the acceptance names. The third arm is the
-# real run — the candidate served, a session created, the terminal's line asserted, the delete and the names gone — and
-# prints a `note` (never a SKIP) when this machine has no daemon, because a note withholds the `ok` line that says
-# something was measured.
+# Five arms and **no SKIP**. Four are daemon-free and always run, so deleting the script, its recipe, its config or its
+# judgement fails this case on any machine:
+#
+#   1. the artifact's own `container fake-pi --version` answering the pin;
+#   2. a `docker` stand-in that answers about itself and refuses the image build, which must be exit **1** with the
+#      stand-in's own words and a smoke config on disk with the four settings the acceptance names;
+#   3. a `--binary` that is not an ELF for this machine, which must be exit **2** before anything is started;
+#   4. the script's `judge` over synthetic session logs: the pass, a status that is not `stopped`, a reason that is not
+#      `pi_exit`, no launch line, a launch line naming no helper, and a log that drew nothing. That is the coverage the
+#      retired verb's unit tests had, kept in the gate rather than dropped with them.
+#
+# The fifth arm is the real run — the candidate served, a session created, the terminal's line asserted, the delete and
+# the names gone — and prints a `note` (never a SKIP) when this machine has no daemon, because a note withholds the `ok`
+# line that says something was measured.
 case_smoke() {
   local name=case_smoke root="$repo_root/target/verify-smoke-$$" bin
   local answer code pin containers networks proxies_before proxies_after
+  local judge_root launch recipe
   # A second statement, because `local a=$x b=$a/b` expands every word *before* it assigns anything: under `set -u`
   # that is `b: unbound variable`, which is how this case first failed.
   bin="$root/bin"
@@ -11428,12 +11437,29 @@ case_smoke() {
 
   # Arm 1: the artifact's own fake pi answers the pin. `--version` is the pin because the image's `pi` is what
   # `agent::version_of` asks, so answering it is what keeps the launch's version check *measured* through the real
-  # path. The fake's other behaviour is the terminal's, and arm 3 measures that on a real container.
+  # path. The fake's other behaviour is the terminal's, and arm 5 measures that on a real container.
   pin="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
   answer="$("$artifact" container fake-pi --version)" || fail "$name/version" "the fake refused --version"
   check "$name/version" "$pin" "$(printf '%s' "$answer" | tr -d '[:space:]')"
 
-  # Arm 2: a daemon that answers about itself and refuses to build the smoke image. Exit **1**, the harness's own
+  # The recipe rides in the script, so what the retired verb's unit tests held is measured here: its `FROM` is the base
+  # recipe's own digest-pinned line — two pinned files drift, and an image built from a base nobody pinned is the defect
+  # no other case would notice — and it installs nothing while making `pi` pass pi's arguments to the fake.
+  recipe="$(bash -c '. "$1"; smoke_recipe' _ "$repo_root/scripts/smoke.sh")" ||
+    fail "$name/recipe" "the smoke script printed no recipe"
+  check "$name/recipe/from" \
+    "$(sed -n 's/^FROM //p' "$repo_root/crates/holosmith/images/base.Dockerfile" | tail -1)" \
+    "$(printf '%s\n' "$recipe" | sed -n 's/^FROM //p' | tail -1)"
+  case "$recipe" in
+    *apt-get*) fail "$name/recipe/packages" "the smoke image installs packages it does not need" ;;
+  esac
+  assertions=$((assertions + 1))
+  case "$recipe" in
+    *'container fake-pi --terminal "$@"'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/recipe/pi" "the recipe's pi does not pass pi's arguments to the fake" ;;
+  esac
+
+  # Arm 2: a daemon that answers about itself and refuses to build the smoke image. Exit **1**, the script's own
   # sentence, and the smoke config on disk carrying the four settings that keep the run off the machine's state.
   cat >"$bin/docker" <<'SHIM'
 #!/bin/sh
@@ -11446,8 +11472,8 @@ esac
 SHIM
   chmod 0755 "$bin/docker"
   code=0
-  answer="$(PATH="$bin:$PATH" "$artifact" --config "$WORK/config.toml" smoke --binary "$artifact" \
-    --root "$root/config" 2>&1)" || code=$?
+  answer="$(PATH="$bin:$PATH" "$repo_root/scripts/smoke.sh" --binary "$artifact" --root "$root/config" 2>&1)" ||
+    code=$?
   check "$name/build_exit" 1 "$code"
   case "$answer" in
     *"the stand-in daemon refused the smoke image"*) assertions=$((assertions + 1)) ;;
@@ -11465,9 +11491,95 @@ SHIM
     fail "$name/data_root" "the smoke config's data root is not the run's own: $(cat "$root/config/holosmith.toml")"
   assertions=$((assertions + 4))
 
-  # Arm 3: the real thing.
+  # Arm 3: a candidate this machine cannot run is exit **2**, decided before anything is written or started.
+  printf '#!/bin/sh\necho not a release artifact\n' >"$root/not-elf"
+  chmod 0755 "$root/not-elf"
+  code=0
+  answer="$("$repo_root/scripts/smoke.sh" --binary "$root/not-elf" --root "$root/not-elf-root" 2>&1)" || code=$?
+  check "$name/binary_exit" 2 "$code"
+  case "$answer" in
+    *'is not an ELF binary for a machine this build names'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/binary_sentence" "the refusal did not say what the file is: $answer" ;;
+  esac
+  [ ! -e "$root/not-elf-root" ] ||
+    fail "$name/binary_root" "a refusal before anything was attempted made the run's root"
+
+  # Arm 4: the judgement, over synthetic logs. The function is the script's, sourced, so the sentences asserted here
+  # are the shipped ones, and each arm changes exactly one fact. Every branch of `judge` has an arm: the row's status,
+  # its reason, the launch line's two halves, and the bytes after it.
+  judge_root="$root/judge"
+  mkdir -p "$judge_root"
+  launch='launched holosmith-smoke:0 (pi 1) for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high in /srv/sessions/0123456789abcdef/pi-home'
+  drawn='holosmith smoke: the fake pi drew this on its terminal'
+  printf '%s\n%s\n' "$launch" "$drawn" >"$judge_root/passed.log"
+  printf '%s\n' "$drawn" >"$judge_root/no-launch.log"
+  printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: pi --approve' "$drawn" \
+    >"$judge_root/no-helper.log"
+  printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- sh' \
+    "$drawn" >"$judge_root/no-pi.log"
+  printf '%s\n' "$launch" >"$judge_root/no-bytes.log"
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/passed.log" stopped pi_exit 2>&1)" || code=$?
+  check "$name/judge/pass_exit" 0 "$code"
+  case "$answer" in
+    *'bytes drawn after the launch line, and the row stopped with pi_exit'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/pass" "a launch that drew and exited cleanly did not pass: $answer" ;;
+  esac
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/no-launch.log" stopped pi_exit 2>&1)" || code=$?
+  check "$name/judge/no_launch_exit" 1 "$code"
+  case "$answer" in
+    *'does not begin with the launch line'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/no_launch" "a log without a launch line passed the judge: $answer" ;;
+  esac
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/no-bytes.log" stopped pi_exit 2>&1)" || code=$?
+  check "$name/judge/no_bytes_exit" 1 "$code"
+  case "$answer" in
+    *'terminal bytes are not in the session log'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/no_bytes" "a launch that drew nothing passed the judge: $answer" ;;
+  esac
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/passed.log" stopped idle_stop 2>&1)" || code=$?
+  check "$name/judge/reason_exit" 1 "$code"
+  case "$answer" in
+    *'rather than `pi_exit`'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/reason" "a row stopped for another reason passed the judge: $answer" ;;
+  esac
+  # The row's other end: only `stopped` is the agent finishing, and a session that is still up is not a pass.
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/passed.log" running pi_exit 2>&1)" || code=$?
+  check "$name/judge/status_exit" 1 "$code"
+  case "$answer" in
+    *'the session is running — pi_exit'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/status" "a session that is still running passed the judge: $answer" ;;
+  esac
+  # …and the launch line's two halves, each demanded on its own: the helper with its protocol, and pi after the `--`.
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/no-helper.log" stopped pi_exit 2>&1)" || code=$?
+  check "$name/judge/no_helper_exit" 1 "$code"
+  case "$answer" in
+    *'does not name the terminal helper'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/no_helper" "a launch line with no helper passed the judge: $answer" ;;
+  esac
+  code=0
+  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
+    "$judge_root/no-pi.log" stopped pi_exit 2>&1)" || code=$?
+  check "$name/judge/no_pi_exit" 1 "$code"
+  case "$answer" in
+    *'does not name pi and its flags'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/judge/no_pi" "a launch line naming no pi passed the judge: $answer" ;;
+  esac
+
+  # Arm 5: the real thing.
   if ! command -v docker >/dev/null 2>&1 || ! timeout 60 docker version >/dev/null 2>&1; then
-    printf 'note %s: no Docker daemon answers, so the real smoke run was not measured (arms 1 and 2 were)\n' "$name"
+    printf 'note %s: no Docker daemon answers, so the real smoke run was not measured (arms 1 to 4 were)\n' "$name"
     rm -rf "$root"
     return 0
   fi
@@ -11485,8 +11597,7 @@ SHIM
     printf 'note %s: no local image to make the proxy sentinels from, so "the machine proxies were not replaced" was not measured\n' "$name"
   fi
   code=0
-  answer="$("$artifact" --config "$WORK/config.toml" smoke --binary "$artifact" --root "$root/real" 2>&1)" ||
-    code=$?
+  answer="$("$repo_root/scripts/smoke.sh" --binary "$artifact" --root "$root/real" 2>&1)" || code=$?
   check "$name/exit" 0 "$code"
   for line in 'smoke: image: holosmith-smoke:' 'smoke: session: ' 'smoke: terminal: ' 'smoke: delete: 202 then 404' \
     'smoke: gone: smoke_s_' 'smoke: proxies: smoke_hs_egress, smoke_hs_key, smoke_hs_mcp removed' 'smoke: ok'; do
@@ -11603,10 +11714,12 @@ case_web_update() {
 
   # The candidate tree. `scripts/deploy.sh` is this tree's own bytes, so what a press runs here is what an operator's
   # copy would run; the two templates travel with it because the tree phase renders the config and the unit from them,
-  # and a fixture without them stops a promotion at that phase with `sed: can't read …` rather than measuring a route.
+  # and the smoke script travels because the smoke phase runs it — a fixture without either stops a promotion at that
+  # phase rather than measuring a route.
   cp "$repo_root/scripts/deploy.sh" "$source/scripts/deploy.sh"
   cp "$repo_root/scripts/deploy/config.toml.in" "$repo_root/scripts/deploy/holosmith.service.in" "$source/scripts/deploy/"
-  chmod 0755 "$source/scripts/deploy.sh"
+  cp "$repo_root/scripts/smoke.sh" "$source/scripts/smoke.sh"
+  chmod 0755 "$source/scripts/deploy.sh" "$source/scripts/smoke.sh"
   # The build phase, as a copy: *the tree's own* `scripts/build.sh` is `scripts/verify.sh`'s `build` phase and
   # `case_deploy_install`'s subject, not this case's. The candidate is seeded beside it, because a real promotion's gate
   # is what leaves that file — and the gate phase runs **before** the build phase, so the script it starts has to find
@@ -12199,14 +12312,14 @@ while True:
 PYASK
 }
 
-# the transport, over `scripts/deploy.sh --ssh`: the seven `ssh` children, the refusals that happen before anything is
+# the transport, over `scripts/deploy.sh --ssh`: the eight `ssh` children, the refusals that happen before anything is
 # copied, and the target's own run of the same script streaming back onto this command's stdout.
 #
 # **The script is the caller now.** A deploy on another machine is `scripts/deploy.sh --ssh USER@HOST --role …`: it
-# copies **itself, its two templates and the artifact** into a tree the script already reads, verifies all four digests
-# there, and runs that same copy on the target — which is the half `server deploy --ssh` used to own (`crate::remote`,
-# ADR-0078, and the ticket's "a machine with an installed release and no checkout upgrades by carrying the script
-# beside the artifact"). `--role` names the half the target installs, `--binary` names the file sent, and
+# copies **itself, its two templates, the smoke script and the artifact** into a tree the script already reads,
+# verifies all five digests there, and runs that same copy on the target — which is the half `server deploy --ssh` used
+# to own (`crate::remote`, ADR-0078, and the ticket's "a machine with an installed release and no checkout upgrades by
+# carrying the script beside the artifact"). `--role` names the half the target installs, `--binary` names the file sent, and
 # `--config`/`--root` are **the target's** paths — this side reads neither.
 #
 # **There is no ssh key on this machine and no second machine**, so "the target" is a stand-in plus a `--root` tree,
@@ -12221,7 +12334,7 @@ PYASK
 # preflight phase is `doctor --quick --deploy` in it — so the pair the transport installed is what answers.
 #
 # What no arm here can measure is a real ssh, a key and a second machine. The transport's *inside* is what this case
-# measures: the four copies, the four digests, the arch refusal, a copy that does not verify, that the target's lines
+# measures: the five copies, the five digests, the arch refusal, a copy that does not verify, that the target's lines
 # really are this command's output — and that no child becomes a second account (ADR-0088), which the argv log is the
 # place to read.
 #
@@ -12305,14 +12418,14 @@ case_deploy_ssh() {
   check "$name/dry/exit" 0 "$status"
   line="$(sed -n '1p' "$WORK/$name.dry.out")"
   case "$line" in
-    "deploy: ssh: me@box is $hostarch; copied the script and its two templates "*) assertions=$((assertions + 1)) ;;
+    "deploy: ssh: me@box is $hostarch; copied the script, its two templates and the smoke script "*) assertions=$((assertions + 1)) ;;
     *) fail "$name/dry/sent" "the first line is not what was sent where: $line" ;;
   esac
   case "$line" in
     *"$digest"*) assertions=$((assertions + 1)) ;;
     *) fail "$name/dry/digest" "the line does not carry the artifact's digest: $line" ;;
   esac
-  grep -q 'answered all four digests, so ~/.cache/holosmith/deploy-' "$WORK/$name.dry.out" ||
+  grep -q 'answered all five digests, so ~/.cache/holosmith/deploy-' "$WORK/$name.dry.out" ||
     fail "$name/dry/verified" "the copies were not reported as verified: $(cat "$WORK/$name.dry.out")"
   assertions=$((assertions + 1))
   grep -q '^deploy: ssh: the target will run: ~/.cache/holosmith/deploy-[0-9a-f]\{12\}/scripts/deploy.sh --role server --binary ' \
@@ -12349,13 +12462,13 @@ WORDS
   assertions=$((assertions + 1))
   [ ! -e "$root/tree" ] || fail "$name/dry/root" "the dry run created $root/tree on the target"
   assertions=$((assertions + 1))
-  # The seven children, as the argv the transport really built: the read, the four copies, the check and the run.
-  check "$name/dry/children" 7 "$(grep -c '' "$sshlog")"
+  # The eight children, as the argv the transport really built: the read, the five copies, the check and the run.
+  check "$name/dry/children" 8 "$(grep -c '' "$sshlog")"
   grep -q 'uname -m' "$sshlog" || fail "$name/dry/uname" "no architecture was read: $(cat "$sshlog")"
   assertions=$((assertions + 1))
-  check "$name/dry/copies" 4 "$(grep -c 'cat >' "$sshlog")"
-  grep -q 'sha256sum .*scripts/deploy.sh .*config.toml.in .*holosmith.service.in .*dist/' "$sshlog" ||
-    fail "$name/dry/check" "the digest was not read for all four files on the target: $(cat "$sshlog")"
+  check "$name/dry/copies" 5 "$(grep -c 'cat >' "$sshlog")"
+  grep -q 'sha256sum .*scripts/deploy.sh .*config.toml.in .*holosmith.service.in .*scripts/smoke.sh .*dist/' "$sshlog" ||
+    fail "$name/dry/check" "the digest was not read for all five files on the target: $(cat "$sshlog")"
   assertions=$((assertions + 1))
   grep -q 'scripts/deploy.sh --role server --binary .*dist/.* --no-build .*--root .*--dry-run' "$sshlog" ||
     fail "$name/dry/run" "the run child does not carry the operator's own flags: $(cat "$sshlog")"
@@ -12366,7 +12479,7 @@ WORDS
     fail "$name/dry/sudo" "the transport escalated: $(cat "$sshlog")"
   fi
   assertions=$((assertions + 1))
-  # The copy is the four files, executable, byte for byte, under a directory named by the artifact's digest — the tree
+  # The copy is the five files, executable, byte for byte, under a directory named by the artifact's digest — the tree
   # shape the copied script reads `repo_root` through.
   short="${digest:0:12}"
   copied="$home/.cache/holosmith/deploy-$short"
@@ -12375,6 +12488,7 @@ WORDS
     "scripts/deploy.sh:$repo_root/scripts/deploy.sh" \
     "scripts/deploy/config.toml.in:$repo_root/scripts/deploy/config.toml.in" \
     "scripts/deploy/holosmith.service.in:$repo_root/scripts/deploy/holosmith.service.in" \
+    "scripts/smoke.sh:$repo_root/scripts/smoke.sh" \
     "dist/$hostarch-unknown-linux-musl/holosmith:$artifact"; do
     cmp -s "$copied/${line%%:*}" "${line#*:}" ||
       fail "$name/dry/copy/bytes" "$copied/${line%%:*} is not ${line#*:}"
@@ -12386,7 +12500,7 @@ WORDS
 
   # ---- 2. the half travels, and a second run overwrites rather than accumulates ---------------------
   # A **hub's** plan over the same transport: the role reaches the target, which is what `deploy: images: skipped`
-  # says in the hub's own words, and the second run copies the same four files over the same names.
+  # says in the hub's own words, and the second run copies the same five files over the same names.
   deploy_config "$WORK/config-deploy-ssh-hub.toml" "$control" "$preview" "unix:///var/run/docker.sock" "pi-agent:local" hub
   : >"$sshlog"
   status=0
@@ -12403,16 +12517,16 @@ WORDS
   assertions=$((assertions + 1))
   [ ! -e "$root/hub" ] || fail "$name/run/root" "the hub's plan created $root/hub on the target"
   assertions=$((assertions + 1))
-  check "$name/run/children" 7 "$(grep -c '' "$sshlog")"
+  check "$name/run/children" 8 "$(grep -c '' "$sshlog")"
   status=0
   PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role hub --verbose --dry-run \
     --root "$root/hub" --config "$WORK/config-deploy-ssh-hub.toml" --binary "$artifact" \
     >"$WORK/$name.again.out" 2>&1 || status=$?
   check "$name/again/exit" 0 "$status"
-  # The transport is stateless and copies again; the name is the digest, so the same four files are overwritten rather
+  # The transport is stateless and copies again; the name is the digest, so the same five files are overwritten rather
   # than a second tree left behind.
-  check "$name/again/children" 14 "$(grep -c '' "$sshlog")"
-  check "$name/again/copies" 8 "$(grep -c 'cat >' "$sshlog")"
+  check "$name/again/children" 16 "$(grep -c '' "$sshlog")"
+  check "$name/again/copies" 10 "$(grep -c 'cat >' "$sshlog")"
   check "$name/again/names" 1 "$(grep -o 'deploy-[0-9a-f]\{12\}' "$sshlog" | sort -u | grep -c '')"
 
   # ---- 3. the architecture: refused before anything is copied, accepted when --binary matches ---------
@@ -12448,7 +12562,7 @@ WORDS
   grep -qx 'deploy: plan: nothing was written' "$WORK/$name.archok.out" ||
     fail "$name/archok/report" "a matching --binary did not run the script: $(cat "$WORK/$name.archok.out")"
   assertions=$((assertions + 1))
-  check "$name/archok/children" 7 "$(grep -c '' "$sshlog")"
+  check "$name/archok/children" 8 "$(grep -c '' "$sshlog")"
 
   # ---- 4. a copy that does not verify aborts before anything executes ------------------------------
   # One byte more than was sent, on every file: the check is still the machine's own `sha256sum`, so the *bytes* are
@@ -12477,8 +12591,8 @@ CAT
   grep -qF "$script_digest" "$WORK/$name.corrupt.out" ||
     fail "$name/corrupt/digest" "the refusal does not name the digest it wanted: $(cat "$WORK/$name.corrupt.out")"
   assertions=$((assertions + 1))
-  # The four copies and the check ran; the run did not. That is the acceptance's "aborts before executing anything".
-  check "$name/corrupt/children" 6 "$(grep -c '' "$sshlog")"
+  # The five copies and the check ran; the run did not. That is the acceptance's "aborts before executing anything".
+  check "$name/corrupt/children" 7 "$(grep -c '' "$sshlog")"
   if grep -q 'scripts/deploy.sh --role' "$sshlog"; then
     fail "$name/corrupt/ran" "the target's run started over a copy that did not verify: $(cat "$sshlog")"
   fi
@@ -12525,9 +12639,9 @@ CAT
     --binary "$artifact" --config "$WORK/$name.bad-config.toml" --root "$root/failed" \
     >"$WORK/$name.failed.out" 2>"$WORK/$name.failed.err" || status=$?
   check "$name/failed/exit" 1 "$status"
-  # Seven children ran, and the last of them was the target's own run of this script: the transport did its work and
+  # Eight children ran, and the last of them was the target's own run of this script: the transport did its work and
   # the target said no.
-  check "$name/failed/children" 7 "$(grep -c '' "$sshlog")"
+  check "$name/failed/children" 8 "$(grep -c '' "$sshlog")"
   grep -q '^deploy: ssh: `~/.cache/holosmith/deploy-[0-9a-f]\{12\}/scripts/deploy.sh --role server` on me@box exited 1$' \
     "$WORK/$name.failed.out" ||
     fail "$name/failed/line" "the local side does not say how the target's run ended: $(cat "$WORK/$name.failed.out")"

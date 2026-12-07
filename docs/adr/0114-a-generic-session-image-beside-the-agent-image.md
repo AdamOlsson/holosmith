@@ -92,6 +92,13 @@ argument.
 **ADR-0126 supersedes this section's agent-image half:** `agent.Dockerfile` is the recipe that is gone, and D5 there is
 what replaced the comparison it left behind.
 
+**ADR-0148 supersedes this section's smoke half, and D1's `procps` reason with it.** The candidate check is
+`scripts/smoke.sh` now: the smoke recipe is that script's `smoke_recipe`, and `case_smoke` in `scripts/verify.sh`
+compares the two last `FROM` lines, so `smoke.Dockerfile` and `the_smoke_recipe_names_the_base_images_base` (D3) are
+gone. And the program that spawned `kill -0` and `kill -TERM` (D1) was `holosmith smoke`, which retired with the same
+change — `scripts/smoke.sh` uses the shell's own `kill` — so `procps` stays in the two recipes because that is where it
+was added and `tests/images.rs` holds the list, not because this tree spawns one today.
+
 ## D4 — four labels, no binary, and the digest that is still spent
 
 The base image carries `org.holosmith.version`, `-git-tag`, `-pi-version` and `-binary-sha256`, and **not**

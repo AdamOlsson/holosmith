@@ -1,5 +1,10 @@
 # A remote deploy is four ssh children and a digest, and the same command runs there
 
+**The count is eight as of ADR-0148**, which made the candidate check a script the smoke phase runs and so a fifth file
+the copy carries: one read, five copies, one `sha256sum` and the target's own run. Everything this decision says about
+*how* the transport works — a digest read back there, the operator's own command line, inherited stdio — is unchanged.
+The title is this decision's own count.
+
 This is the spec's one sentence about `--ssh` ("the CLI copies the same binary to the target, verifies its SHA-256
 after the copy, and runs the same deploy there with sudo, streaming the output; it refuses if the target's CPU
 architecture differs, unless `--binary` supplies a matching build; the CLI itself downloads nothing from the

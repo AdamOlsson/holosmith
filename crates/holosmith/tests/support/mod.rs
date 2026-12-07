@@ -235,9 +235,10 @@ pub fn version() -> String {
 ///
 /// The shell is the point: a session sends `kill -TERM …` as a command line and dash answers it itself, so the signal
 /// travels the way a container's own does, and the test needs no `kill` file on `PATH` from whichever image it runs in.
-/// `std::process::Command::new("kill")` needs exactly that file — the agent image carries `procps` for the artifact's
-/// own `kill` children (`smoke`'s liveness check and stop, ADR-0109), and an image that did not would answer the spawn
-/// with an error rather than a signal.
+/// `std::process::Command::new("kill")` would need exactly that file, which is why the base image carries `procps`: the
+/// retired `holosmith smoke` spawned `kill -0` and `kill -TERM` as children (ADR-0109), and the package is still in the
+/// list. Nothing in this tree spawns one today — `scripts/smoke.sh`'s liveness check and its stop use the shell's own
+/// `kill`, as this helper does.
 ///
 /// A signal that cannot be sent panics with a sentence, and the call **waits** for the child: an ignored status
 /// followed by a `wait()` with no deadline is a test that hangs instead of failing, which is how this was found.

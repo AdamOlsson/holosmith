@@ -13,18 +13,17 @@
 //! - **What it must be.** [`artifact_problem`] reads an ELF header for the machine it is for and the interpreter it
 //!   must not name — `e_machine` for the triple that was asked for, `ET_EXEC`, and no `PT_INTERP`, the three
 //!   properties `scripts/check-static.sh` asserts with `file` and `readelf` — and [`default_target`] names the triple
-//!   this binary was built for. `holosmith smoke` asks both of the `--binary` a promotion is about to make live, and
-//!   `scripts/deploy.sh`'s `--ssh` asks `e_machine` of the artifact it is about to copy.
-//!
-//! Two container helpers sit here because `holosmith smoke` needs them: [`daemon_problem`], the one sentence for a
-//! machine whose daemon did not answer, and [`tail`], the end of a child's output rather than its head.
+//!   this binary was built for. `scripts/deploy.sh`'s `--ssh` asks `e_machine` of the artifact it is about to copy,
+//!   and `scripts/smoke.sh` asks the same three facts of the `--binary` a promotion is about to make live: the rule is
+//!   stated here and implemented there, because the check is a script (ADR-0148). [`artifact_problem`]'s only caller
+//!   is `tests/build.rs`, and it stays for that reason — it is the rule in one place, and its three sentences are what
+//!   the shell's readings are read against.
 //!
 //! The bytes are *checked*, never *trusted*: item 12's diff review is the real gate, and it happens before any of this
 //! runs (ADR-0080).
 
 use std::path::Path;
 
-use crate::docker::Docker;
 use crate::images;
 
 /// The artifact's name inside the output directory, and its digest's — item 10's `releases/<tag>/` holds these two
@@ -40,11 +39,6 @@ pub const PENDING: &str = ".holosmith.new";
 /// (ADR-0119): a hand-built aarch64 artifact is still something `--binary` may be given.
 pub const X86_64: &str = "x86_64-unknown-linux-musl";
 pub const AARCH64: &str = "aarch64-unknown-linux-musl";
-
-/// How much of a child's output is printed when a caller has no count of its own: enough to hold a compiler's error
-/// and the layer it came from, and short enough to read on a phone. `holosmith smoke` passes [`tail`] its own, smaller
-/// count, because a candidate's log is not a build's.
-pub const TAIL_LINES: usize = 40;
 
 /// The CPU a Linux binary is built for, which is the only thing an artifact's architecture check compares.
 ///
@@ -88,17 +82,6 @@ impl Machine {
             _ => None,
         }
     }
-}
-
-/// The last `lines` lines of a child's output, without the trailing blank ones.
-///
-/// The tail and not the head: a container's first lines are the daemon's progress, and its last lines say what went
-/// wrong — which is the only part an operator acts on. `holosmith smoke` prints one above a failed measurement's
-/// sentence.
-pub fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.lines().collect();
-    let start = all.len().saturating_sub(lines);
-    all[start..].join("\n").trim_end().to_string()
 }
 
 /// What the output directory already held, from [`place`]'s point of view.
@@ -178,9 +161,9 @@ fn write_digest(out: &Path, built: &str) -> Result<(), String> {
 /// interpreter segment is what a glibc or static-PIE build has: `scripts/check-static.sh` asserts both with
 /// `readelf`, and this reads them from the bytes so the command can refuse its own output before placing it.
 ///
-/// Each sentence names the **file**, not a build: two callers ask this question — `holosmith smoke` about the
-/// `--binary` a promotion is about to make live, and the promotion itself about the candidate it is handing the
-/// daemon — and only one of them talked to a container.
+/// Each sentence names the **file**, not a build. It has one caller left, `tests/build.rs`, and it stays as the rule
+/// stated once: `scripts/deploy.sh`'s `--ssh` asks `e_machine` in shell, and `scripts/smoke.sh` asks all three facts in
+/// shell, so this is what those readings are read against rather than a second implementation of them (ADR-0148).
 pub fn artifact_problem(path: &Path, bytes: &[u8], target: &str) -> Option<String> {
     let wanted = Machine::parse(target.split('-').next().unwrap_or(target));
     let machine = match Machine::of_elf(elf_field(bytes, 18).unwrap_or_default()) {
@@ -280,44 +263,7 @@ pub fn default_target() -> Result<&'static str, String> {
     target_of(prefix).ok_or_else(|| {
         format!(
             "this binary is built for {word}, which is not one of the two release targets ({X86_64}, {AARCH64}): a \
-             candidate for `smoke --binary` or for a promotion has to be one of them"
+             candidate for a promotion has to be one of them"
         )
     })
-}
-
-/// Ask the daemon who it is, before anything is started: no daemon is a sentence, not a half-run smoke test.
-///
-/// `holosmith smoke` is the caller, and its shape explains the words: a smoke run builds its own image and starts a
-/// session's container, so a machine with no daemon has a measurement it could not make rather than a candidate that
-/// failed it. `Ok(_)` with an empty answer is a daemon that answered nothing about itself, which is the same ending.
-pub fn daemon_problem(docker: &Docker) -> Option<String> {
-    match docker.run(&["version", "--format", "{{.Server.Arch}}"]) {
-        Ok(arch) if !arch.trim().is_empty() => None,
-        Ok(_) => Some(
-            "this machine's Docker daemon answered nothing about itself, so nothing was started: a smoke run \
-             builds its own image and runs a session's container, and `holosmith doctor --quick` says which check \
-             fails"
-                .to_string(),
-        ),
-        Err(said) => Some(format!(
-            "this machine's Docker daemon did not answer ({said}), so nothing was started: a smoke run builds its \
-             own image and runs a session's container — start the daemon, or point `docker_host` at one"
-        )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tail_is_the_end_of_the_output() {
-        let text: String = (1..=60).map(|n| format!("line {n}\n")).collect();
-        let tailed = tail(&text, TAIL_LINES);
-        assert!(tailed.starts_with("line 21\n"));
-        assert!(tailed.ends_with("line 60"));
-        assert_eq!(tailed.lines().count(), TAIL_LINES);
-        assert_eq!(tail("only one\n\n", 5), "only one");
-        assert_eq!(tail("", 5), "");
-    }
 }

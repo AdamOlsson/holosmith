@@ -1258,23 +1258,23 @@ rollback whose own health check fails says so with a stated next step and does *
 _Avoid_: Revert, downgrade
 
 **Smoke run**:
-`holosmith smoke [--binary PATH] [--root DIR]`: spec item 10's second step as one command, and a **promotion's**
-go/no-go. It starts the binary `--binary` names as a `serve` with a **smoke config**, builds the **smoke image** from
-that binary, creates a session whose container runs the helper with a **fake pi** on its terminal, and judges three
-facts: the log's first line is the **launch line** naming the helper's protocol and pi's flags, the terminal's bytes
-follow it, and the row ends `stopped` with `pi_exit` — then it deletes the session and measures that its container and
-network went with the row. It exits **0** (passed), **1** (a measurement failed, including the image build) or **2** (it
-could not run here: no daemon, no `git`, a binary that is not this machine's). Its machine names are `smoke::run`,
-`smoke::Outcome`, `smoke::assert_terminal`, `smoke::Report` (its `bytes` and its `reason`) and `smoke::LABEL_RECIPE`.
-It makes no provider call, so the **key proxy** is started and joined and never exercised; the smoke image is not what
-a promotion ships. **What it gave up** is a turn: it asserted the frames a recorded turn produced, and there are no
-frames now (ADR-0137).
-_Avoid_: Smoke test (that is the step, not the command), self-test (that is `doctor`'s network measurement), canary,
+`scripts/smoke.sh --binary PATH --root DIR [--config PATH]`: spec item 10's second step as one script, and a
+**promotion's** go/no-go (ADR-0148). It starts the binary `--binary` names as a `serve` with a **smoke config**, builds
+the **smoke image** from that binary, creates a session whose container runs the helper with a **fake pi** on its
+terminal, and judges three facts: the log's first line is the **launch line** naming the helper's protocol and pi's
+flags, the terminal's bytes follow it, and the row ends `stopped` with `pi_exit` — then it deletes the session and
+measures that its container and network went with the row. It exits **0** (passed), **1** (a measurement failed,
+including the image build) or **2** (it could not run here: no daemon, no `git`, a binary that is not this machine's).
+It prints one `smoke: <step>:` line per step and ends `smoke: ok`, `smoke: failed: <sentence>` or
+`smoke: cannot run: <sentence>`. Its machine names are `main`, `judge`, `smoke_recipe` and `step_image`, and
+`scripts/deploy.sh`'s smoke phase branches on its exit code. It makes no provider call, so the **key proxy** is started
+and joined and never exercised; the smoke image is not what a promotion ships.
+_Avoid_: Smoke test (that is the step, not the script), self-test (that is `doctor`'s network measurement), canary,
 healthcheck
 
 **Smoke config**:
 The config file a **smoke run** writes before it asks the daemon anything, under its root: role `server`, backend
-`docker`, `control_listen = "127.0.0.1:0"` (the port is the kernel's), a `preview_listen` picked by a bind-and-drop,
+`docker`, `control_listen = "127.0.0.1:0"` (the port is the kernel's), a `preview_listen` picked from a free port,
 both roots under the run's own directory, `base_image` = the **smoke image**, `container_prefix` and `network_prefix`
 both `smoke_`, the disk floor and the per-session cap off, `idle_stop_min` 0 and `max_live_sessions` 1. "Cannot touch
 real state" is those four settings **and** the five names the two prefixes compose.
@@ -1282,27 +1282,29 @@ _Avoid_: Test config, temporary config, sandbox config
 
 **Smoke image**:
 `holosmith-smoke:<version>`, which a **smoke run** builds from the candidate's own bytes: the **base image**'s
-digest-pinned node base, `COPY holosmith`, and `/usr/local/bin/pi` a wrapper onto `holosmith container fake-pi "$@"`
-(`crates/holosmith/images/smoke.Dockerfile`, embedded like the two product recipes). Nothing is installed on it — the
-**fake pi** replays records — and node stays because the boot's network self-test probes `base_image` as `node -e`.
-Labelled `org.holosmith.smoke-recipe-sha256` with the SHA-256 of (recipe ‖ candidate bytes), so a changed recipe or a
-different candidate rebuilds and the same candidate again does not. It is not one of the **image build**'s two: a
-promotion never ships it, and a deploy's images phase does not build it.
+digest-pinned node base, `COPY holosmith`, and `/usr/local/bin/pi` a wrapper onto `holosmith container fake-pi
+--terminal "$@"` (the recipe is `scripts/smoke.sh`'s `smoke_recipe`, in the script rather than in the binary, and the
+gate compares its `FROM` with `crates/holosmith/images/base.Dockerfile`'s). Nothing is installed on it — the **fake
+pi** draws one line — and node stays because the boot's network self-test probes `base_image` as `node -e`. Labelled
+`org.holosmith.smoke-recipe-sha256` with the SHA-256 of (recipe ‖ candidate bytes), so a changed recipe or a different
+candidate rebuilds and the same candidate again does not. It is not one of the **image build**'s two: a promotion never
+ships it, and a deploy's images phase does not build it.
 _Avoid_: Test image, session image (that is the product one), fake image, mock image
 
 **Remote deploy**:
-A deploy that runs on **another machine**: `scripts/deploy.sh --ssh user@host` copies **four files** — this script, its
-two templates (`scripts/deploy/config.toml.in`, `scripts/deploy/holosmith.service.in`) and the artifact this machine
-already has — to the target, reads all four digests back **there** with one `sha256sum`, compares them with the bytes
-that left, and runs the same script there as the ssh login's own account, so the mode, the phases and the flags are the
-target's own. The copy is a **checkout-shaped tree of four files** at
-`$HOME/.cache/holosmith/deploy-<first 12 hex of the artifact's digest>` — `<dir>/scripts/deploy.sh`,
-`<dir>/scripts/deploy/{config.toml.in,holosmith.service.in}` and `<dir>/dist/<triple>/holosmith` — because `repo_root`
-is derived from `BASH_SOURCE` and every `$repo_root/…` then resolves on the target by the same rule it does on a
-checkout. **The templates travel because the script renders the config and the unit from them**: a copy of the script
-alone would install a machine whose unit nothing could write. The architecture is compared **before** a byte is sent
+A deploy that runs on **another machine**: `scripts/deploy.sh --ssh user@host` copies **five files** — this script, its
+two templates (`scripts/deploy/config.toml.in`, `scripts/deploy/holosmith.service.in`), the **smoke run**'s script
+(`scripts/smoke.sh`) and the artifact this machine already has — to the target, reads all five digests back **there**
+with one `sha256sum`, compares them with the bytes that left, and runs the same script there as the ssh login's own
+account, so the mode, the phases and the flags are the target's own. The copy is a **checkout-shaped tree of five
+files** at `$HOME/.cache/holosmith/deploy-<first 12 hex of the artifact's digest>` — `<dir>/scripts/deploy.sh`,
+`<dir>/scripts/deploy/{config.toml.in,holosmith.service.in}`, `<dir>/scripts/smoke.sh` and
+`<dir>/dist/<triple>/holosmith` — because `repo_root` is derived from `BASH_SOURCE` and every `$repo_root/…` then
+resolves on the target by the same rule it does on a checkout. **The templates travel because the script renders the
+config and the unit from them, and the smoke script travels because the smoke phase runs it**: a copy of the script
+alone would install a machine whose unit nothing could write and whose candidate nothing could prove. The architecture is compared **before** a byte is sent
 (the artifact's `e_machine` against the target's `uname -m`), `--role` is the half the target installs (`auto` is
-refused, because the config that would answer it is the target's), and a run that fails before the fourth child has
+refused, because the config that would answer it is the target's), and a run that fails before the run child has
 executed nothing there. Its machine names are the script's `remote_deploy`, `ssh_copy`, `verified_copy`, `elf_machine`
 and `remote_line`.
 _Avoid_: Remote install, push, upload, scp

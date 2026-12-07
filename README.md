@@ -17,7 +17,7 @@ holosmith project add https://github.com/you/project
 ```
 
 The deploy is a **script in this repository**, not a verb of the binary (ADR-0134): a machine with a checkout is the
-machine that deploys, and a machine without one upgrades by carrying four files to it —
+machine that deploys, and a machine without one upgrades by carrying five files to it —
 [troubleshooting](docs/troubleshooting.md) says which.
 
 The last command clones the repository into the projects root and prints the name the new-session form takes

@@ -33,7 +33,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `crates/holosmith/src/` | The binary: CLI, HTTP, sessions, events, Docker backend, proxies, the release tree the script writes and this crate reads |
 | `crates/holosmith/tests/` | Integration tests; `tests/support/` holds the shared helpers and `tests/fixtures/` the node fixture project |
 | `crates/holosmith/migrations/` | Embedded, forward-only SQL migrations |
-| `crates/holosmith/images/` | Embedded Dockerfiles for the proxy, base and smoke images |
+| `crates/holosmith/images/` | Embedded Dockerfiles for the proxy and base images (the smoke run's recipe is `scripts/smoke.sh`'s) |
 | `docker/Dockerfile` | This repository's own session recipe — a project's image, built from the project root, not a product one |
 | `web/` | Vite + TypeScript PWA; built into `web/dist` and embedded in the binary |
 | `scripts/` | Build, static-artifact checks, embed checks and the end-to-end gate |
@@ -260,9 +260,10 @@ no visible reason is usually one of them missing:
 - **`openssl`**, in a session's image and on the host, for one reason: `holosmith proxy key` runs `openssl s_client`
   (the artifact is static and has no TLS stack, ADR-0048, ADR-0071) — a missing one is a 502 from the proxy, never a
   silent fallback — and `doctor --full` reports `Check::Openssl` rather than something `serve` refuses to start over.
-- **`install`, `chmod`, `openssl`, `df`, `sha256sum`** for `scripts/deploy.sh`: every file action is one child, and
-  the script's tree, gate and `--ssh` phases run those for real in the gate's cases, since a shim cannot show that
-  `install -m 0600` produces a 0600 file. The programs the cases *do* stand in for are the ones a deploy cannot own
+- **`install`, `chmod`, `openssl`, `df`, `sha256sum`** for `scripts/deploy.sh`, and **`tar`, `timeout`, `od` and
+  `git`** for `scripts/smoke.sh` (the build context is an archive on stdin, every read is bounded, and the ELF header is
+  read from the bytes): every file action is one child, and the script's tree, gate and `--ssh` phases run those for
+  real in the gate's cases, since a shim cannot show that `install -m 0600` produces a 0600 file. The programs the cases *do* stand in for are the ones a deploy cannot own
   here — `systemctl` (which parses the unit file a run wrote and runs its `ExecStartPre` and `ExecStart`), `loginctl`,
   `tailscale`, `docker` and `ssh` — because this host has no init to ask and no second machine to copy to. The script
   spawns no `sudo` and escalates nothing: the two `systemctl --user` commands a run prints when its unit is not the
@@ -557,23 +558,25 @@ the job runs the *candidate* tree's own script. Read the script's header before 
 - **One writer.** The script writes the release tree, the config and the unit; `paths::Root` is how the binary *reads*
   them, and nothing in the artifact writes any of the three. `ExecStartPre=<current/holosmith> doctor --quick` and
   `case_deploy_install`'s boot of the unit through a `systemctl` stand-in are what keep the two honest.
-- **A machine with no checkout** carries the script and its two templates: `scripts/deploy.sh --ssh user@host` copies
-  four files (`scripts/deploy.sh`, `scripts/deploy/config.toml.in`, `scripts/deploy/holosmith.service.in`,
-  `dist/<triple>/holosmith`), verifies all four digests **there**, and runs the same script as the login's own account
-  (ADR-0078). The templates travel because the script renders the config and the unit from them.
+- **A machine with no checkout** carries the script, its two templates and the smoke script: `scripts/deploy.sh --ssh
+  user@host` copies five files (`scripts/deploy.sh`, `scripts/deploy/config.toml.in`,
+  `scripts/deploy/holosmith.service.in`, `scripts/smoke.sh`, `dist/<triple>/holosmith`), verifies all five digests
+  **there**, and runs the same script as the login's own account (ADR-0078). The templates travel because the script
+  renders the config and the unit from them, and the smoke script travels because the smoke phase runs it.
 - **A promotion from the app** is `POST /api/update`: `update::start` runs the candidate tree's script `--with-gate` in
   a transient user unit (ADR-0110 D4 — it must outlive the restart it performs), and `GET /api/update` answers the
   report file the script writes and the log. The route names no verb.
 
-`holosmith smoke --binary <artifact> --root <dir>` is the deploy's own candidate check and the only automated evidence
-that a candidate can serve a session at all (ADR-0081). Its `pi` is `holosmith container fake-pi --terminal`, which draws
-one line on the pty and exits, so **no provider call is made** and the key proxy is never exercised.
+`scripts/smoke.sh --binary <artifact> --root <dir>` is the deploy's own candidate check and the only automated evidence
+that a candidate can serve a session at all (ADR-0081, ADR-0148). Its `pi` is `holosmith container fake-pi --terminal`,
+which draws one line on the pty and exits, so **no provider call is made** and the key proxy is never exercised.
 Exit **0** passed, **1** a measurement failed — including the smoke image build, so a promotion must refuse it — and
 **2** could not run here (no daemon, no `git`, a `--binary` that is missing, not executable, or for another CPU). The
 script's `smoke` phase maps those three onto its line: 0 `ok`, 1 `failed`, and **2 `skipped` with the child's own
 sentence, and the run goes on**. `HOLOSMITH_KEEP_SCRATCH=1` keeps the root. **A story that changes the container, git
-or proxy paths owes this command a green exit**; a `--backend stub` dev run does not cover those paths. A machine with
-no network for the smoke image's base is a **red** smoke test, not a quiet `SKIP`.
+or proxy paths owes this script a green exit**; a `--backend stub` dev run does not cover those paths. A machine with
+no network for the smoke image's base is a **red** smoke test, not a quiet `SKIP`. Its recipe is a heredoc in the
+script — not an embedded Dockerfile — so `--ssh` can carry it, and the gate holds its `FROM` to the base recipe's.
 
 Rollback is `scripts/deploy.sh --rollback [--to TAG]`, the emergency brake, and it is a **mode**: nothing is installed
 or compared. "One back" is the order the releases were **written** onto the tree (mtime), not tag order; `--to` may

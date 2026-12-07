@@ -112,12 +112,13 @@ base's in the sense the invariant is about: both sit on one distribution, so the
 project's recipe — the smoke image stands in for the **base**, and a project's image is a layer the smoke run never
 touches.
 
-What holds it, all of it already there: the base recipe's `FROM` is the pinned node digest, the smoke recipe copies that
-line character for character, `the_smoke_recipe_names_the_base_images_base` in `src/smoke.rs` compares the two last
-`FROM` lines — beside that test's "installs nothing" and "`pi` is the candidate" arms — `tests/images.rs` asserts the
-base recipe's `FROM` carries a digest, and `case_smoke` measures the end of it, a real smoke run turning a recorded one.
-The node digest is a literal in the base recipe and the smoke recipe with one test tying them, which is the copy a
-Dockerfile cannot avoid: a `FROM` cannot `include` anything.
+What holds it: the base recipe's `FROM` is the pinned node digest, the smoke recipe copies that line character for
+character, `case_smoke` compares the two last `FROM` lines — beside its "installs nothing" and "`pi` is the candidate"
+arms — and `tests/images.rs` asserts the base recipe's `FROM` carries a digest. **Both readings moved when the smoke run
+became a script (ADR-0148):** the smoke recipe is `scripts/smoke.sh`'s `smoke_recipe`, so the comparison reads the
+recipe out of the script rather than out of an embedded Dockerfile, and the smoke run's own arm is the gate's. The node
+digest is a literal in the base recipe and in the script with one assertion tying them, which is the copy a Dockerfile
+cannot avoid: a `FROM` cannot `include` anything.
 
 ## The currency gap this inherits
 

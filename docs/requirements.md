@@ -78,7 +78,7 @@ There is no `holosmith install`, `holosmith deploy` or `holosmith upgrade`: the 
 artifact is the server (ADR-0134). Read the script's own header for the modes, the phase lists, what a run writes and
 its four exit codes; the three flags that matter from a shell are `--dry-run` (a plan, writing nothing), `--root DIR`
 (an install tree you own, which is how the gate and a demo drive the whole thing) and `--ssh user@host` (the same run
-on another machine, carrying the script, its two templates and the artifact).
+on another machine, carrying the script, its two templates, the smoke script and the artifact).
 
 A machine whose account can already open the Docker socket and which has no config file needs nothing else. The one
 action that is still yours is `sudo usermod -aG docker $USER`: the preflight fails on a socket it cannot open, so the

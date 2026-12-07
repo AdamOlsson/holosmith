@@ -91,11 +91,6 @@ fn main() -> ExitCode {
             ContainerAction::FakePi { pi_args } => commands::container::run_fake_pi(&pi_args),
         },
         Cmd::Pty { protocol, command } => commands::pty::run(protocol, &command),
-        Cmd::Smoke { binary, root } => commands::smoke::run(commands::smoke::SmokeArgs {
-            config: cli.config,
-            binary,
-            root,
-        }),
         Cmd::Status { wait, since } => {
             commands::status::run(commands::status::StatusArgs {
                 config: cli.config,

@@ -8,7 +8,11 @@
 //! **A project's own image is not one of them and is not built here.** `crate::projectimage` resolves a project's
 //! `docker/Dockerfile` into `hs-<project>:<digest>` and `crate::imagebuild` builds it, from the project root as the
 //! context — which is why that recipe is a file in the project's tree and not a string in this binary (ADR-0126).
-//! This module is the two recipes Holosmith itself owns.
+//! This module is the two product recipes Holosmith itself owns.
+//!
+//! **The smoke run's recipe is not here either.** It is `scripts/smoke.sh`'s `smoke_recipe`, because the promotion's
+//! candidate check is a script beside the deploy rather than a verb (ADR-0148), and a recipe embedded in the binary
+//! would have no reader once the verb retired.
 //!
 //! Three things about a build are load-bearing and each has its own doc comment below:
 //!
@@ -59,14 +63,6 @@ pub const PROXY_DOCKERFILE: &str = include_str!("../images/proxy.Dockerfile");
 /// its build differs from the proxy's; the `Context` it is handed is empty for the same reason the proxy's is.
 pub const BASE_DOCKERFILE: &str = include_str!("../images/base.Dockerfile");
 
-/// The **smoke** image's recipe (spec item 10 step 2): the candidate as `pi`, on the base image's base.
-///
-/// A third recipe rather than a variant of the base image, because the two answer different questions: the base image
-/// is what a session runs in production (pi at the pinned version, git, node), and this one exists so a *candidate
-/// binary* can prove itself with a `pi` that replays a recording. Built by `holosmith smoke`, never by
-/// `server deploy` — it is not what a promotion ships, and the ADR says so.
-pub const SMOKE_DOCKERFILE: &str = include_str!("../images/smoke.Dockerfile");
-
 /// The entries a build context carries, each written under the path it is named by, with the text the daemon reads
 /// there.
 ///
@@ -75,11 +71,6 @@ pub const SMOKE_DOCKERFILE: &str = include_str!("../images/smoke.Dockerfile");
 /// empty one: a project's recipe is the one with files to reach, and it is built from a directory rather than from an
 /// archive ([`crate::projectimage::Build`]).
 pub type Context = [(&'static str, &'static str)];
-
-/// The smoke image's tag: `holosmith-smoke:<version>`, one spelling for `images` and `smoke`.
-pub fn smoke_image() -> String {
-    format!("holosmith-smoke:{}", crate::VERSION)
-}
 
 /// Where the binary lives inside the proxy image (`--entrypoint`).
 ///
@@ -648,9 +639,8 @@ pub fn archive(dockerfile: &str, context: &Context, binary: &Path) -> Result<Vec
 
 /// The same archive from bytes the caller already holds.
 ///
-/// The smoke run's half: it has read, hashed and ELF-checked the candidate before it builds anything, so a
-/// second read could be a second file — and a promotion's image is supposed to be built from the bytes it measured.
-pub fn archive_bytes(dockerfile: &str, context: &Context, program: &[u8]) -> Vec<u8> {
+/// One writer for the two product recipes' context, which is the recipe and the program and nothing else.
+pub(crate) fn archive_bytes(dockerfile: &str, context: &Context, program: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     push_entry(&mut out, "Dockerfile", 0o644, dockerfile.as_bytes());
     push_entry(&mut out, "holosmith", 0o755, program);

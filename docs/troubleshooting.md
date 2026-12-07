@@ -24,21 +24,23 @@ lines as a plan and writes nothing at all.
 
 ## Deploying a machine that has no checkout
 
-The deploy is a script, and `--ssh` carries it: from a checkout, `scripts/deploy.sh --ssh user@host` copies **four
-files** to the target and runs them there. By hand, the same four files are the tree, which is the shape the script's
+The deploy is a script, and `--ssh` carries it: from a checkout, `scripts/deploy.sh --ssh user@host` copies **five
+files** to the target and runs them there. By hand, the same five files are the tree, which is the shape the script's
 own `repo_root` derives from `BASH_SOURCE`:
 
 ```text
 <dir>/scripts/deploy.sh
 <dir>/scripts/deploy/config.toml.in
 <dir>/scripts/deploy/holosmith.service.in
+<dir>/scripts/smoke.sh
 <dir>/dist/<triple>/holosmith
 ```
 
 Keep them together and run `<dir>/scripts/deploy.sh --no-build` — `--binary <dir>/dist/<triple>/holosmith` names the
 artifact explicitly if you put it elsewhere. **The two templates are not optional**: the config and the unit are
 rendered from them, so a copy of the script alone installs a machine whose unit nothing can write, and the run refuses
-before it writes anything when one is missing. `/tmp` is a bad home for the copy, because a temporary directory is
+before it writes anything when one is missing. The smoke script is not optional either: it is the candidate check the
+smoke phase runs, so a copy without it cannot prove a release. `/tmp` is a bad home for the copy, because a temporary directory is
 commonly mounted `noexec`.
 
 ## When a deploy refuses
