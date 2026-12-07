@@ -203,6 +203,10 @@ itself carried one until ADR-0143 retired the composer that held it; the row's i
 keeps a small set of **terminal keys** — Esc, Tab, Ctrl, and the four arrows — which are keystrokes and not a second
 input path: they put the same byte into the same stream.
 
+**Amended by ADR-0145:** Resume is on a session's own screen as well — a second button in the box a session with no
+terminal says why in, drawn by the same `resumeOffered` and sent by the same `postResume` the row uses — so it is not
+the row's alone.
+
 ## D7 — the spend line goes, and Holosmith stops printing a number it does not compute
 
 **The session screen stops showing a cost.** `usage` arrived on `message.end` and the writer added it to the
@@ -398,8 +402,9 @@ is not a design.
   `Ladder::end_turn`: the delete of a `running` session and the disk cap's abort still climb it, and with them
   the row-before-container order and the `turn_generation` CAS that say whose `running` a rung ends.
 - **ADR-0022** — "the way back, and why there is no stop endpoint". Resume stands, and D6 makes it explicitly a
-  row action. What is amended is the page's half: the composer's four actions, the resume-then-retry helper and
-  its ten-second poll were affordances for a prompt box that no longer exists. The empty-body resume POST is
+  row action — ADR-0145 puts a second button for it on a session's own screen, drawn by the same `resumeOffered` and
+  sent by the same `postResume`. What is amended is the page's half: the composer's four actions, the resume-then-retry
+  helper and its ten-second poll were affordances for a prompt box that no longer exists. The empty-body resume POST is
   still the way back.
 - **ADR-0025** — "the idle stop is a sweeper on a fixed tick". The tick, `0` as the off switch, the
   row-before-container order and the spawned stop all stand. What is amended is what it asks: the candidate is a

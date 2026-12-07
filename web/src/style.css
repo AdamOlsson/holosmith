@@ -343,12 +343,71 @@ button:disabled {
    desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the keys below have already
    taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
    `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a clipped
-   empty box with the retiring transcript keeping the height. */
+   empty box with the retiring transcript keeping the height.
+
+   The box is a column of two rows since ADR-0145: the head, which is what a state with no terminal behind it says, and
+   the screen the pane draws in. A live session's head is empty and costs nothing; a stopped or failed one draws its
+   sentence above the recorded screen the route still serves. */
 .session-screen > .terminal-pane {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: min(12rem, 25vh);
   overflow: hidden;
   background: var(--screen-paper);
+}
+
+/* A box with no screen in it is the height of what it says: `starting`, `deleting`, and a session this machine has no
+   pane for. The floor above is a *terminal's* claim on the column, and a sentence does not need it — a phone then reads
+   the sentence where the terminal would be, rather than an empty sheet of paper with one line at the top. */
+.session-screen > .terminal-pane.no-screen {
+  flex: none;
+  min-height: 0;
+}
+
+/* The box's head: the sentence a state with no process behind it earns, the machine's reason for a failure, and the one
+   action beside them (ADR-0145). It is a fixed row of the box, not a scroller — a sentence that scrolled away with the
+   record would be no use — and it is drawn *inside* the pane's box so that the sentence and the terminal are one thing
+   on screen rather than a notice beside a rectangle. Its padding lives on its children, because a live session's head
+   has every child hidden and must cost no height at all. */
+.box-head {
+  flex: none;
+}
+
+.box-sentence {
+  margin: 0.5rem 0.75rem 0;
+  font-size: 0.875rem;
+}
+
+/* The failed state's reason, whole and in the machine's own lines: the badge clips it to one line (`REASON_MAX`) and
+   this is where the lines the container printed are readable. `pre-wrap` keeps them as lines, and its own scrollbar is
+   the bound — a five-line tail is a paragraph and a hundred lines is still a box under a sentence. */
+.box-detail {
+  margin: 0.5rem 0.75rem 0;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+
+.box-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.5rem 0.75rem;
+}
+
+.box-notice {
+  margin: 0 0.75rem 0.5rem;
+}
+
+/* The screen the pane draws in: the box's flexible row, under the head. Nothing here but the emulator, so a hidden one
+   (a box with no record) leaves no rectangle behind. */
+.box-screen {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* The transcript is the retiring half of this screen — the machine's own frames, not the agent's output — so it is the
@@ -699,9 +758,9 @@ button:disabled {
   border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
 }
 
-/* `hidden` is the one rule the layout above must not override: no rule in this file sets a
-   `display` on a channel, a button or a boundary, so this states the intent rather than fighting
-   another rule. */
+/* `hidden` is the one rule the layout above must not override, and it is stated *after* the two rules that set a
+   `display` of their own — `.key-row` and `.box-actions` — because an author rule of equal specificity that came later
+   would win, and a hidden row of keys or keys that were not hidden is a visible bug either way. */
 [hidden] {
   display: none;
 }

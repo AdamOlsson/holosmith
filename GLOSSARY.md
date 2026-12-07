@@ -8,7 +8,7 @@ A single-operator system that runs coding agents in containers on machines you o
 
 **Machine**:
 One computer running the `holosmith` binary.
-_Avoid_: Node, box, instance
+_Avoid_: Node, box (not for a machine: the rectangle on a session's screen is the **Box**), instance
 
 **Machine name**:
 What a **machine** calls itself in a **Notification**'s payload: the `machine_name` config key, `local` by
@@ -272,15 +272,17 @@ _Avoid_: Dashboard, home page, console, session list page
 **Session screen**:
 The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does
 not draw — a way back to the **sessions screen** in the head, the state badge with its reason, the meta row with the
-**preview** link, the **Changes sheet**, the **terminal keys** under the pane, and the retiring **transcript** below
-them (ADR-0143). It composes no keystroke and no prompt of its own: there is no prompt box, steering is typing, and
-**abort** is Ctrl-C — the three requests it still posts are the **Changes sheet**'s own actions. A session is resumed by
-its row on the sessions screen and deleted from that same row, never from here. Its path names the
-**machine that owns the session** — `/sessions/<id>` for this one and `/hosts/<host>/sessions/<id>` for another's — so
-a reload lands on the same machine's terminal and every request the screen makes is made against that name. Its first
-answer is `GET /api/sessions/:id` (through the hub's prefix when the session is a peer's) and everything after that
-arrives on the session's stream; the path is read from the address, not from a router. The page does not scroll: the
-pane scrolls its own scrollback and the **Changes sheet** its own body.
+**preview** link, the **Changes sheet**, the **terminal keys** under a live pane, and the retiring **transcript** below
+them (ADR-0143). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
+**Box** says why in a sentence and offers the **resume** where the table has one, and the recorded screen the route
+still serves is drawn under that sentence (ADR-0145). It composes no keystroke and no prompt of its own: there is no
+prompt box, steering is typing, and **abort** is Ctrl-C — the three requests it still posts are the **Changes sheet**'s
+own actions, plus the **resume** its **Box** offers; a delete is asked for and confirmed on the row, never here. Its path
+names the **machine that owns the session** — `/sessions/<id>` for this one and `/hosts/<host>/sessions/<id>` for
+another's — so a reload lands on the same machine's terminal and every request the screen makes is made against that
+name. Its first answer is `GET /api/sessions/:id` (through the hub's prefix when the session is a peer's) and everything
+after that arrives on the session's stream; the path is read from the address, not from a router. The page does not
+scroll: the pane scrolls its own scrollback and the **Changes sheet** its own body.
 _Avoid_: Detail page, viewer, session viewer
 
 **Computers screen**:
@@ -426,7 +428,10 @@ _Avoid_: Exit code, exit status, death, crash detection
 Bringing a stopped (or failed) session back under the same id: the transition table's `resume` row takes it to
 `starting`, and provisioning walks it to `idle`. It is the operator's action on a `stopped` or `error` session and a
 **row action** on the **sessions screen** — `resumeOffered` is the rule that draws the button in those two states and no
-other — because it is a request about a session whose container is gone rather than a keystroke (ADR-0143).
+other — because it is a request about a session whose container is gone rather than a keystroke (ADR-0143). The same
+button is in the **Box** a **session screen** draws when the session has no terminal, and the two buttons make one request
+(`main.ts`'s `postResume`): a screen that says "a resume provisions it again" is where the operator acts on it
+(ADR-0145).
 _Avoid_: Restart, reopen, revive, unpause, wake
 
 **Live session**:
@@ -618,6 +623,16 @@ _Avoid_: Container (the container is what runs it, and a stopped session has nei
 `PI_CODING_AGENT_DIR` names it. It is a **mount** of the session's container, at its own host path, and it
 is seeded once from a template with the session's model and thinking level and no secrets.
 _Avoid_: Pi home, config dir, profile
+
+**Box**:
+The rectangle a **session screen** draws for a session's terminal, `div.terminal-pane`: the head a state's sentence and
+its action are drawn in (`.box-head`), and the screen the emulator draws in (`.box-screen`) under it (ADR-0145). A box
+with no screen is the height of what it says, which is how `starting`, `deleting` and a session this machine has no pane
+for are drawn. It is not the glossary's **Pane**, which is one browser's connection to a session's terminal: the box is
+the rectangle on the screen that shows what that connection draws, or says why there is none. Its browser names are
+`main.ts`'s `drawBox`, which fills it from the state's rule, and `showScreen`, which is its one writer for whether it has
+a screen and whether the **terminal keys** are under it.
+_Avoid_: Panel, frame, viewport
 
 **Pane**:
 One browser's connection to a session's **terminal**: the WebSocket at `GET /api/sessions/{id}/terminal`, and one
@@ -846,7 +861,7 @@ _Avoid_: Create lock, session mutex, start guard
 
 **Session container**:
 The container one session runs in: the name `s_<id>`, the image its project resolves to (a **project image**, or `base_image` when the project carries no recipe), and the mounts the session needs. Its machine name is `SessionContainer` in `crates/holosmith/src/container.rs`.
-_Avoid_: Agent container, sandbox, box
+_Avoid_: Agent container, sandbox, box (not for a container: the rectangle on a session's screen is the **Box**)
 
 **Session shape**:
 The lifecycle, hardening, limits and identity a container has because it is a session's: `-i --rm --init`, `--cap-drop ALL` with `--security-opt no-new-privileges` and `--workdir /work`, the three `container_*` limits, and `--user` as the data root's owner. Its machine name is `SessionShape` in `crates/holosmith/src/container.rs`, consumed by `SessionContainer::run_args` and by `ImageRun::run_args`, so a second spelling of one of those flags is a second place to forget it.

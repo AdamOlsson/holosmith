@@ -29,7 +29,6 @@ import {
   candidateFacts,
   candidateText,
   detailText,
-  drainText,
   endingText,
   gateText,
   isThisRun,
@@ -111,7 +110,6 @@ test("a machine that has promoted nothing says so and offers the button", () => 
 
 test("the screen names the live version and the candidate a press would send", () => {
   assert.equal(liveText("0.1.0"), "the live version is 0.1.0");
-  assert.equal(drainText(false), null);
   const sentence = candidateText(candidateFacts({ ok: true, value: CANDIDATE }));
   // `master`'s commit **and** its tag, and the cleanliness a candidate's existence implies: a dirty tree is the
   // route's refusal, not a candidate with a flag.
@@ -254,7 +252,6 @@ test("a failed promotion says the previous release is running, names the gate's 
     }),
     { allowed: false, sentence: PROMOTE_DRAINING },
   );
-  assert.ok(drainText(true)?.includes("draining"), "the drain has its own sentence");
 });
 
 // ---- ended, refused: the gate said no, and the machine was asked nothing ------------

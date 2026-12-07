@@ -76,6 +76,10 @@ prompt or steer left on that screen to retry. What stands is the decision this A
 `POST /api/sessions/{id}/resume`, the table's two `resume` rows, the cap checked before the transition, and the badge
 following the rows the answers carry.
 
+**Amended by ADR-0145:** Resume is not the row's alone — a session's own screen draws a second button for it, in the box
+a session with no terminal says why in, and `resumeOffered` is still the rule that decides both while `main.ts`'s
+`postResume` is still the one spelling of the request.
+
 ## Two deferrals this story cannot close, recorded so they are not rediscovered
 
 **Spec item 8's `error` row is conditional** — `| error | resume (clone present) | starting |` — and the

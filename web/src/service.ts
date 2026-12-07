@@ -130,14 +130,6 @@ export function liveText(version: string): string {
   return `the live version is ${version}`;
 }
 
-// The machine's drain, or `null` when it is taking work. A draining machine is a state the server's health answer
-// carries and nothing else on the page draws.
-export function drainText(draining: boolean): string | null {
-  return draining
-    ? "this machine is draining for a restart: its sessions are stopping, and it comes back when the restart does"
-    : null;
-}
-
 // The candidate: `master`'s commit and the tag it describes itself with, or the refusal's own sentence. A candidate
 // is only ever a **clean** checkout on `master` (`candidate::resolve` refuses anything else), so "the tree is clean"
 // is a fact of the value's existence rather than a second check: a dirty tree is a refusal, with the files named.
