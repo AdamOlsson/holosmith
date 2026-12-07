@@ -395,7 +395,7 @@ the two. Facts that cost an hour when you learn them the hard way:
   reported *not checked* rather than passed. `permission denied` on the socket means the `docker` group, and the
   preflight's sentence names the group, not `systemctl`.
 - **Docker Desktop's published ports are the VM's**: a `-p` port is reachable from that machine and not from a
-  phone or the hub, which is why both listeners are the host's own processes.
+  phone or the hub, which is why the listener is the host's own process.
 - **The container appears seconds after the step returns**, and a killed `docker` CLI does not stop its
   container: anything that inspects a session waits for the row to say `idle`, and the next boot's reconcile is
   what makes a leftover boring.
@@ -623,7 +623,7 @@ next boot resumes them.
 - **The event log is the source of truth for a session's *state*, and the terminal's record is the source of truth for what the agent printed.** One writer commits batches to SQLite (WAL, `synchronous=FULL`), then broadcasts; the log carries `session.status` and `error` and nothing else. Do not add a second writer or bypass the transition table in `sessions/state.rs`, and do not add an event kind for agent output — that stream is `terminal_chunks` (ADR-0140, ADR-0147).
 - **All git work happens on the host.** Sessions get a git worktree and an `agent/<id>` branch; the server merges, diffs, snapshots and publishes. A container never owns the repository.
 - **Isolation is topology, not configuration.** Per-session internal Docker networks, an egress proxy for allow-listed HTTPS, a key proxy that keeps provider keys out of containers, an MCP proxy that spends a tool's key for the same hosts (joined by the egress proxy's condition, so a tool's host is unreachable with Internet access off), hardened read-only `.git` mounts, `--cap-drop ALL`, no Docker socket in a session.
-- **Two listeners.** The control listener serves the API and the app; the preview listener serves only `/host/id/*` on its own origin. Do not merge them.
+- **One listener.** The control listener serves the API and the app, on one origin and one port; a session's own dev server has no route through it (ADR-0151).
 - **Forward-only migrations.** Add columns and tables; never drop or rename something the previous release reads. `docs/schema/previous.sql` is the snapshot the contract test compares.
 - **The web app is embedded.** `build.rs` embeds `web/dist` (or a placeholder when it is absent). A release build must set `HOLOSMITH_REQUIRE_WEB=1`; `scripts/build.sh` does.
 - **No browser in the gate.** Browser-only behaviour belongs in `web/test/` (`npm test`), not in `scripts/verify.sh`.

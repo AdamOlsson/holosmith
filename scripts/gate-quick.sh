@@ -217,8 +217,8 @@ for name in "${names[@]}"; do
   case "$rc" in
     0) ;;
     124)
-      # `timeout`'s own code, said in words: a preview or turns test that hangs would otherwise read as an
-      # ordinary failure, and the worker would go looking in its diff for something that is not there.
+      # `timeout`'s own code, said in words: a turns test that hangs would otherwise read as an ordinary
+      # failure, and the worker would go looking in its diff for something that is not there.
       printf 'gate-quick: %s exceeded %ss\n' "$name" "$timeout_s" >&2
       exit 1
       ;;

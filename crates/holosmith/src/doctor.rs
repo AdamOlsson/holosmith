@@ -271,8 +271,8 @@ impl Deploy {
     /// did not know which of them an install repairs would take them for the reason a deploy refused when the reason
     /// was something else.
     ///
-    /// A check is named **once**, however many findings it answered: `ports` is two findings on every machine — the
-    /// control port and the preview one — and a reader needs the word that is a remark, not a count of the lines.
+    /// A check is named **once**, however many findings it answered, because a reader needs the word that is a
+    /// remark rather than a count of the lines.
     pub fn render(&self) -> String {
         let mut text = self.report.render();
         let mut remarks: Vec<&str> = Vec::new();
@@ -725,15 +725,12 @@ fn backend_state(json: &str) -> Option<String> {
     value.get("BackendState")?.as_str().map(str::to_string)
 }
 
-/// The two listeners `serve` binds: free before a start, or held by this machine's own server after one.
+/// The listener `serve` binds: free before a start, or held by this machine's own server after one.
 ///
 /// `serving` is `None` for `--quick` and `Some(health)` for `--full`; see [`run`] for why the moment decides what
 /// "in use" means.
 fn ports(config: &Config, serving: Option<bool>) -> Vec<Finding> {
-    vec![
-        port(config.control_listen, "control", serving),
-        port(config.preview_listen, "preview", serving),
-    ]
+    vec![port(config.control_listen, "control", serving)]
 }
 
 /// One listener's answer.
@@ -1672,10 +1669,10 @@ mod tests {
         let listen = held.local_addr().expect("the bound address is known");
         let config = Config {
             control_listen: listen,
-            preview_listen: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
             ..Config::default()
         };
         let findings = ports(&config, None);
+        assert_eq!(findings.len(), 1, "one listener is one finding");
         assert_eq!(findings[0].outcome, Outcome::Fail);
         assert!(
             findings[0].sentence.contains("in use"),
@@ -1688,8 +1685,13 @@ mod tests {
             findings[0].sentence
         );
         // Port 0 is "the kernel will give me one", which is not a port that can be held.
-        assert_eq!(findings[1].outcome, Outcome::Pass);
-        assert!(findings[1].sentence.contains("nothing here to hold"));
+        let asking = Config {
+            control_listen: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            ..Config::default()
+        };
+        let findings = ports(&asking, None);
+        assert_eq!(findings[0].outcome, Outcome::Pass);
+        assert!(findings[0].sentence.contains("nothing here to hold"));
 
         // The item 10 §7 moment: with this machine's own health answering, a port it holds is the pass — held
         // across both arms, because the only interesting question about a *held* port is who is holding it.
@@ -1775,8 +1777,8 @@ mod tests {
         // A listener that answers `/api/health` with the payload, one that answers 200 with something else, and one
         // that answers nothing: the three answers the `--full` moment turns on.
         use std::net::TcpListener as Listener;
-        // The payload's own shape (`Health`'s seven keys); the reader takes the three it needs.
-        let body = r#"{"name":"holosmith","version":"0.0.0","role":"server","uptime_s":0,"preview_origin":"http://localhost:1","machine_name":"local","draining":false}"#;
+        // The payload's own shape (`Health`'s six keys); the reader takes the three it needs.
+        let body = r#"{"name":"holosmith","version":"0.0.0","role":"server","uptime_s":0,"machine_name":"local","draining":false}"#;
         let answer = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()

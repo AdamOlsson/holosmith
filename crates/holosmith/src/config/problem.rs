@@ -119,7 +119,11 @@ mod tests {
         let problems = Problems::new(
             Path::new("config.toml"),
             vec![
-                Problem::new(None, Some("preview_listen".to_string()), "must differ"),
+                Problem::new(
+                    None,
+                    Some("docker_host".to_string()),
+                    "must start with unix://",
+                ),
                 Problem::new(
                     Some(Position { line: 3, column: 1 }),
                     Some("role".to_string()),
@@ -129,7 +133,7 @@ mod tests {
         );
         assert_eq!(
             problems.to_string(),
-            "config.toml:3:1: role: unknown key\nconfig.toml: preview_listen: must differ\n2 problems in config.toml\n"
+            "config.toml:3:1: role: unknown key\nconfig.toml: docker_host: must start with unix://\n2 problems in config.toml\n"
         );
     }
 

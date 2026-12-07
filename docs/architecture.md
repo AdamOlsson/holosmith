@@ -11,11 +11,11 @@ comes from. [Back to README](../README.md).
                  │  control listener │  API + embedded PWA
                  └────────┬─────────┘
                           │
-        ┌─────────────────┼──────────────────┐
-        │                 │                  │
-   hub role          server role        preview listener
-   registry +        sessions,          /<host>/<id>/*  (own origin)
-   forwarding        events, SQLite
+        ┌─────────────────┴──────────────────┐
+        │                                    │
+   hub role                             server role
+   registry +                           sessions,
+   forwarding                           events, SQLite
                           │
                     provisioner ──► Docker container (pi) on an internal network
                           │              │
@@ -27,8 +27,8 @@ comes from. [Back to README](../README.md).
 **One binary, three roles.** Holosmith is one static binary, and the same binary is a server (runs sessions), a hub
 (forwards to several servers, so one page drives several machines), or both. SQLite is bundled and the web app is
 built in. `serve` reads `role` from the config: `hub`, `server`, or `both`. A hub has no Docker and no sessions; it
-serves the app, the host registry, and forwards API and preview requests. A server runs sessions and owns the session
-API. Every role answers the same paths.
+serves the app, the host registry, and forwards the session API. A server runs sessions and owns the session API.
+Every role answers the same paths.
 
 **Sessions are a state machine.** A create answers `202` and the provisioner walks `starting → idle` (or `error`),
 creating the network, worktree, container and agent. Resume, delete, idle-stop, drain, disk cap and expiry all apply
@@ -49,7 +49,7 @@ so a project must be one you can push from.
 **Isolation is topology.** A session gets an `--internal` network. The only routes out are the key proxy (provider
 calls, with a per-session dummy key — always joined, because a model call works either way) and, when Internet access
 is enabled, the egress proxy (CONNECT/443, allow-list) and the MCP proxy (a tool's stored key, for the hosts
-`key::TOOLS` names). Previews run on a separate listener and origin.
+`key::TOOLS` names).
 
 **A session's image is where its toolchain comes from.** A session's network is an `--internal` one whose only routes are
 the proxies above, so a compiler, a linker or a package manager is either in the image or nowhere: an image build is the
@@ -77,6 +77,6 @@ unit, and the tailnet is the authority that presses — [ADR-0110](adr/0110-a-pr
 **A project is a repository directly inside `projects_root`** with a real `.git` directory; submodules and
 `extensions.worktreeConfig` are refused with `422 git_not_directory`, because those are the shapes that cannot be
 mounted safely. Worktrees are made under `<projects_root>/.worktrees/<id>`. The new-session form asks for the
-project's directory name, the model and thinking level, and whether the session gets Internet access. A dev server the
-agent starts is served by the preview listener (`preview_listen`, port 8081) at `/<host>/<id>/…`; the app draws no
-link to it (ADR-0150), so reaching one is a URL an operator types.
+project's directory name, the model and thinking level, and whether the session gets Internet access. Holosmith
+publishes no route to a port a session's own process listens on: the control listener is the whole of its surface
+(ADR-0151), and an agent's dev server is reachable only the way it would be without Holosmith.

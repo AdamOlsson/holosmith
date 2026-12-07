@@ -620,8 +620,7 @@ impl Record {
                 down: 0,
             };
         }
-        let (up, down) =
-            crate::tunnel::pump_both(stream, upstream, crate::tunnel::Tunnel::Egress).await;
+        let (up, down) = crate::tunnel::pump_both(stream, upstream).await;
         Self {
             session,
             host: host.to_string(),

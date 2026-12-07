@@ -559,7 +559,6 @@ mod tests {
                 name: "workshop".to_string(),
                 url: crate::config::Origin::parse("https://workshop.tail1234.ts.net")
                     .expect("a tailnet origin"),
-                preview: None,
                 reach: crate::hosts::Reach::Reachable,
                 version: Some("0.1.0".to_string()),
                 last_error: None,
@@ -569,7 +568,6 @@ mod tests {
                 name: "attic".to_string(),
                 url: crate::config::Origin::parse("https://attic.tail1234.ts.net")
                     .expect("a tailnet origin"),
-                preview: None,
                 reach: crate::hosts::Reach::Unreachable,
                 version: None,
                 last_error: Some("nothing answered".to_string()),

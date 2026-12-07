@@ -22,25 +22,20 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest answer a probe reads before it gives up on the request being a health answer.
 const MAX_ANSWER: usize = 8 * 1024;
 
-/// Exactly seven keys, in this order. `target` and the rest of the build metadata stay on the
+/// Exactly six keys, in this order. `target` and the rest of the build metadata stay on the
 /// startup line and in `version --json`: the host registration of item 4 reads name and
 /// version, and a key nobody reads is a promise about a shape.
 ///
-/// `preview_origin` is the fifth: the session screen links to `/<host>/<id>/` on it, and this is
-/// where the page already looks — it fetches health before either screen draws, so the link costs no request
-/// and no second route. The alternative, injecting the value into the app shell, would break
-/// `case_app_shell`'s byte-for-byte comparison and would be a dynamic value in a static asset (ADR-0051).
-///
-/// `machine_name` is the sixth (ADR-0079): what this machine calls itself, so a page can label its own row and a
+/// `machine_name` is the fifth (ADR-0079): what this machine calls itself, so a page can label its own row and a
 /// hub can read a peer's claim through the hop. It is the config key verbatim (`local` by default), not a derived
 /// name, because the registry's row name and the segment a forwarded call is built from are the same string one hop
 /// apart and only the operator can keep them equal.
 ///
-/// The Web Push key pair's public half (`application_server_key`) was the sixth until the notification channel
-/// retired: with no subscription there is nothing a browser needs a pair for (ADR-0147). **The key is gone and a
-/// payload from a release that still carries it parses**, because [`Answer`] simply does not name it.
+/// Two keys have left this payload: the Web Push key pair's public half (`application_server_key`), with the
+/// notification channel that needed a pair (ADR-0147), and `preview_origin`, with the listener it named (ADR-0151).
+/// **A payload from a release that still carries either parses**, because [`Answer`] simply does not name them.
 ///
-/// `draining` is the seventh and last: whether this process is refusing new work because it is waiting for its
+/// `draining` is the sixth and last: whether this process is refusing new work because it is waiting for its
 /// running turns before a restart ([`crate::drain`]). A refusal already says so itself —
 /// [`crate::http::error::ApiError::draining`] carries the `draining` code and a sentence naming the wait — so this
 /// key is not how a caller learns *why* its create was turned away; it is the state read with no request to be
@@ -56,14 +51,13 @@ const MAX_ANSWER: usize = 8 * 1024;
 /// withholds the promote button while the bit is set.
 ///
 /// The last key is also the body's half of the expand/contract rule: [`Answer`] defaults it, so a hub probing a
-/// peer of the previous release reads a payload with seven keys and answers `false`.
+/// peer of the previous release reads a payload with no such key and answers `false`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Health {
     pub name: &'static str,
     pub version: String,
     pub role: Role,
     pub uptime_s: u64,
-    pub preview_origin: String,
     pub machine_name: String,
     pub draining: bool,
 }
@@ -81,7 +75,6 @@ impl Health {
             version: crate::VERSION.to_string(),
             role: config.role,
             uptime_s: runtime.uptime_s(),
-            preview_origin: config.preview_origin.as_str().to_string(),
             machine_name: config.machine_name.clone(),
             draining: drain.is_draining(),
         }
@@ -93,20 +86,13 @@ pub fn respond(health: &Health) -> Json<Health> {
     Json(health.clone())
 }
 
-/// The four facts of the payload a **client** reads back, plus the one a **hub** needs: what
-/// `holosmith status` prints, what [`crate::doctor`]'s port check asks about, what the host registry's probe
-/// registers a host by, and where that host's preview listener answers.
+/// The four facts of the payload a **client** reads back: what `holosmith status` prints, what [`crate::doctor`]'s
+/// port check asks about, and what the host registry's probe registers a host by.
 ///
-/// Four fields originally, not five, because the app shell's own business is not a fact about the machine, and `role`
+/// Four fields, not more, because the app shell's own business is not a fact about the machine, and `role`
 /// is this machine's config where a client reads it as a fact about the other machine. `name` joined because a
 /// *third* caller does use it: `POST /api/hosts` refuses an answer whose payload is not a Holosmith's, and item 4
-/// spells that as "the reply must carry the Holosmith name and version fields". `preview_origin` joins
-/// for the same reason one step further out: the registry's row needs the peer's **preview** origin to forward
-/// `/<host>/<id>/*` to it (ADR-0074), and this payload is where a machine says what that is.
-///
-/// **Optional, so a payload without it still parses.** The key answers for this build's own second listener; a peer
-/// that names none is a host whose previews cannot be forwarded (one sentence at the attempt), never a host that is
-/// not a Holosmith.
+/// spells that as "the reply must carry the Holosmith name and version fields".
 ///
 /// `draining` is the payload's half of the expand/contract rule, applied to a body: `#[serde(default)]`, so a hub
 /// reading a peer of the previous release — whose answer carries seven keys and no such key — still parses it, and
@@ -118,8 +104,6 @@ pub struct Answer {
     pub version: String,
     pub role: Role,
     pub uptime_s: u64,
-    #[serde(default)]
-    pub preview_origin: Option<String>,
     #[serde(default)]
     pub draining: bool,
 }
@@ -243,12 +227,12 @@ mod tests {
     }
 
     #[test]
-    fn the_payload_is_exactly_seven_keys_in_order() {
+    fn the_payload_is_exactly_six_keys_in_order() {
         assert_eq!(
             serde_json::to_string(&health(Role::Hub, &Control::new()))
-                .expect("seven fields always serialise"),
+                .expect("six fields always serialise"),
             format!(
-                r#"{{"name":"holosmith","version":"{}","role":"hub","uptime_s":0,"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}}"#,
+                r#"{{"name":"holosmith","version":"{}","role":"hub","uptime_s":0,"machine_name":"local","draining":false}}"#,
                 crate::VERSION
             )
         );
@@ -274,8 +258,9 @@ mod tests {
 
     #[test]
     fn a_previous_releases_payload_parses_as_not_draining() {
-        // The body a peer one release behind answers: seven keys, no `draining` at all. A hub must still probe it,
-        // and "not draining" is the only reading of a machine that cannot say (expand/contract, applied to a body).
+        // The body a peer one release behind answers: no `draining` at all, and two keys this build dropped
+        // (`preview_origin`, `application_server_key`). A hub must still probe it, and "not draining" is the only
+        // reading of a machine that cannot say (expand/contract, applied to a body).
         let previous = format!(
             r#"{{"name":"holosmith","version":"{}","role":"server","uptime_s":12,"preview_origin":"http://localhost:8081","application_server_key":null,"machine_name":"local"}}"#,
             crate::VERSION
@@ -315,7 +300,6 @@ mod tests {
             version: version.to_string(),
             role: Role::Server,
             uptime_s,
-            preview_origin: None,
             draining: false,
         }
     }

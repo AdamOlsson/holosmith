@@ -1,5 +1,9 @@
 # The gate runs in a container, on the same daemon
 
+**Amended by ADR-0151:** one site dials a container's own address on a Docker network — `case_server_images`' two
+proxy checks. `case_preview`'s forward and `case_forward`'s container-up check went with the preview listener, so the
+`--network host` argument below still stands, and `--network none` and a bridge still fail at that one site.
+
 The full verification was a host's work: it boots containers through the machine's Docker daemon and then dials them
 on their own Docker networks, so it wanted a daemon, a socket, and a process outside every container. It is also a
 container's work now: `scripts/verify-in-container.sh` runs `scripts/verify.sh` in the agent image, on that same

@@ -1,7 +1,6 @@
 //! Forwarding one API call to another machine: the hub's client (spec item 3, ADR-0074).
 //!
-//! The hub's preview listener is a byte tunnel (ADR-0051) and stays one; this module is the *other* shape, because
-//! the session API's answers have to travel through `axum` — the envelope, the four browser guards and the one
+//! The session API's answers have to travel through `axum` — the envelope, the four browser guards and the one
 //! `.layer(` are the control listener's, and a listener cannot hand a socket to a router. So the hub **is a client
 //! of one named peer here**: it writes one HTTP/1.1 request, reads the peer's reply head, copies the status and the
 //! headers, and relays the body through [`BodyStream`] until the peer's own framing says it is over.
@@ -18,18 +17,17 @@
 //!   body, which is exactly what a relay wants — but hyper's server will not close-delimit an endless one, so it
 //!   sends no head at all: `curl -0` against `GET /api/sessions/<id>/events` on this build printed **zero bytes in
 //!   four seconds** while the same request over 1.1 answered headers at once. Hence a decoder.
-//! - **No new dependency.** Hyper's `client` feature would do the decoding for us and costs `want` (ADR-0051
-//!   measured that and refused it for the preview listener). This build has hand-written a SHA-256, an AEAD, a
-//!   ustar writer and a DER writer to avoid one crate (ADR-0071), and `relay::read_chunked` already decodes
-//!   chunked by hand — bounded, because a key proxy's body must be; this is its streaming sibling.
+//! - **No new dependency.** Hyper's `client` feature would do the decoding for us and costs `want`, a crate this
+//!   build refuses for one feature. This build has hand-written a SHA-256, an AEAD, a ustar writer and a DER writer
+//!   to avoid one crate (ADR-0071), and `relay::read_chunked` already decodes chunked by hand — bounded, because a key
+//!   proxy's body must be; this is its streaming sibling.
 //! - **The bound is on the answer's head, never on its body.** Item 3's streams do not end, so a bound that
 //!   covered the body would truncate an event stream. [`TIMEOUT`] and [`SLOW_TIMEOUT`] cover the connect, the
 //!   request and the reply head; after the head there is no deadline at all.
 //!
 //! [`Link`] is the transport and the one seam a test can stand in: a plain socket for `http` and one `openssl
 //! s_client` child for `https` — [`crate::hosts::probe`]'s child with a request that does not end, so its streams
-//! stay open and `kill_on_drop` is what ends it. It is generic over `AsyncRead + AsyncWrite` at the far end, which
-//! is also what lets the hub's **preview** hop use it (a TLS peer's preview listener is behind `s_client` too).
+//! stay open and `kill_on_drop` is what ends it. It is generic over `AsyncRead + AsyncWrite` at the far end.
 
 use std::io;
 use std::pin::Pin;
@@ -58,8 +56,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// not the peer's config, so a peer whose work outlasts its arm answers `504` — recorded in ADR-0074.
 pub const SLOW_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long dialling a peer may take. Short, like the preview listener's: a machine on the tailnet either answers
-/// or is not there.
+/// How long dialling a peer may take. Short: a machine on the tailnet either answers or is not there.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The longest reply head this client reads, and the longest request head it writes.

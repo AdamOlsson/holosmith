@@ -1,59 +1,32 @@
 //! Moving bytes between two sockets, and reading one request head: the mechanism this binary's
-//! byte-level listeners share.
+//! one byte-level listener is built from.
 //!
-//! Three listeners in this binary are byte tunnels rather than apps — the egress proxy, the key
-//! proxy and the preview listener — because what they carry is not theirs to understand:
-//! a `CONNECT` tunnel is opaque TLS, a forwarded provider call is a request whose body must reach the wire
-//! byte for byte (ADR-0050), and a preview carries whatever a dev server emits, chunked framing, an SSE
-//! body or a WebSocket handshake. Each of them decides *policy* in its own module; this one moves *bytes*.
+//! One listener in this binary is a byte tunnel rather than an app — the egress proxy — because what
+//! it carries is not its to understand: a `CONNECT` tunnel is opaque TLS, and a request it forwards
+//! must reach the wire byte for byte (ADR-0050). It decides *policy* in its own module; this one
+//! moves *bytes*. The key and MCP proxies read their heads through [`crate::relay`]'s own reader, which
+//! keeps a body's leftover with the head.
 //!
-//! The split is why [`crate::egress`] and [`crate::preview`] are testable without a network, a daemon or a
-//! browser: the rules take values, and the tokio half only moves bytes through a decision it was given.
+//! The split is why [`crate::egress`] is testable without a network or a daemon: the rules take values, and
+//! the tokio half only moves bytes through a decision it was given.
 //!
-//! The bounds are the caller's, deliberately: a `CONNECT` head is two lines and a preview's is a browser's
-//! request, and a mechanism that chose the cap for both would be a policy in the wrong module.
+//! The bounds are the caller's, deliberately: a `CONNECT` head is two lines, and a mechanism that chose the
+//! cap for its one caller would be a policy in the wrong module.
 
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// Which listener is moving the bytes: its name is the tracing target of [`pump_both`]'s two `debug` lines.
-///
-/// An enum rather than a `&'static str` because `tracing`'s `target:` must be a literal — and one target for
-/// every tunnel would attribute a preview's broken connection to the egress proxy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tunnel {
-    Egress,
-    Preview,
-    /// The hub's preview hop: one machine's preview listener relaying to another's.
-    Forward,
-}
-
-impl Tunnel {
-    /// One direction of this tunnel stopped, as a `debug` line under this listener's target.
-    fn stopped(self, direction: &'static str, error: &std::io::Error) {
-        match self {
-            Self::Egress => tracing::debug!(
-                target: "holosmith::egress",
-                direction,
-                %error,
-                "the tunnel's direction stopped"
-            ),
-            Self::Preview => tracing::debug!(
-                target: "holosmith::preview",
-                direction,
-                %error,
-                "the tunnel's direction stopped"
-            ),
-            Self::Forward => tracing::debug!(
-                target: "holosmith::forward",
-                direction,
-                %error,
-                "the forwarded preview's direction stopped"
-            ),
-        }
-    }
+/// One direction of the tunnel [`pump_both`] moves stopped, as a `debug` line under the egress proxy's
+/// tracing target.
+fn stopped(direction: &'static str, error: &std::io::Error) {
+    tracing::debug!(
+        target: "holosmith::egress",
+        direction,
+        %error,
+        "the tunnel's direction stopped"
+    );
 }
 
 /// Read up to the blank line, bounded by `max` bytes and `within`.
@@ -62,9 +35,7 @@ impl Tunnel {
 /// `None` for a head that never arrived, arrived too long, or was not UTF-8. A head is ASCII in practice.
 ///
 /// **The result can carry more than the head**: the read is in chunks, so a body can arrive with it. A caller
-/// that forwards bytes must split at the blank line (`crate::preview::split_head`) rather than treat the whole
-/// value as headers; a caller that only *decides* (`crate::egress`) stops parsing at the blank line and never
-/// notices.
+/// that only *decides* (`crate::egress`) stops parsing at the blank line and never notices.
 pub async fn read_head(stream: &mut TcpStream, max: usize, within: Duration) -> Option<String> {
     let mut buffer = Vec::with_capacity(512);
     let read = tokio::time::timeout(within, async {
@@ -98,14 +69,8 @@ pub async fn read_head(stream: &mut TcpStream, max: usize, within: Duration) -> 
 /// answers `(0, 0)` when either direction fails, which is the one case an operator reads the line for. Two
 /// `copy`-shaped loops over a split connection count each chunk before the next read, so an error costs the
 /// chunk that failed and nothing else. A `shutdown` on the far side is how the other half learns the stream
-/// ended. [`Tunnel`] decides which listener's tracing target the two `debug` lines carry, because a target
-/// has to be a literal for the macro and an egress failure under a preview's name would be a lie.
-///
-/// **Generic in both ends.** The client is a socket this listener accepted and the upstream is a
-/// socket it dialled — and on a hub's preview hop that dial is `openssl s_client`'s two pipes rather than a
-/// `TcpStream` (ADR-0074), so both parameters are "something readable and writable" and neither is a concrete
-/// socket type. Behaviour is unchanged: the same two loops, the same counts, the same shutdown.
-pub async fn pump_both<C, U>(client: C, upstream: U, tunnel: Tunnel) -> (u64, u64)
+/// ended, and [`stopped`] carries the one line each direction leaves.
+pub async fn pump_both<C, U>(client: C, upstream: U) -> (u64, u64)
 where
     C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     U: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -121,10 +86,10 @@ where
         pump(&mut upstream_read, &mut client_write, &down),
     );
     if let Err(error) = sent {
-        tunnel.stopped("upload", &error);
+        stopped("upload", &error);
     }
     if let Err(error) = received {
-        tunnel.stopped("download", &error);
+        stopped("download", &error);
     }
     (up.load(Ordering::Relaxed), down.load(Ordering::Relaxed))
 }
@@ -186,7 +151,7 @@ mod tests {
             .expect("the loopback write works");
         let head = read_head(&mut server, MAX, WITHIN).await.expect("a head");
         // The body was in the same chunk, so it comes back too: the blank line is where a caller's parser
-        // stops, and `crate::preview::split_head` is what keeps the two apart when bytes are forwarded.
+        // stops.
         assert_eq!(head, "GET /x HTTP/1.1\r\nHost: a\r\n\r\nbody");
     }
 

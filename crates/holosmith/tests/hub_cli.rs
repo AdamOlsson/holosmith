@@ -18,7 +18,7 @@ use holosmith::config::Config;
 use holosmith::hosts::client::{Client, Failure};
 
 /// The row a `201` answers, as the route serialises it.
-const ROW: &str = r#"{"name":"workshop","url":"https://workshop.tail1234.ts.net","preview":null,"reach":"unreachable","version":null,"last_error":"nothing answered","last_checked_at":7}"#;
+const ROW: &str = r#"{"name":"workshop","url":"https://workshop.tail1234.ts.net","reach":"unreachable","version":null,"last_error":"nothing answered","last_checked_at":7}"#;
 
 /// One connection's request bytes, and the answer the caller wants sent back.
 ///

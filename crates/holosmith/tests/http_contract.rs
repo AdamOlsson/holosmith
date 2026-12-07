@@ -14,8 +14,8 @@ mod support;
 use support::{Served, TempDir, fetch, fetch_head, state, state_in, version};
 
 #[tokio::test]
-async fn the_health_endpoint_answers_the_seven_keys() {
-    let dir = TempDir::new("health-seven-keys");
+async fn the_health_endpoint_answers_the_six_keys() {
+    let dir = TempDir::new("health-six-keys");
     let config = Config {
         data_root: dir.path().join("data"),
         ..Config::default()
@@ -38,16 +38,9 @@ async fn the_health_endpoint_answers_the_seven_keys() {
         "{}",
         response.body
     );
-    assert!(
-        response
-            .body
-            .contains(r#""preview_origin":"http://localhost:8081""#),
-        "the fifth key is the preview origin: {}",
-        response.body
-    );
-    // The sixth is what this machine calls itself, and a machine with no name of its own is `local` — the
+    // The fifth is what this machine calls itself, and a machine with no name of its own is `local` — the
     // reserved word for *the machine whose page this is*.
-    // The seventh is the process's own draining bit, and a machine nobody has asked to drain answers `false`.
+    // The sixth is the process's own draining bit, and a machine nobody has asked to drain answers `false`.
     assert!(
         response
             .body

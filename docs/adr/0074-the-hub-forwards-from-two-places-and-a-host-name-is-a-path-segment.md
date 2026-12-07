@@ -1,5 +1,10 @@
 # The hub forwards from two places, and a host name is a path segment
 
+**Amended by ADR-0151:** the preview arm of this file is gone. D1's table has one row (the session API's path), D5's
+measured `preview_origin` and the `hosts.preview` column have no reader, and the hub's preview hop with them — so a hub
+forwards **one** thing, the session API, and a host name is still a path segment. The three keys this file's D5 leans
+on are refused now (ADR-0151 D1).
+
 **Amended by ADR-0147:** the `abort_grace` this file budgets for on a forwarded `DELETE` is gone. A delete ends no turn
 (nothing produces `running`), so the peer answers after its snapshot; the timeout's numbers stay as they are, because the
 merge's five git children are what need the ceiling.

@@ -802,12 +802,11 @@ function header(health: Health, navs: NavLink[]): HTMLElement {
 
 // ---- the Computers screen (ADR-0076) -------------------------------------------------
 
-// One registry row as `GET /api/hosts` answers it: the struct's field order, with `preview`, `version` and
-// `last_error` nullable because a machine that never answered has none of them.
+// One registry row as `GET /api/hosts` answers it: the struct's field order, with `version` and `last_error`
+// nullable because a machine that never answered has none of them.
 type HostRow = {
   name: string;
   url: string;
-  preview: string | null;
   reach: string;
   version: string | null;
   last_error: string | null;

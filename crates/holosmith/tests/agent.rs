@@ -127,7 +127,6 @@ impl Scratch {
             limits: Limits::default(),
             container_prefix: String::new(),
             network_prefix: String::new(),
-            preview_port: 3000,
             mcp: LinearMcp::Off,
         }
     }

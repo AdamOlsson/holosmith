@@ -421,17 +421,7 @@ pub struct Config {
     /// one on every start, and `docker` because the stub is opt-in (ADR-0001).
     pub backend: Backend,
     pub control_listen: SocketAddr,
-    pub preview_listen: SocketAddr,
     pub control_origin: Origin,
-    pub preview_origin: Origin,
-    /// The TCP port a session's own dev server listens on **inside its container** (spec item 3).
-    ///
-    /// The preview listener forwards `/<host>/<id>/…` here, on the address the container has on its own
-    /// private network. One key for every session because each container has its own network namespace, so
-    /// two sessions may both listen on it — and a key rather than a per-session column because nothing in
-    /// the row knows a port, and nothing else on the machine does either: the agent image declares no
-    /// `EXPOSE`, so `docker inspect` has no exposed port to read (measured, ADR-0051).
-    pub preview_upstream_port: u16,
     pub allowed_hosts: Vec<String>,
     pub owner: Option<String>,
     /// What this machine calls itself (spec item 4).
@@ -520,10 +510,7 @@ impl Default for Config {
             role: Role::Both,
             backend: Backend::default(),
             control_listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
-            preview_listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 8081)),
             control_origin: Origin("http://localhost:8080".to_string()),
-            preview_origin: Origin("http://localhost:8081".to_string()),
-            preview_upstream_port: 3000,
             allowed_hosts: Vec::new(),
             owner: None,
             machine_name: crate::hosts::LOCAL.to_string(),
@@ -589,8 +576,8 @@ impl Config {
     /// Apply the CLI overrides to the loaded value (ADR-0006: defaults < file < CLI).
     ///
     /// `--port` moves the control listener and the control origin's port, keeping its scheme
-    /// and host; the preview listener and origin are not touched. `--data-dir` replaces the
-    /// data root. Neither creates a directory: a later change owns the data root.
+    /// and host. `--data-dir` replaces the data root. Neither creates a directory: a later
+    /// change owns the data root.
     ///
     /// `--port 0` is the one case where the origin cannot be written here: the port is the
     /// kernel's to pick, so `serve` re-derives the origin from the bound port after `bind`.
@@ -606,17 +593,11 @@ impl Config {
 
     /// What an override broke, in the config pass's own words: `key: message`, one line each.
     ///
-    /// Every rule is re-checked with the function the semantic pass calls, so a `--port` that
-    /// lands on the preview port, or a `--data-dir` the file itself must not name, is reported
-    /// exactly as the file would be. The CLI is held to the file's standard (ADR-0006).
+    /// Every rule is re-checked with the function the semantic pass calls, so a `--data-dir` the
+    /// file itself must not name is reported exactly as the file would be. The CLI is held to the
+    /// file's standard (ADR-0006).
     pub fn override_problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        if let Some(message) = preview_listen_problem(self, "") {
-            problems.push(format!("preview_listen: {message}"));
-        }
-        if let Some(message) = preview_origin_problem(self, "") {
-            problems.push(format!("preview_origin: {message}"));
-        }
         problems.extend(
             root_problems(self, "")
                 .into_iter()
@@ -813,19 +794,6 @@ fn semantic_problems(
     text: &str,
 ) -> Vec<Problem> {
     let mut problems = Vec::new();
-
-    if let Some(message) = preview_listen_problem(
-        config,
-        &default_note(applied, ["control_listen", "preview_listen"]),
-    ) {
-        report(&mut problems, document, text, "preview_listen", message);
-    }
-    if let Some(message) = preview_origin_problem(
-        config,
-        &default_note(applied, ["control_origin", "preview_origin"]),
-    ) {
-        report(&mut problems, document, text, "preview_origin", message);
-    }
 
     let roots_note = default_note(applied, ["data_root", "projects_root"]);
     for (key, message) in root_problems(config, &roots_note) {
@@ -1037,35 +1005,6 @@ fn update_source_problem(config: &Config) -> Option<String> {
     })
 }
 
-/// `preview_listen` must differ from `control_listen`, or a preview is served on the control
-/// port. One implementation, called by the config pass and by the `--port` override, so the
-/// two cannot word the same collision differently. `note` says when one of the values being
-/// compared is a built-in default.
-///
-/// A port of `0` is the kernel's to choose, so two of them are not a collision: `127.0.0.1:0` is how a test
-/// (and `--port 0`) asks for a free port, and the two listeners would be given different ones. The rule is
-/// about sharing a port, not about sharing a spelling of "any".
-fn preview_listen_problem(config: &Config, note: &str) -> Option<String> {
-    let one_is_ephemeral = config.control_listen.port() == 0 || config.preview_listen.port() == 0;
-    (!one_is_ephemeral && config.control_listen == config.preview_listen).then(|| {
-        format!(
-            "must differ from control_listen{note}, both are {}",
-            config.control_listen
-        )
-    })
-}
-
-/// `preview_origin` must differ from `control_origin` (item 3). One implementation, for the
-/// same reason as [`preview_listen_problem`].
-fn preview_origin_problem(config: &Config, note: &str) -> Option<String> {
-    (config.control_origin == config.preview_origin).then(|| {
-        format!(
-            "must differ from control_origin{note}: a preview must not share the control \
-             origin (item 3)"
-        )
-    })
-}
-
 /// What the two roots broke: both must be absolute, and neither may contain the other, because
 /// deleting data must never touch a repository.
 ///
@@ -1147,9 +1086,9 @@ fn check_duplicates(
 /// ` (data_root is the built-in default)` for each of the two keys a rule compares that the
 /// document did not set.
 ///
-/// A rule that compares two resolved values still has to fire — two listeners on one port
-/// are a real collision whoever set the port — but a message that reads as if the file wrote
-/// both values sends the operator looking in the wrong place.
+/// A rule that compares two resolved values still has to fire — two roots naming one directory
+/// collide whoever set the root — but a message that reads as if the file wrote both values sends
+/// the operator looking in the wrong place.
 fn default_note(applied: &HashSet<&'static str>, keys: [&str; 2]) -> String {
     let unset: Vec<String> = keys
         .iter()
@@ -1267,10 +1206,8 @@ mod tests {
 role = "hub"
 backend = "stub"
 control_listen = "127.0.0.1:9000"
-preview_listen = "127.0.0.1:9001"
 control_origin = "https://control.example:8443"
-preview_origin = "https://preview.example:8444"
-allowed_hosts = ["control.example", "preview.example"]
+allowed_hosts = ["control.example", "other.example"]
 owner = "me@example.com"
 machine_name = "workshop"
 data_root = "/var/lib/holosmith/data"
@@ -1422,16 +1359,11 @@ source = "/tmp"
         assert_eq!(config.role, Role::Hub);
         assert_eq!(config.backend, Backend::Stub);
         assert_eq!(config.control_listen, socket("127.0.0.1:9000"));
-        assert_eq!(config.preview_listen, socket("127.0.0.1:9001"));
         assert_eq!(
             config.control_origin,
             Origin::parse("https://control.example:8443").expect("a literal origin")
         );
-        assert_eq!(
-            config.preview_origin,
-            Origin::parse("https://preview.example:8444").expect("a literal origin")
-        );
-        assert_eq!(config.allowed_hosts, ["control.example", "preview.example"]);
+        assert_eq!(config.allowed_hosts, ["control.example", "other.example"]);
         assert_eq!(config.owner.as_deref(), Some("me@example.com"));
         assert_eq!(config.data_root, Path::new("/var/lib/holosmith/data"));
         assert_eq!(
@@ -1698,6 +1630,27 @@ source = "/tmp"
     }
 
     #[test]
+    fn the_previews_three_keys_are_refused_by_name() {
+        // ADR-0151: the second listener is gone, so these three are keys this file used to document and no longer
+        // does. A machine's existing file is refused rather than read with three keys ignored, and the sentence is
+        // the walker's own `unknown key` — which is the one searching `docs/config.md`'s gone table finds the answer
+        // to.
+        for (file, key) in [
+            ("preview_listen = \"127.0.0.1:8081\"\n", "preview_listen"),
+            (
+                "preview_origin = \"http://localhost:8081\"\n",
+                "preview_origin",
+            ),
+            ("preview_upstream_port = 3000\n", "preview_upstream_port"),
+        ] {
+            assert_eq!(
+                problems_of(file),
+                format!("config.toml:1:1: {key}: unknown key\n1 problem in config.toml\n")
+            );
+        }
+    }
+
+    #[test]
     fn a_negative_number_is_refused_with_its_value() {
         assert_eq!(
             problems_of("idle_stop_min = -1\n"),
@@ -1724,34 +1677,6 @@ source = "/tmp"
         assert_eq!(
             problems_of("role = \"boss\"\n"),
             "config.toml:1:1: role: must be one of hub, server, both, not \"boss\"\n\
-             1 problem in config.toml\n"
-        );
-    }
-
-    #[test]
-    fn the_two_listeners_must_differ() {
-        // `preview_listen` is not in the file, so the rule compares the built-in default and
-        // the message says where that value came from.
-        assert_eq!(
-            problems_of("control_listen = \"127.0.0.1:8081\"\n"),
-            "config.toml: preview_listen: must differ from control_listen (preview_listen is \
-             the built-in default), both are 127.0.0.1:8081\n1 problem in config.toml\n"
-        );
-        assert_eq!(
-            problems_of(
-                "control_listen = \"127.0.0.1:8081\"\npreview_listen = \"127.0.0.1:8081\"\n"
-            ),
-            "config.toml:2:1: preview_listen: must differ from control_listen, both are \
-             127.0.0.1:8081\n1 problem in config.toml\n"
-        );
-    }
-
-    #[test]
-    fn the_two_origins_must_differ() {
-        assert_eq!(
-            problems_of("control_origin = \"http://localhost:8081\"\n"),
-            "config.toml: preview_origin: must differ from control_origin (preview_origin is \
-             the built-in default): a preview must not share the control origin (item 3)\n\
              1 problem in config.toml\n"
         );
     }
@@ -1937,8 +1862,7 @@ source = "/tmp"
     fn a_bracketed_ipv6_literal_can_be_allow_listed() {
         // A browser sends `Host: [::1]:8080`, so has to be able to match `[::1]`.
         let config = parse(
-            "control_listen = \"[::1]:8080\"\npreview_listen = \"[::1]:8081\"\n\
-             allowed_hosts = [\"[::1]\", \"[2001:db8::1]\"]\n",
+            "control_listen = \"[::1]:8080\"\nallowed_hosts = [\"[::1]\", \"[2001:db8::1]\"]\n",
         )
         .expect("an IPv6 binding must be allow-listable");
         assert_eq!(config.allowed_hosts, ["[::1]", "[2001:db8::1]"]);
@@ -2156,18 +2080,13 @@ source = "/tmp"
     }
 
     #[test]
-    fn the_port_override_moves_the_listener_and_the_origin_but_not_the_preview() {
+    fn the_port_override_moves_the_listener_and_the_origin() {
         let config = overridden(Some(9123), None);
         assert_eq!(config.control_listen, socket("127.0.0.1:9123"));
         assert_eq!(
             config.control_origin.as_str(),
             "https://control.example:9123",
             "a browser sends the origin it read; the scheme and host stay"
-        );
-        assert_eq!(config.preview_listen, socket("127.0.0.1:9001"));
-        assert_eq!(
-            config.preview_origin.as_str(),
-            "https://preview.example:8444"
         );
     }
 
@@ -2315,62 +2234,11 @@ source = "/tmp"
     }
 
     #[test]
-    fn an_override_that_collides_is_reported_in_the_config_passes_words() {
-        // The file names `control_listen` but not `preview_listen`, so the file alone is
-        // valid; `--port` walks the control listener onto the preview one.
-        let mut config = settings();
-        config.apply_overrides(&Overrides {
-            port: Some(9001),
-            data_root: None,
-        });
-        assert_eq!(
-            config.override_problems(),
-            vec!["preview_listen: must differ from control_listen, both are 127.0.0.1:9001"]
-        );
-    }
-
-    #[test]
     fn a_valid_override_reports_nothing() {
         assert!(
             overridden(Some(9123), Some("/tmp/holosmith-data"))
                 .override_problems()
                 .is_empty()
-        );
-    }
-
-    #[test]
-    fn the_override_collision_message_is_the_ones_one_implementation_produces() {
-        // Both keys written by the file: the semantic pass reports the collision with the same
-        // sentence the override path uses, because both call one function.
-        let file = "control_listen = \"127.0.0.1:8081\"\npreview_listen = \"127.0.0.1:8081\"\n";
-        let reported = problems_of(file);
-        assert_eq!(
-            reported,
-            "config.toml:2:1: preview_listen: must differ from control_listen, both are \
-             127.0.0.1:8081\n1 problem in config.toml\n"
-        );
-        let mut config = Config::default();
-        config.apply_overrides(&Overrides {
-            port: Some(8081),
-            data_root: None,
-        });
-        let from_override = config.override_problems();
-        // `--port 8081` also walks the control origin onto the built-in preview origin, so
-        // both collision rules fire; the listener sentence is the one compared here.
-        let listener = from_override
-            .iter()
-            .find(|problem| problem.starts_with("preview_listen: "))
-            .expect("the listener collision is reported");
-        assert!(
-            reported.contains(listener.as_str()),
-            "{reported:?} does not contain {listener:?}"
-        );
-        assert_eq!(
-            from_override
-                .iter()
-                .filter(|problem| problem.starts_with("preview_origin: "))
-                .count(),
-            1
         );
     }
 

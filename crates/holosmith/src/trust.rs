@@ -6,9 +6,8 @@
 //!
 //! The hole it closes is the one ADR-0074 recorded rather than discovered: [`crate::forward::request_head`] authors a
 //! call whose `Host` and `Origin` are the peer's own and which drops `tailscale-user-login`, so a peer cannot tell a
-//! forwarded call from a call at its own origin — and its `owner` check is vacuous for one. Two hops reach a peer,
-//! the session API ([`crate::http::forward`]) and the preview ([`crate::preview`]), so there is **one** decision
-//! here and each listener spells its refusal in its own words.
+//! forwarded call from a call at its own origin — and its `owner` check is vacuous for one. One hop reaches a peer,
+//! the session API ([`crate::http::forward`]), so this is the one decision behind it.
 //!
 //! # Who is calling
 //!
@@ -156,11 +155,10 @@ impl Admitted {
     }
 }
 
-/// Why a caller was refused, and the words both listeners answer with.
+/// Why a caller was refused, and the words the control listener answers with.
 ///
-/// One decision and two spellings (`crate::http::error`'s envelope on the control listener, a sentence in plain text
-/// on the preview listener), for ADR-0051's reason: the preview listener has no envelope, and a refusal that named a
-/// JSON code there would be an API this listener does not have.
+/// The decision is this module's and the spelling is [`crate::http::error`]'s, because the envelope is the control
+/// listener's: a refusal that carried its own JSON would be a second API.
 ///
 /// **No sentence names the configuration.** It names the peer, and — when there is one — the node the tailnet named
 /// for it, because that is the caller's own identity and not this machine's business; the list's entries, its length
@@ -177,7 +175,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The status both listeners answer with. `403`: the caller is a machine this one will not be driven by.
+    /// The status the control listener answers with. `403`: the caller is a machine this one will not be driven by.
     pub fn status(&self) -> u16 {
         403
     }

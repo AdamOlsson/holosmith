@@ -1,5 +1,9 @@
 # Machine trust verifies the address it can see
 
+**Amended by ADR-0151:** one hop reaches a peer now. The preview listener this file's table gives a second row, and the
+plain-text `403` it spells a refusal in, are deleted with the listener, so the decision has one caller and one spelling
+— the control listener's envelope. Everything below about *how* the address is verified is unchanged.
+
 This is V11. Item 4's last bullet is two rules, and the ADR ends by naming the second as its own hole:
 
 > Machine to machine: a machine accepts forwarded calls only from peers listed in `allowed_hubs`, verified with the
