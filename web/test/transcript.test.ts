@@ -1,7 +1,8 @@
 // The transcript's rules, folded over synthetic frames. There is no browser on the machine these
 // gates run on, so these are the tests the session screen gets: the wire format the producer
 // emits, the append-or-replace rule per message id, a tool call's own block and order, a message's
-// usage, the turn boundary, the row's resume rule and the 10k-delta budget (ADR-0018).
+// usage, the turn boundary, the row's resume rule, the sentence a session with no terminal shows in its box
+// (ADR-0145) and the 10k-delta budget (ADR-0018).
 //
 // Run with `npm test` in `web/`: node 24's own test runner, which strips the types. No dependency and
 // no lock-file change (ADR-0017). This file sits outside `src`, so `tsc --noEmit` does not typecheck
@@ -118,6 +119,12 @@ import {
   publishedNotice,
   sheetFailure,
   statusWord,
+  DELETING_NOTICE,
+  ERROR_NOTICE,
+  STARTING_NOTICE,
+  STOPPED_NOTICE,
+  drainText,
+  paneText,
   STRATEGIES as STRATEGY_WORDS,
   targetOptions,
   type Changes,
@@ -490,6 +497,104 @@ test("every other reason is the caller's to show, so no sentence is invented for
   ]) {
     assert.equal(stoppedNotice(reason), null, String(reason));
   }
+});
+
+// ---- the box a session with no terminal draws (ADR-0145) -------------------------------------
+//
+// Four states have no process behind them, so the emulator has nothing to render and the box says why in a sentence.
+// The rule is one function over the row's own two facts plus the machine's drain, and these are its cases: one per
+// state, the reasons inside `stopped` that earn a sentence of their own, and the two rules it borrows rather than
+// respells — `resumeOffered` for the action and `drainText` for the machine's line.
+
+test("a session being provisioned says so, and offers nothing to press", () => {
+  // `starting` is the first of the four states with no process behind it: a create's container is not up and a
+  // resume's is on its way. There is no action, because the transition table has no row out of `starting` a person can
+  // take — the provisioner walks it to `idle` and the terminal appears.
+  const text = paneText({ status: "starting", reason: null, draining: false });
+  assert.equal(text.sentence, STARTING_NOTICE);
+  assert.equal(text.resume, false, "a starting session was offered a resume it cannot take");
+  assert.equal(text.detail, null);
+});
+
+test("a stopped session's box keeps the row's own sentence, and offers Resume", () => {
+  // The three reasons the machine writes without being asked already have a sentence, and the screen shows the same
+  // one the row does: an operator reads "nothing was deleted" in one spelling wherever they meet it, and the fix — make
+  // room, sit idle less, clean the worktree up — is what differs between them.
+  for (const reason of ["evicted", "idle_stop", "disk_quota"]) {
+    const text = paneText({ status: "stopped", reason, draining: false });
+    assert.equal(text.sentence, stoppedNotice(reason), reason);
+    assert.equal(text.detail, null, `a stopped row's ${reason} is one line, not a tail`);
+    assert.equal(text.resume, true, `${reason}: a stopped session's box lost the way back`);
+  }
+});
+
+test("a stopped session with no sentence of its own still says what a stop kept", () => {
+  // `stoppedNotice` is deliberately three words wide — a `pi_exit`, a forced abort, a drain that restarted the machine
+  // and a stop with no reason at all are none of them a reassurance about data loss — so the box has a sentence of its
+  // own for exactly those, and it claims only what a stop keeps: the worktree, the transcript and the row.
+  for (const reason of [null, "pi_exit", "forced_abort", "server_restart", "turn_timeout"]) {
+    const text = paneText({ status: "stopped", reason, draining: false });
+    assert.equal(text.sentence, STOPPED_NOTICE, String(reason));
+    assert.match(text.sentence as string, /kept/, "the generic sentence stopped promising what a stop keeps");
+  }
+});
+
+test("a failed session's box carries the machine's reason whole, where the badge clips it", () => {
+  // An `error` row's reason is the exit classifier's last few lines or the provisioning step that refused, so it is
+  // several lines of the machine's own words rather than a badge's one. The badge keeps its clipped last line
+  // (`stateText`), and this is the box's: the operator reads the whole tail once.
+  const tail = "error: no turn will run\nstack: frame 3\nstack: frame 0";
+  const text = paneText({ status: "error", reason: tail, draining: false });
+  assert.equal(text.sentence, ERROR_NOTICE);
+  assert.equal(text.detail, tail, "the box dropped lines the badge is the only thing clipping");
+  assert.ok((text.detail as string).length > REASON_MAX, "the tail is longer than the badge's room");
+  assert.equal(text.resume, true, "a failed session is one the table resumes from");
+});
+
+test("a session being deleted says so, and offers nothing", () => {
+  // `deleting` is the fourth of the four, and it is the one state with no way back at all: the container, the worktree
+  // and the row are going. A resume button here would be a request the table refuses.
+  const text = paneText({ status: "deleting", reason: null, draining: false });
+  assert.equal(text.sentence, DELETING_NOTICE);
+  assert.equal(text.resume, false);
+});
+
+test("the two states a container is drawing in have no sentence at all", () => {
+  // The rule's whole distinction is this pair: `idle` and `running` are the box's terminal, and a sentence over a
+  // working agent is one to read past. Every other state says something, so no state is a blank box.
+  for (const state of ["idle", "running"] as SessionState[]) {
+    const text = paneText({ status: state, reason: null, draining: false });
+    assert.equal(text.sentence, null, state);
+    assert.equal(text.detail, null, state);
+  }
+  for (const state of ["starting", "stopped", "error", "deleting"] as SessionState[]) {
+    assert.notEqual(paneText({ status: state, reason: null, draining: false }).sentence, null, state);
+  }
+});
+
+test("the box's Resume is the row's rule, in all six states", () => {
+  // One predicate decides both buttons: a state that gained or lost a `resume` row in the table would otherwise have a
+  // row that offers the way back and a screen that does not.
+  for (const state of ["starting", "idle", "running", "stopped", "error", "deleting"] as SessionState[]) {
+    assert.equal(
+      paneText({ status: state, reason: null, draining: false }).resume,
+      resumeOffered(state),
+      state,
+    );
+  }
+});
+
+test("a draining machine says so on a session's screen, in the Service screen's words", () => {
+  // The drain is the machine's fact and not the session's, so it is drawn above the box whatever the state is — a
+  // session that is still `idle` on a draining machine is about to stop under the operator. One sentence for both
+  // screens: the Service screen draws `drainText`'s, and this is the same function's answer.
+  const draining = paneText({ status: "running", reason: null, draining: true });
+  assert.equal(draining.drain, drainText(true));
+  assert.ok((draining.drain as string).includes("draining"), "the drain line does not say the machine is draining");
+  // A machine taking work says nothing, and a running session is otherwise silent: no sentence, no action, no line.
+  const taking = paneText({ status: "running", reason: null, draining: false });
+  assert.equal(taking.drain, drainText(false));
+  assert.equal(taking.drain, null, "a machine that is taking work was said to be draining");
 });
 
 test("a badge shows a one-word reason as it is", () => {

@@ -481,13 +481,14 @@ export function budgetNotice(spend: Spend): string | null {
   return "no usage reported — the token budget has nothing to count";
 }
 
-// Whether a session's row offers Resume: the transition table's only two `resume` rows are `stopped` and `error`, and
+// Whether a session offers Resume: the transition table's only two `resume` rows are `stopped` and `error`, and
 // every other state either has a container already or has no way back at all (`deleting`).
 //
-// It is a row action and not a terminal one (ADR-0143): a resume is a request about a session whose container is gone,
-// not a keystroke, and the row is where a session is acted on once the screen above it is a terminal. That is why this
-// replaced `affordances`: prompt, steer and abort were the composer's, and all three are keystrokes now — typing, typing,
-// and Ctrl-C.
+// Two things draw the button from this one rule — a row on the sessions screen, and the box a session without a
+// terminal draws its sentence in — because a resume is a request about a session whose container is gone, and a
+// screen that decided for itself which states are resumable would be the second spelling of the transition table
+// (ADR-0145). Prompt, steer and abort are not in it: all three are keystrokes now — typing, typing, and Ctrl-C —
+// which is what this replaced `affordances` for.
 export function resumeOffered(state: SessionState): boolean {
   return state === "stopped" || state === "error";
 }
@@ -531,8 +532,11 @@ export function stateText(state: SessionState, reason: string | null): string {
 // same promise with a different cause, which is why the three stay in one function: the operator reads
 // whether anything was lost the same way in all three, and the *fix* is what differs (make room, or sit idle
 // less, or clean the worktree up). Every other reason is the caller's to show as it is: a forced abort and a
-// delete's own word are not this sentence, and inventing a reassuring line for them would be a claim about
-// work nobody preserved.
+// delete's own word are not this sentence, and inventing a cause here would be a claim about work nobody
+// preserved. The box a session with no terminal draws is not an exception to that: it says `STOPPED_NOTICE` for
+// the rest of these reasons — a `pi_exit`, a forced abort, a `server_restart`, a stop with no reason at all — and
+// that sentence names no cause, promising only what a *stop* keeps: the worktree, the transcript and the row. So
+// `paneSentence` can show it without this function having to vouch for one.
 export function stoppedNotice(reason: string | null): string | null {
   if (reason === "evicted") {
     return "stopped to make room — nothing was deleted, resume it to continue";
@@ -543,6 +547,99 @@ export function stoppedNotice(reason: string | null): string | null {
   if (reason === "disk_quota") {
     return "stopped for using too much disk — nothing was deleted, clean it up and resume it";
   }
+  return null;
+}
+
+// The machine's drain, or `null` when it is taking work: a draining machine is stopping its sessions and coming back
+// when the restart does. It is here rather than in `service.ts` because two screens draw it — the Service screen beside
+// the version, and a session's screen above the box — and this file is where every sentence a screen shows is a pure
+// function with a test.
+export function drainText(draining: boolean): string | null {
+  return draining
+    ? "this machine is draining for a restart: its sessions are stopping, and it comes back when the restart does"
+    : null;
+}
+
+// ---- the box a session with no terminal draws (ADR-0145) -------------------------------------
+//
+// Four states have no process behind them, so there is nothing for the emulator to render: `starting` is a session
+// being provisioned, `stopped` and `error` are sessions whose container is gone, and `deleting` is one being torn
+// down. What the screen says about each of them used to be one sentence for all four — the pane's own
+// "the machine opened no pane for this session" — which is wrong twice over: it offers a resume to a session that
+// is already starting, and it says nothing about what actually happened. So the state earns its own sentence, the
+// transition table's resume is its action, and the machine's drain is the third thing the box says.
+
+// What a session being provisioned says. `starting` covers both a create and a resume, and neither has an action:
+// the container is on its way and the next state is the one the page is waiting for.
+export const STARTING_NOTICE =
+  "this session is being provisioned, and its terminal appears here when the agent is ready";
+
+// What a stopped session says when its reason earns no sentence of its own: a `pi_exit`, a forced abort, a machine
+// that restarted and resumed it, or a stop with no reason at all. It promises what a stop keeps (the worktree, the
+// transcript and the row, which is `stoppedNotice`'s promise) without claiming a cause it does not know.
+export const STOPPED_NOTICE =
+  "this session is stopped and its container is gone — its work is kept, and a resume provisions it again";
+
+// What a failed session says. Its reason is the machine's own — the exit classifier's last lines, or the provisioning
+// step that refused — and it is drawn under this sentence rather than inside it, because it is several lines and
+// this one is not (see `PaneText.detail`).
+export const ERROR_NOTICE =
+  "this session failed and its container is gone — a resume provisions it again, and the machine's own reason is below";
+
+// What a session being removed says, in the delete's own words (`DELETE_QUESTION`'s order: the turn, the container and
+// the worktree). There is no action: a delete is accepted and answered elsewhere, and the row this screen was opened
+// from is where it was confirmed.
+export const DELETING_NOTICE =
+  "this session is being deleted: its container and its worktree are being removed";
+
+// What the pane's box draws for one state: the sentence, the machine's drain, and whether Resume is offered.
+//
+// `sentence` is `null` for the two states a container is up and drawing in — `idle` and `running` — which is the
+// rule's whole distinction, and it is deliberately not "has no terminal": a `stopped` or `error` session may hold a
+// recorded screen the box draws under the sentence, and one that never launched holds nothing at all. The route
+// answers which, and the box says the sentence either way.
+export type PaneText = {
+  /** The sentence drawn above the box's screen, or `null` when the box is only a terminal. */
+  sentence: string | null;
+  /** The machine's reason in full, for the one state whose reason is the whole story — `error`'s tail. */
+  detail: string | null;
+  /** Whether the box offers Resume: `resumeOffered`'s two states, and no others. */
+  resume: boolean;
+  /** The machine's drain, or `null` when it is taking work. The same sentence the Service screen shows. */
+  drain: string | null;
+};
+
+export function paneText(facts: {
+  status: SessionState;
+  reason: string | null;
+  draining: boolean;
+}): PaneText {
+  return {
+    sentence: paneSentence(facts.status, facts.reason),
+    detail: facts.status === "error" ? facts.reason : null,
+    // The table's rule and not this file's: the row's button is drawn from the same predicate, so a state that gained
+    // a resume row gains both buttons at once and a state that lost one loses both (ADR-0145).
+    resume: resumeOffered(facts.status),
+    drain: drainText(facts.draining),
+  };
+}
+
+function paneSentence(status: SessionState, reason: string | null): string | null {
+  if (status === "starting") {
+    return STARTING_NOTICE;
+  }
+  if (status === "stopped") {
+    // The three reasons the machine writes without being asked keep the row's own sentences: an operator reads
+    // "nothing was deleted" in the same words on the row and on the screen it opens, and the *fix* is what differs.
+    return stoppedNotice(reason) ?? STOPPED_NOTICE;
+  }
+  if (status === "error") {
+    return ERROR_NOTICE;
+  }
+  if (status === "deleting") {
+    return DELETING_NOTICE;
+  }
+  // `idle` and `running`: the box is the terminal, and a sentence over a working agent would be one to read past.
   return null;
 }
 

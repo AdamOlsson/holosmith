@@ -253,3 +253,7 @@ transcript's retirement and its paging; the spend line, the badge and the previe
 as it found them; a pane drawn from a session's state rather than attempted against the route (so a `stopped` session
 shows the machine's own sentence rather than a state table's); WebGL; a font size an operator can set; and scrolling
 back through the history of a *screen* rather than through the recorded bytes.
+
+**Amended by ADR-0145:** the box a session with no terminal draws is now the state's own sentence, drawn inside the
+pane's box above the recorded screen the route still serves — so a `stopped` session shows a state table's sentence and
+its record, and the route is still what answers whether there is a record to draw.

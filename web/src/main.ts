@@ -53,6 +53,7 @@ import {
   deletedNotice,
   deleteSessionLabel,
   diffPath,
+  drainText,
   fileLine,
   forwards,
   forwardingNote,
@@ -69,6 +70,7 @@ import {
   modelPrefill,
   networkText,
   ownLabel,
+  paneText,
   parseFrame,
   preselectedTarget,
   previewShown,
@@ -141,7 +143,6 @@ import {
   candidateFacts,
   candidateText,
   detailText,
-  drainText,
   endingText,
   jobHead,
   jobLines,
@@ -1775,25 +1776,53 @@ function paneElsewhere(host: string): string {
 // down are the terminal's and go into the emulator unchanged; the bytes up are what the operator typed; and the one
 // text frame up is the grid this pane is drawing in, which is the channel's only control frame.
 //
-// The pane's own box is `style.css`'s: a flex child with a definite height, so the emulator has a box it can lose. This
-// function is called once the screen is in the document, because a box that is not laid out has no size to divide
-// into cells, and only for a session this machine owns — a session on another machine has no pane here at all.
+// The pane's own box is `style.css`'s `.box-screen`: the flexible row of the box, under the head a state with no process
+// behind it says its sentence in, so the emulator has a definite height it can lose. This function is called once the
+// screen is in the document, because a box that is not laid out has no size to divide into cells, and only for a
+// session this machine owns — a session on another machine has no pane here at all.
 //
 // It answers a handle rather than nothing, because the chrome around the pane has to reach the emulator the socket is
-// under: the way back lets the keyboard go and the key row writes into it (ADR-0143). A reconnect disposes the emulator
-// and opens another, so the handle reads `pane` rather than holding it.
+// under: the way back lets the keyboard go, the key row writes into it (ADR-0143), and a state that has no terminal at
+// all lets the whole record go (ADR-0145). A reconnect disposes the emulator and opens another, so the handle reads
+// `pane` rather than holding it.
 type TerminalView = {
   /** The pane as it is now, or `null` before the first connection and after a dispose. */
   pane(): Pane | null;
   /** Let the keyboard go, as the link off this screen does before it navigates. */
   blur(): void;
+  /**
+   * Let the terminal go — the socket, the emulator, and the box's record with them, because the session moved to a state
+   * with no terminal at all. Nothing is explained: a close this call caused is not news, and a sentence about it would
+   * be a second one beside the box's own (ADR-0145).
+   */
+  close(): void;
+};
+
+// What a pane tells the screen, in three channels because the screen answers each one differently.
+//
+// `says` is the *connection*: a close that is about the socket rather than the session (`1013` a pane that fell behind,
+// `1003` a message a pane never sends, `1011` a write into the pty that failed, a dropped socket), and `null` when a
+// socket opens and the last one is no longer true. It **never consults the state and speaks in every one of them**,
+// because a record that stopped arriving is news the state's own sentence cannot carry — a phone reading a stopped
+// session's replay is exactly where a pane falls behind.
+//
+// `ended` is the *terminal*: the session's pty ended and its whole record was sent before the close (`1000`). `refused`
+// is the machine opening *no* pane: a handshake that never upgraded, which is a session that never launched rather than
+// a connection that dropped, and which the box answers by giving its emulator back (`refusedFromPane`, `giveUpScreen`).
+// Both of those **do** consult the state, because the four states with a sentence of their own — `starting`, `stopped`,
+// `error`, `deleting` — have already said what they have to say about this session in the box's own head, and a second
+// sentence beside it would be the weaker of the two.
+type PaneNews = {
+  says(sentence: string | null): void;
+  ended(): void;
+  refused(): void;
 };
 
 function openTerminal(
   host: string,
   id: string,
   box: HTMLElement,
-  notice: HTMLElement,
+  news: PaneNews,
   ctrl: Ctrl,
 ): TerminalView {
   // A pane's path is the route's (`sessionActionPath`) and the scheme is the page's: an `https` page cannot open a
@@ -1813,10 +1842,12 @@ function openTerminal(
   // Whether this pane ever reached an upgrade. A close without one is the machine refusing the pane, and a close after
   // one is a connection that dropped: two states, and one sentence each.
   let attached = false;
+  // Whether this handle has let the terminal go. A released pane explains nothing and reconnects to nothing: the box it
+  // drew in is being given to a sentence (see `close`).
+  let released = false;
 
   function say(text: string): void {
-    notice.textContent = text;
-    notice.hidden = false;
+    news.says(text);
   }
 
   // The grid goes up whenever this pane knows one and has somewhere to send it, which is why it is a function rather
@@ -1830,9 +1861,15 @@ function openTerminal(
   }
 
   function explain(event: CloseEvent): void {
+    // A pane this screen has let go of is not an ending to explain: the box's own sentence is the one the operator reads.
+    if (released) {
+      return;
+    }
     switch (event.code) {
       case CLOSE_ENDED:
-        say(PANE_ENDED);
+        // The one ending the state may already have said: a stopped session's replay closes this way by design, so the
+        // screen decides whether `PANE_ENDED` is news or a second sentence.
+        news.ended();
         return;
       case CLOSE_AGAIN:
         if (reconnects >= PANE_RECONNECTS) {
@@ -1849,11 +1886,23 @@ function openTerminal(
         say(PANE_FAILED);
         return;
       default:
-        say(attached ? PANE_DROPPED : PANE_UNSERVED);
+        if (attached) {
+          say(PANE_DROPPED);
+          return;
+        }
+        // No upgrade was ever reached: the machine opened no pane for this session, which is a session with no terminal
+        // rather than a connection that dropped — so this is not the connection's channel at all. `refused` is the whole
+        // of it, and the screen answers it from the state: the box stops holding an emulator nothing was ever sent to,
+        // and its sentence is written only where the state has none of its own to repeat.
+        news.refused();
     }
   }
 
   function connect(): void {
+    // A released pane draws nothing: a reconnect's timer can land after the box was given to a sentence.
+    if (released) {
+      return;
+    }
     // A reconnect starts the emulator over, because the replay is the session's whole record. The emulator's own `open`
     // appends its element to the box and nothing takes it away again, so the box is emptied here: a lag that reconnects
     // twice would otherwise leave two emulator roots in it, one of them the one this pane was told it had let go of.
@@ -1882,7 +1931,8 @@ function openTerminal(
     openSockets.add(connection);
     connection.addEventListener("open", () => {
       attached = true;
-      notice.hidden = true;
+      // The pane answered, so whatever the last connection said about a close is no longer true.
+      news.says(null);
       report();
     });
     connection.addEventListener("message", (message) => {
@@ -1908,14 +1958,26 @@ function openTerminal(
   return {
     pane: () => pane,
     blur: () => pane?.blur(),
+    close: () => {
+      released = true;
+      if (socket !== null) {
+        openSockets.delete(socket);
+        socket.close();
+        socket = null;
+      }
+      pane?.dispose();
+      pane = null;
+      grid = null;
+    },
   };
 }
 
 // The terminal's key row: the keystrokes a phone's keyboard cannot produce (ADR-0143). What each key sends and what a
 // sticky Ctrl does are `keys.ts`'s rules; this is the buttons, their labels and the one handler.
 //
-// The row is drawn under the pane it types into and only where this machine owns that pane, because a key is a write
-// into the emulator: a session on another machine has no emulator here, and a row of dead buttons is worse than none.
+// The row is drawn under the pane it types into, only where this machine owns that pane and only while the box is a
+// live terminal, because a key is a write into the emulator: a session on another machine has no emulator here, a
+// stopped one has a pty that has ended, and a row of dead buttons is worse than none (ADR-0145).
 function keyRow(ctrl: Ctrl, pane: () => Pane | null): HTMLElement {
   const row = make("div", "key-row");
   const buttons = new Map<KeyId, HTMLButtonElement>();
@@ -2634,10 +2696,41 @@ function showRowNotice(row: HTMLLIElement, text: string): void {
   notice.hidden = false;
 }
 
-// One resume from a row: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes, with the two headers every
-// mutating request carries (the guard reads the content type as well). There is no resume-and-retry ladder here any more
-// — that was the prompt box's, and a resume *is* the way back (ADR-0143 D3) — so a refusal is its own sentence under
-// the row's facts and nothing is retried.
+// One resume, and the page's only spelling of it: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes,
+// with the two headers every mutating request carries (the guard reads the content type as well).
+//
+// Two things ask for it — the button on a stopped or failed row, and the box a session with no terminal draws
+// (ADR-0145) — so the request is here once and the two callers keep what differs, which is what each does with the
+// answer: a row is patched from the 202 and its stream opened (a stopped row has none), while the session screen already
+// holds a stream for every state, so it takes the row from the same answer and lets the stream's own `session.status`
+// frame say the same a moment later.
+type ResumeAnswer =
+  | { ok: true; session: Partial<Session> }
+  | { ok: false; sentence: string };
+
+async function postResume(host: string, id: string): Promise<ResumeAnswer> {
+  try {
+    const response = await fetch(sessionActionPath(host, id, "resume"), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
+    });
+    const body = (await response.json()) as Partial<Session> & Partial<ErrorEnvelope>;
+    if (!response.ok) {
+      // A refusal is the sentence an operator works from: a slot taken, the disk floor, the project's own refusal — each
+      // names what is wrong, and a code in front of it is the pair the API's own answers use.
+      return {
+        ok: false,
+        sentence: `${body.code ?? response.status}: ${body.message ?? "the resume did not answer"}`,
+      };
+    }
+    return { ok: true, session: body };
+  } catch (failure) {
+    return { ok: false, sentence: `unreachable: ${String(failure)}` };
+  }
+}
+
+// One resume from a row. There is no resume-and-retry ladder here any more — that was the prompt box's, and a resume *is*
+// the way back (ADR-0143 D3) — so a refusal is its own sentence under the row's facts and nothing is retried.
 //
 // The 202 carries the row, now `starting`, so the badge, the retention line and the button are patched from it and its
 // stream is opened: a stopped row has none (only a live state does), so the answer is what puts the provisioner's steps
@@ -2650,26 +2743,15 @@ async function sendResume(row: HTMLLIElement): Promise<void> {
     return;
   }
   resume.disabled = true;
-  try {
-    const response = await fetch(sessionActionPath(host, id, "resume"), {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-    });
-    const body = (await response.json()) as Partial<Session> & Partial<ErrorEnvelope>;
-    if (!response.ok) {
-      // A refusal is the sentence an operator works from: a slot taken, the disk floor, the project's own refusal — each
-      // names what is wrong, and a code in front of it is the pair the API's own answers use.
-      showRowNotice(row, `${body.code ?? response.status}: ${body.message ?? "the resume did not answer"}`);
-      return;
-    }
-    if (body.status !== undefined) {
-      patchRowState(row, body.status, body.status_reason ?? null);
-      syncStream(row, body.status);
-    }
-  } catch (failure) {
-    showRowNotice(row, `unreachable: ${String(failure)}`);
-  } finally {
-    resume.disabled = false;
+  const answer = await postResume(host, id);
+  resume.disabled = false;
+  if (!answer.ok) {
+    showRowNotice(row, answer.sentence);
+    return;
+  }
+  if (answer.session.status !== undefined) {
+    patchRowState(row, answer.session.status, answer.session.status_reason ?? null);
+    syncStream(row, answer.session.status);
   }
 }
 
@@ -2780,21 +2862,25 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 // opens a stream, because this is the screen the operator asked by name.
 //
 // **What the chrome is, and what it is not.** A back link in the head, the badge and its reason, the meta row with the
-// preview link, the Changes sheet, the key row under the pane, and the retiring transcript below it. What is *not*
-// here is a prompt box: typing happens in the terminal, so the screen composes no keystroke and no prompt of its own —
-// the Changes sheet still posts its own three requests from this same page, because merge, publish and the agent's
-// commit are the sheet's actions rather than the terminal's (ADR-0135 D6, ADR-0143). The old composer's abort/resume
-// ladder went with the prompt box, and what survives of the server's abort ladder is
-// rung 2 — a delete, the disk cap and the token budget still end a turn through `Ladder::end_turn`, because none of
-// them has a keyboard to press — while the operator's own cheap path is Ctrl-C in the pane, one byte the kernel turns
-// into `SIGINT` (ADR-0020, ADR-0143). Resume is the row's, on the sessions screen: it is a request about a session
-// whose container is gone, not a keystroke.
+// preview link, the Changes sheet, the box (the sentence a state earns, and the terminal or its record under it), the
+// key row under a live pane, and the retiring transcript below it. What is *not* here is a prompt box: typing happens in
+// the terminal, so the screen composes no keystroke and no prompt of its own — the Changes sheet still posts its own
+// three requests from this same page, because merge, publish and the agent's commit are the sheet's actions rather than
+// the terminal's (ADR-0135 D6, ADR-0143). The old composer's abort/resume ladder went with the prompt box, and what
+// survives of the server's abort ladder is rung 2 — a delete, the disk cap and the token budget still end a turn through
+// `Ladder::end_turn`, because none of them has a keyboard to press — while the operator's own cheap path is Ctrl-C in the
+// pane, one byte the kernel turns into `SIGINT` (ADR-0020, ADR-0143).
+//
+// **Resume is here as well as on the row** (ADR-0145): a session with no terminal has a box whose sentence is the whole
+// of what the screen can say about it, and an operator reading "a resume provisions it again" should not have to go back
+// to the list to act on it. Delete stays the row's: it is the affordance the row was opened from and confirmed in, and
+// the screen's job is to get the session back rather than to remove it (ADR-0133).
 function sessionScreen(health: Health, host: string, session: SessionDetail): void {
   if (app === null) {
     return;
   }
-  // The pane's handle, filled in once the box is in the document (see the end of this function) and read by the two
-  // things that need it before then: the way back, and the key row's buttons.
+  // The pane's handle, filled in once the box is in the document (see `drawBox`) and read by the two things that need
+  // it before then: the way back, and the key row's buttons.
   let view: TerminalView | null = null;
 
   // The way back is in the head, beside the badge, and it is the first thing in the chrome: the terminal is a
@@ -2851,10 +2937,40 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   lost.textContent = STREAM_LOST;
   lost.hidden = true;
 
-  // The pane, and the line a close is explained on. The box is the pane's own height (`style.css`) and the notice is
-  // its sibling, so a sentence about a finish does not push the screen's last rows out of the box they are clipped to.
+  // The box, and it is one box (ADR-0145): the sentence a state earns at the top of it, and the screen the pane draws
+  // in under that sentence. Not a sheet over a stale terminal and not an empty rectangle — a session with no terminal to
+  // draw puts its sentence and its action in the same box the terminal would be in, which is why the sentence is the
+  // box's own head rather than a notice beside one.
   const terminal = make("div", "terminal-pane");
   terminal.id = "terminal";
+  const boxHead = make("div", "box-head");
+  boxHead.id = "box-head";
+  const boxSentence = make("p", "box-sentence");
+  const boxDetail = make("pre", "box-detail");
+  const boxActions = make("div", "box-actions");
+  const boxResume = make("button", "box-resume", RESUME_LABEL);
+  boxResume.type = "button";
+  // The accessible name carries the session's id, the row's own rule: a reader hears which session this button is about
+  // without the badge being read to them first (ADR-0145 reuses `resumeSessionLabel` rather than spelling a second one).
+  boxResume.setAttribute("aria-label", resumeSessionLabel(session.id));
+  boxResume.addEventListener("click", () => void resumeFromBox(boxResume));
+  boxActions.append(boxResume);
+  // A refusal is the API's own sentence, where the operator pressed: a resume at the cap names the slot it could not
+  // take, and nothing about the screen's state changed, so the box is still the box it was.
+  const boxNotice = make("p", "error box-notice");
+  boxNotice.hidden = true;
+  boxHead.append(boxSentence, boxDetail, boxActions, boxNotice);
+  const boxScreen = make("div", "box-screen");
+  boxScreen.id = "box-screen";
+  terminal.append(boxHead, boxScreen);
+
+  // The line a pane's own sentences are written on, a sibling of the box and not a part of it: a close code is about the
+  // connection, and the box's header is about the session's state. Two of the pane's channels are answered from the
+  // state — the terminal's own ending, whose `1000` is the moment a stopped session's sentence describes, and the machine
+  // opening no pane at all — because the four states with a sentence of their own have already said what became of this
+  // session in the box's head; those two are written only where the state says nothing, and taken back when it says
+  // (`endedFromPane`, `refusedFromPane`, `noticeEnded`). A connection's sentence is the other way round: it speaks in
+  // every state, because a connection that dropped is news the row cannot carry.
   const terminalNotice = make("p", "notice");
   terminalNotice.id = "terminal-notice";
   terminalNotice.hidden = true;
@@ -2865,6 +2981,13 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     terminalNotice.textContent = paneElsewhere(host);
     terminalNotice.hidden = false;
   }
+
+  // The machine's own state, drawn from the health answer under the session's facts: a machine draining for a restart
+  // is about to stop this session under the operator and bring it back afterwards, which is the one fact the row and
+  // the badge cannot say. The sentence is `drainText`'s — the same one the Service screen shows.
+  const drain = make("p", "notice");
+  drain.id = "drain";
+  drain.hidden = true;
 
   const transcript = make("div", "transcript");
   transcript.id = "transcript";
@@ -2885,42 +3008,203 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // row's own buttons, and two of them would be two keyboards. Nothing is drawn for a session on another machine — a key
   // writes into the pane, and a peer's session has none here (ADR-0138, ADR-0143).
   const ctrl = new Ctrl();
+  const keys = keyRow(ctrl, () => view?.pane() ?? null);
 
   const changes = changesSection(host, session.id, session.status, (state, reason) =>
     showState(state, reason),
   );
 
-  // The one place a state change patches the screen: the badge, the preview link and the Changes sheet. Two writers of
-  // one state is the blocker the review found, so it is one function — and the sheet is the reader that *acts* on the
-  // transition: a turn ending is what moves the branch, so it re-reads. The delete affordance is not one of the readers:
-  // it is a button on a list row, and the row it was pressed from is what the answer patches (ADR-0133). Neither is
-  // the pane: a terminal's state is its bytes, not this row's word.
+  // The state the screen is showing, so the things that are not the badge's — the box and the pane's notice — can ask
+  // what the current state says without the frame's own copy of it. One value, written by `showState`.
+  const shown = { status: session.status, reason: session.status_reason };
+
+  // Whether the notice holds a sentence the *state* owns: `PANE_ENDED` from `endedFromPane` or `PANE_UNSERVED` from
+  // `refusedFromPane`, each written only where the rule's sentence for the current state is `null`. A state that arrives
+  // with a sentence of its own says the same fact better in the box's head, so `drawBox` takes the notice back when it
+  // sees this latch set. A connection's sentence is never in here, because it is not the state's to take back.
+  let noticeEnded = false;
+
+  // The box's screen, drawn or not, and the key row that types into it. It is one function because two paths decide it —
+  // the rule's answer, and a handshake the machine refused (`giveUpScreen`) — and the three writes it owns
+  // (`boxScreen`'s `[hidden]`, `.no-screen`, which is the box's height, and the row's own `[hidden]`) are the set that has
+  // to agree about whether there is a terminal here: a row left drawn over a box a refusal collapsed is every key a
+  // button whose whole action is `null` (`keyRow`). `sentenceOwned` is the state's answer, and it is the caller's because
+  // only the caller knows which question it asked — `drawBox` passes the rule's, `giveUpScreen` the one the state was
+  // drawn for. The claim that narrows to this is the box's *presentation*: the state itself is still `showState`'s alone.
+  function showScreen(drawn: boolean, sentenceOwned: boolean): void {
+    boxScreen.hidden = !drawn;
+    terminal.classList.toggle("no-screen", !drawn);
+    keys.hidden = !ownsPane || !drawn || sentenceOwned;
+  }
+
+  // The record goes: the emulator, the handle and the bytes in the box. A close this page causes explains nothing, so
+  // the handle's own `close` is what says the socket is not to be reported (see `TerminalView.close`).
+  function releaseScreen(): void {
+    view?.close();
+    view = null;
+    boxScreen.replaceChildren();
+  }
+
+  // The box's one writer *for the state's answer*, and it is a reader of the state's one writer: the first paint and
+  // every `session.status` transition come through here, because the moments that change what the box says are the
+  // moments that change the state — a resume's `starting` and then its `idle`, an idle stop or a drain arriving while the
+  // operator watches, a delete from the list a tab away. Two writers of one state is the blocker ADR-0135 records.
+  function drawBox(state: SessionState, reason: string | null): void {
+    const text = paneText({ status: state, reason, draining: health.draining });
+    boxSentence.textContent = text.sentence ?? "";
+    boxSentence.hidden = text.sentence === null;
+    // The failed state's reason is the machine's own tail, whole: the badge clips it to one line (`headline`) and this
+    // is where an operator reads the lines the container printed (ADR-0145).
+    boxDetail.textContent = text.detail ?? "";
+    boxDetail.hidden = text.detail === null;
+    boxActions.hidden = !text.resume;
+    // A refusal was the answer to *this* state's question, so a state that has moved on has nothing left to refuse.
+    boxNotice.hidden = true;
+    // The drain is the *local* machine's sentence, so it is drawn only for a session this machine runs: a peer's session
+    // is the peer's, and this machine's restart says nothing about it.
+    drain.textContent = text.drain ?? "";
+    drain.hidden = !ownsPane || text.drain === null;
+
+    // What the box can hold. `idle` and `running` are the two states whose container is up and drawing in, so the box is
+    // the terminal; `stopped` and `error` are the two whose container is gone but whose *record* the route may still
+    // serve, drawn under the sentence (ADR-0140, ADR-0145). Whether there is one is the route's answer and not this
+    // line's: bytes arrive and the record is drawn, or the handshake is refused and the box keeps only what its head says
+    // (`giveUpScreen`). `starting` and `deleting` have nothing to draw — a create's container is not up and a delete's is
+    // being removed — and a peer's session has no pane here at all, so those boxes are the sentence alone; a *live* peer
+    // has no sentence either and is no box at all, its `paneElsewhere` notice being the sibling below this one.
+    const drawing = state === "idle" || state === "running";
+    const drawsRecord = ownsPane && (drawing || state === "stopped" || state === "error");
+    if (!drawsRecord) {
+      // The session has moved to a state with no terminal at all — a resume's `starting` is the one an operator's own
+      // press causes — so the record goes with it rather than sitting under the sentence as a stale screen.
+      releaseScreen();
+    }
+    // The keys write into a live terminal, so the row is drawn exactly where the box is one — a stopped session's record
+    // is a pty that has ended, and a key pressed into it is a keystroke into nothing (ADR-0145). Its visibility is
+    // `showScreen`'s so that the screen and the row cannot disagree.
+    showScreen(drawsRecord, text.sentence !== null);
+    if (drawsRecord && view === null) {
+      // The pane is opened once: a live state moving to another live state is the same terminal, and a stopped one is a
+      // record that has already been sent.
+      view = openTerminal(
+        host,
+        session.id,
+        boxScreen,
+        { says: sayFromPane, ended: endedFromPane, refused: refusedFromPane },
+        ctrl,
+      );
+    }
+    // The box's sentence is the state's own, so the pane's sentence about the same fact — the terminal's ending, or the
+    // machine opening no pane — is not a second one: the notice the state owns is taken back once the state says it. A
+    // connection's sentence is not this line's to take — a pane that dropped is still dropped whatever the row says. A
+    // peer's session has no pane here, and its notice is the sentence that says why there is none.
+    if (ownsPane && text.sentence !== null && noticeEnded) {
+      noticeEnded = false;
+      terminalNotice.hidden = true;
+      terminalNotice.textContent = "";
+    }
+  }
+
+  // Where a pane's sentences about the *connection* go: a close's reason, or the clear a socket's open makes. These
+  // speak in every state, so nothing here asks what the state says — a lagging pane over a stopped session's record is
+  // exactly the case the operator needs told, and `PANE_BEHIND` ("reload to read the record again") is the only way back
+  // to a truncated one.
+  function sayFromPane(sentence: string | null): void {
+    noticeEnded = false;
+    terminalNotice.textContent = sentence ?? "";
+    terminalNotice.hidden = sentence === null;
+  }
+
+  // Where the terminal's own *ending* goes, and one of the two channels that consult the state: a stopped session's pane
+  // closes with code 1000 *after* sending its whole record by design (ADR-0140), so the box's own sentence has already
+  // said it and `PANE_ENDED` would be a second one. The states it still explains are the live ones whose terminal ended
+  // before the `session.status` frame that explains why arrived.
+  function endedFromPane(): void {
+    if (paneText({ status: shown.status, reason: shown.reason, draining: health.draining }).sentence !== null) {
+      return;
+    }
+    noticeEnded = true;
+    terminalNotice.textContent = PANE_ENDED;
+    terminalNotice.hidden = false;
+  }
+
+  // Where the machine *opening no pane at all* goes — the other channel that consults the state, and it consults it the
+  // same way: a handshake that never upgraded is a session that never launched, which is `no_terminal`, and a `stopped`
+  // or `error` box's head has already said what became of that session in its own words. The sentence is therefore news
+  // only where the state has none — a live `idle` or `running` session whose terminal never launched. The box gives its
+  // emulator back whatever the state says, because nothing will ever be sent to it.
+  function refusedFromPane(): void {
+    const text = paneText({ status: shown.status, reason: shown.reason, draining: health.draining });
+    giveUpScreen(text.sentence !== null);
+    if (text.sentence !== null) {
+      return;
+    }
+    noticeEnded = true;
+    terminalNotice.textContent = PANE_UNSERVED;
+    terminalNotice.hidden = false;
+  }
+
+  // The box's screen after a refusal: the machine has no terminal for this session at all — a row that never launched
+  // answers `no_terminal` — so the box gives the emulator back rather than drawing an empty screen under nothing. What
+  // is left is whatever the box's head says, and the box is the height of that; the sentence beside it, where the head
+  // says nothing, is `refusedFromPane`'s rather than this one's. The handle is released with it, so a state that later has
+  // a terminal — the resume's own `idle` — opens a pane of its own. `sentenceOwned` is handed to `showScreen` rather than
+  // read here: this is the one path that collapses the box outside the rule, and the key row has to follow the screen —
+  // with no screen there is nothing for a key to type into, however silent the state is.
+  function giveUpScreen(sentenceOwned: boolean): void {
+    releaseScreen();
+    showScreen(false, sentenceOwned);
+  }
+
+  // The box's Resume: the row's own request, shared with the sessions screen (see `postResume`). The 202 carries the
+  // row now `starting`, so the box is patched from it and the stream's own `session.status` frame says the same a
+  // moment later; the panel is not the row, so there is no row notice and no stream to open — this screen holds a
+  // stream for every state, which is what makes the resume's `starting` and its `idle` arrive here.
+  async function resumeFromBox(button: HTMLButtonElement): Promise<void> {
+    button.disabled = true;
+    boxNotice.hidden = true;
+    const answer = await postResume(host, session.id);
+    button.disabled = false;
+    if (!answer.ok) {
+      boxNotice.textContent = answer.sentence;
+      boxNotice.hidden = false;
+      return;
+    }
+    if (answer.session.status !== undefined) {
+      showState(answer.session.status, answer.session.status_reason ?? null);
+    }
+  }
+
+  // The one place a state change patches the screen: the badge, the preview link, the Changes sheet and the box. Two
+  // writers of one state is the blocker the review found, so it is one function — and the sheet is the reader that
+  // *acts* on the transition: a turn ending is what moves the branch, so it re-reads. The delete affordance is not one
+  // of the readers: it is a button on a list row, and the row it was pressed from is what the answer patches
+  // (ADR-0133). Neither is the pane: a terminal's state is its bytes, not this row's word.
   function showState(state: SessionState, reason: string | null): void {
+    shown.status = state;
+    shown.reason = reason;
     badge.textContent = stateText(state, reason);
     preview.hidden = !previewShown(state, host, health.role);
     changes.update(state);
     changes.refresh();
+    drawBox(state, reason);
   }
 
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
-  section.append(head, meta, changes.element, lost);
-  if (ownsPane) {
-    // The pane and its keys are one block: the row is pinned under the box it types into, and the pane is the column's
-    // flexible child (`style.css`), so the two never come apart.
-    section.append(terminal, keyRow(ctrl, () => view?.pane() ?? null));
-  }
+  // The box, then the keys that type into it, then the pane's own notice: one block, in the order a phone reads it, and
+  // the box is the column's flexible child (`style.css`).
+  section.append(head, meta, drain, changes.element, lost, terminal, keys);
   // The transcript stays, and it is not a second renderer of the terminal's output: what the event stream still
   // produces is the machine's own frames — a steer that was delivered, a policy stop, a turn error — and the agent's
   // output reaches the screen as bytes in the pane above. The two retire together, with the transcript's own ticket.
   section.append(terminalNotice, earlier, transcript);
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
-  // The pane opens here rather than with the nodes: a box that is not in the document has no size, and the grid is
-  // what a size is divided by.
-  if (ownsPane) {
-    view = openTerminal(host, session.id, terminal, terminalNotice, ctrl);
-  }
+  // The box is decided here rather than with the nodes, for the same reason the pane opens here: a box that is not in the
+  // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
+  // says, so a reload and a transition go through one writer.
+  drawBox(session.status, session.status_reason);
   openSessionStream(host, session.id, {
     transcript,
     placeholder,

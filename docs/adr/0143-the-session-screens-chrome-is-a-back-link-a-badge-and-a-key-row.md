@@ -139,6 +139,10 @@ and a refusal is its own sentence under the row's facts. The 202 carries the row
 from it and its stream opened: a stopped row has no stream (only a live state does), so the answer is what puts the
 provisioner's steps on screen.
 
+**Amended by ADR-0145:** Resume is on a session's own screen as well, in the box a session with no terminal draws, and
+the request is one spelling (`main.ts`'s `postResume`) shared by the row and the box. The rule that draws it is still
+`resumeOffered`, and delete stays the row's.
+
 **The abort ladder keeps rung 2, and the page climbs nothing.** ADR-0020's ladder is the server's and this change does
 not touch it. What the page did with it — a button that posted `/abort`, and the resume-and-retry ladder around it — is
 gone, and that is not a loss of capability. **Rung 1 has no command channel to ask**: `clear_queue` and `abort` are
