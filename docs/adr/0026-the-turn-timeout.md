@@ -1,5 +1,8 @@
 # The turn timeout is the turn's own deadline
 
+**Its subject is gone (ADR-0147):** the timeout's last reader was the turn runner, and ADR-0146 had already taken
+its tally.
+
 **Superseded in part by ADR-0141:** the deadline has no subject. A session's container runs pi on a pty, so there is no
 turn for a clock to be per-turn about, and `turn_timeout_min`, `turn::timeout`, the runner's deadline arm and
 `tests/turn_timeout.rs` are gone. What survives is the reason word, as one more free-form `status_reason` a climb may

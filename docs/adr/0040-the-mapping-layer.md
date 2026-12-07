@@ -1,5 +1,7 @@
 # The mapping layer: pi's records become the transcript's frames
 
+**Its subject is gone (ADR-0147):** the mapping answered pi's records, and no record is read any more.
+
 This is the story that makes a turn real. An earlier change put pi's RPC stdio in the server's hands and stopped at
 the ready handshake; this story reads what pi says next and turns it into the contract ADR-0018/0019 pinned,
 so the operator watches text and thinking arrive instead of waiting for a summary. Spec item 15 is the event

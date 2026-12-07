@@ -5,7 +5,7 @@
 //! for more than 7 days (config `stopped_ttl_days`, default 7), using the delete flow from item 9. A snapshot
 //! runs first; if it fails, the session is skipped and retried the next day. Sessions in error are never
 //! auto-deleted." This module is the job, and it is the build's **fourth** periodic policy — after the idle stop
-//! compaction and the disk soft cap — and the first that *destroys* something on a
+//! the idle stop and the disk soft cap — and the first that *destroys* something on a
 //! timer, so where it refuses is most of the work.
 //!
 //! Six rules it keeps:

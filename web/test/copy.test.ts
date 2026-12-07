@@ -1,14 +1,10 @@
-// The transcript's rules, folded over synthetic frames. There is no browser on the machine these
-// gates run on, so these are the tests the session screen gets: the wire format the producer
-// emits, the append-or-replace rule per message id, a tool call's own block and order, the turn
-// boundary, the row's resume rule, the sentence a session with no terminal shows in its box
-// (ADR-0145) and the 10k-delta budget (ADR-0018). A message's cost is not among them: the screen stops
-// showing a number Holosmith does not compute (ADR-0146).
+// The app's copy: the sentences a screen prints, the paths its buttons call, and the rules beside them. There is no
+// browser on the machine these gates run on, so these are the tests the screens get.
 //
-// Run with `npm test` in `web/`: node 24's own test runner, which strips the types. No dependency and
-// no lock-file change (ADR-0017). This file sits outside `src`, so `tsc --noEmit` does not typecheck
-// it — typing it would mean adding `@types/node` — but the gate *runs* it, and the extension in the
-// `../src/transcript.ts` import is what node's ESM resolver requires.
+// Run with `npm test` in `web/`: node 24's own test runner, which strips the types. No dependency and no lock-file
+// change (ADR-0017). This file sits outside `src`, so `tsc --noEmit` does not typecheck it — typing it would mean
+// adding `@types/node` — but the gate *runs* it, and the extension in the `../src/copy.ts` import is what node's ESM
+// resolver requires.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -18,7 +14,6 @@ import {
   COMPUTERS_INTRO,
   COUNTS_UNKNOWN,
   GROUP_WAITING,
-  HISTORY_PAGE_LIMIT,
   HOST_ADD_LABEL,
   HOST_FORCE_LABEL,
   NO_CREATE_TARGET,
@@ -42,7 +37,6 @@ import {
   NO_DETAIL,
   REASON_MAX,
   RESUME_LABEL,
-  Transcript,
   PROJECT_REFUSALS,
   CANCEL_LABEL,
   DELETE_LABEL,
@@ -60,21 +54,17 @@ import {
   createOffered,
   forwards,
   forwardingNote,
-  historyPath,
   hostFailure,
   hostForceOffered,
   hostLabel,
-  hostRef,
   hostRemoveQuestion,
   isLocalRow,
   lastCheckText,
   LOCAL_HOST,
   networkText,
-  parseFrame,
   previewOffered,
   previewPath,
   previewUrl,
-  parseTruncated,
   sessionActionPath,
   sessionCounts,
   sessionCountsText,
@@ -91,19 +81,11 @@ import {
   relativeTime,
   reachText,
   previewShown,
-  type Change,
-  type Frame,
   type SessionState,
   CI_WARNING,
-  COMMIT_ASKED,
-  COMMIT_LABEL,
-  COMMIT_PROMPT,
   DIRTY_MERGE_REASON,
   NO_TARGET_REASON,
   NOTHING_COMMITTED,
-  RESOLVE_ASKED,
-  RESOLVE_LABEL,
-  RESOLVE_PROMPT,
   RUNNING_MERGE_REASON,
   ciWarning,
   conflictLine,
@@ -128,266 +110,7 @@ import {
   STRATEGIES as STRATEGY_WORDS,
   targetOptions,
   type Changes,
-} from "../src/transcript.ts";
-
-// One delta, spelled the way the producer must spell it.
-function delta(messageId: string, kind: "text" | "thinking", text: string): Frame {
-  return { type: "delta", messageId, delta: kind, text };
-}
-
-// The single text a run of changes appended to one kind, so a test can assert the transcript's
-// content without a DOM.
-function appended(changes: Change[], messageId: string, kind: "text" | "thinking"): string {
-  return changes
-    .map((change) =>
-      change.op === "delta" && change.messageId === messageId && change.delta === kind
-        ? change.text
-        : "",
-    )
-    .join("");
-}
-
-test("a delta frame is the pinned wire shape, and its kind names its output", () => {
-  assert.deepEqual(
-    parseFrame("message.delta", '{"message_id":"m1","kind":"text","text":"hi"}'),
-    delta("m1", "text", "hi"),
-  );
-  assert.deepEqual(
-    parseFrame("message.delta", '{"message_id":"m1","kind":"thinking","text":"hmm"}'),
-    delta("m1", "thinking", "hmm"),
-  );
-});
-
-test("a snapshot frame carries the whole message, and an absent channel is empty", () => {
-  assert.deepEqual(
-    parseFrame(
-      "message.snapshot",
-      '{"message_id":"m1","text":"done","thinking":"thought"}',
-    ),
-    { type: "snapshot", messageId: "m1", text: "done", thinking: "thought" },
-  );
-  // A text-only snapshot clears thinking that deltas had put on screen: replacement, not merge.
-  assert.deepEqual(parseFrame("message.snapshot", '{"message_id":"m1","text":"done"}'), {
-    type: "snapshot",
-    messageId: "m1",
-    text: "done",
-    thinking: "",
-  });
-  // Neither kind named is an empty message, not a frame to drop: the producer said what the message
-  // is, and the answer is "nothing" — which clears both nodes rather than leaving a stale half.
-  assert.deepEqual(parseFrame("message.snapshot", '{"message_id":"m1"}'), {
-    type: "snapshot",
-    messageId: "m1",
-    text: "",
-    thinking: "",
-  });
-});
-
-test("the turn boundary is its own frame and reads no payload", () => {
-  assert.deepEqual(parseFrame("turn.start", "{}"), { type: "boundary", boundary: "start" });
-  assert.deepEqual(parseFrame("turn.end", '{"reason":"settled"}'), {
-    type: "boundary",
-    boundary: "end",
-  });
-});
-
-test("a frame this screen cannot render is dropped, not rendered blank", () => {
-  for (const frame of [
-    ["message.delta", "not json"],
-    ["message.delta", "[]"],
-    ["message.delta", "null"],
-    ["message.delta", '"m1"'],
-    ["message.delta", '{"kind":"text","text":"hi"}'],
-    ["message.delta", '{"message_id":"","kind":"text","text":"hi"}'],
-    ["message.delta", '{"message_id":"m1","kind":"tool","text":"hi"}'],
-    ["message.delta", '{"message_id":"m1","kind":"text"}'],
-    // A snapshot without an id names no block, which is the one field it cannot omit.
-    ["message.snapshot", '{"text":"done"}'],
-    // A tool call needs its own id, and a kind the page does not render — a later story's, or
-    // `message.end`, which still has a producer and nothing on this screen to draw — is ignored
-    // without a release, which is the point.
-    ["tool.start", '{"message_id":"m1","name":"read_file"}'],
-    ["tool.end", '{"tool_id":"","output":"x"}'],
-    ["message.end", '{"message_id":"m1","usage":{"in":1200,"out":340}}'],
-    ["", ""],
-  ] as const) {
-    assert.equal(parseFrame(frame[0], frame[1]), null, `${frame[0]} ${frame[1]}`);
-  }
-});
-
-test("a tool call is its own block, in its own order, never a message", () => {
-  assert.deepEqual(
-    parseFrame(
-      "tool.start",
-      '{"tool_id":"tool-1","name":"read_file","arguments":"src/main.ts"}',
-    ),
-    { type: "tool-start", toolId: "tool-1", name: "read_file", arguments: "src/main.ts" },
-  );
-  assert.deepEqual(
-    parseFrame("tool.end", '{"tool_id":"tool-1","name":"read_file","output":"1  // The app"}'),
-    {
-      type: "tool-end",
-      toolId: "tool-1",
-      output: "1  // The app",
-      // the three keys: a frame written without them (a durable log) parses with all three `null`.
-      status: null,
-      durationMs: null,
-      outputRef: null,
-      // the key: a frame written before it existed carries no pictures, which is the empty list.
-      images: [],
-    },
-  );
-
-  const transcript = new Transcript();
-  const start = transcript.apply({
-    type: "tool-start",
-    toolId: "tool-1",
-    name: "read_file",
-    arguments: "src/main.ts",
-  });
-  assert.deepEqual(start, [
-    { op: "tool", toolId: "tool-1" },
-    { op: "tool-start", toolId: "tool-1", name: "read_file", arguments: "src/main.ts" },
-  ]);
-  // The second call interleaves with a message: two tool blocks keep their own order, and neither
-  // is a message block.
-  const second = transcript.apply({
-    type: "tool-start",
-    toolId: "tool-2",
-    name: "grep",
-    arguments: "turn",
-  });
-  assert.deepEqual(second.map((change) => change.op), ["tool", "tool-start"]);
-  transcript.apply(delta("m1", "text", "read both"));
-  const end = transcript.apply({
-    type: "tool-end",
-    toolId: "tool-1",
-    output: "done",
-    status: "ok",
-    durationMs: 400,
-    outputRef: "/api/sessions/0123456789abcdef/tool-output/tool-1",
-    images: [],
-  });
-  assert.deepEqual(end, [
-    {
-      op: "tool-end",
-      toolId: "tool-1",
-      output: "done",
-      status: "ok",
-      durationMs: 400,
-      outputRef: "/api/sessions/0123456789abcdef/tool-output/tool-1",
-      images: [],
-    },
-  ]);
-  assert.deepEqual(transcript.toolOrder(), ["tool-1", "tool-2"]);
-  assert.deepEqual(transcript.order(), ["m1"], "a tool call is never a message block");
-});
-
-test("a tool.end without its tool.start creates the block first", () => {
-  const transcript = new Transcript();
-  const changes = transcript.apply({
-    type: "tool-end",
-    toolId: "tool-9",
-    output: "the output",
-    status: null,
-    durationMs: null,
-    outputRef: null,
-    images: [],
-  });
-  assert.deepEqual(changes, [
-    { op: "tool", toolId: "tool-9" },
-    {
-      op: "tool-end",
-      toolId: "tool-9",
-      output: "the output",
-      status: null,
-      durationMs: null,
-      outputRef: null,
-      images: [],
-    },
-  ]);
-  assert.deepEqual(transcript.toolOrder(), ["tool-9"]);
-  assert.deepEqual(transcript.order(), []);
-});
-
-test("two messages interleaved keep one block each, thinking apart from text", () => {
-  const transcript = new Transcript();
-  const first = transcript.apply(delta("a", "thinking", "let me "));
-  const second = transcript.apply(delta("b", "text", "hello "));
-  const third = transcript.apply(delta("a", "text", "look"));
-  const fourth = transcript.apply(delta("b", "thinking", "hm"));
-  assert.deepEqual(transcript.order(), ["a", "b"]);
-  // The block is created once, before its first delta, and only for its own id.
-  assert.deepEqual(first, [
-    { op: "message", messageId: "a" },
-    { op: "delta", messageId: "a", delta: "thinking", text: "let me " },
-  ]);
-  assert.deepEqual(second[0], { op: "message", messageId: "b" });
-  assert.deepEqual(
-    third,
-    [{ op: "delta", messageId: "a", delta: "text", text: "look" }],
-    "a seen id creates no second block",
-  );
-  assert.deepEqual(fourth, [{ op: "delta", messageId: "b", delta: "thinking", text: "hm" }]);
-  assert.equal(appended([first[1], third[0]], "a", "text"), "look");
-  assert.equal(appended([second[1], fourth[0]], "b", "thinking"), "hm");
-});
-
-test("a snapshot replaces by message id, safe after partial deltas", () => {
-  const transcript = new Transcript();
-  transcript.apply(delta("m1", "text", "half"));
-  transcript.apply(delta("m1", "thinking", "thought"));
-  const changes = transcript.apply({
-    type: "snapshot",
-    messageId: "m1",
-    text: "the whole message",
-    thinking: "",
-  });
-  assert.deepEqual(
-    changes,
-    [
-      {
-        op: "snapshot",
-        messageId: "m1",
-        text: "the whole message",
-        thinking: "",
-      },
-    ],
-    "one replacement, and no new block",
-  );
-  assert.deepEqual(transcript.order(), ["m1"]);
-  // A snapshot of a message never seen creates the block first, then replaces it.
-  const unseen = transcript.apply({
-    type: "snapshot",
-    messageId: "m2",
-    text: "imported",
-    thinking: "why",
-  });
-  assert.deepEqual(
-    unseen.map((change) => change.op),
-    ["message", "snapshot"],
-  );
-  assert.deepEqual(transcript.order(), ["m1", "m2"]);
-});
-
-test("a turn boundary is in order, and turn.start numbers the turn", () => {
-  const transcript = new Transcript();
-  const start = transcript.apply({ type: "boundary", boundary: "start" });
-  transcript.apply(delta("m1", "text", "answer"));
-  const end = transcript.apply({ type: "boundary", boundary: "end" });
-  const second = transcript.apply({ type: "boundary", boundary: "start" });
-  assert.deepEqual(start, [{ op: "boundary", boundary: "start", turn: 1 }]);
-  assert.deepEqual(end, [{ op: "boundary", boundary: "end", turn: 1 }]);
-  assert.deepEqual(second, [{ op: "boundary", boundary: "start", turn: 2 }]);
-  assert.deepEqual(transcript.order(), ["m1"]);
-});
-
-test("a delta with no text changes nothing, but its block still exists", () => {
-  const transcript = new Transcript();
-  const changes = transcript.apply(delta("m1", "text", ""));
-  assert.deepEqual(changes, [{ op: "message", messageId: "m1" }]);
-  assert.deepEqual(transcript.order(), ["m1"]);
-});
+} from "../src/copy.ts";
 
 test("a row offers Resume in exactly the two states the transition table resumes from", () => {
   // The table has two `resume` rows — `stopped` and `error` — so those are the two states whose row carries the button,
@@ -710,183 +433,6 @@ test("the screen reads which machine's session it is from the address", () => {
   }
 });
 
-test("a steer is one block per frame, drawn once, and it is not a message", () => {
-  // the frame: `turn.steer` with the operator's guidance. It carries no message id because it
-  // has nothing a later frame would update, so the model does no bookkeeping for it at all.
-  const frame = parseFrame("turn.steer", JSON.stringify({ text: "and the lexer too" }));
-  assert.deepEqual(frame, { type: "steer", text: "and the lexer too" });
-
-  const transcript = new Transcript();
-  const first = transcript.apply(frame as Frame);
-  assert.deepEqual(first, [{ op: "steer", text: "and the lexer too" }]);
-  assert.deepEqual(transcript.apply(delta("m1", "text", "still working")), [
-    { op: "message", messageId: "m1" },
-    { op: "delta", messageId: "m1", delta: "text", text: "still working" },
-  ]);
-  // A second steer is a second block, and three steers are three: no id means no folding.
-  transcript.apply({ type: "steer", text: "and the tests" });
-  assert.deepEqual(transcript.apply({ type: "steer", text: "and the commit" }), [
-    { op: "steer", text: "and the commit" },
-  ]);
-  // Steers are not messages, so the message order is untouched by them.
-  assert.deepEqual(transcript.order(), ["m1"]);
-  assert.deepEqual(transcript.toolOrder(), []);
-});
-
-test("a steer with no text is dropped, and a non-string text with it", () => {
-  for (const payload of [JSON.stringify({}), JSON.stringify({ text: 7 }), JSON.stringify({ text: null })]) {
-    assert.equal(parseFrame("turn.steer", payload), null, payload);
-  }
-  assert.equal(parseFrame("turn.steer", "not json"), null);
-  assert.equal(parseFrame("turn.steer", "[]"), null);
-});
-
-test("a cancelled extension dialog is one block per frame, drawn once, and it is not a message", () => {
-  // the frame: `turn.error` with the reason and the method an extension asked for. It has no message id
-  // for a steer's reason — one frame, one block, nothing a later frame would update — so the model keeps no
-  // bookkeeping for it and the block lands where in the turn it happened.
-  const frame = parseFrame(
-    "turn.error",
-    JSON.stringify({
-      reason: "an extension asked for select, and a session cannot answer a dialog, so it was cancelled",
-      method: "select",
-    }),
-  );
-  assert.deepEqual(frame, {
-    type: "error",
-    reason: "an extension asked for select, and a session cannot answer a dialog, so it was cancelled",
-    method: "select",
-  });
-
-  const transcript = new Transcript();
-  assert.deepEqual(transcript.apply(frame as Frame), [
-    {
-      op: "error",
-      reason: "an extension asked for select, and a session cannot answer a dialog, so it was cancelled",
-      method: "select",
-    },
-  ]);
-  // It creates no message block and no tool block: a frame about what the turn could not do is not part of
-  // either, and a turn that read one has no message to fold it into.
-  assert.deepEqual(transcript.order(), []);
-  assert.deepEqual(transcript.toolOrder(), []);
-  // Two dialogs in one turn are two blocks, and the second does not overwrite the first.
-  const second = {
-    type: "error",
-    reason: "an extension asked for confirm, and a session cannot answer a dialog, so it was cancelled",
-    method: "confirm",
-  } as const;
-  assert.deepEqual(transcript.apply(second), [
-    { op: "error", reason: second.reason, method: "confirm" },
-  ]);
-});
-
-test("a turn error with no reason is dropped, and one that is not an object with it", () => {
-  // The reason is the whole point of the frame: a block with a method and no sentence would be a heading with
-  // nothing under it. A missing method is the empty string instead — the sentence carries the meaning.
-  for (const payload of [
-    JSON.stringify({}),
-    JSON.stringify({ reason: "" }),
-    JSON.stringify({ reason: 7 }),
-    JSON.stringify({ reason: null, method: "select" }),
-  ]) {
-    assert.equal(parseFrame("turn.error", payload), null, payload);
-  }
-  assert.equal(parseFrame("turn.error", "not json"), null);
-  assert.equal(parseFrame("turn.error", "[]"), null);
-  assert.deepEqual(parseFrame("turn.error", JSON.stringify({ reason: "why" })), {
-    type: "error",
-    reason: "why",
-    method: "",
-  });
-});
-
-test("a machine policy's event is one block, and it is not a turn error", () => {
-  // the frame: the `error` kind with the API's code and the sentence the server composed from the
-  // measurement. It has no message id for a steer's reason — one frame, one block, nothing that continues it —
-  // and it must not be mistaken for `turn.error`, which is about the agent failing at something the turn asked
-  // for. The two are distinct frame kinds on purpose, so a client can render one without guessing at the other.
-  const frame = parseFrame(
-    "error",
-    JSON.stringify({
-      code: "disk_quota",
-      message: "the session's worktree holds 15.0 GB, over the 10 GB soft cap",
-      size_kib: 15728640,
-      limit_gb: 10,
-    }),
-  );
-  assert.deepEqual(frame, {
-    type: "session-error",
-    code: "disk_quota",
-    message: "the session's worktree holds 15.0 GB, over the 10 GB soft cap",
-  });
-  // The two extra keys are the server's own record of the measurement; a screen shows the sentence, so they
-  // are not carried into the frame at all.
-  assert.deepEqual(
-    Object.keys(frame as object).sort(),
-    ["code", "message", "type"],
-    "the frame carries what the block draws and nothing else",
-  );
-
-  const transcript = new Transcript();
-  assert.deepEqual(transcript.apply(frame as Frame), [
-    {
-      op: "session-error",
-      code: "disk_quota",
-      message: "the session's worktree holds 15.0 GB, over the 10 GB soft cap",
-    },
-  ]);
-  // No message block and no tool block: it is not part of a message, and a turn that was ended has nothing to
-  // fold it into.
-  assert.deepEqual(transcript.order(), []);
-  assert.deepEqual(transcript.toolOrder(), []);
-});
-
-test("a machine policy's event with no code or no sentence is dropped", () => {
-  // The code is what a client groups by and the sentence is what the operator reads; a frame missing either has
-  // nothing to draw, so it is dropped like any other malformed frame rather than shown as a blank block.
-  for (const payload of [
-    JSON.stringify({}),
-    JSON.stringify({ code: "disk_quota" }),
-    JSON.stringify({ message: "it was too big" }),
-    JSON.stringify({ code: "", message: "it was too big" }),
-    JSON.stringify({ code: "disk_quota", message: "" }),
-    JSON.stringify({ code: 7, message: "it was too big" }),
-  ]) {
-    assert.equal(parseFrame("error", payload), null, payload);
-  }
-  assert.equal(parseFrame("error", "not json"), null);
-  assert.equal(parseFrame("error", "[]"), null);
-});
-
-test("10k deltas are 10k appends into one block, never a re-render", () => {
-  const transcript = new Transcript();
-  const piece = "0123456789";
-  const total = 10_000;
-  let appends = 0;
-  let replacements = 0;
-  let createdAt = 0;
-  let written = "";
-  for (let index = 0; index < total; index += 1) {
-    const changes = transcript.apply(delta("m1", "text", piece));
-    for (const change of changes) {
-      if (change.op === "message") {
-        createdAt += 1;
-      } else if (change.op === "delta") {
-        appends += 1;
-        written += change.text;
-      } else {
-        replacements += 1;
-      }
-    }
-  }
-  assert.equal(createdAt, 1, "one message id is one block");
-  assert.equal(appends, total, "one delta is one append");
-  assert.equal(replacements, 0, "a delta never replaces what is already on screen");
-  assert.equal(written, piece.repeat(total), "the appends reconstruct the message exactly");
-  assert.deepEqual(transcript.order(), ["m1"]);
-});
-
 test("a project's refusal is its sentence alone, and every other answer keeps its code", () => {
   // the project's refusals are about the project, and the story asks the page to explain them in
   // one sentence rather than to show a code the phone cannot act on. The codes are the contract and
@@ -919,217 +465,6 @@ test("the project refusals are four codes, not one code and four sentences", () 
       "worktree_config_enabled",
     ],
   );
-});
-
-test("a coalesced delta renders exactly like the deltas it replaced", () => {
-  //  merges the deltas of one message and kind inside one commit into one row. The page must not be
-  // able to tell: a delta is one appended text node, so one frame of the whole sentence and three frames of
-  // its parts are the same block, the same order and the same text (ADR-0018).
-  const many = new Transcript();
-  const split = ["The shell is ", "the session screen ", "and the list."].flatMap((text) =>
-    many.apply(delta("m1", "text", text)),
-  );
-  const one = new Transcript();
-  const merged = one.apply(delta("m1", "text", "The shell is the session screen and the list."));
-
-  assert.equal(appended(split, "m1", "text"), appended(merged, "m1", "text"));
-  assert.deepEqual(many.order(), one.order(), "one message is one block either way");
-  assert.equal(many.order().length, 1, "three deltas made more than one block");
-});
-
-test("the writer's merged payload is a frame the page parses", () => {
-  // The seam between the two halves of "the transcript is identical": the coalescer re-serialises a merged
-  // row's payload (`events::Delta`, field order `message_id`, `kind`, `text`), and this is that exact byte
-  // shape going through the renderer's own parser. Without it, each half could be right and the pair wrong.
-  const frame = parseFrame("message.delta", '{"message_id":"m1","kind":"text","text":"a b"}');
-  assert.notEqual(frame, null, "the coalescer's payload is not a delta frame");
-  const transcript = new Transcript();
-  const changes = transcript.apply(frame as Frame);
-  assert.equal(appended(changes, "m1", "text"), "a b");
-  // And a thinking frame lands in its own node, never in the text one — the merge must not blur the two.
-  const thinking = transcript.apply(delta("m1", "thinking", "hmm"));
-  assert.equal(appended(thinking, "m1", "text"), "", "a thinking delta became text");
-  assert.equal(appended(thinking, "m1", "thinking"), "hmm");
-});
-
-// A turn boundary's frame, which is what a turn number is derived from.
-function boundary(kind: "start" | "end"): Frame {
-  return { type: "boundary", boundary: kind };
-}
-
-// The turn number a boundary change names.
-function turnOf(changes: Change[]): number {
-  const change = changes[0];
-  assert.ok(change !== undefined && change.op === "boundary", "the change is not a boundary");
-  return change.turn;
-}
-
-test("a windowed transcript numbers its turns like a whole-log one", () => {
-  // the page numbers a turn from the `turn.start` frames it has seen. A replay that starts at the
-  // 50th most recent message has seen none of the turns before it, so without the frame's `turns_before`
-  // the first turn on screen would be labelled "turn 1" while the log says turn 40.
-  const whole = new Transcript();
-  const wholeTurns = [1, 2, 3, 4].map(() => turnOf(whole.apply(boundary("start"))));
-
-  const windowed = new Transcript();
-  windowed.setTurnBase(3);
-  const windowedTurns = [1, 2].map(() => turnOf(windowed.apply(boundary("start"))));
-
-  assert.deepEqual(wholeTurns, [1, 2, 3, 4]);
-  assert.deepEqual(
-    windowedTurns,
-    [4, 5],
-    "a truncated replay renumbered its turns from one",
-  );
-});
-
-test("a truncation frame names a cursor and how many turns it skipped", () => {
-  assert.deepEqual(parseTruncated('{"before_seq":41,"turns_before":3}'), {
-    beforeSeq: 41,
-    turnsBefore: 3,
-  });
-  // A frame with no usable cursor has nothing to offer a page request, so it is dropped.
-  for (const data of ["", "{}", '{"before_seq":0}', '{"before_seq":"41"}', "not json", "[]"]) {
-    assert.equal(parseTruncated(data), null, `${data} was accepted as a cursor`);
-  }
-  // A missing turn count is 0, not a refusal: it is wrong about labels, not about content.
-  assert.deepEqual(parseTruncated('{"before_seq":7}'), { beforeSeq: 7, turnsBefore: 0 });
-});
-
-test("a history path carries the cursor and the page size", () => {
-  assert.equal(
-    historyPath(LOCAL_HOST, "0123456789abcdef", 41),
-    `/api/sessions/0123456789abcdef/events/history?before=41&limit=${HISTORY_PAGE_LIMIT}`,
-  );
-  // The page size the button sends is the server's own default, so the two cannot drift.
-  assert.equal(HISTORY_PAGE_LIMIT, 200);
-});
-
-test("a page folded at its own turn base continues the live transcript's numbering", () => {
-  // The two halves of "load earlier" meeting: the live model has already numbered its turns from the
-  // truncation frame, and the page that is prepended to it must end where the live transcript begins.
-  const live = new Transcript();
-  live.setTurnBase(5);
-  assert.equal(turnOf(live.apply(boundary("start"))), 6);
-
-  const page = new Transcript();
-  page.setTurnBase(3);
-  const pageTurns = [1, 2].map(() => turnOf(page.apply(boundary("start"))));
-  assert.deepEqual(pageTurns, [4, 5], "the page did not end where the live transcript began");
-});
-
-test("a tool.end carries the verdict, the duration and the output's own address", () => {
-  // the three keys, and the two ways a frame can arrive without them: a row written before they
-  // existed (a durable log) and a producer whose store refused the file.
-  assert.deepEqual(
-    parseFrame(
-      "tool.end",
-      '{"tool_id":"tool-1","name":"bash","output":"hello\\n","status":"error",' +
-        '"duration_ms":1234,"output_ref":"/api/sessions/0123456789abcdef/tool-output/tool-1"}',
-    ),
-    {
-      type: "tool-end",
-      toolId: "tool-1",
-      output: "hello\n",
-      status: "error",
-      durationMs: 1234,
-      outputRef: "/api/sessions/0123456789abcdef/tool-output/tool-1",
-      images: [],
-    },
-  );
-  // A duration that is not a whole number of milliseconds is not a duration: both refusals are the same
-  // rule the picture indices follow (`count`), so a `1.5` renders as "the log did not say" rather than "1.5s".
-  const fractional = parseFrame(
-    "tool.end",
-    '{"tool_id":"tool-1","output":"x","status":"ok","duration_ms":1.5}',
-  );
-  assert.deepEqual(fractional, {
-    type: "tool-end",
-    toolId: "tool-1",
-    output: "x",
-    status: "ok",
-    durationMs: null,
-    outputRef: null,
-    images: [],
-  });
-  // The change the DOM half applies, in one object: no second frame can update a tool block.
-  const transcript = new Transcript();
-  transcript.apply({
-    type: "tool-start",
-    toolId: "tool-1",
-    name: "bash",
-    arguments: "ls",
-  });
-  const [change] = transcript.apply({
-    type: "tool-end",
-    toolId: "tool-1",
-    output: "preview",
-    status: "ok",
-    durationMs: 20,
-    outputRef: "/api/sessions/0123456789abcdef/tool-output/tool-1",
-    images: [],
-  });
-  assert.deepEqual(change, {
-    op: "tool-end",
-    toolId: "tool-1",
-    output: "preview",
-    status: "ok",
-    durationMs: 20,
-    outputRef: "/api/sessions/0123456789abcdef/tool-output/tool-1",
-    images: [],
-  });
-});
-
-test("a tool.end names the pictures its result carried, and one it cannot link is dropped", () => {
-  // the frame carries the block's index, pi's mime and the path that serves the bytes — never a byte of
-  // the picture, for the reason a tool's output is a file (the log is replayed on every reconnect).
-  const payload = JSON.stringify({
-    tool_id: "call_1",
-    name: "read",
-    output: "Read image file [image/png][image]",
-    status: "ok",
-    duration_ms: 73,
-    output_ref: "/api/sessions/s/tool-output/call_1",
-    images: [
-      { index: 1, mime: "image/png", output_ref: "/api/sessions/s/tool-image/call_1/1" },
-      // No path: there is nothing to link, so it is dropped rather than drawn as a dead anchor.
-      { index: 2, mime: "image/png" },
-      // Not an object at all.
-      "image",
-      // No index: the pair the frame is keyed by is incomplete.
-      { mime: "image/png", output_ref: "/api/sessions/s/tool-image/call_1/3" },
-    ],
-  });
-  const frame = parseFrame("tool.end", payload);
-  assert.deepEqual(frame, {
-    type: "tool-end",
-    toolId: "call_1",
-    output: "Read image file [image/png][image]",
-    status: "ok",
-    durationMs: 73,
-    outputRef: "/api/sessions/s/tool-output/call_1",
-    images: [{ index: 1, mime: "image/png", outputRef: "/api/sessions/s/tool-image/call_1/1" }],
-  });
-  // The transcript hands the list to the page unchanged: a picture is nothing the model folds or counts.
-  const transcript = new Transcript();
-  transcript.apply({ type: "tool-start", toolId: "call_1", name: "read", arguments: "{}" });
-  const changes = transcript.apply(frame as Frame);
-  assert.deepEqual(changes, [
-    {
-      op: "tool-end",
-      toolId: "call_1",
-      output: "Read image file [image/png][image]",
-      status: "ok",
-      durationMs: 73,
-      outputRef: "/api/sessions/s/tool-output/call_1",
-      images: [{ index: 1, mime: "image/png", outputRef: "/api/sessions/s/tool-image/call_1/1" }],
-    },
-  ]);
-  // And `images` being something other than a list is the empty list, not a crash: a frame is text off a wire.
-  for (const wrong of [JSON.stringify({ tool_id: "call_1", images: {} }), JSON.stringify({ tool_id: "call_1", images: 7 })]) {
-    const parsed = parseFrame("tool.end", wrong);
-    assert.deepEqual((parsed as { images: unknown }).images, [], wrong);
-  }
 });
 
 test("the Internet-access phrase is two words, and neither promises a route", () => {
@@ -1449,15 +784,9 @@ test("the strategy picker defaults to ff-only, and its words are the contract's"
   assert.deepEqual([...STRATEGY_WORDS], ["ff-only", "merge", "squash"]);
 });
 
-test("the sheet's two prompt notices and its empty list are sentences with tests", () => {
-  // Every sentence the sheet shows is a rule in this file (D2), including the three that used to be literals in
-  // `main.ts`: a notice after each prompt, and the line an empty `files[]` shows.
-  assert.ok(COMMIT_ASKED.includes("commit"), COMMIT_ASKED);
-  assert.ok(COMMIT_ASKED.includes("turn"), COMMIT_ASKED);
-  assert.ok(RESOLVE_ASKED.includes("conflicts"), RESOLVE_ASKED);
-  assert.notEqual(COMMIT_ASKED, RESOLVE_ASKED);
-  // Both name the retry, because the Merge button is disabled by the `running` row the 202 produced.
-  assert.ok(COMMIT_ASKED.includes("merge again") && RESOLVE_ASKED.includes("merge again"));
+test("the sheet's empty list is a sentence with a test", () => {
+  // Every sentence the sheet shows is a rule in this file (D2). The line an empty `files[]` shows used to be a
+  // literal in `main.ts`; the two prompt notices that sat beside it went with the prompt route (ADR-0147 D5).
   assert.ok(NOTHING_COMMITTED.includes("committed"), NOTHING_COMMITTED);
   // The empty-list line is not an error: an empty branch is a state, and the merge of it is a no-op.
   assert.ok(!NOTHING_COMMITTED.includes("error"));
@@ -1471,20 +800,6 @@ test("a conflict names its paths, and an empty list says git named none", () => 
   assert.ok(none !== null && none.includes("no path"), `${none}`);
   // The two shapes are different sentences: "git named none" is not "no list came back".
   assert.notEqual(conflictLine([]), conflictLine(null));
-});
-
-test("the two prompts are the sentences the ADRs fixed, and they are not each other", () => {
-  // ADR-0065 D4 named the commit prompt when it built `409 dirty_worktree`; the shortcut sends that sentence, so a
-  // third spelling is exactly what this test forbids.
-  assert.equal(
-    COMMIT_PROMPT,
-    "Commit every change in the working tree, with a message that describes it, and tell me the commit's hash.",
-  );
-  // ADR-0064 D10 left the Resolve affordance; item 12 says what it does, and the prompt says the same.
-  assert.ok(RESOLVE_PROMPT.includes("conflicts"), RESOLVE_PROMPT);
-  assert.ok(RESOLVE_PROMPT.includes("commit"), RESOLVE_PROMPT);
-  assert.notEqual(COMMIT_PROMPT, RESOLVE_PROMPT);
-  assert.notEqual(COMMIT_LABEL, RESOLVE_LABEL);
 });
 
 test("a merge names the target, the strategy and an abbreviated commit", () => {
@@ -1544,23 +859,6 @@ test("one session's routes are spelled once, for the machine that owns it", () =
   assert.equal(sessionPath(LOCAL_HOST, id), `/api/sessions/${id}`);
   assert.equal(sessionPath("workshop", id), `/api/hosts/workshop/sessions/${id}`);
   assert.equal(streamPath("workshop", id), `/api/hosts/workshop/sessions/${id}/events`);
-  assert.equal(
-    historyPath("workshop", id, 41),
-    `/api/hosts/workshop/sessions/${id}/events/history?before=41&limit=${HISTORY_PAGE_LIMIT}`,
-  );
-});
-
-test("a path the server computed is re-rooted at the machine that wrote it", () => {
-  const ref = "/api/sessions/0123456789abcdef/tool-output/tool-1";
-  // This machine's own: byte for byte, because that is the path the server already made.
-  assert.equal(hostRef(LOCAL_HOST, ref), ref);
-  assert.equal(
-    hostRef("workshop", ref),
-    "/api/hosts/workshop/sessions/0123456789abcdef/tool-output/tool-1",
-  );
-  // Something that is not an `/api/` path is not a reference this page can re-root, and guessing would invent a
-  // route: it is left alone.
-  assert.equal(hostRef("workshop", "https://example.invalid/x"), "https://example.invalid/x");
 });
 
 test("a session's page names its machine, and the address reads back", () => {

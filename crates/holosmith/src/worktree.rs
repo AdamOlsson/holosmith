@@ -45,7 +45,7 @@
 //! one blocks a worker for as long as git takes.
 //!
 //! Nothing here logs. A failure answers a [`GitError`], whose sentence is what the row's
-//! `status_reason` and the transcript show the operator.
+//! `status_reason` shows the operator.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -730,7 +730,7 @@ pub struct Ensured {
 ///
 /// Two parts, because both are the operator's: `command` is what ran (the repository and the arguments,
 /// so a session's failure names its own project) and `detail` is git's answer. The sentence reaches the
-/// row's `status_reason` and the transcript, so it is written to be read rather than parsed.
+/// row's `status_reason`, so it is written to be read rather than parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitError {
     pub command: String,

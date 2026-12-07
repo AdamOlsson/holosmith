@@ -2,9 +2,9 @@ deploy: mode: upgrade
 deploy: build: skipped (the artifact is --binary's, so nothing was built: @ARTIFACT@)
 deploy: preflight: ok <preflight>
 deploy: images: skipped (a hub builds no images: it runs no containers, so there is nothing for it to build)
-deploy: smoke: skipped (a plan runs nothing: @ARTIFACT@ is proven by a session, a recorded turn and the frames they assert, and a plan starts no container)
-deploy: drain: skipped (a plan drains nothing: no turn was waited for and no session was stopped)
-deploy: tree: changed (a plan: 7 writes under @TREE@ and beside the config)
+deploy: smoke: skipped (a plan runs nothing: @ARTIFACT@ is proven by a session, its terminal's bytes and its exit, and a plan starts no container)
+deploy: drain: skipped (a plan drains nothing: no running row was waited for and no idle session was stopped)
+deploy: tree: changed (a plan: 6 writes under @TREE@ and beside the config)
 deploy: release: changed (a plan: releases/@TAG@/holosmith, from this artifact (sha256 @DIGEST@))
 deploy: switch: changed (a plan: current -> releases/@TAG@)
 deploy: restart: skipped (a plan restarts nothing: systemctl --user restart holosmith.service is the one command it would run)

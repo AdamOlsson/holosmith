@@ -182,7 +182,7 @@ impl RepoError {
     /// A SQLite failure during `operation`: the name of the public method whose statement
     /// failed.
     ///
-    /// `pub(crate)`: `push::repository` reuses this error as its own, the way
+    /// `pub(crate)`: a repository outside this module reuses this error as its own, the way
     /// `events::repository` does, so the crate keeps one repository error rather than two shapes of
     /// "a statement failed".
     pub(crate) fn sqlite(operation: &'static str, source: rusqlite::Error) -> Self {

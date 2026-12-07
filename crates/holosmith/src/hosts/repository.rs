@@ -1,8 +1,8 @@
 //! Every statement that reads or writes a `hosts` row (spec items 4 and 16).
 //!
 //! The repository borrows the open `Database`'s connection rather than owning one, exactly as `sessions`, `events`
-//! and `push_subscriptions` do, and this file is the only one with a `hosts` statement — a test below walks `src/**`
-//! and fails if one appears anywhere else (`crate::sql::guard`, the shared matcher).
+//! and `terminal_chunks` do, and this file is the only one with a `hosts` statement — a test below walks `src/**` and
+//! fails if one appears anywhere else (`crate::sql::guard`, the shared matcher).
 //!
 //! Four statements and one rule. The rule is [`HostRepository::upsert`]'s: **a name is the identity**, so a
 //! registration of a name that is already there replaces its URL, its reach and its error rather than adding a
@@ -59,7 +59,7 @@ impl<'a> HostRepository<'a> {
     /// Store `host` and answer the row as it now stands.
     ///
     /// The answer is a `SELECT` rather than the value that was passed in, for the reason
-    /// [`crate::push::repository`]'s upsert gives one table over: a caller that reported what it meant to write would
+    /// The events repository's `insert_batch` gives one table over: a caller that reported what it meant to write would
     /// be describing a row the table may not hold.
     pub fn upsert(&self, host: &Host) -> Result<Host, RepoError> {
         let sqlite = |error| RepoError::sqlite("upsert", error);

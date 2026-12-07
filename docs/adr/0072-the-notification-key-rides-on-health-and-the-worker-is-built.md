@@ -1,5 +1,8 @@
 # The notification key rides on health, and the worker is a built file
 
+**Its subject is gone (ADR-0147):** with no turn to notify about, the VAPID pair, the subscription routes and
+`/api/health`'s `application_server_key` are deleted. The `push_subscriptions` table stays dead for one release.
+
 This is item 11's browser half. /ADR-0071 built the wire — the two routes, the `push_subscriptions` table,
 the four `kind` words, the 20-second threshold, the stream rule, and a VAPID-signed RFC 8291 message whose plaintext
 is `{host, session_id, kind}` and never content. What was missing was the app the wire talks to: no manifest, no

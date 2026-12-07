@@ -1,7 +1,8 @@
-//! `abort_grace`: the one duration in the config file.
+//! The config file's one duration grammar: a unit-suffixed value (`10s`, `1500ms`, `2m`), never a bare number, whose
+//! unit would be a guess.
 //!
-//! The spec writes it as "10 s", not as `abort_grace_s`, so the file spells the unit out
-//! (`10s`, `1500ms`, `2m`). A bare number is refused: its unit would be a guess.
+//! No config key carries it any more — `abort_grace` went with the ladder that waited it out (ADR-0147) — but it is
+//! what `holosmith drain --wait` parses, so the grammar stays and a second duration syntax on the wire is not invented.
 
 use std::fmt;
 use std::str::FromStr;
@@ -30,8 +31,7 @@ impl Duration {
     }
 }
 
-/// The runtime's own span, so a caller that waits (`abort_grace`'s ladder) does not have to know
-/// the config's representation.
+/// The runtime's own span, so a caller that waits (`drain --wait`) does not have to know the config's representation.
 impl From<Duration> for std::time::Duration {
     fn from(config: Duration) -> Self {
         Self::from_millis(config.millis())

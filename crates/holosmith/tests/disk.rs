@@ -37,8 +37,6 @@ const ORIGIN: &str = "http://localhost:8080";
 
 const BODY: &str = r#"{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}"#;
 
-const PROMPT: &str = r#"{"prompt":"read the app shell"}"#;
-
 /// The floor every test that wants one uses: `Config::default().min_free_gb`.
 const FLOOR: u64 = 20;
 
@@ -119,7 +117,7 @@ fn floored_state(dir: &TempDir, df: PathBuf, min_free_gb: u64) -> AppState {
         df,
         // The soft cap's program; this test is about `df`.
         du: PathBuf::from("du"),
-        // The Web Push sender's; this test is about `df` too.
+        // The key proxy's; this test is about `df` too.
         openssl: PathBuf::from("openssl"),
         ..Tools::default()
     };
@@ -141,16 +139,6 @@ async fn post_resume(addr: SocketAddr, id: &str) -> Response {
         "POST /api/sessions/{id}/resume HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
          Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: 0\r\n\
          Connection: close\r\n\r\n"
-    );
-    request(addr, &text).await
-}
-
-async fn post_prompt(addr: SocketAddr, id: &str) -> Response {
-    let text = format!(
-        "POST /api/sessions/{id}/prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
-         Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n{PROMPT}",
-        PROMPT.len()
     );
     request(addr, &text).await
 }
@@ -248,7 +236,7 @@ async fn the_boot_and_the_request_paths_read_one_number() {
             df: df.clone(),
             // The soft cap's program; this test is about `df`.
             du: PathBuf::from("du"),
-            // The Web Push sender's; this test is about `df` too.
+            // The key proxy's; this test is about `df` too.
             openssl: PathBuf::from("openssl"),
             ..Tools::default()
         },
@@ -279,7 +267,7 @@ async fn the_boot_and_the_request_paths_read_one_number() {
         df,
         // The soft cap's program; this test is about `df`.
         du: PathBuf::from("du"),
-        // The Web Push sender's; this test is about `df` too.
+        // The key proxy's; this test is about `df` too.
         openssl: PathBuf::from("openssl"),
         ..Tools::default()
     };
@@ -381,38 +369,6 @@ async fn a_replay_of_a_key_that_names_a_row_answers_the_row_not_the_floor() {
 }
 
 #[tokio::test]
-async fn a_turn_that_is_already_running_settles_when_the_floor_is_crossed() {
-    let _one = one_at_a_time().await;
-    let dir = TempDir::new("disk-turn");
-    let (df, answer_path) = stand_in(&dir, 500);
-    let state = floored_state(&dir, df, FLOOR);
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-
-    let id = created_id(&post_create(served.addr, "disk-floor-turn").await);
-    wait_status(&state, &id, Status::Idle).await;
-
-    let prompted = post_prompt(served.addr, &id).await;
-    assert_eq!(prompted.status, 202, "{}", prompted.body);
-    // The floor is crossed **while** the turn is in flight, which is the only version of this that means
-    // anything: the row is `running` at the moment the answer is planted, so everything after it happens under a
-    // machine that would refuse a new start. Nothing about a running turn reads the disk, so the turn settles by
-    // itself — the story's fourth line as a measurement.
-    wait_status(&state, &id, Status::Running).await;
-    plant(&answer_path, 5);
-    wait_status(&state, &id, Status::Idle).await;
-
-    // The turn ended in its own state rather than the floor's: an interrupted turn would be `error` (or
-    // `stopped`), and the same machine still refuses the next *start*.
-    assert_eq!(row(&state, &id).status, Status::Idle);
-    assert_floor(
-        &post_create(served.addr, "disk-floor-turn-2").await,
-        5,
-        &state.config.data_root,
-    );
-    served.finish().await.expect("a clean shutdown");
-}
-
-#[tokio::test]
 async fn a_floor_of_zero_is_no_floor() {
     let _one = one_at_a_time().await;
     // ADR-0068: `min_free_gb = 0` is legal and means "no floor", because the comparison is `available >= min`.
@@ -448,7 +404,7 @@ async fn a_stub_run_is_not_measured_at_all() {
         df,
         // The soft cap's program; this test is about `df`.
         du: PathBuf::from("du"),
-        // The Web Push sender's; this test is about `df` too.
+        // The key proxy's; this test is about `df` too.
         openssl: PathBuf::from("openssl"),
         ..Tools::default()
     };
@@ -510,7 +466,7 @@ async fn a_floor_of_zero_does_not_need_a_df_at_all() {
         df: PathBuf::from("/nonexistent-holosmith-df"),
         // The soft cap's program; this test is about `df`.
         du: PathBuf::from("du"),
-        // The Web Push sender's; this test is about `df` too.
+        // The key proxy's; this test is about `df` too.
         openssl: PathBuf::from("openssl"),
         ..Tools::default()
     };

@@ -15,16 +15,14 @@ use std::time::Duration;
 
 use axum::http::Method;
 use holosmith::backend::{Backends, Call, Provisioned, SessionBackend, Step};
-use holosmith::config::{Config, Duration as ConfigDuration};
+use holosmith::config::Config;
 use holosmith::container::ContainerSettings;
-use holosmith::deleter::DELETED;
 use holosmith::http::error::{BAD_CLIENT, NOT_FOUND, UNSAVED_WORK};
 use holosmith::http::{self, AppState, Guards, RouteKind};
-use holosmith::ladder::Ending;
 use holosmith::provisioner::Provisioner;
 use holosmith::runtime::Backend;
 use holosmith::sessions::state::{Transitioner, Trigger};
-use holosmith::sessions::{NewSession, Session, SessionTurn, Status};
+use holosmith::sessions::{NewSession, Session, Status};
 use serde_json::Value;
 
 mod support;
@@ -38,15 +36,6 @@ const GRACE: Duration = Duration::from_millis(100);
 const ORIGIN: &str = "http://localhost:8080";
 
 const BODY: &str = r#"{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}"#;
-
-/// A config whose grace is short enough that a test can watch the ladder's rung 2 without waiting ten
-/// seconds for a turn that will never settle.
-fn impatient_grace(millis: u64) -> Config {
-    Config {
-        abort_grace: ConfigDuration::from_millis(millis),
-        ..Config::default()
-    }
-}
 
 async fn post_create(addr: SocketAddr, key: &str) -> Response {
     let text = format!(
@@ -119,12 +108,6 @@ fn kept(response: &Response) -> Value {
 fn row(state: &AppState, id: &str) -> Option<Session> {
     let database = state.database.lock().expect("the lock is not poisoned");
     database.sessions().get(id).expect("the row reads")
-}
-
-/// The row and the turn it is running: what a ladder is handed, and what it ends.
-fn turn(state: &AppState, id: &str) -> Option<SessionTurn> {
-    let database = state.database.lock().expect("the lock is not poisoned");
-    database.sessions().turn(id).expect("the row reads")
 }
 
 async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -496,136 +479,6 @@ async fn a_delete_after_the_removal_is_not_found() {
     // repeat is a 202 (above), and once it is gone it is a 404. Never a partial state, never a 500.
     let after = delete(served.addr, &id, "").await;
     assert_envelope(&after, 404, NOT_FOUND);
-}
-
-#[tokio::test]
-async fn a_delete_ends_a_running_turn_before_it_snapshots() {
-    let dir = TempDir::new("delete-running");
-    let stub = fast_stub();
-    let state = with_stub(state_in(&dir, impatient_grace(100)), stub.clone());
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-    let id = created_id(&post_create(served.addr, "delete-running").await);
-    wait_status(&state, &id, Status::Idle).await;
-
-    // A running turn nobody will settle. The row is the table's, so the ladder's rung 2 is what ends
-    // it — which is the path this test is about: the snapshot must not race an agent still writing.
-    drive(&state, &id, Trigger::Prompt, None).await;
-
-    let accepted = delete(served.addr, &id, "").await;
-    assert_deleting(&accepted, &id);
-    wait_gone(&state, &id).await;
-
-    // The order is the decision: ask the agent, kill the container, snapshot, remove. A snapshot
-    // before the turn ended would be a snapshot of a moving tree.
-    assert_eq!(
-        lifecycle(&stub),
-        [
-            Call::ClearQueue,
-            Call::Abort,
-            // `Stopper` snapshots before every stop, then the delete takes its own snapshot
-            // after the turn ended (the reason the two are separate calls).
-            Call::Snapshot,
-            Call::Stop,
-            Call::Snapshot,
-            Call::Delete,
-        ]
-    );
-}
-
-#[tokio::test]
-async fn the_ladder_ends_a_turn_without_bringing_the_session_back() {
-    // `Ladder::end_turn` is the delete's half of the abort ladder, and the difference from
-    // `climb` is the whole point: a session that is about to be removed must not be provisioned
-    // first. and climb the same routine, so this is where its contract is pinned.
-    let dir = TempDir::new("delete-end-turn");
-    let stub = fast_stub();
-    let state = with_stub(state_in(&dir, impatient_grace(100)), stub.clone());
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-    let id = created_id(&post_create(served.addr, "delete-end-turn").await);
-    wait_status(&state, &id, Status::Idle).await;
-    drive(&state, &id, Trigger::Prompt, None).await;
-    let running = turn(&state, &id).expect("the session exists");
-    let after_create = stub.calls().len();
-
-    let ending = state
-        .ladder()
-        .end_turn(&running.session, running.turn, DELETED)
-        .await;
-
-    assert_eq!(ending, Ending::Forced, "the hung turn was not forced");
-    let stopped = row(&state, &id).expect("the session exists");
-    assert_eq!(stopped.status, Status::Stopped);
-    assert_eq!(
-        stopped.status_reason.as_deref(),
-        Some(DELETED),
-        "rung 2 records the caller's reason"
-    );
-    // Nothing was brought back: the calls after the create's provisioning are the ladder's own, and
-    // no provisioning step follows them.
-    let after_end: Vec<Call> = stub.calls()[after_create..]
-        .iter()
-        .copied()
-        .filter(|call| !matches!(call, Call::Provision(_) | Call::Undo(_)))
-        .collect();
-    assert_eq!(
-        after_end,
-        [Call::ClearQueue, Call::Abort, Call::Snapshot, Call::Stop]
-    );
-    // The other half of "without bringing the session back": no transition leaves `stopped`, so the
-    // only event after the forced stop is the stop itself.
-    let resumed: Vec<String> = {
-        let database = state.database.lock().expect("the lock is not poisoned");
-        database
-            .events()
-            .read_since(&id, 0, 200)
-            .expect("the log reads")
-            .into_iter()
-            .filter(|event| event.payload.contains(r#""from":"stopped""#))
-            .map(|event| event.payload)
-            .collect()
-    };
-    assert!(
-        resumed.is_empty(),
-        "the ladder resumed the session it had just stopped: {resumed:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_failing_snapshot_on_a_running_session_stops_the_turn_and_still_refuses() {
-    // The one case where a refusal is *not* harmless, pinned rather than assumed: the spec's order is
-    // "abort if running; snapshot", so by the time the snapshot fails the turn is over and rung 2 has
-    // written `running -> stopped` with the delete's own reason. The work is lost because it could not
-    // be saved, and the row says so — what the operator must *not* get is a 409 that claims nothing
-    // happened while the session sits stopped behind it.
-    let dir = TempDir::new("delete-running-unsaved");
-    let stub = fast_stub().failing_snapshot();
-    let state = with_stub(state_in(&dir, impatient_grace(100)), stub.clone());
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-    let id = created_id(&post_create(served.addr, "delete-running-unsaved").await);
-    wait_status(&state, &id, Status::Idle).await;
-    drive(&state, &id, Trigger::Prompt, None).await;
-
-    let refused = delete(served.addr, &id, "").await;
-    assert_envelope(&refused, 409, UNSAVED_WORK);
-
-    let session = row(&state, &id).expect("the session was not removed");
-    assert_eq!(session.status, Status::Stopped, "{}", refused.body);
-    assert_eq!(
-        session.status_reason.as_deref(),
-        Some(DELETED),
-        "the row does not say why it stopped"
-    );
-    // …and nothing was removed: the session is still there, `stopped`, and resumable.
-    assert_eq!(
-        lifecycle(&stub),
-        [
-            Call::ClearQueue,
-            Call::Abort,
-            Call::Snapshot,
-            Call::Stop,
-            Call::Snapshot,
-        ]
-    );
 }
 
 #[tokio::test]

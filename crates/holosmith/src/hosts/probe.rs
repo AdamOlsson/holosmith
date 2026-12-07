@@ -15,7 +15,7 @@
 //! goes quiet never closes its stdout, so nothing here may read to EOF before the child has exited: the loop is
 //! `try_wait` against [`PROBE_TIMEOUT`], killing the child when the deadline passes, and only then is the output
 //! read. The answer is a health payload — a kilobyte at most — far inside a pipe's buffer, so the child cannot block
-//! writing it while this thread waits (`push::send` uses files for the same reason: its answer is bounded too, and
+//! writing it while this thread waits (`relay` uses files for the same reason: its answer is bounded too, and
 //! what it cannot do is *read* a pipe that will not end).
 //!
 //! **Three outcomes, not two.** `Healthy` is the row's reward; `Unreachable` is "nothing answered" and becomes a row
@@ -335,7 +335,7 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    const PAYLOAD: &str = r#"{"name":"holosmith","version":"0.1.0","role":"server","uptime_s":7,"preview_origin":"http://localhost:8081","application_server_key":null}"#;
+    const PAYLOAD: &str = r#"{"name":"holosmith","version":"0.1.0","role":"server","uptime_s":7,"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}"#;
 
     fn answer(status: &str, body: &str) -> Vec<u8> {
         format!(

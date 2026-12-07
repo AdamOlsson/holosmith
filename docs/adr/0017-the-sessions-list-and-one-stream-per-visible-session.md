@@ -1,5 +1,9 @@
 # The list object, one stream per visible session, and where the form's default comes from
 
+**One claim is now false (ADR-0147):** the sentence below about a replay carrying "since ADR-0033 the newest
+`history_window` messages" describes a window there is no longer a cut for. A session's log holds only
+`session.status` and `error` rows, so a replay carries all of it.
+
  An earlier change shipped an app shell that renders the health payload and nothing else. This is the story
 that makes the product usable at all: the operator has to see the sessions the machine holds and
 start one from a phone. The spec settles what the screen shows (item 2's Internet-access checkbox,

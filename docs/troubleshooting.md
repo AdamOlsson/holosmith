@@ -60,7 +60,7 @@ report ending `refused`; a **failed phase** is its line in `<data>/deploy.log` a
 - **`health`** — a restarted release that did not answer in twenty seconds. An upgrade puts `current` back once and
   polls again; a rollback does not guess. `journalctl --user -u holosmith.service` says what it printed, and the line
   names the log.
-- **after a drain** — the machine stays **draining** (reads answer, creates and prompts refuse `503 draining`) and the
+- **after a drain** — the machine stays **draining** (reads answer, a create or a resume refuses `503 draining`) and the
   line says so: `systemctl --user restart holosmith.service` is the one thing that clears it.
 
 ## When something refuses

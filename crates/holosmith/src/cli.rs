@@ -379,7 +379,7 @@ pub enum ContainerAction {
     },
 }
 
-/// The five key subcommands.
+/// The four key subcommands.
 #[derive(Debug, Subcommand)]
 pub enum KeyAction {
     /// Read one provider's or one tool's key from stdin and store it, mode 0600.
@@ -403,11 +403,6 @@ pub enum KeyAction {
         /// The tool id (`linear`).
         tool: String,
     },
-    /// Make the machine's Web Push key pair, once: `<data>/secrets/vapid.toml`, mode 0600.
-    ///
-    /// A pair that is already there and valid is left alone, byte for byte — regenerating it would stop every push
-    /// subscription made against it — and a file that is there and is not a pair is refused rather than replaced.
-    Vapid,
 }
 
 /// The four config subcommands.
@@ -537,12 +532,6 @@ mod tests {
             Ok(Cmd::Config {
                 action: ConfigAction::Get { key }
             }) if key == "data_root"
-        ));
-        assert!(matches!(
-            parsed(&["key", "vapid"]),
-            Ok(Cmd::Key {
-                action: KeyAction::Vapid
-            })
         ));
         assert!(parsed(&["config", "get"]).is_err());
     }

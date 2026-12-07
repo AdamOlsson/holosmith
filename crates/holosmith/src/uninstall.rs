@@ -27,7 +27,7 @@
 //!
 //! # What it keeps, and why that is the interesting half
 //!
-//! The data root (`app.db`, every session's `session.log`, `secrets/keys.toml`, `secrets/vapid.toml`), the
+//! The data root (`app.db`, every session's `session.log`, `secrets/keys.toml`), the
 //! projects and their worktrees and branches, the images — and **the sessions' own containers and networks**.
 //! That last one is a decision rather than an omission: a session's `agents_<id>` network and `s_<id>` container
 //! belong to the row that describes them, so a boot's reconcile owns them (ADR-0053), and a plain `uninstall` that
@@ -642,7 +642,7 @@ fn data(config: &Config, tools: &Tools, machine: &dyn Machines, args: &Args) -> 
             what: What::Data,
             word: Word::Kept,
             sentence: format!(
-                "{} holds the database, every session's log and secrets/ (the provider keys and the VAPID pair), \
+                "{} holds the database, every session's log and secrets/ (the provider and tool keys), \
                  and the sessions' own containers and networks stay with them — `--purge` removes the data root",
                 root.display()
             ),

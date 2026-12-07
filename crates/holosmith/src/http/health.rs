@@ -22,7 +22,7 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest answer a probe reads before it gives up on the request being a health answer.
 const MAX_ANSWER: usize = 8 * 1024;
 
-/// Exactly eight keys, in this order. `target` and the rest of the build metadata stay on the
+/// Exactly seven keys, in this order. `target` and the rest of the build metadata stay on the
 /// startup line and in `version --json`: the host registration of item 4 reads name and
 /// version, and a key nobody reads is a promise about a shape.
 ///
@@ -31,18 +31,16 @@ const MAX_ANSWER: usize = 8 * 1024;
 /// and no second route. The alternative, injecting the value into the app shell, would break
 /// `case_app_shell`'s byte-for-byte comparison and would be a dynamic value in a static asset (ADR-0051).
 ///
-/// `application_server_key` is the sixth (ADR-0072): the Web Push pair's **public** half, which is what
-/// `pushManager.subscribe` needs and what nothing served before. `null` is a machine with no pair, and it is
-/// read at the moment of asking — a deploy between two page loads is answered truthfully by the
-/// second. The same argument as `preview_origin`'s: the page already asks this question, and a browser needs
-/// the value before it can subscribe.
+/// `machine_name` is the sixth (ADR-0079): what this machine calls itself, so a page can label its own row and a
+/// hub can read a peer's claim through the hop. It is the config key verbatim (`local` by default), not a derived
+/// name, because the registry's row name and the segment a forwarded call is built from are the same string one hop
+/// apart and only the operator can keep them equal.
 ///
-/// `machine_name` is the seventh (ADR-0079): what this machine calls itself in a notification's payload,
-/// so a page can label its own row with the name the phone will show and a hub can read a peer's claim through the
-/// hop. It is the config key verbatim (`local` by default), not a derived name, because the tap's path and the
-/// registry's row name are the same string one hop apart and only the operator can keep them equal.
+/// The Web Push key pair's public half (`application_server_key`) was the sixth until the notification channel
+/// retired: with no subscription there is nothing a browser needs a pair for (ADR-0147). **The key is gone and a
+/// payload from a release that still carries it parses**, because [`Answer`] simply does not name it.
 ///
-/// `draining` is the eighth and last: whether this process is refusing new work because it is waiting for its
+/// `draining` is the seventh and last: whether this process is refusing new work because it is waiting for its
 /// running turns before a restart ([`crate::drain`]). A refusal already says so itself —
 /// [`crate::http::error::ApiError::draining`] carries the `draining` code and a sentence naming the wait — so this
 /// key is not how a caller learns *why* its create was turned away; it is the state read with no request to be
@@ -57,7 +55,7 @@ const MAX_ANSWER: usize = 8 * 1024;
 /// fetches this payload before any screen draws, so `main.ts`'s `serviceSection` draws the drain from it and
 /// withholds the promote button while the bit is set.
 ///
-/// The eighth key is also the body's half of the expand/contract rule: [`Answer`] defaults it, so a hub probing a
+/// The last key is also the body's half of the expand/contract rule: [`Answer`] defaults it, so a hub probing a
 /// peer of the previous release reads a payload with seven keys and answers `false`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Health {
@@ -66,7 +64,6 @@ pub struct Health {
     pub role: Role,
     pub uptime_s: u64,
     pub preview_origin: String,
-    pub application_server_key: Option<String>,
     pub machine_name: String,
     pub draining: bool,
 }
@@ -76,7 +73,7 @@ impl Health {
     /// draining bit.
     ///
     /// The control is a parameter rather than a field of `Config` or `Runtime` because it belongs to neither: it is
-    /// [`crate::http::AppState`]'s, one clone of it per request, and passing it here is what keeps the eighth key the
+    /// [`crate::http::AppState`]'s, one clone of it per request, and passing it here is what keeps the last key the
     /// truth at the instant the request is answered.
     pub fn of(config: &Config, runtime: &Runtime, drain: &Control) -> Self {
         Self {
@@ -85,7 +82,6 @@ impl Health {
             role: config.role,
             uptime_s: runtime.uptime_s(),
             preview_origin: config.preview_origin.as_str().to_string(),
-            application_server_key: crate::vapid::public_key(&config.data_root),
             machine_name: config.machine_name.clone(),
             draining: drain.is_draining(),
         }
@@ -101,8 +97,8 @@ pub fn respond(health: &Health) -> Json<Health> {
 /// `holosmith status` prints, what [`crate::doctor`]'s port check asks about, what the host registry's probe
 /// registers a host by, and where that host's preview listener answers.
 ///
-/// Four fields originally, not six, because `application_server_key` is the app shell's business and `role` is this
-/// machine's config where a client reads it as a fact about the other machine. `name` joined because a
+/// Four fields originally, not five, because the app shell's own business is not a fact about the machine, and `role`
+/// is this machine's config where a client reads it as a fact about the other machine. `name` joined because a
 /// *third* caller does use it: `POST /api/hosts` refuses an answer whose payload is not a Holosmith's, and item 4
 /// spells that as "the reply must carry the Holosmith name and version fields". `preview_origin` joins
 /// for the same reason one step further out: the registry's row needs the peer's **preview** origin to forward
@@ -247,19 +243,19 @@ mod tests {
     }
 
     #[test]
-    fn the_payload_is_exactly_eight_keys_in_order() {
+    fn the_payload_is_exactly_seven_keys_in_order() {
         assert_eq!(
             serde_json::to_string(&health(Role::Hub, &Control::new()))
-                .expect("eight fields always serialise"),
+                .expect("seven fields always serialise"),
             format!(
-                r#"{{"name":"holosmith","version":"{}","role":"hub","uptime_s":0,"preview_origin":"http://localhost:8081","application_server_key":null,"machine_name":"local","draining":false}}"#,
+                r#"{{"name":"holosmith","version":"{}","role":"hub","uptime_s":0,"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}}"#,
                 crate::VERSION
             )
         );
     }
 
     #[test]
-    fn the_eighth_key_is_the_processes_own_draining_bit() {
+    fn the_last_key_is_the_processes_own_draining_bit() {
         let drain = Control::new();
         assert!(
             serde_json::to_string(&health(Role::Server, &drain))
@@ -272,7 +268,7 @@ mod tests {
             serde_json::to_string(&health(Role::Server, &drain))
                 .expect("serialisable")
                 .ends_with(r#","draining":true}"#),
-            "the eighth key is read from the control at the moment of asking"
+            "the last key is read from the control at the moment of asking"
         );
     }
 
@@ -284,45 +280,9 @@ mod tests {
             r#"{{"name":"holosmith","version":"{}","role":"server","uptime_s":12,"preview_origin":"http://localhost:8081","application_server_key":null,"machine_name":"local"}}"#,
             crate::VERSION
         );
-        let answer = parse_answer(&previous).expect("a seven-key payload still parses");
+        let answer =
+            parse_answer(&previous).expect("a payload from the release before still parses");
         assert!(!answer.draining, "a payload with no such key is {previous}");
-    }
-
-    #[test]
-    fn the_application_server_key_is_the_machines_public_half_or_null() {
-        let dir =
-            std::env::temp_dir().join(format!("holosmith-health-vapid-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut config = Config {
-            data_root: dir.clone(),
-            ..Config::default()
-        };
-        config.apply_overrides(&Overrides::default());
-        // No pair: `null`, which is a JSON null rather than an absent key (a client reads one shape).
-        let without = Health::of(&config, &Runtime::started(Backend::Stub), &Control::new());
-        assert_eq!(without.application_server_key, None);
-        assert!(
-            serde_json::to_string(&without)
-                .expect("serialisable")
-                .contains(r#""application_server_key":null,"#),
-            "a machine with no pair answers an explicit null"
-        );
-
-        let path = crate::vapid::store(&dir);
-        std::fs::create_dir_all(path.parent().expect("the secrets directory"))
-            .expect("the directory is creatable");
-        let pair = crate::vapid::Pair {
-            public_key: "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8".to_string(),
-            private_key: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw".to_string(),
-        };
-        std::fs::write(&path, crate::vapid::render(&pair)).expect("the pair is writable");
-        let with = Health::of(&config, &Runtime::started(Backend::Stub), &Control::new());
-        assert_eq!(
-            with.application_server_key.as_deref(),
-            Some(pair.public_key.as_str()),
-            "the sixth key is the pair's public half, byte for byte"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

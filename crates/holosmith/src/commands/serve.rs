@@ -428,19 +428,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
                 None
             }
         };
-        // Compaction is a policy over rows, like the sweeper, and it is wired the same way: built before the
-        // state is handed to the router, and its own state is a `debug` line rather than a banner line, for
-        // the reason above. Unlike the sweeper it is never absent — the window is the spec's 24 hours and no
-        // key turns it off (ADR-0032) — and its first pass is immediate, so a restart folds a day-old log at
-        // once rather than a tick later.
-        tracing::debug!(
-            target: "holosmith::serve",
-            after_h = crate::compactor::SNAPSHOT_AFTER.as_secs() / 3600,
-            tick_s = crate::compactor::TICK.as_secs(),
-            "the compaction task is running"
-        );
-        let compactor = state.compactor().spawn();
-        // The **per-session disk soft cap** (spec item 14) joins the two policies above, wired the same
+        // The **per-session disk soft cap** (spec item 14) is the second policy, wired the same
         // way and for the same reason: built before the state is handed to the router, spawned after the
         // reconcile so no row it reads is half-recovered, and absent (`None`) when `session_disk_soft_gb` is
         // `0`. Its own state is a `debug` line rather than a banner line, because the startup contract is the
@@ -484,21 +472,6 @@ pub fn run(args: ServeArgs) -> ExitCode {
             "the stopped-session expiry is running"
         );
         let expiry = state.expiry().spawn();
-        // The **Web Push notification task** (spec item 11) is the fifth policy and is wired like the four
-        // above: built before the state is handed to the router, spawned after the reconcile, and reported by a
-        // `debug` line rather than a banner line — the startup contract is the eight lines `tests/serve_cli.rs` pins
-        // byte for byte.
-        //
-        // It is **always present**: item 11 names no config key that could turn it off, so there is no `None` arm to
-        // write. The threshold it prints is the spec's twenty seconds and it is a constant, printed rather than
-        // copied — an operator reading this line learns the rule the task applies.
-        let notification = state.pusher();
-        tracing::debug!(
-            target: "holosmith::serve",
-            long_turn_s = notification.threshold().as_secs(),
-            "the Web Push notification task is running"
-        );
-        let pusher = notification.spawn();
         // The **admin socket** (spec item 10 step 3): the one way to drain this machine, and the one thing
         // in the build that is deliberately *not* an HTTP route — the API table says "not reachable over HTTP",
         // and a second listener outside `App` is what that sentence means. It is bound here, beside the two
@@ -583,10 +556,6 @@ pub fn run(args: ServeArgs) -> ExitCode {
         if let Some(sweeper) = sweeper {
             sweeper.abort();
         }
-        // Same argument, one step further: compaction writes, so a pass that started must not be allowed to
-        // leave a half-written transaction behind. `abort` drops the task at its next await point, and the
-        // transaction it was in rolls back on drop — which is also why the fold itself holds no await.
-        compactor.abort();
         // And the disk cap's watchdog, for the sweeper's reason: it is a policy over rows rather than part of
         // serving, so its next tick must not hold the process open after the drain is done.
         if let Some(quota) = quota {
@@ -597,11 +566,6 @@ pub fn run(args: ServeArgs) -> ExitCode {
         // its next await point, and the transition it already wrote stays either way (the delete flow's own
         // task, spawned by it, is a separate one and runs to its end).
         expiry.abort();
-        // And the notification task, for the sweeper's reason: it is a reader of the log rather than part of serving,
-        // so its next frame must not hold the process open after the drain is done. Nothing it sends can be taken
-        // back — a message already POSTed is a browser's notification — which is why aborting is the honest end: the
-        // task stops asking, and the messages handed to a push service were never this process's to recall.
-        pusher.abort();
         // And the admin socket: a drain that started is finished or abandoned with the process, so its
         // accept loop must not hold the runtime open a moment longer than the listeners do. The socket *file* is
         // not removed here — a `serve` that is killed leaves one behind on purpose, and the next boot probes it

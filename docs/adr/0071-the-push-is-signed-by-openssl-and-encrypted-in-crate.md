@@ -1,5 +1,8 @@
 # The push is signed by `openssl` and encrypted in-crate
 
+**Its notification half is gone (ADR-0147);** the `openssl`/`proxy key` half stands and is the sentence `doctor`
+keeps: the artifact is static and has no TLS stack, so `holosmith proxy key` runs `openssl s_client`.
+
 This is spec item 11, whose three middle bullets are the whole of it: "Endpoints: `POST /api/push/subscribe`
 and `DELETE /api/push/subscribe`, table `push_subscriptions`", "Triggers: a turn finished after running longer
 than 20 seconds; `session.status` error; a budget or timeout stop. Not sent while an SSE stream for that session is

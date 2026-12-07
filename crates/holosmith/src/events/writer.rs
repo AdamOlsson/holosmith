@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{broadcast, mpsc};
 
-use super::{Event, EventStream, EventWriter, NewEvent, RepoError, WriterOptions, coalesce};
+use super::{Event, EventStream, EventWriter, NewEvent, RepoError, WriterOptions};
 use crate::db::Database;
 
 /// How many appends may queue before a producer waits: backpressure on the producer, never on
@@ -55,14 +55,11 @@ fn run(
     events: broadcast::Sender<Event>,
 ) {
     while let Some(first) = incoming.blocking_recv() {
-        // One pass over the batch before it becomes rows: the consecutive deltas of one message and kind
-        // are one row with one seq (spec item 15). The batch is the unit the story names — "inside
-        // each 25 ms commit" — and it is the only place the events are still values rather than rows.
-        let collected = collect(first, &mut incoming, options.commit_interval);
-        // The batch's length before the merge, so a failure below can say how many events were lost as well
-        // as how many rows carried them: one coalesced row can hold a whole run's text.
-        let appended = collected.len();
-        let batch = coalesce(collected);
+        // One commit window's worth of events, committed as one transaction: "inside each 25 ms commit"
+        // (spec item 15) is now only a latency ceiling, because the one kind that used to be merged — a run of
+        // one message's deltas — has no producer (ADR-0031, ADR-0147).
+        let batch = collect(first, &mut incoming, options.commit_interval);
+        let appended = batch.len();
         let assigned = match commit(&database, &batch) {
             Ok(assigned) => assigned,
             Err(error) => {

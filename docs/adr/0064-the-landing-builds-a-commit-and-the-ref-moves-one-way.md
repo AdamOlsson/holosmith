@@ -204,6 +204,11 @@ this route's `409 conflict` and its `conflicts` list**, and the story's acceptan
 rather than a tick. What builds is everything the affordance needs: a refusal a client can act on, naming
 the paths, with a sentence that already says what the prompt should say.
 
+**Amended by ADR-0147 D5:** the "Resolve with agent" button this section left to a later story arrived and then
+retired with the route behind it. The prompt route is gone (typing is the terminal's), so the sheet draws neither that
+button nor its twin "ask the agent to commit": the operator merges the target into the session's branch — or asks the
+agent to — by typing in the pane, and the `409 conflict` sentence with the paths is what the sheet still shows.
+
 ## D11 — A squash keeps the branch, and that makes rule 5 a question has to decide
 
 the keep-rule is `git merge-base --is-ancestor agent/<id> refs/heads/<target>` (`Worktree::merged_into`), and

@@ -1,5 +1,9 @@
 # The disk soft cap is a watchdog over the row's own worktree, and it ends a turn with the ladder's second rung
 
+**Half of it is gone (ADR-0147):** the policy, the tick, the `du` measurement, the `disk_quota` row and the `error` frame
+all stand, but the "ends a turn with the ladder's second rung" half does not — nothing produces `running` any more, so
+the candidate set is `idle` rows and the ladder is deleted with the turn it cancelled.
+
 This is spec item 14's second sentence: "`session_disk_soft_gb` (default 10): a watchdog runs `du` on each
 live session's worktree every 5 minutes. Over the limit it emits an `error` event with code `disk_quota`,
 aborts the turn and stops the session (resumable after cleanup)." The key has existed and nothing

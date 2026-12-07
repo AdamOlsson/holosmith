@@ -13,23 +13,14 @@ use holosmith::web;
 mod support;
 use support::{Served, TempDir, fetch, fetch_head, state, state_in, version};
 
-/// RFC 8291 §5's application-server point, as base64url: the one P-256 public key this suite has a published
-/// vector for, so "the answer carries the pair's public half" can be asserted byte for byte.
-const AS_PUBLIC: &str =
-    "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
-const AS_PRIVATE: &str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
-
 #[tokio::test]
-async fn the_health_endpoint_answers_the_eight_keys() {
-    // The data root is this test's own: `Config::default` names the *machine's*, and a machine that has deployed
-    // holds a pair — which would make the sixth key a fact about the host rather than about this test (,
-    // the same hazard `health.rs`'s unit test works around).
-    let dir = TempDir::new("health-eight-keys");
+async fn the_health_endpoint_answers_the_seven_keys() {
+    let dir = TempDir::new("health-seven-keys");
     let config = Config {
         data_root: dir.path().join("data"),
         ..Config::default()
     };
-    // The process's own draining bit, kept from the state the router is built from: the eighth key is read from
+    // The process's own draining bit, kept from the state the router is built from: the last key is read from
     // this clone at the moment a request is answered, so beginning a drain here is the whole of "this machine is
     // draining" as far as the handler can tell.
     let state = state_in(&dir, config.clone());
@@ -54,48 +45,14 @@ async fn the_health_endpoint_answers_the_eight_keys() {
         "the fifth key is the preview origin: {}",
         response.body
     );
-    // The sixth is `null` on a machine with no pair, and the fifth keeps its place: the keys before it are
-    // the order a client reads.
-    assert!(
-        response.body.contains(r#","application_server_key":null,"#),
-        "a machine with no pair answers an explicit null: {}",
-        response.body
-    );
-    // The seventh is what this machine calls itself in a notification's payload, and a machine with no name
-    // of its own is `local` — the reserved word for *the machine whose page this is*.
-    // The eighth is the process's own draining bit, and a machine nobody has asked to drain answers `false`.
+    // The sixth is what this machine calls itself, and a machine with no name of its own is `local` — the
+    // reserved word for *the machine whose page this is*.
+    // The seventh is the process's own draining bit, and a machine nobody has asked to drain answers `false`.
     assert!(
         response
             .body
             .ends_with(r#","machine_name":"local","draining":false}"#),
         "the payload ends with this machine's own name and whether it is draining: {}",
-        response.body
-    );
-
-    // And with a pair on disk it is that pair's **public** half, byte for byte — not a re-derivation, which is
-    // what makes "each machine's keys are independent" a fact a browser can rely on.
-    let path = holosmith::vapid::store(&config.data_root);
-    std::fs::create_dir_all(path.parent().expect("the secrets directory")).expect("the directory");
-    let pair = holosmith::vapid::Pair {
-        public_key: AS_PUBLIC.to_string(),
-        private_key: AS_PRIVATE.to_string(),
-    };
-    std::fs::write(&path, holosmith::vapid::render(&pair)).expect("the pair is writable");
-    let response = fetch(served.addr, "/api/health").await;
-    assert_eq!(
-        response.body,
-        format!(
-            r#"{{"name":"holosmith","version":"{}","role":"both","uptime_s":{},"preview_origin":"http://localhost:8081","application_server_key":"{AS_PUBLIC}","machine_name":"local","draining":false}}"#,
-            version(),
-            // The uptime is the one field that moves; the assertion is the whole shape around it.
-            response
-                .body
-                .split(r#""uptime_s":"#)
-                .nth(1)
-                .and_then(|rest| rest.split(',').next())
-                .expect("the uptime is in the payload")
-        ),
-        "the sixth key is the pair's public half and the private half is nowhere: {}",
         response.body
     );
 

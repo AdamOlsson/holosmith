@@ -6,9 +6,9 @@
 //! [`crate::preflight`]'s, which `doctor` prints; and this module is the request paths'. It lives in a file of its
 //! own, beside `changes`, `merge` and `publish`, for the reason those do — and for one more: the source-level
 //! guard in `disk.rs` asserts that `disk::measure` is named outside that module only in `preflight.rs` and here,
-//! so "running turns are not interrupted by crossing the floor" is a fact about the tree. `http/sessions.rs` is
-//! *not* exempt: it holds `prompt`, `abort` and `steer` as well as the two starts, and a disk read added to a turn
-//! is exactly what such a guard should catch (ADR-0068).
+//! so "a session is not started under a machine with no room" is a fact about the tree. `http/sessions.rs` is *not*
+//! exempt: it holds the two starts (a create and a resume), and a disk read added to either is exactly what such a
+//! guard should catch (ADR-0068).
 //!
 //! The sentence is [`crate::http::error::ApiError::disk_floor`]'s, not this module's: there is one refusal for
 //! both requests because item 14 gives them one fix, and the words belong beside every other code's.

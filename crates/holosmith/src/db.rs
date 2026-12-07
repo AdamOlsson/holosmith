@@ -14,7 +14,6 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 use crate::events::repository::EventRepository;
 use crate::hosts::repository::HostRepository;
-use crate::push::repository::PushRepository;
 use crate::recording::ChunkRepository;
 use crate::schema::{self, EmbedError, Migration};
 use crate::sessions::repository::SessionRepository;
@@ -129,15 +128,6 @@ impl Database {
     /// replay takes it once per page — never across a whole replay.
     pub fn chunks(&self) -> ChunkRepository<'_> {
         ChunkRepository::new(&self.connection)
-    }
-
-    /// Every read and write of a `push_subscriptions` row.
-    ///
-    /// The same borrow as [`Self::sessions`] and [`Self::events`], and the rule those two already keep: a
-    /// subscription is read under the lock, the guard is dropped, and only then does anything leave the machine.
-    /// A push service that takes seconds to answer must not hold up a request.
-    pub fn push(&self) -> PushRepository<'_> {
-        PushRepository::new(&self.connection)
     }
 
     /// Every read and write of a `hosts` row (spec items 4 and 16).

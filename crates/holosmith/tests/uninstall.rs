@@ -249,7 +249,6 @@ fn installed_tree(root: &Root, deployed: &Config) {
     std::fs::create_dir_all(&secrets).expect("the secrets directory is creatable");
     std::fs::write(secrets.join("keys.toml"), "provider = \"anthropic\"\n")
         .expect("the key store is writable");
-    std::fs::write(secrets.join("vapid.toml"), "pair\n").expect("the pair is writable");
 }
 
 /// A database at `root`'s data root with one row in `status`.

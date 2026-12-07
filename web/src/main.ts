@@ -4,26 +4,20 @@
 // reconnect has nothing to reconcile and there is no cache to invalidate (ADR-0017). The one value
 // the list keeps that is not on screen is the pending Idempotency-Key a retry has to repeat.
 //
-// The transcript's rules — what a frame means, one block per message id, append-or-replace — live in
-// `transcript.ts` and are tested without a DOM (ADR-0018). This file only turns those changes into
-// nodes, which is why every delta is one appended text node and nothing is ever re-rendered. The terminal's own
-// rules are two modules: the pane is `terminal.ts`'s (ADR-0142) and the keystrokes a phone cannot type are
-// `keys.ts`'s (ADR-0143).
+// The screen's words and paths are `copy.ts`'s — every sentence it prints is a pure function tested without a DOM.
+// The terminal's own rules are two modules: the pane is `terminal.ts`'s (ADR-0142) and the keystrokes a phone
+// cannot type are `keys.ts`'s (ADR-0143). What the event stream still carries is the machine's own frames — a
+// `session.status` per transition and an `error` per policy — and they are drawn beside the pane rather than folded
+// into a transcript (ADR-0147).
 
 import {
   CANCEL_LABEL,
-  COMMIT_ASKED,
-  COMMIT_LABEL,
-  COMMIT_PROMPT,
   COMPUTERS_INTRO,
   COUNTS_UNKNOWN,
   DELETE_LABEL,
   DELETE_QUESTION,
-  DIRTY_MERGE_REASON,
   FORCED_DELETE_LABEL,
   GROUP_WAITING,
-  HISTORY_PAGE_LIMIT,
-  HISTORY_TRUNCATED,
   HOST_ADD_LABEL,
   HOST_FORCE_LABEL,
   HOST_REMOVE_LABEL,
@@ -31,13 +25,8 @@ import {
   LOCAL_HOST,
   NOTHING_COMMITTED,
   NO_CREATE_TARGET,
-  RESOLVE_ASKED,
-  RESOLVE_LABEL,
-  RESOLVE_PROMPT,
   RESUME_LABEL,
   STRATEGIES,
-  TRANSCRIPT_EVENTS,
-  Transcript,
   UNSAVED_WORK_NOTICE,
   AWAY_DETAIL,
   awaySentence,
@@ -56,11 +45,9 @@ import {
   fileLine,
   forwards,
   forwardingNote,
-  historyPath,
   hostFailure,
   hostForceOffered,
   hostLabel,
-  hostRef,
   hostRemoveQuestion,
   isLocalRow,
   lastCheckText,
@@ -70,16 +57,13 @@ import {
   networkText,
   ownLabel,
   paneText,
-  parseFrame,
   preselectedTarget,
   previewShown,
   previewUrl,
   publishQuestion,
   publishVisible,
   publishedNotice,
-  parseTruncated,
   reachText,
-  registryMissing,
   relativeTime,
   resumeOffered,
   resumeSessionLabel,
@@ -100,37 +84,15 @@ import {
   targetNoKeyNotice,
   targetOptions,
   uptimeText,
-  type Change,
   type Changes,
-  type DeltaKind,
-  type HistoryPage,
   type Kept,
   type KeyFacts,
   type Merged,
   type Published,
   type SessionState,
-} from "./transcript";
-import { bottomLatch, type ScrollPane } from "./scroll";
+} from "./copy";
 import {
-  COMPUTERS_PATH,
-  PER_MACHINE_SENTENCE,
   SERVICE_PATH,
-  SETTINGS_PATH,
-  installSentence,
-  isIos,
-  machineState,
-  machineSubscription,
-  navLinks,
-  pushActionLabel,
-  pushActionable,
-  pushState,
-  subscriptionBody,
-  subscriptionRoute,
-  type NavLink,
-  type PushFacts,
-  type PushState,
-} from "./push";
-import {
   CANDIDATE_PATH,
   POLL_INTERVAL_MS,
   PROMOTE_LABEL,
@@ -164,12 +126,9 @@ type Health = {
   version: string;
   role: string;
   uptime_s: number;
-  // The machine's Web Push pair's public half, base64url, or `null` when it has none (ADR-0072 D1). The
-  // settings screen hands it straight to `pushManager.subscribe`, which is the only use it has.
-  application_server_key: string | null;
-  // What this machine calls itself in a notification's payload: the `machine_name` config key, `local` for a
-  // machine that has no name of its own. The settings screen labels its own row with it and the create form's first
-  // option too, so the string the tap's path is built from is one the operator can see.
+  // What this machine calls itself: the `machine_name` config key, `local` for a machine that has no name of its
+  // own. The create form's first option is labelled with it, so the string a forwarded call is built from is one the
+  // operator can see.
   machine_name: string;
   // The origin a session's preview is served on: the listener's own origin, never the control one.
   preview_origin: string;
@@ -205,29 +164,6 @@ type Session = {
 type SessionDetail = Session & {
   thinking: string;
   network: boolean;
-};
-
-// The one node per kind that a delta appends to and a snapshot replaces.
-type BlockNodes = Record<DeltaKind, HTMLElement>;
-
-// One message's block on screen and the nodes inside it. The element is kept as well as the nodes
-// because the block is what the page appends to the transcript.
-type MessageBlock = { element: HTMLElement; nodes: BlockNodes };
-
-// One tool call's block: its name and, once it ends, its output.
-type ToolBlock = {
-  element: HTMLElement;
-  name: HTMLElement;
-  // What the tool was asked for, as the frame's summary. Shown because "I want to see what the agent
-  // ran" is the story's own sentence, and a block that named the tool and hid the command would not answer it.
-  arguments_: HTMLElement;
-  // The tool's verdict and duration, and the link to its full output.
-  meta: HTMLElement;
-  output: HTMLElement;
-  full: HTMLAnchorElement;
-  // One anchor per picture the result carried. They are links rather than inline images: the bytes
-  // are a file, and drawing it on a phone is a screen decision nothing owns yet (ADR-0043).
-  images: HTMLElement;
 };
 
 // The key the create carries. `crypto.randomUUID` is the platform's own UUID, but it exists only in
@@ -267,7 +203,7 @@ type StatusFrame = {
   reason: string | null;
 };
 
-// The six states are `SessionState` in `transcript.ts`: one spelling, shared by the list, the screen
+// The six states are `SessionState` in `copy.ts`: one spelling, shared by the list, the screen
 // and the stream.
 
 // A response or the ADR-0008 envelope that refused it, so one path renders either.
@@ -277,6 +213,24 @@ type Answer<T> =
 
 // The app shell's one node, and the only element every render starts from.
 const app = document.querySelector<HTMLElement>("#app");
+
+// The Computers screen's address, and the header's rule: one link per **other** screen, and never one to the page
+// you are on — a link to the page you are reading is a no-op the operator has to read before ignoring it. Three
+// screens are listed, and a session's own page is not among them: it is reached from a row.
+const COMPUTERS_PATH = "/computers";
+
+type NavLink = { href: string; label: string };
+
+// Every screen the app serves, in the order the header lists them.
+const SCREENS: readonly NavLink[] = [
+  { href: "/", label: "Sessions" },
+  { href: COMPUTERS_PATH, label: "Computers" },
+  { href: SERVICE_PATH, label: "Service" },
+];
+
+function navLinks(pathname: string): NavLink[] {
+  return SCREENS.filter((screen) => screen.href !== pathname);
+}
 
 // The open stream per row, and every open stream: a row that leaves a live state lets go of its
 // own, and the window closing lets go of them all.
@@ -317,7 +271,7 @@ function field(label: string, input: HTMLElement): HTMLLabelElement {
   return element;
 }
 
-// "3 min ago", coarse on purpose, is `transcript.ts`'s `relativeTime`: the Computers screen's last-check line
+// "3 min ago", coarse on purpose, is `copy.ts`'s `relativeTime`: the Computers screen's last-check line
 // asked for it too, and a sentence written twice is the pair that drifts.
 
 // One row: the project and the state with its reason, then the id, the model and the last
@@ -421,9 +375,8 @@ function secondsNow(): number {
 }
 
 // One source exactly while the row is live, and none otherwise: the row that comes back to a live
-// state opens one again. The server replays a stream's history first — the newest
-// messages, — so a frame applied later always overwrites an earlier one and the last
-// frame wins.
+// state opens one again. The server replays a session's whole log first — a `session.status` per transition — so a
+// frame that arrives later is the later state, and the last one a row sees is the truth.
 function syncStream(row: HTMLLIElement, state: SessionState): void {
   const open = rowSources.get(row);
   if (LIVE_STATES.has(state)) {
@@ -832,7 +785,7 @@ function noCreateSection(): HTMLElement {
 }
 
 // The header every screen shares: the machine's own facts, and the links between the screens. Which links exist is
-// `push.ts`'s `navLinks` rule — one per screen other than this one — so another screen is a row in `SCREENS` and
+// `copy.ts`'s `navLinks` rule — one per screen other than this one — so another screen is a row in `SCREENS` and
 // not a branch here, and `case_pwa` sees the class in the served bundle. The links carry a **class** and no id
 // four screens mean three links on every page, and an id two elements share is not an id.
 function header(health: Health, navs: NavLink[]): HTMLElement {
@@ -1345,339 +1298,62 @@ function serviceSection(
 
 // ---- the session screen ----------------------------------------------------------
 
-// One kind's node inside one message: a delta appends a text node to it, a snapshot replaces its
-// children. `BlockNodes` holds the pair, keyed by `DeltaKind`; `article[data-message]` is the block
-// they both live in.
-function kindNode(className: string): HTMLElement {
-  const element = make("div", className);
-  // An empty kind's node is not shown at all, so a text-only message has no blank "thinking" band.
-  element.hidden = true;
-  return element;
+// The one kind of frame this screen draws as a block: a machine policy ended or stopped something and said why.
+// `session.status` is the other kind it reads, and it patches the badge and the box rather than adding a block.
+// The kinds are `crates/holosmith/src/events/mod.rs`'s spellings; the transcript's other seven retired with it
+// (ADR-0147), so a page that still listened for them would be waiting for producers that no longer exist.
+const SESSION_ERROR = "error";
+
+// One `error` frame's payload, as the server composes it: the code (the same word the row's `status_reason` carries)
+// and the sentence a screen shows.
+type ErrorFrame = { code: string; message: string };
+
+// Parse one `error` payload, or `null` for anything this screen cannot draw. A frame with no sentence is dropped
+// rather than drawn as an empty block, and a missing `code` is `""` — the sentence is what the operator reads.
+function parseErrorFrame(data: string): ErrorFrame | null {
+  let fields: unknown;
+  try {
+    fields = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
+    return null;
+  }
+  const record = fields as Record<string, unknown>;
+  const message = record["message"];
+  if (typeof message !== "string" || message === "") {
+    return null;
+  }
+  const code = record["code"];
+  return { code: typeof code === "string" ? code : "", message };
 }
 
-function messageBlock(id: string): MessageBlock {
-  const element = make("article", "message");
-  element.dataset.message = id;
-  const thinking = kindNode("thinking");
-  const text = kindNode("text");
-  element.append(thinking, text);
-  return { element, nodes: { thinking, text } };
-}
-
-// One tool call's block: the tool's name, then its output. Both are `textContent` — the payload
-// carries agent-controlled text and none of it is parsed as markup.
-function toolBlock(id: string): ToolBlock {
-  const element = make("article", "tool");
-  element.dataset.tool = id;
-  const name = make("div", "tool-name");
-  // The arguments summary, set by `tool.start` and never replaced: the frame is the whole of what the log
-  // kept, so there is nothing a later frame could add.
-  const arguments_ = kindNode("tool-arguments");
-  // What the tool said about itself and how long it took. Both start empty and are filled by the
-  // `tool.end` frame; a frame written before those keys existed leaves them empty, so a replayed old row
-  // draws exactly what it always did.
-  const meta = make("div", "tool-meta");
-  const output = kindNode("tool-output");
-  // The full output is a file, not a payload: this is the one link that fetches it (`output_ref`, a path
-  // the server computed, so it is never text from the agent).
-  const full = make("a", "tool-full", "full output");
-  full.hidden = true;
-  // The pictures the result carried, one link each. Filled by `tool.end` and never replaced afterwards: a
-  // call's result is one frame, so there is nothing a later one could add.
-  const images = make("div", "tool-images");
-  images.hidden = true;
-  element.append(name, arguments_, meta, output, full, images);
-  return { element, name, arguments_, meta, output, full, images };
-}
-
-// Append one piece of output to a kind's node. This is the whole of the 10k-event rule: a text node
-// is added and nothing already on screen is read back, so the cost of a delta does not grow with the
-// length of the message it lands in (ADR-0018).
-function appendPiece(node: HTMLElement, piece: string): void {
-  if (piece === "") {
-    return;
-  }
-  node.appendChild(document.createTextNode(piece));
-  node.hidden = false;
-}
-
-// Replace a kind's whole content, which is what a snapshot means: an absent kind empties the node
-// on screen rather than leaving a stale half of it there — and an emptied one is hidden again.
-function replaceKind(node: HTMLElement, value: string): void {
-  node.replaceChildren();
-  node.hidden = value === "";
-  appendPiece(node, value);
-}
-
-// One change from the transcript model, applied to the DOM. Blocks are found in the map the stream
-// fills, never by querying the document, so no frame costs a walk over the transcript. The container is
-// a `ParentNode` rather than an element because a page of older history is folded into a detached
-// fragment and inserted in one go.
-function applyChange(
-  change: Change,
-  container: ParentNode,
-  blocks: Map<string, MessageBlock>,
-  tools: Map<string, ToolBlock>,
-  host: string,
-): void {
-  if (change.op === "boundary") {
-    // A turn's number comes from the `turn.start` events seen so far. A `turn.end` with no start
-    // before it — reachable once truncates a replay to recent messages — says "a turn settled"
-    // rather than "turn 0 settled".
-    let label = `turn ${change.turn} settled`;
-    if (change.boundary === "start") {
-      label = `turn ${change.turn}`;
-    } else if (change.turn === 0) {
-      label = "a turn settled";
-    }
-    container.append(make("div", "turn-boundary", label));
-    return;
-  }
-  if (change.op === "message") {
-    const block = messageBlock(change.messageId);
-    blocks.set(change.messageId, block);
-    container.append(block.element);
-    return;
-  }
-  if (change.op === "tool") {
-    const block = toolBlock(change.toolId);
-    tools.set(change.toolId, block);
-    container.append(block.element);
-    return;
-  }
-  // A steer is one block drawn from one frame: no id, nothing a later frame updates, and its text is
-  // set once rather than appended to (ADR-0021). The guidance appears where it landed in the turn, which is what
-  // "the transcript shows what was delivered and when" means — and it is now the machine's frame alone, because the
-  // page no longer sends a steer: steering is typing into the terminal (ADR-0135 D6, ADR-0143).
-  if (change.op === "steer") {
-    const block = make("article", "steer");
-    block.append(make("div", "steer-label", "You"), make("div", "steer-text", change.text));
-    container.append(block);
-    return;
-  }
-  // Something the turn could not do: an extension asked a question a session cannot answer, so it was
-  // cancelled and the transcript says which dialog and why. One block per frame like a steer — no id, nothing
-  // a later frame updates — and every node is `createElement` + `textContent`, because the reason is text the
-  // agent's own extension caused.
-  if (change.op === "error") {
-    const block = make("article", "turn-error");
-    block.dataset.method = change.method;
-    block.append(
-      make("div", "turn-error-label", "Cancelled"),
-      make("div", "turn-error-text", change.reason),
-    );
-    container.append(block);
-    return;
-  }
-  // A machine policy ended the session: the per-session disk soft cap is the first, and the block says
-  // what the server measured. One block per frame, no id, nothing a later frame updates — and the code is kept
-  // as a data attribute rather than shown, because `disk_quota` is a word for a client and the sentence is for
-  // the operator (the same split the create form's refusal makes).
-  if (change.op === "session-error") {
-    const block = make("article", "session-error");
-    block.dataset.code = change.code;
-    block.append(
-      make("div", "session-error-label", "Stopped by the machine"),
-      make("div", "session-error-text", change.message),
-    );
-    container.append(block);
-    return;
-  }
-  if (change.op === "tool-start" || change.op === "tool-end") {
-    const block = tools.get(change.toolId);
-    if (block === undefined) {
-      // The model creates a tool block before it changes one, so this cannot happen on a stream it
-      // folded itself.
-      return;
-    }
-    if (change.op === "tool-start") {
-      block.name.textContent = change.name;
-      block.arguments_.textContent = change.arguments;
-      block.arguments_.hidden = change.arguments === "";
-      return;
-    }
-    // Appended when it arrives and never re-rendered: output can be large, and one assignment is
-    // the whole of the cost.
-    block.output.textContent = change.output;
-    block.output.hidden = change.output === "";
-    // `ok · 0.4s`, or just the part the frame carried: an older row has neither.
-    const parts: string[] = [];
-    if (change.status !== null) {
-      parts.push(change.status);
-    }
-    if (change.durationMs !== null) {
-      parts.push(`${(change.durationMs / 1000).toFixed(1)}s`);
-    }
-    block.meta.textContent = parts.join(" · ");
-    if (change.outputRef !== null) {
-      // The peer computed this path for itself (`/api/sessions/<id>/tool-output/<tool>`), so it is re-rooted at the
-      // machine that wrote it: a forwarded frame is the peer's bytes and the hub's own route for that path is a 404
-      // (ADR-0076 D2).
-      block.full.setAttribute("href", hostRef(host, change.outputRef));
-      block.full.hidden = false;
-    }
-    // The pictures: one `<a>` per image, labelled with the block's index and its mime, so an operator can
-    // open the bytes a tool returned without the transcript carrying a byte of them. Built with
-    // `createElement` + `textContent` like every other node, and the href is the path the *server* computed.
-    block.images.replaceChildren(
-      ...change.images.map((image) => {
-        const link = make("a", "tool-image", `image ${image.index} · ${image.mime}`);
-        link.setAttribute("href", hostRef(host, image.outputRef));
-        return link;
-      }),
-    );
-    block.images.hidden = change.images.length === 0;
-    return;
-  }
-  const block = blocks.get(change.messageId);
-  if (block === undefined) {
-    // The model creates a block before it changes one, so this cannot happen on a stream it folded
-    // itself; a frame from somewhere else renders nothing rather than a heading with no message.
-    return;
-  }
-  if (change.op === "delta") {
-    appendPiece(block.nodes[change.delta], change.text);
-    return;
-  }
-  replaceKind(block.nodes.text, change.text);
-  replaceKind(block.nodes.thinking, change.thinking);
-}
-
-// The session's stream, folded into the transcript. The browser owns `Last-Event-ID` and resends the
-// last seq it saw (ADR-0014), so a reconnect resumes after what is already on screen and the page
-// needs no cursor of its own.
-//
-// The one cursor it does keep is the truncation frame's: a stream opened with no resume point
-// carries only the newest `history_window` messages, so the frame names where its replay started and
-// the "Load earlier" button walks down from there one page per click. Paging is a button and not
-// infinite scroll because the story says so, and because one click is one request.
-// The nodes the stream writes into, bundled so the stream's signature says what it needs rather than
-// counting it: the transcript's container and its placeholder, the row's state badge, the "Load earlier"
-// button, and the two pure rules the page applies after every frame.
+// The nodes the stream writes into, bundled so its signature says what it needs: the frame container and its
+// placeholder, the one way a state change patches the screen, and the line that says the machine stopped answering.
 type StreamTarget = {
-  transcript: HTMLElement;
+  frames: HTMLElement;
   placeholder: HTMLElement;
-  earlier: HTMLButtonElement;
-  // The one way a `session.status` frame patches the screen: the badge, the preview link and the Changes sheet (put a
-  // fourth reader on it, and a fifth copy of "where a state is written" is what the blocker was). The pane is not a
-  // reader: a terminal's state is its bytes.
+  // The one way a `session.status` frame patches the screen: the badge, the preview link, the Changes sheet and the
+  // box. The pane is not a reader: a terminal's state is its bytes.
   showState: (state: SessionState, reason: string | null) => void;
-  // The line that says the machine stopped answering under an open page, hidden until it does.
   lost: HTMLElement;
 };
 
-// The transcript's pane as `scroll.ts`'s port. `scrollTop = scrollHeight` is the clamp-safe form of "go to the
-// bottom": the browser keeps the largest scrollable offset, so a pane that grew by less than a line still lands
-// at the end, and — unlike `scrollIntoView` — the assignment scrolls no ancestor, which matters on a screen whose
-// column the page does not scroll (ADR-0143 D1).
-function transcriptPane(element: HTMLElement): ScrollPane {
-  return {
-    metrics: () => ({
-      scrollTop: element.scrollTop,
-      clientHeight: element.clientHeight,
-      scrollHeight: element.scrollHeight,
-    }),
-    toBottom: () => {
-      element.scrollTop = element.scrollHeight;
-    },
-  };
-}
-
+// The session's stream: the machine's own frames, one connection per screen. The browser owns `Last-Event-ID` and
+// resends the last seq it saw (ADR-0014), so a reconnect resumes after what is already on screen and the page needs
+// no cursor of its own.
+//
+// There is no fold and no paging: the replay is the session's whole log, which holds a `session.status` per
+// transition and an `error` per policy — tens of rows, because nothing the agent printed is in it (ADR-0147).
 function openSessionStream(host: string, id: string, target: StreamTarget): void {
-  const { transcript, placeholder, earlier, showState, lost } = target;
-  const model = new Transcript();
-  // The pane follows its newest block until the operator scrolls away from it, and follows again when they come
-  // back. The rule lives in `scroll.ts` and is tested without a DOM; these three listeners and the two `follow()`
-  // calls below are the whole of the wiring.
-  const latch = bottomLatch(transcriptPane(transcript));
-  transcript.addEventListener("scroll", () => latch.scrolled(), { passive: true });
-  transcript.addEventListener(
-    "wheel",
-    (event) => {
-      // A wheel a way up the transcript unlatches before its scroll event is dispatched, so a frame landing in
-      // the same frame cannot pull the pane back under a scroll already started. A tap must not: `touchstart`
-      // and `click` are deliberately not handled here.
-      if (event.deltaY < 0) {
-        latch.away();
-      }
-    },
-    { passive: true },
-  );
-  // A rotation changes the transcript's height under a latched finger: it is the screen column's flexible row as well
-  // as a scroller (`style.css`), so a latched pane's bottom moves with no scroll event to say so.
-  window.addEventListener("resize", () => latch.follow());
-  const blocks = new Map<string, MessageBlock>();
-  const tools = new Map<string, ToolBlock>();
+  const { frames, placeholder, showState, lost } = target;
   const source = new EventSource(streamPath(host, id));
   openSources.add(source);
-  // Where the next older page ends, or `null` while the replay reaches the beginning of the log.
-  let cursor: number | null = null;
-
-  source.addEventListener(HISTORY_TRUNCATED, (event) => {
-    const frame = parseTruncated((event as MessageEvent<string>).data);
-    if (frame === null) {
-      return;
-    }
-    // Before any transcript frame, which is the order the server sends them in: the replay's first turn
-    // is `turns_before` turns into the log, not turn 1.
-    model.setTurnBase(frame.turnsBefore);
-    cursor = frame.beforeSeq;
-    earlier.hidden = false;
-  });
-
-  // One page per click, folded through a model of its own and inserted in front of everything on
-  // screen. A page is strictly older than the cursor the stream was opened at, so its blocks are new
-  // ids and no live block is touched — and the fold happens in a detached fragment, so the document is
-  // written once.
-  earlier.addEventListener("click", () => {
-    if (cursor === null) {
-      return;
-    }
-    const before = cursor;
-    earlier.disabled = true;
-    void (async () => {
-      try {
-        const answer = await getJson<HistoryPage>(historyPath(host, id, before, HISTORY_PAGE_LIMIT));
-        if (!answer.ok) {
-          // The button stays, and stays enabled: a page that failed is worth another try, and the
-          // cursor has not moved.
-          return;
-        }
-        const older = new Transcript();
-        older.setTurnBase(answer.value.turns_before);
-        const fragment = document.createDocumentFragment();
-        const olderBlocks = new Map<string, MessageBlock>();
-        const olderTools = new Map<string, ToolBlock>();
-        for (const stored of answer.value.events) {
-          const frame = parseFrame(stored.type, stored.payload);
-          if (frame === null) {
-            continue;
-          }
-          for (const change of older.apply(frame)) {
-            applyChange(change, fragment, olderBlocks, olderTools, host);
-          }
-        }
-        transcript.prepend(fragment);
-        if (placeholder.isConnected) {
-          placeholder.remove();
-        }
-        // One page is one write to the pane, and the same `follow()` the stream uses — no reading position is
-        // re-derived here. An unlatched operator is above the page that landed, so `follow()` writes nothing and
-        // their place is untouched; a latched one is watching the newest block and stays there. No `follow()`
-        // inside the loop above: those `applyChange` calls write the detached fragment, not the document.
-        latch.follow();
-        cursor = answer.value.before_seq;
-        earlier.hidden = !answer.value.has_more;
-      } finally {
-        earlier.disabled = false;
-      }
-    })();
-  });
 
   // A connection that fails is not a frame: `EventSource` dispatches a plain `Event` named `error` and retries on
-  // its own, and a machine that went away leaves the transcript below as the last thing it sent. The sentence says
-  // exactly that rather than letting a stale transcript read as live (ADR-0017); the next frame it does receive
-  // takes the line away again, because a stream that came back is the machine answering.
+  // its own, and a machine that went away leaves the frames below as the last thing it sent. The sentence says
+  // exactly that rather than letting a stale screen read as live (ADR-0017).
   source.addEventListener("error", (event) => {
     if (!(event instanceof MessageEvent)) {
       lost.textContent = STREAM_LOST;
@@ -1688,37 +1364,40 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
     lost.hidden = true;
   });
 
-  for (const eventType of TRANSCRIPT_EVENTS) {
-    source.addEventListener(eventType, (event) => {
-      // `error` is the one name the platform uses as well as the server: an `EventSource` dispatches a plain
-      // `Event` of that type when its own connection fails, and that is not a transcript frame (the kind is
-      // a stored event, and a stored event always arrives as a `MessageEvent`). One guard here rather than a
-      // special case per kind, because the next server-chosen name may collide too.
-      if (!(event instanceof MessageEvent)) {
-        return;
-      }
-      const frame = parseFrame(eventType, event.data as string);
-      if (frame === null) {
-        return;
-      }
-      if (placeholder.isConnected) {
-        placeholder.remove();
-      }
-      // A frame is the machine answering, whatever the last connection error said.
-      lost.hidden = true;
-      for (const change of model.apply(frame)) {
-        applyChange(change, transcript, blocks, tools, host);
-      }
-      // The frame is on screen, so the newest block is now below where the pane was: latched keeps up, unlatched
-      // writes nothing.
-      latch.follow();
-    });
-  }
-  source.addEventListener("session.status", (event) => {
-    const frame = parseStatusFrame((event as MessageEvent<string>).data);
+  source.addEventListener(SESSION_ERROR, (event) => {
+    // `error` is the one name the platform uses as well as the server: an `EventSource` dispatches a plain `Event`
+    // of that type when its own connection fails, and that is not a stored frame.
+    if (!(event instanceof MessageEvent)) {
+      return;
+    }
+    const frame = parseErrorFrame(event.data as string);
     if (frame === null) {
       return;
     }
+    if (placeholder.isConnected) {
+      placeholder.remove();
+    }
+    lost.hidden = true;
+    // One frame, one block, nothing continues it: the code is kept as a data attribute rather than shown, because
+    // `disk_quota` is a word for a client and the sentence is for the operator.
+    const block = make("article", "session-error");
+    block.dataset.code = frame.code;
+    block.append(
+      make("div", "session-error-label", "Stopped by the machine"),
+      make("div", "session-error-text", frame.message),
+    );
+    frames.append(block);
+  });
+
+  source.addEventListener("session.status", (event) => {
+    if (!(event instanceof MessageEvent)) {
+      return;
+    }
+    const frame = parseStatusFrame(event.data as string);
+    if (frame === null) {
+      return;
+    }
+    // A step report is `from === to`: the state did not move, so there is nothing on the screen to patch.
     if (frame.from !== frame.to) {
       showState(frame.to, frame.reason);
     }
@@ -2040,7 +1719,7 @@ function keyRow(ctrl: Ctrl, pane: () => Pane | null): HTMLElement {
 // A section that draws itself from an answer and is patched by the one state callback the screen already has —
 // the shape the delete affordance had before it moved to the sessions screen's rows (ADR-0023's precedent) — with
 // three differences the story adds: it re-reads when the row's state changes (a turn ending is what moves a
-// branch), it has three actions rather than one, and every sentence it shows is a rule in `transcript.ts`,
+// branch), it has three actions rather than one, and every sentence it shows is a rule in `copy.ts`,
 // because `npm test` is the only gate that can see one.
 //
 // Two closure variables hold what the server said — the last answer and the last row state — so the disabled
@@ -2077,12 +1756,7 @@ function refusalLine(status: number, text: string): string {
   return envelope === null ? sheetFailure(String(status), text) : sheetFailure(envelope.code, envelope.message);
 }
 
-function changesSection(
-  host: string,
-  id: string,
-  initial: SessionState,
-  showState: (state: SessionState, reason: string | null) => void,
-): ChangesSheet {
+function changesSection(host: string, id: string, initial: SessionState): ChangesSheet {
   const section = make("section", "changes");
   section.id = "changes";
   const toggle = make("button", "changes-toggle", "Changes");
@@ -2134,12 +1808,6 @@ function changesSection(
   const reason = make("p", "notice");
   reason.id = "changes-reason";
   reason.hidden = true;
-  // The shortcut a `409 dirty_worktree` earns: the prompt ADR-0065 D4 named, sent to the running agent.
-  const commit = make("button", "secondary", COMMIT_LABEL);
-  commit.type = "button";
-  commit.id = "changes-commit";
-  commit.hidden = true;
-
   // Rule 3's state: either the read says the merge conflicts (its reason names the paths) or a `409 conflict`
   // came back with the paths in its additive key. One area, because they are one state.
   const conflict = make("div", "changes-conflict");
@@ -2149,10 +1817,7 @@ function changesSection(
   conflictText.id = "changes-conflict-text";
   const conflictPaths = make("p", "notice");
   conflictPaths.id = "changes-conflict-paths";
-  const resolve = make("button", "secondary", RESOLVE_LABEL);
-  resolve.type = "button";
-  resolve.id = "changes-resolve";
-  conflict.append(conflictText, conflictPaths, resolve);
+  conflict.append(conflictText, conflictPaths);
 
   // The publish half: a button only when a remote is configured, a remote picker when several are, and a confirm
   // step whose paragraph carries the CI warning (ADR-0066 D11). `confirm: true` is the request's own opt-in.
@@ -2181,7 +1846,7 @@ function changesSection(
   publish.append(publishStart, confirm);
 
   const actions = make("div", "changes-actions");
-  actions.append(targetField, strategyField, merge, reason, commit);
+  actions.append(targetField, strategyField, merge, reason);
 
   body.append(notice, counts, warning, files, diff, actions, conflict, publish);
   section.append(toggle, body);
@@ -2227,7 +1892,6 @@ function changesSection(
     // re-decided keeps last render's state, which is exactly how a button stays enabled after its refusal.
     merge.disabled = true;
     reason.hidden = true;
-    commit.disabled = busy;
     target.disabled = true;
     conflict.hidden = true;
     publish.hidden = true;
@@ -2279,7 +1943,6 @@ function changesSection(
       reason.textContent = blocked;
       reason.hidden = false;
     }
-    commit.hidden = blocked !== DIRTY_MERGE_REASON;
 
     // The conflict area is drawn from the read or from the last `409 conflict`. `render()` never *clears* the
     // refusal: a render also happens on a state frame and in a request's `finally`, where the answer on screen is
@@ -2293,7 +1956,6 @@ function changesSection(
     conflictText.hidden = said === null;
     conflictPaths.textContent = paths ?? "";
     conflictPaths.hidden = paths === null;
-    resolve.disabled = busy;
 
     publish.hidden = !publishVisible(answer);
     if (publish.hidden) {
@@ -2361,8 +2023,10 @@ function changesSection(
     }
   };
 
-  // The merge, with its own `fetch`: rule 6's 60 seconds belongs to the hub, and a blanket timeout on
-  // the shared helper would cut the delete's own `abort_grace` wait (ADR-0065 D8, ADR-0066 D12).
+  // The merge, with its own `fetch`: rule 6's 60 seconds belongs to the hub, and a blanket timeout on the shared helper
+  // would cut a request the server is honestly slow about (ADR-0065 D8, ADR-0066 D12). A delete no longer waits out an
+  // `abort_grace` — the turn it ended retired with the transcript (ADR-0147) — but the merge is five git children and
+  // that is the wait this timeout exists for.
   const sendMerge = async (): Promise<void> => {
     busy = true;
     clearNotice();
@@ -2437,40 +2101,6 @@ function changesSection(
     }
   };
 
-  // The sheet's two prompts, which are the sheet's own actions (ADR-0064 D10, ADR-0067) and not a second prompt box:
-  // the session screen composes nothing of its own now. Neither resumes anything — a prompt sent to a stopped session
-  // answers `409 session_stopped`, which is the sentence an operator needs, and Resume is on the row — and on a session
-  // whose agent is on a terminal the route answers its own sentence rather than accepting one (ADR-0137).
-  const sendPrompt = async (prompt: string, done: string): Promise<void> => {
-    busy = true;
-    clearNotice();
-    render();
-    try {
-      const response = await fetch(sessionActionPath(host, id, "prompt"), {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify({ prompt }),
-      });
-      const text = await response.text();
-      const envelope = envelopeOf(text);
-      if (!response.ok || envelope !== null) {
-        say(refusalLine(response.status, text));
-        return;
-      }
-      // The 202 is the row, now `running`: the badge follows it and the merge is disabled by the turn it names.
-      const row = JSON.parse(text) as Session;
-      showState(row.status, row.status_reason);
-      conflicts = null;
-      conflictMessage = null;
-      say(done);
-    } catch (failure) {
-      say(`unreachable: ${String(failure)}`);
-    } finally {
-      busy = false;
-      render();
-    }
-  };
-
   toggle.addEventListener("click", () => {
     opened = !opened;
     body.hidden = !opened;
@@ -2481,12 +2111,6 @@ function changesSection(
   });
   merge.addEventListener("click", () => {
     void sendMerge();
-  });
-  commit.addEventListener("click", () => {
-    void sendPrompt(COMMIT_PROMPT, COMMIT_ASKED);
-  });
-  resolve.addEventListener("click", () => {
-    void sendPrompt(RESOLVE_PROMPT, RESOLVE_ASKED);
   });
   publishStart.addEventListener("click", () => {
     publishStart.hidden = true;
@@ -2809,7 +2433,7 @@ async function sendDelete(dialog: HTMLDialogElement, force: boolean): Promise<vo
 // upstream words, because "upstream_unreachable: workshop could not be reached" reads as a word to look up about a
 // machine that is simply away (on the one screen that did not have it yet).
 //
-// Nothing is invented: no cached transcript, no counts, no false `idle`. The one affordance is a reload, which is a
+// Nothing is invented: no cached screen, no counts, no false `idle`. The one affordance is a reload, which is a
 // new read of the same address — the sentence the machine would answer if it came back.
 function awayScreen(health: Health, host: string, code: string, message: string): void {
   if (app === null) {
@@ -2853,13 +2477,10 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 //
 // **What the chrome is, and what it is not.** A back link in the head, the badge and its reason, the meta row with the
 // preview link, the Changes sheet, the box (the sentence a state earns, and the terminal or its record under it), the
-// key row under a live pane, and the retiring transcript below it. What is *not* here is a prompt box: typing happens in
-// the terminal, so the screen composes no keystroke and no prompt of its own — the Changes sheet still posts its own
-// three requests from this same page, because merge, publish and the agent's commit are the sheet's actions rather than
-// the terminal's (ADR-0135 D6, ADR-0143). The old composer's abort/resume ladder went with the prompt box, and what
-// survives of the server's abort ladder is rung 2 — a delete and the disk cap still end a turn through
-// `Ladder::end_turn`, because neither has a keyboard to press — while the operator's own cheap path is Ctrl-C in the
-// pane, one byte the kernel turns into `SIGINT` (ADR-0020, ADR-0143).
+// key row under a live pane, and the machine's own frames below it. What is *not* here is a prompt box: typing happens in
+// the terminal, so the screen composes no keystroke and no prompt of its own — and the Changes sheet no longer composes
+// one either: its two request buttons are Merge and Publish, and the agent's half (a commit, a resolved conflict) is
+// typed in the pane (ADR-0064 D10, ADR-0065 D4, ADR-0147 D5).
 //
 // **Resume is here as well as on the row** (ADR-0145): a session with no terminal has a box whose sentence is the whole
 // of what the screen can say about it, and an operator reading "a resume provisions it again" should not have to go back
@@ -2967,20 +2588,16 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   drain.id = "drain";
   drain.hidden = true;
 
-  const transcript = make("div", "transcript");
-  transcript.id = "transcript";
+  // The machine's own frames, under the pane: a policy stop, or a drain, with the sentence the server composed. The
+  // agent's output is not here — it is the terminal above (ADR-0147).
+  const frames = make("div", "frames");
+  frames.id = "frames";
   const placeholder = make(
     "p",
     "empty",
-    "Nothing yet: the machine's own frames — a steer that was delivered, a turn error, a policy stop — appear here. The agent's output is the terminal above.",
+    "Nothing yet: a session the machine itself stops — its disk cap, a restart — says so here. The agent's output is the terminal above.",
   );
-  transcript.append(placeholder);
-
-  // "Load earlier": hidden until the stream says its replay was truncated, so a short session never
-  // shows a button that would do nothing.
-  const earlier = make("button", "secondary earlier", "Load earlier");
-  earlier.type = "button";
-  earlier.hidden = true;
+  frames.append(placeholder);
 
   // The key row's arming, made once and shared with the pane: the keystrokes the *pane* reports spend it as well as the
   // row's own buttons, and two of them would be two keyboards. Nothing is drawn for a session on another machine — a key
@@ -2988,9 +2605,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const ctrl = new Ctrl();
   const keys = keyRow(ctrl, () => view?.pane() ?? null);
 
-  const changes = changesSection(host, session.id, session.status, (state, reason) =>
-    showState(state, reason),
-  );
+  const changes = changesSection(host, session.id, session.status);
 
   // The state the screen is showing, so the things that are not the badge's — the box and the pane's notice — can ask
   // what the current state says without the frame's own copy of it. One value, written by `showState`.
@@ -3174,338 +2789,15 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // The box, then the keys that type into it, then the pane's own notice: one block, in the order a phone reads it, and
   // the box is the column's flexible child (`style.css`).
   section.append(head, meta, drain, changes.element, lost, terminal, keys);
-  // The transcript stays, and it is not a second renderer of the terminal's output: what the event stream still
-  // produces is the machine's own frames — a steer that was delivered, a policy stop, a turn error — and the agent's
-  // output reaches the screen as bytes in the pane above. The two retire together, with the transcript's own ticket.
-  section.append(terminalNotice, earlier, transcript);
+  // The machine's frames are not a second renderer of the terminal's output: what the event stream still produces is
+  // the machine's own news, and the agent's output reaches the screen as bytes in the pane above.
+  section.append(terminalNotice, frames);
   app.replaceChildren(header(health, navLinks(location.pathname)), section);
   // The box is decided here rather than with the nodes, for the same reason the pane opens here: a box that is not in the
   // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
   // says, so a reload and a transition go through one writer.
   drawBox(session.status, session.status_reason);
-  openSessionStream(host, session.id, {
-    transcript,
-    placeholder,
-    earlier,
-    showState,
-    lost,
-  });
-}
-
-// ---- the settings screen (ADR-0079) --------------------------
-
-// One machine's row: the words `push.ts` decided and the nodes they are drawn into.
-type MachineRow = {
-  host: string;
-  // This machine's application server key, as the last read answered it. `null` is a machine with no pair, and
-  // `undefined` is a machine that has not answered yet — two facts a sentence must not confuse.
-  key: string | null | undefined;
-  name: HTMLElement;
-  sentence: HTMLElement;
-  detail: HTMLElement;
-  action: HTMLButtonElement;
-  decided: PushState | null;
-};
-
-// The machine's notifications: **one row per machine** the app can subscribe on (, item 11's last bullet —
-// "each machine has its own keys, so the web app subscribes on every machine it uses (through the hub)").
-//
-// Every word is `push.ts`'s, and every row asks that machine's own questions: its `application_server_key` through
-// the hop, and whether *this browser* holds a subscription for that key. A machine that did not answer is a
-// sentence and no control — both facts a row would show are things only that machine can answer (the rule
-// about `false` being a claim, in a second screen).
-//
-// The facts are read from the platform each time the screen is (re)drawn rather than kept: a permission the
-// operator changed in the browser's settings is a fact this page cannot be told about, and a subscription can be
-// rotated by the browser without asking anybody.
-function settingsSection(health: Health, hosts: HostRow[], origin: string): HTMLElement {
-  const section = make("section", "settings");
-  section.id = "settings";
-
-  const perMachine = make("p", "settings-per-machine", PER_MACHINE_SENTENCE);
-  perMachine.id = "settings-per-machine";
-
-  const notice = make("p", "notice");
-  notice.id = "settings-notice";
-  notice.hidden = true;
-
-  const install = make("p", "settings-install");
-  install.id = "settings-install";
-  install.hidden = true;
-
-  const list = make("ul", "settings-machines");
-  list.id = "settings-machines";
-
-  // This machine first, then every registry row that is not this machine's own row — and a machine that forwards
-  // nothing has no peer rows at all (its own `/api/hosts/<name>/…` is a `404 not_found`, the sentence the list's
-  // `forwardingNote` already draws), so a `server` shows its own row and says nothing about the others.
-  const peers = forwards(health.role)
-    ? hosts.filter((row) => !isLocalRow(row.url, origin)).map((row) => row.name)
-    : [];
-  const machines: string[] = [LOCAL_HOST, ...peers];
-
-  const rows: MachineRow[] = machines.map((host, index) => {
-    const item = make("li", "settings-machine");
-    item.dataset.host = host;
-    const name = make("p", "settings-machine-name");
-    const sentence = make("p", "settings-state");
-    const detail = make("p", "settings-detail");
-    detail.hidden = true;
-    const action = make("button", "settings-action");
-    action.type = "button";
-    // The first row keeps the ids this screen has carried (the local machine's), and a **class** is
-    // what the rest share: an id two elements carry is not an id. `case_pwa` reads these
-    // four ids out of the served bundle, so the local row is where they stay.
-    if (index === 0) {
-      name.id = "settings-machine";
-      sentence.id = "settings-state";
-      detail.id = "settings-detail";
-      action.id = "settings-action";
-    }
-    item.append(name, sentence, detail, action);
-    list.append(item);
-    return { host, key: undefined, name, sentence, detail, action, decided: null };
-  });
-
-  // What a machine's row is called: this machine's own name (`ownLabel`) for the local row, and the registry's name for
-  // a peer — the string the tap's path is built from in both cases.
-  function ownLabelFor(host: string): string {
-    return host === LOCAL_HOST ? ownLabel(health.machine_name) : hostLabel(host);
-  }
-
-  // Only one of this screen's controls is ever in flight: a second tap while one subscribe is still asking the
-  // browser for permission is the second subscribe ADR-0067's lesson is about.
-  let busy = false;
-
-  function draw(): void {
-    for (const row of rows) {
-      const decided = row.decided;
-      // Which word the row's own state earns is `push.ts`'s rule, and `null` while nothing has been read: a row that
-      // has not asked its machine yet shows its name and `reading…`, never `not subscribed` (the `false`-is-a-claim
-      // rule the `—` keeps, one screen over).
-      const state = decided === null ? null : machineSubscription(decided.action);
-      row.name.textContent =
-        state === null
-          ? hostLabel(row.host)
-          : machineState(ownLabelFor(row.host), state);
-      row.name.dataset.subscribed = String(state === "subscribed");
-      row.sentence.textContent = decided?.sentence ?? GROUP_WAITING;
-      row.detail.textContent = decided?.detail ?? "";
-      row.detail.hidden = decided?.detail == null;
-      row.action.textContent = busy ? "Working…" : decided === null ? "" : pushActionLabel(decided.action);
-      row.action.hidden = decided === null || !pushActionable(decided.action);
-      row.action.disabled = busy;
-    }
-    // The iOS requirement is item 11's third bullet, and it is stated here rather than in a document. `null` once
-    // the app really is installed, where the rows above say so.
-    const installText = installSentence({
-      installed: installedNow(),
-      ios: isIos(navigator.userAgent, navigator.maxTouchPoints),
-    });
-    install.textContent = installText ?? "";
-    install.hidden = installText === null;
-  }
-
-  function fail(code: string, message: string): void {
-    notice.textContent = `${code}: ${message}`;
-    notice.hidden = false;
-  }
-
-  // Whether the page is running as the installed app (`display-mode: standalone`, or iOS's own flag).
-  function installedNow(): boolean {
-    // SAFETY: `navigator.standalone` is iOS Safari's own non-standard flag, which no lib declares. It is
-    // `undefined` everywhere else, which the comparison reads as "not installed".
-    const standalone = (navigator as unknown as { standalone?: boolean }).standalone === true;
-    return standalone || window.matchMedia("(display-mode: standalone)").matches;
-  }
-
-  // The worker's registration, or `undefined`. `navigator.serviceWorker.ready` never settles when the registration
-  // failed, so the wait is bounded: a settings screen that waits forever is a screen that cannot be acted on, and
-  // this page's rule is that a sentence describes its own request (ADR-0008).
-  async function registrationFor(): Promise<ServiceWorkerRegistration | undefined> {
-    if (!("serviceWorker" in navigator)) {
-      return undefined;
-    }
-    const timeout = new Promise<undefined>((resolve) => {
-      window.setTimeout(() => resolve(undefined), 5000);
-    });
-    return Promise.race([navigator.serviceWorker.ready, timeout]);
-  }
-
-  // This browser's subscription for **one machine's key**, or `null`.
-  //
-  // One service-worker registration can hold one subscription per application server key, and the option is how the
-  // browser is asked for the one that belongs to this machine. A browser that refuses the option form (or throws)
-  // answers `null` — the safe half again: the row says `not subscribed` about a machine this page could not ask,
-  // and the subscribe control is the one that can fix it.
-  async function subscriptionFor(key: string | null): Promise<PushSubscription | null> {
-    if (key === null || !("serviceWorker" in navigator) || !("PushManager" in window)) {
-      return null;
-    }
-    const registration = await registrationFor();
-    if (registration === undefined) {
-      return null;
-    }
-    // SAFETY: `getSubscription` takes the machine's key as `PushSubscriptionOptionsInit`, which is how a
-    // registration that holds several subscriptions names the one it is asked about. The library's declaration in
-    // this tree's TypeScript still says `getSubscription()`, so the argument is stated here rather than dropped: the
-    // call without it answers the browser's *default* subscription, which may belong to another machine.
-    const manager = registration.pushManager as PushManager & {
-      getSubscription(options?: { applicationServerKey?: string }): Promise<PushSubscription | null>;
-    };
-    try {
-      return await manager.getSubscription({ applicationServerKey: key });
-    } catch {
-      return null;
-    }
-  }
-
-  // One machine's facts: what the platform can do, what that machine answered, and what this browser holds.
-  async function gather(row: MachineRow): Promise<PushFacts> {
-    const supported =
-      window.isSecureContext &&
-      "serviceWorker" in navigator &&
-      "PushManager" in window &&
-      "Notification" in window;
-    // This machine's own health is the answer the page already made; a peer's is one forwarded read, the same one
-    // the Computers screen makes. A machine that did not answer has no key to read, and its refusal is the row's
-    // sentence — `hostFailure` drops the code of the two upstream ones, which is the operator-facing word for "away".
-    const read =
-      row.host === LOCAL_HOST
-        ? ({ ok: true, value: health } as const)
-        : await getJson<Health>(apiPath(row.host, "health"));
-    const away = read.ok ? null : awaySentence(read.code, read.message);
-    row.key = read.ok ? read.value.application_server_key : undefined;
-    const subscribed =
-      supported && read.ok && row.key ? (await subscriptionFor(row.key ?? null)) !== null : false;
-    return {
-      supported,
-      permission: supported ? Notification.permission : "default",
-      hasKey: read.ok && row.key !== null && row.key !== undefined,
-      subscribed,
-      installed: installedNow(),
-      away,
-    };
-  }
-
-  async function drawMachine(row: MachineRow): Promise<void> {
-    row.decided = pushState(await gather(row));
-    draw();
-  }
-
-  async function subscribe(row: MachineRow): Promise<void> {
-    notice.hidden = true;
-    const key = row.key ?? null;
-    if (key === null) {
-      return;
-    }
-    const permission = await Notification.requestPermission();
-    if (permission !== "granted") {
-      return;
-    }
-    const registration = await registrationFor();
-    if (registration === undefined) {
-      fail("no_worker", "this app's service worker is not running, so nothing could be subscribed");
-      return;
-    }
-    const subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      // The string form the API allows: the browser decodes it, so no hand-written base64url decoder exists on
-      // either side of this call (ADR-0072 D6).
-      applicationServerKey: key,
-    });
-    const body = subscriptionBody(subscription.toJSON());
-    if (body === null) {
-      await subscription.unsubscribe();
-      fail("bad_subscription", "this browser's subscription carried no p256dh/auth pair");
-      return;
-    }
-    // That machine's own route, through the hub: `local` is this origin's own path, a peer is
-    // `/api/hosts/<name>/push/subscribe`, which is the forwarding route reaching the peer's own
-    // `POST /api/push/subscribe`. The row is stored **there**, sealed to **that** machine's pair.
-    const response = await fetch(subscriptionRoute(row.host), {
-      method: "POST",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) {
-      // The row did not land, so the local subscription is not one this machine can deliver to: undo it rather
-      // than leave a screen that says `subscribed` about a subscription no row knows.
-      await subscription.unsubscribe();
-      const envelope = (await response.json()) as ErrorEnvelope;
-      fail(envelope.code, envelope.message);
-    }
-  }
-
-  // The one delete: **every** machine this app subscribed to (item 11's acceptance).
-  //
-  // One `DELETE` per machine, against each machine's own route with that machine's own endpoint — the endpoints
-  // differ, because each subscribe call is the push service minting a subscription for a different application
-  // server key. `404` is the answer the operator wanted (the row is already gone) and is the rule the local
-  // unsubscribe has kept; anything else is that row's own sentence, so a machine that is away says so
-  // and the machines that answered are still cleared.
-  async function unsubscribeEverywhere(): Promise<void> {
-    notice.hidden = true;
-    const failures: string[] = [];
-    for (const row of rows) {
-      const key = row.key ?? null;
-      const subscription = await subscriptionFor(key);
-      if (subscription === null) {
-        continue;
-      }
-      const query = new URLSearchParams({ endpoint: subscription.endpoint }).toString();
-      const response = await fetch(`${subscriptionRoute(row.host)}?${query}`, {
-        method: "DELETE",
-        // A mutating request carries these even with no body (ADR-0010).
-        headers: JSON_HEADERS,
-      });
-      if (!response.ok && response.status !== 404) {
-        const envelope = (await response.json()) as ErrorEnvelope;
-        failures.push(`${hostLabel(row.host)}: ${hostFailure(envelope.code, envelope.message)}`);
-        continue;
-      }
-      await subscription.unsubscribe();
-    }
-    if (failures.length > 0) {
-      fail("not_everywhere", failures.join(" · "));
-    }
-  }
-
-  function act(row: MachineRow): void {
-    const decided = row.decided;
-    if (busy || decided === null || !pushActionable(decided.action)) {
-      return;
-    }
-    busy = true;
-    draw();
-    const run = decided.action === "subscribe" ? subscribe(row) : unsubscribeEverywhere();
-    run
-      .catch((error: unknown) => {
-        fail("unreachable", String(error));
-      })
-      .finally(() => {
-        busy = false;
-        void Promise.all(rows.map(drawMachine));
-      });
-  }
-
-  for (const row of rows) {
-    row.action.addEventListener("click", () => act(row));
-  }
-
-  // The first draw is a name and `reading…` on every row until the platform has answered, so neither the control nor
-  // the word on it is offered on a guess.
-  draw();
-  void Promise.all(rows.map(drawMachine));
-
-  section.append(
-    make("h2", "", "Notifications"),
-    perMachine,
-    list,
-    install,
-    notice,
-  );
-  return section;
+  openSessionStream(host, session.id, { frames, placeholder, showState, lost });
 }
 
 // The sessions list: one group per machine, and the create form only where this machine can create.
@@ -3596,28 +2888,8 @@ async function show(): Promise<void> {
     sessionScreen(health.value, address.host, session.value);
     return;
   }
-  // `/settings` is the third screen and the machine's own (ADR-0072), and it is **one row per
-  // machine**: the health this function already made is this machine's row, and the registry is what names the rest,
-  // exactly as the Computers screen reads it. A registry that cannot be read is not a reason to draw nothing — this
-  // machine's own row is still true, and the notice says the rest are missing rather than absent.
-  if (location.pathname === SETTINGS_PATH) {
-    const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));
-    app?.replaceChildren(
-      header(health.value, navLinks(location.pathname)),
-      settingsSection(health.value, hosts.ok ? hosts.value.hosts : [], location.origin),
-    );
-    if (!hosts.ok) {
-      const notice = document.getElementById("settings-notice");
-      if (notice !== null) {
-        notice.textContent = registryMissing(awaySentence(hosts.code, hosts.message));
-        notice.hidden = false;
-      }
-    }
-    return;
-  }
-  // `/computers` is the screen of machines: the ones this one may send a request to, and their state. It reads
-  // the registry and then one health and one session list per machine, so it is a screen of its own rather than a
-  // section of the list — a machine with no sessions still has a state, and a hub has no sessions at all.
+  // `/computers` is the registry's own screen: one row per machine, and this machine's row first. A registry that
+  // cannot be read is not a reason to draw nothing, and the notice says the rest are missing rather than absent.
   if (location.pathname === COMPUTERS_PATH) {
     const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));
     if (!hosts.ok) {
@@ -3702,17 +2974,6 @@ window.addEventListener("beforeunload", () => {
   }
   openSockets.clear();
 });
-
-// The service worker, registered from every screen (ADR-0072 D4). The manifest is what makes the app
-// installable; the worker is what a push arrives at, and it is registered at load rather than from the settings
-// screen so that an app opened from a home-screen icon — which lands on `/` or on a session — is already reachable
-// when the notification comes. A registration that fails is not a reason to draw nothing: the settings screen reads
-// `serviceWorker.supported` and says so, and this page still serves its sessions.
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch((error: unknown) => {
-    console.error("the service worker did not register:", error);
-  });
-}
 
 show().catch((error: unknown) => {
   renderFailure("unreachable", String(error));

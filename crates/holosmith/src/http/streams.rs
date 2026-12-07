@@ -43,7 +43,6 @@ pub(crate) async fn respond(state: &AppState, session_id: &str, headers: &Header
         &state.streams,
         session_id,
         after,
-        state.config.history_window,
     ) {
         Ok(body) => body,
         // Nothing has been sent yet, so this is still a plain HTTP answer.
@@ -65,8 +64,7 @@ fn known(state: &AppState, session_id: &str) -> Result<bool, crate::sessions::Re
 }
 
 /// Where the replay starts: the seq after the client's last-seen one, or `0` — which
-/// [`stream::attach`] reads as "this client has nothing" and answers with a windowed replay plus a
-/// `history.truncated` frame.
+/// [`stream::attach`] reads as "this client has nothing" and answers with the whole log.
 ///
 /// Absent, empty, non-numeric and non-positive all mean "no resume point". They are deliberately not
 /// distinguished: a browser that has seen no `id` sends no header at all, and a value it cannot use is

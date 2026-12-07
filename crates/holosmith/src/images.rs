@@ -399,7 +399,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// `"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"`, which is one block's worth of padding plus a
 /// tail and catches an off-by-one in the length field.
 ///
-/// **Shared with `push::crypto`**, which builds HMAC-SHA-256 on it rather than writing the standard
+/// **The one HMAC-SHA-256 in this build.** It was shared with the Web Push sender, which retired with the
+/// notification channel (ADR-0147); what is left is the raw primitive it needs, and it
 /// a second time: a Web Push message's key schedule is three HMACs deep (RFC 8291 §3.4), and two SHA-256s in one
 /// crate would be two things to keep right.
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {

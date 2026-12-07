@@ -1,5 +1,12 @@
 # The Changes sheet is a section of the session screen, and its pickers read one key
 
+**Amended by ADR-0147:** the second of this file's two timeouts, the delete's `abort_grace` wait, no longer exists — a
+delete ends no turn, so it answers after its snapshot rather than after a grace.
+
+**Amended again by ADR-0147 D5:** the dirty reason's shortcut is gone. `POST …/prompt` retired with the transcript, so
+the sheet draws no "ask the agent to commit" button and no prompt; the `409 dirty_worktree` sentence now names the
+session's terminal, and the operator's next step is typed there.
+
 This is item 12's last bullet — the screen the other five routes exist for. Every route it draws was already
 built and measured (`GET …/changes`, `…/changes/diff`, `POST …/merge` –056, `POST …/publish`
 ), and three earlier ADRs deliberately deferred text to this story: ADR-0065 D4's commit prompt, ADR-0064

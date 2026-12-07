@@ -27,7 +27,6 @@ use holosmith::images;
 use holosmith::key;
 use holosmith::preflight::{self, Check, Finding, Outcome};
 use holosmith::selftest;
-use holosmith::vapid;
 
 mod support;
 use support::TempDir;
@@ -673,7 +672,7 @@ fn a_held_port_is_a_failure_before_a_start_and_the_machine_serving_after_one() {
                     let _ = stream.read(&mut request);
                     // The payload, not a bare 200: the reader parses it, so `{}` would be "a port
                     // somebody else holds" rather than this machine serving.
-                    let body = r#"{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"preview_origin":"http://localhost:8081","application_server_key":null}"#;
+                    let body = r#"{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}"#;
                     let answer = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
                         body.len()
@@ -1365,12 +1364,10 @@ fn the_installed_paths_modes_and_owners_are_one_finding() {
         .expect("the data root's mode is settable");
     std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700))
         .expect("the secrets directory's mode is settable");
-    for name in [key::KEYS_FILE, vapid::VAPID_FILE] {
-        let path = secrets.join(name);
-        std::fs::write(&path, "").expect("the installed file is writable");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .expect("the installed file's mode is settable");
-    }
+    let key_file = secrets.join(key::KEYS_FILE);
+    std::fs::write(&key_file, "").expect("the installed file is writable");
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+        .expect("the installed file's mode is settable");
 
     let report = doctor::run(&config, Depth::Quick, &tools, &FakeMachine::healthy());
     let perms = finding(&report, Check::Perms);

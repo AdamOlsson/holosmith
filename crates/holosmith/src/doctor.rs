@@ -392,8 +392,8 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
     // session — so they never refuse a boot (ADR-0123).
     findings.extend(project_images(config, machine, docker_ok, because));
     if depth == Depth::Full {
-        // The notification channel is the first `--full` question, and it is **not** asked by `--quick`: `--quick` is
-        // the unit's `ExecStartPre` (item 10 §5), and a machine whose notification channel is missing must still boot.
+        // `openssl` is the first `--full` question, and it is **not** asked by `--quick`: `--quick` is the unit's
+        // `ExecStartPre` (item 10 §5), and a machine whose `holosmith proxy key` cannot run must still boot.
         // See [`openssl`].
         findings.push(openssl(&tools.preflight.openssl));
         let image = config.base_image.as_str();
@@ -428,18 +428,17 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
     Report { depth, findings }
 }
 
-/// Whether `openssl` runs, which a Web Push notification needs and nothing else in this build's request path does
-/// (ADR-0071's D9).
+/// Whether `openssl` runs, which `holosmith proxy key` needs: the artifact is static and has no TLS stack, so the
+/// one command that reads a provider's certificate is a child process (ADR-0048, ADR-0071).
 ///
 /// **`--full` only**, and that is a decision rather than an ordering accident: `doctor --quick` is the unit's
-/// `ExecStartPre` (item 10 §5), so a check there refuses a boot. A missing notification channel is not a machine that
-/// cannot run a session — the SSE stream still reports every turn — so refusing a boot over it would trade the whole
-/// product for one feature. `--full` is item 10 §7's post-deploy moment, which is where "is everything an operator
-/// will expect actually there" belongs.
+/// `ExecStartPre` (item 10 §5), so a check there refuses a boot. A machine with no `openssl` still serves: the key
+/// proxy answers `502` for the one route that needs a certificate, and nothing else on a request path asks for one.
+/// `--full` is item 10 §7's post-deploy moment, which is where "is everything an operator will expect actually
+/// there" belongs.
 ///
 /// A `Pass` with the version line, because the version is what tells an operator which `openssl` their `PATH`
-/// resolves: `s_client`'s behaviour and the two `ecparam`/`pkeyutl` commands depend on it, and the machine's own
-/// answer is the only honest evidence.
+/// resolves: `s_client`'s behaviour depends on it, and the machine's own answer is the only honest evidence.
 fn openssl(program: &Path) -> Finding {
     let output = match Command::new(program).arg("version").output() {
         Ok(output) => output,
@@ -447,8 +446,8 @@ fn openssl(program: &Path) -> Finding {
             return Finding::fail(
                 Check::Openssl,
                 format!(
-                    "`{} version` is not runnable ({error}): Web Push notifications are signed and delivered \
-                     by `openssl`, so none will be sent until it is installed",
+                    "`{} version` is not runnable ({error}): `holosmith proxy key` reads a provider's \
+                     certificate through `openssl`, so that command will answer 502 until it is installed",
                     program.display()
                 ),
             );
@@ -461,8 +460,8 @@ fn openssl(program: &Path) -> Finding {
         return Finding::fail(
             Check::Openssl,
             format!(
-                "`{} version` answered a failure ({refused}): Web Push notifications will not be sent until \
-                 it runs",
+                "`{} version` answered a failure ({refused}): `holosmith proxy key` needs it, so that command \
+                 will answer 502 until it runs",
                 program.display()
             ),
         );
@@ -1016,7 +1015,6 @@ fn perms(config: &Config, tools: &Tools) -> Finding {
         (data.clone(), 0o755),
         (secrets.clone(), 0o700),
         (secrets.join(crate::key::KEYS_FILE), 0o600),
-        (crate::vapid::store(data), 0o600),
         (tools.config_path.clone(), 0o644),
     ];
     let mut offenders = Vec::new();
@@ -1777,8 +1775,8 @@ mod tests {
         // A listener that answers `/api/health` with the payload, one that answers 200 with something else, and one
         // that answers nothing: the three answers the `--full` moment turns on.
         use std::net::TcpListener as Listener;
-        // The payload's own shape (`Health`'s six keys); the reader takes the three it needs.
-        let body = r#"{"name":"holosmith","version":"0.0.0","role":"server","uptime_s":0,"preview_origin":"http://localhost:1","application_server_key":null}"#;
+        // The payload's own shape (`Health`'s seven keys); the reader takes the three it needs.
+        let body = r#"{"name":"holosmith","version":"0.0.0","role":"server","uptime_s":0,"preview_origin":"http://localhost:1","machine_name":"local","draining":false}"#;
         let answer = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()

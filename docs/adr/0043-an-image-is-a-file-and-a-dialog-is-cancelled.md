@@ -1,5 +1,8 @@
 # An image is a file, and a dialog is cancelled
 
+**Its subject is gone (ADR-0147):** the extension-dialog frame and the tool images have no producer; the agent's own
+terminal draws what an extension does.
+
 This is V8's last two cases, and they are the two records the mapping could not finish with a frame.
 made `Mapping::map` one record in, at most one frame out, with no clock, no database and no agent, because that
 is what lets a committed fixture replay through the code a container drives. Both of these records need

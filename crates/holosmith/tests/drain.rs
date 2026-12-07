@@ -46,7 +46,9 @@ fn state(dir: &TempDir) -> AppState {
 /// Seed a row and walk it to `status` through the table, which is the only way a state changes (ADR-0016).
 ///
 /// `status` is one of `starting`, `idle` or `running` — the three a drain's wait and stop distinguish — and the
-/// trigger sequence is the create's own (`none → starting → idle`) plus a prompt when a running row is asked for.
+/// trigger sequence is the create's own (`none → starting → idle`) plus the table's `prompt` row when a `running` row
+/// is asked for. That row has no producer any more (the prompt route retired, ADR-0147): what a test writes here is
+/// the row an upgraded database carries, which is exactly what the drain's wait is still about.
 async fn seed(state: &AppState, status: Status) -> Session {
     let session = {
         let database = state.database.lock().expect("the database lock");
@@ -620,11 +622,10 @@ fn assert_refusal(response: &Response, status: u16, code: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn while_draining_the_create_and_the_prompt_are_refused_and_the_reads_are_not() {
+async fn while_draining_the_create_and_the_resume_are_refused_and_the_reads_are_not() {
     let dir = TempDir::new("drain-refusals");
     let state = state(&dir);
     let idle = seed(&state, Status::Idle).await;
-    let running = seed(&state, Status::Running).await;
     let stopped = seed(&state, Status::Idle).await;
     apply(&state, &stopped.id, Trigger::Drain).await;
     let served = Served::start(http::router(state.clone()), GRACE).await;
@@ -639,15 +640,6 @@ async fn while_draining_the_create_and_the_prompt_are_refused_and_the_reads_are_
         "the sentence names the drain and its wait: {}",
         response.body
     );
-    let response = guarded(
-        served.addr,
-        "POST",
-        &format!("/api/sessions/{}/prompt", idle.id),
-        r#"{"prompt":"hello"}"#,
-    )
-    .await;
-    assert_refusal(&response, 503, "draining");
-
     // A resume provisions a container, so it is refused on the same terms.
     let response = guarded(
         served.addr,
@@ -661,39 +653,18 @@ async fn while_draining_the_create_and_the_prompt_are_refused_and_the_reads_are_
     // Reads are what the operator is left with, so they keep working — in the same window.
     let response = fetch(served.addr, "/api/sessions").await;
     assert_eq!(response.status, 200, "{}", response.body);
-    for session in [&idle, &running, &stopped] {
+    for session in [&idle, &stopped] {
         let response = fetch(served.addr, &format!("/api/sessions/{}", session.id)).await;
         assert_eq!(response.status, 200, "{}", response.body);
     }
 
-    // The abort ends the turn the drain is waiting for and the delete removes a session, so both stay open;
-    // a drain that refused them would trap exactly the work it is trying to finish.
-    let response = guarded(
-        served.addr,
-        "POST",
-        &format!("/api/sessions/{}/abort", running.id),
-        "",
-    )
-    .await;
-    assert_eq!(response.status, 202, "{}", response.body);
+    // The delete removes a session, so it stays open: a drain that refused it would trap exactly the work it is
+    // trying to finish.
     let response = guarded(
         served.addr,
         "DELETE",
         &format!("/api/sessions/{}", idle.id),
         "",
-    )
-    .await;
-    assert_eq!(response.status, 202, "{}", response.body);
-
-    // And a steer on the surviving running session is still delivered: guidance into a turn already running
-    // starts no new work. The `202` rather than "not 503" is the assertion: `steer` refuses a session that is not
-    // `running` (`NOT_RUNNING_STEER`) and answers `500` when the backend cannot take it, and neither of those is
-    // "the drain let it through".
-    let response = guarded(
-        served.addr,
-        "POST",
-        &format!("/api/sessions/{}/steer", running.id),
-        r#"{"guidance":"narrow it"}"#,
     )
     .await;
     assert_eq!(response.status, 202, "{}", response.body);

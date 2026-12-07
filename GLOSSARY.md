@@ -11,14 +11,13 @@ One computer running the `holosmith` binary.
 _Avoid_: Node, box (not for a machine: the rectangle on a session's screen is the **Box**), instance
 
 **Machine name**:
-What a **machine** calls itself in a **Notification**'s payload: the `machine_name` config key, `local` by
-default — the reserved word that means *the machine whose page this is* (see **Local**). Two consumers and one value:
-`push::Payload::host`, which is the word a phone shows (`Holosmith · workshop`) and the segment a tap's path is built
-from (`/hosts/<name>/sessions/<id>`), and `/api/health`'s seventh key, which is how a page labels its own row and how a
-hub reads a peer's claim through the hop. On a multi-machine deployment it is the **same string** as the hub's
-registry row for that machine (`hosts.toml`), because the tap's path is a registry name one hop later; a mismatch is
-`404 unknown_host`, not a silent wrong page.
-_Avoid_: Hostname (that is a row's `url`), node name, display name
+What a **machine** calls itself: the `machine_name` config key, `local` by default — the reserved word that means *the
+machine whose page this is* (see **Local**). Two consumers and one value: the segment a forwarded call is built from
+(`/api/hosts/<name>/sessions/<id>`), and `/api/health`'s sixth key, which is how a page labels its own row and how a hub
+reads a peer's claim through the hop. On a multi-machine deployment it is the **same string** as the hub's registry row
+for that machine (`hosts.toml`), because the path is a registry name one hop later; a mismatch is `404 unknown_host`,
+not a silent wrong page.
+_Avoid_: Hostname (that is a row's `url`), node name, display name, notification name
 
 **Preflight**:
 The checks a machine must pass before it can run a **session**: the Docker daemon answering `_ping` on
@@ -229,17 +228,6 @@ it mounts is the **directory**, because the file is written by rename and a file
 (ADR-0050).
 _Avoid_: Keys config, credentials file
 
-**VAPID keys**:
-The machine's Web Push key pair at `<data>/secrets/vapid.toml`, mode 0600 inside the 0700 secrets directory: two
-unpadded base64url strings, the 65-byte uncompressed P-256 point with its leading `0x04` (87 characters) and the
-32-byte private scalar (43). `scripts/deploy.sh`'s tree phase writes it **once** — through `holosmith key vapid`,
-the one writer — and never regenerates it: absent is the
-only state that generates, and a present file that is not a pair is a failed phase, because regenerating would stop
-every push subscription made against the old pair — and it holds no configuration: a JWT's `sub` claim is the
-consumer's. Its machine names are `vapid::Pair` and `vapid::VAPID_FILE`.
-_Avoid_: VAPID credentials, push keys (and not the **secrets file**, which is the provider-key store `key set` owns
-and no deploy generates)
-
 ### Sessions and turns
 
 **Project**:
@@ -272,7 +260,7 @@ _Avoid_: Dashboard, home page, console, session list page
 **Session screen**:
 The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does
 not draw — a way back to the **sessions screen** in the head, the state badge with its reason, the meta row with the
-**preview** link, the **Changes sheet**, the **terminal keys** under a live pane, and the retiring **transcript** below
+**preview** link, the **Changes sheet**, the **terminal keys** under a live pane, and the machine's own **frame**s below
 them (ADR-0143). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
 **Box** says why in a sentence and offers the **resume** where the table has one, and the recorded screen the route
 still serves is drawn under that sentence (ADR-0145). It composes no keystroke and no prompt of its own: there is no
@@ -298,8 +286,8 @@ does not answer is a card with the refusal's sentence and a `—` count, never a
 build's is one sentence, never a refusal; and where this machine's **role** forwards nothing, every other card says
 that instead of asking. This machine is always the first card, and its own start form appears only where `role` is not
 `hub`. Its
-rules are `web/src/transcript.ts`'s functions — among them `apiPath`, `hostRef`, `sessionCounts`, `skewNote`,
-`reachText`, `lastCheckText`, `hostFailure` and `createOffered` — with tests in `web/test/transcript.test.ts`, and its
+rules are `web/src/copy.ts`'s functions — among them `apiPath`, `hostRef`, `sessionCounts`, `skewNote`,
+`reachText`, `lastCheckText`, `hostFailure` and `createOffered` — with tests in `web/test/copy.test.ts`, and its
 DOM is `main.ts`'s `computersSection`. This machine's own card carries one sentence and a link to the **Service
 screen**, and nothing else about the service: what is running is a card's fact, and a promotion's job is a screen's.
 _Avoid_: Machines page, hosts page, fleet view, nodes
@@ -318,7 +306,7 @@ Its two reads are `GET /api/update/candidate` and `GET /api/update`, the second 
 report whose `since` is before the press's own `202` is the previous run and is not rendered as this one.
 Its rules are `web/src/service.ts`'s — `promoteOffered`, `candidateText`, `endingText`, `jobHead`, `jobLines`,
 `isThisRun` — with tests in `web/test/service.test.ts`, its DOM is `main.ts`'s `serviceSection`, and its path is
-`push.ts`'s `SERVICE_PATH`. A `hub` has no service of its own: it answers `GET /api/update/candidate` `403`, and
+`service.ts`'s `SERVICE_PATH`. A `hub` has no service of its own: it answers `GET /api/update/candidate` `403`, and
 `GET /api/update` `404` until a job of this release has written a report.
 _Avoid_: Update screen, deploy screen, promote page, release page
 
@@ -340,47 +328,24 @@ sent as it was typed rather than swallowed), and a key **button** lets it go and
 Its machine names are `Ctrl`, `controlByte` and `sequence` in `web/src/keys.ts` (ADR-0143).
 _Avoid_: Ctrl lock, modifier, meta key, chord
 
-**Turn**:
-One prompt-to-settled cycle inside a session.
+**Turn** (retired):
+The word pi's own records gave a prompt-to-settled cycle. Holosmith no longer counts turns: the server runs none, emits
+no `turn.start` or `turn.end`, and a session's record is the terminal's bytes (ADR-0147). What an operator calls a turn
+is what the agent is doing while they watch its screen.
 _Avoid_: Request, message, exchange
 
-**Turn runner**:
-The background work one prompt becomes: it touches the session's last activity, asks the backend to run
-the turn, and then takes the session out of `running` — `agent_settled` on a normal finish,
-`unexpected_exit` on a failed one. Its machine name is the `Turn` type in `crates/holosmith/src/turn.rs`.
-The backend emits the turn's events; only the runner and the state function move the session's state.
-_Avoid_: Turn loop, task, executor, agent loop
-
-**Turn boundary**:
-The pair of events that brackets a turn in a transcript: `turn.start` when it begins and `turn.end` when it ends. The event kinds are their machine names, and a turn's number on screen is counted from the `turn.start` events a client has seen.
-_Avoid_: Turn marker, divider, separator
-
-**Prompt**:
-Starting a turn.
-_Avoid_: Send, message, ask
-
-**Steer**:
-Adding guidance to a turn that is already running. A steer changes no state: it is recorded as a `turn.steer` frame carrying the guidance, and the block a transcript draws for it is the frame's own — a steer has no message id, because no later frame continues it.
-_Avoid_: Interrupt, inject, redirect
-
 **Abort**:
-Ending a turn early. For a session whose agent is on a **terminal** the operator's path is Ctrl-C, one byte the line
-discipline turns into `SIGINT` for the program that owns the pty, and no request is made at all; the **abort ladder**'s
-rung 2 is what ends a turn nothing can type into — a delete, the **session disk cap** — through
-`Ladder::end_turn` (ADR-0143).
+Ending what the agent is doing. The operator's path is Ctrl-C in the terminal, one byte the line discipline turns into
+`SIGINT` for the program that owns the pty, and no request is made at all. There is no abort route and no ladder: the
+container's stop is the machine's own act, through the **stopper** (ADR-0147).
 _Avoid_: Cancel, kill, stop
 
-**Abort ladder**:
-The two-rung routine that ends a turn which will not end itself: rung 1 clears the agent's queue and then asks it to abort; rung 2 is reached when the row is still `running` after the grace, and kills the container and records the reason. Its machine names are the `Ladder` type and its two entry points: `Ladder::climb` (the rungs and then the way back, so rung 2 resumes the session at once) and `Ladder::end_turn` (the rungs alone, which is what a delete climbs, because resuming a session that is being removed would provision a container in order to delete it). The reason rung 2 records is the caller's — `forced_abort` for an abort, `deleted` for a delete, the **session disk cap**'s own word (`disk_quota`), and any other free-form word a caller passes — `turn_timeout` and `budget_exceeded` are two, and no policy of this build writes either any more (ADR-0141, ADR-0146). It ends **the turn it was asked about and no other**: a climb carries the row's **turn generation**, and one that arrives after another turn has taken the row answers `Ending::Superseded` and does nothing.
-_Avoid_: Kill path, escape hatch, force stop, cancel chain
-
-**Turn generation**:
-Which turn a session row is running: a counter the prompt bumps as it takes the row, so a routine that outlives the turn it was asked about — above all the **abort ladder** — can tell "the row is mine" from "the row is somebody else's". It is a row fact and not part of the session object the API answers, the way `expected_stop` and `last_seq` are. Its machine names are `sessions.turn_generation` (migration `0008`), `TurnGeneration`, `SessionTurn` and `SessionRepository::turn`, which reads the state and the generation in one statement.
+**Turn generation** (retired):
+The counter a prompt used to bump as it took a `running` row, so a routine that outlived its turn could tell "the row
+is mine" from "somebody else's". Nothing bumps it any more (ADR-0147): the row fact and its machine names
+(`sessions.turn_generation`, `TurnGeneration`, `SessionRepository::turn`) stay because a schema is forward-only and a
+database from the release before this one holds the numbers, but no code produces one.
 _Avoid_: Turn id, turn number, epoch, attempt
-
-**Rung**:
-One numbered step of the abort ladder, as spec item 16 numbers them.
-_Avoid_: Stage, level, attempt
 
 **Turn timeout** (retired):
 The deadline a single turn used to have: `turn_timeout_min`, after which the turn was ended through the
@@ -388,17 +353,9 @@ The deadline a single turn used to have: `turn_timeout_min`, after which the tur
 container runs pi on a **Pty**, nothing says when a program finished a piece of work, and a served session
 has no turn for a clock to be per-turn about. What bounds a session that prints nothing is the **idle
 stop**'s quiet rule, and `turn_timeout` survives only as a free-form reason word any climb may record — so
-`turn::timeout`, `turn::TURN_TIMEOUT` and the key itself are gone, and the word's one machine name left is
-`push::TURN_TIMEOUT`, the notification kind the watcher passes it through as.
+`turn::timeout`, `turn::TURN_TIMEOUT` and the key itself are gone, and the word has no machine name at all: it is a
+free-form `status_reason` a caller may record, and the notification kind it used to be went with Web Push (ADR-0147).
 _Avoid_: Timeout, watchdog, expiry, kill timer
-
-**Grace**:
-The span rung 1 gets before rung 2 fires: the config key `abort_grace`, ten seconds unless the file says otherwise. It is the ladder's only number, and `0s` is refused because a ladder with no grace is rung 2 with extra steps.
-_Avoid_: Timeout, patience, deadline
-
-**Agent settled**:
-The moment the agent has finished everything for the current turn and is waiting for input.
-_Avoid_: Idle, done, finished
 
 **State**:
 One of `starting`, `idle`, `running`, `stopped`, `error`, `deleting`. Its machine names are the `sessions.status` column and the `Status` type. The legal moves between states are the transition table, and no production code changes a state outside the one function that applies a row of it — a create's first state is the table's own `none` row, read rather than spelled again.
@@ -592,21 +549,21 @@ and is not a backend itself.
 _Avoid_: Provider, driver, engine, runtime
 
 **Stub backend**:
-A session backend that produces sessions, turns and events without Docker, git or a real agent.
+A session backend that performs the lifecycle without Docker, git or a real agent: a provisioning step is a delay and a
+note, and each of a session's stand-in terminals draws for a pane (ADR-0001, ADR-0138). It produces no events — the
+transitioner's `session.status` is the only frame a create emits.
 _Avoid_: Mock, test mode, dry run
 
 **Fake pi**:
-`holosmith container fake-pi`, and the `/usr/local/bin/pi` a **smoke image** puts in front of it: one program with two
-behaviours, and the flag says which. With `fake_pi::TERMINAL_FLAG` it is a program on a terminal — it draws
-`fake_pi::TERMINAL_LINE` with a real screen sequence and exits 0 — which is what a **smoke run**'s session needs now
-that its container runs the helper with pi on the pty it owns. Without the flag it is the JSONL peer: it speaks pi's
-side of the RPC protocol, answering every command with a `response` carrying the id it was *sent* and printing the
-**recorded turn** after the `prompt`'s answer, which is what the mapping's own tests and the gate's first smoke arm
-drive. Either way it is reached through pi's own name (a two-line wrapper), so the launch line, the terminal and
-`agent::version_check` are the shipped ones, and `fake-pi --version` answers the **pinned pi version** rather than the
-check being skipped. Its machine names are `fake_pi::draw_on_terminal`, `fake_pi::replay`, `fake_pi::Header` and
-`fake_pi::records`. It is not the **stub backend**: the stub is in-process and provisions nothing (ADR-0001), while
-this is a process inside a container that the backend really launches.
+`holosmith container fake-pi`, and the `/usr/local/bin/pi` a **smoke image** puts in front of it: a program on a
+terminal. With `fake_pi::TERMINAL_FLAG` — which the smoke image's wrapper passes — it draws `fake_pi::TERMINAL_LINE`
+with a real screen sequence and exits 0, which is what a **smoke run**'s session needs: its container runs the helper
+with pi on the pty it owns. It is reached through pi's own name (a two-line wrapper), so the launch line, the terminal
+and `agent::version_check` are the shipped ones, and `fake-pi --version` answers the **pinned pi version** rather than
+the check being skipped. Its machine names are `fake_pi::draw_on_terminal` and `fake_pi::TERMINAL_FLAG`; the RPC
+replay it used to speak retired with the **record mapping** (ADR-0147). It is not the **stub backend**: the stub is
+in-process and provisions nothing (ADR-0001), while this is a process inside a container that the backend really
+launches.
 _Avoid_: Mock pi, stub pi, test agent, fake backend
 
 **Agent process**:
@@ -724,8 +681,12 @@ One durable record in a session's stream, identified by a strictly increasing se
 _Avoid_: Log line, message, item
 
 **Seq**:
-The per-session sequence number of an event, assigned by the event writer from the session's `last_seq` counter and never reused — except by a **message snapshot**, which takes the highest seq of the delta rows it removed, so gaps are legal exactly where compaction removed rows.
+The per-session sequence number of an event, assigned by the event writer from the session's `last_seq` counter and never reused, and **not** dense: a row can go (a delete removes a log, and an older release's compaction replaced rows), so a gap is legal and the next seq is `last_seq + 1`, never `MAX(seq) + 1`.
 _Avoid_: Offset, id, index
+
+**Message snapshot** (retired):
+One event that replaced the deltas of an old message with its whole state — the fold compaction wrote, and the one place a seq was reused (it took the highest seq among the rows it removed). It retired with the message kinds (ADR-0147) and so did compaction; the word survives only in the `_Avoid_` lines that keep "snapshot" for the two things that still own it, the **WIP snapshot** and a database snapshot.
+_Avoid_: Snapshot, rollup, summary
 
 **Session log**:
 `<data>/sessions/<id>/session.log`: the append-only file that holds the server's own **launch line** and then what the
@@ -735,7 +696,7 @@ pipe but not stored whole) with escape sequences and redraws and all, because th
 that never reached the container has to say. No timestamps. It is the complete record, where the row's `status_reason`
 keeps only `exit::REASON_LINES` of what the terminal *showed* of a failure. Its machine names are `exit::LOG_FILE` and
 `exit::session_dir`. The badge a row shows is not this file: a multi-line reason is rendered as its last line, clipped,
-by `transcript.ts`'s `stateText`. `holosmith logs --session ID` is its reader (and `-f` follows it), which is why the
+by `copy.ts`'s `stateText`. `holosmith logs --session ID` is its reader (and `-f` follows it), which is why the
 command needs no `tail`.
 _Avoid_: Container log, pi log, stderr log, transcript
 
@@ -748,7 +709,7 @@ The HTTP response at `GET /api/sessions/:id/events`: one session's committed eve
 _Avoid_: Event stream, connection, feed, socket
 
 **Last-Event-ID**:
-The request header a reconnecting client sends: the last SSE `id` it received, which is a seq. The replay starts at that seq plus one; absent or unusable, it starts at the newest `history_window` messages — a **Truncated history** — or at the beginning when the log fits the window.
+The request header a reconnecting client sends: the last SSE `id` it received, which is a seq. The replay starts at that seq plus one; absent or unusable, it starts at the beginning of the log, which a session's whole record fits.
 _Avoid_: Cursor, offset, resume token, since
 
 **Stream registry**:
@@ -761,27 +722,12 @@ _Avoid_: Subscriber list, presence, connection pool
 The `:` line axum's keep-alive writes on a stream that has been silent for 15 s, so an intermediary cannot idle-close it. Its machine name is `KEEP_ALIVE_INTERVAL`, re-exported from `http`; nothing writes it by hand.
 _Avoid_: Heartbeat, ping, keepalive event
 
-**Delta**:
-An incremental piece of model output that is appended to a message.
-_Avoid_: Chunk, token, fragment
-
-**Turn error**:
-One event saying something a turn could not do: `{"reason", "method"}`, and the transcript's fifth kind.
-It has **no message id** — one frame, one block, nothing continues it, exactly a **turn steer** frame's
-shape — and its one producer today is an extension's dialog, which a session cannot answer and therefore
-cancels: the `reason` is the sentence the screen shows and the `method` is pi's own name for what was
-asked. Its machine name is `turn.error` (`TURN_ERROR`) and `rpc::Cancel::frame`.
-_Avoid_: Error event, failure, warning, exception
-
-**Coalescing**:
-Merging the consecutive deltas of one message and kind inside one event-writer commit into a single row with one seq, so a streaming turn does not make the log grow one row per token: `events::coalesce`, applied to the writer's batch before it becomes rows. The merged row keeps the first event's `created_at`, and the transcript cannot tell it from the deltas it replaced.
+**Coalescing** (retired):
+Merging the consecutive deltas of one message and kind inside one event-writer commit into a single row with one seq.
+It had one kind to merge — `message.delta` — and that kind retired with the transcript (ADR-0147), so the writer
+commits the batch it collected and reads no payload. The 25 ms commit window stays: it is a latency ceiling on a
+transaction, not a merge rule.
 _Avoid_: Batching, debounce, dedupe, aggregation
-
-**Tool call**:
-One call the agent makes to a tool inside a turn, reported as two events: `tool.start`, which carries the
-tool's name and its arguments, and `tool.end`, which carries its output. A call is keyed by its
-`tool_id` and is its own block in the transcript, never a message block.
-_Avoid_: Tool use, function call, invocation, action
 
 **Usage**:
 The token counts pi reports for a message, and **not** a number Holosmith prints. Those counts are pi's own and the
@@ -800,48 +746,25 @@ The ceiling `max_session_tokens` used to put on what a session had spent, ended 
 any more — so a configured bound could never fire, and leaving the key in the config is the failure mode ADR-0135's D5 and
 D7 named. What bounds a session that prints nothing is the **idle stop**'s quiet rule
 (ADR-0141). The key, `Turn::over_budget` and the runner's poll are gone; the reason word survives as a free-form
-`status_reason` any climb may record, and its one machine name is `push::BUDGET_EXCEEDED`, the notification kind the
-watcher passes it through as.
+`status_reason` a caller may record, with no machine name of its own: the notification kind it used to be went with Web
+Push (ADR-0147).
 _Avoid_: Limit, quota, cap (the cap is `max_live_sessions`), ceiling
 
-**Delta kind**:
-Which of a message's two kinds of output a delta belongs to: `text`, the answer, or `thinking`, the agent's reasoning, which the screen renders apart from it. Its machine name is `kind` in a `message.delta` payload; it is not an event kind, because one message holds both kinds. On screen, each kind has its own node inside the message's block, and that node is never called anything else.
-_Avoid_: Channel, stream, type, part
-
-**Message id**:
-The identifier a delta and a snapshot name, and the key a transcript holds one block under. Minted by the producer, unique within a session; its machine name is `message_id` in the payload. pi's messages carry no id, so the **mapping** mints one per assistant message: `msg-<the process's start instant>-<a process-wide counter>`, the stub's shape for the stub's reason — a restarted process that began again at `msg-1` would fold a new turn's deltas into a previous turn's block against a durable log.
-_Avoid_: Message key, uuid, index
-
-**Record** (retired): The word was pi's RPC unit: one JSON object printed on its stdout in RPC mode, framed by a lone LF (`docs/rpc.md`) — a `response` to a command, a session event, an extension UI request, or the process's own bookkeeping — which was at most one frame and never an **event** itself. It retired with the channel that carried it (ADR-0137): the container's main process is the **pty** helper and its stdout is the terminal's bytes, so the reader that split records (`agent::read_records`) and the value a turn was handed (`agent::Received`) are gone, and nothing in this build produces a record any more. The word survives only in the committed *recordings* — the five fixtures `tests/rpc.rs` replays through the **mapping** — and in the fake's JSONL behaviour.
+**Record** (retired):
+The word was pi's RPC unit: one JSON object printed on its stdout in RPC mode, framed by a lone LF (`docs/rpc.md`) — a
+`response` to a command, a session event, an extension UI request, or the process's own bookkeeping — which was at most
+one frame and never an **event** itself. It retired with the channel that carried it (ADR-0137): the container's main
+process is the **pty** helper and its stdout is the terminal's bytes. The recordings of five real turns, and the
+**mapping** that replayed them, went too (ADR-0147), so nothing in this build reads or writes a record.
 _Avoid_: Line, message, frame, event
 
-**Mapping**:
-The one translation from a retired **record** to a **frame** (an event's kind and payload): `src/rpc.rs`'s `Mapping::map`, one record in and at most one frame out, plus the two facts a turn's stream needed (which message id is being streamed, how many records it declined). Pure — no clock, no database, no agent — so a fixture recorded from a real turn replays through it. **Nothing calls it**: a session's agent is a terminal and there are no records to map, so `rpc::pump` — the loop that appended what the mapping produced — is gone (ADR-0137), and this code is kept with its five fixtures because it is the measured record of what the frames *were*. A record it has no frame for is counted and dropped, never fatal.
-_Avoid_: Adapter, translator, decoder, serializer
-
-**Message snapshot**:
-One event that replaces the deltas of an old message with its whole state: `{"message_id", "text", "thinking"}`. It is the transcript's only replacing frame — a client applies it by message id, so receiving one after partial deltas is safe — and it takes the highest seq among the delta rows it replaces, which is the one place a seq is reused. Its machine name is `MESSAGE_SNAPSHOT` and its event kind is `message.snapshot`.
-_Avoid_: Compaction record, rollup, summary
-
-**Compaction**:
-Replacing the delta rows of messages completed more than a day ago with one **message snapshot** each. A message is eligible when it has a `message.end` older than the 24-hour window — the spec's number, and deliberately not a config key — still has delta rows and has no snapshot yet; the fold is per session and inside one transaction, it never runs for a session whose turn is running, and `message.end`, tool frames and turn boundaries are never removed. Its machine names are `compactor::Compactor` (with `sweep` and `fold`) and `EventRepository::compact`.
-_Avoid_: Cleanup, pruning, archiving, summarising
-
-**Message**:
-A completed unit of conversation output (text plus thinking) that deltas accumulate into.
-_Avoid_: Bubble, response
-
-**Transcript**:
-The session screen's ordered output: one block per message id, with a marker per turn boundary. Its machine name is the `Transcript` model in `web/src/transcript.ts`, which folds stream frames into the changes the page applies and is tested without a DOM.
+**Transcript** (retired):
+The session screen's folded rendering of the agent's output — one block per message id, with a marker per turn boundary.
+It was the screen's subject for most of this build's life and stopped being it when the screen became a **VT emulator**
+(ADR-0135, ADR-0147): a session's transcript is now its **terminal**'s recorded byte stream (**Chunk**, **Replay**), and
+the word survives only in that sense. Its machine names — the model in `web/src/transcript.ts`, the frames it folded and
+the routes that carried them — are deleted, and the app's own sentences, labels and paths moved to `web/src/copy.ts`.
 _Avoid_: Log view, output, console, chat
-
-**History**:
-The events of a session that a client can read back, in pages.
-_Avoid_: Log, archive, transcript
-
-**Truncated history**:
-A replay that does not reach the beginning of the log: the stream sends the newest `history_window` messages and announces where it started with a `history.truncated` frame carrying `before_seq` and `turns_before`. The frames below that cursor are what `GET /api/sessions/:id/events/history?before=` answers, one page per "Load earlier" click. It is a property of one replay, never of the log — the rows are all still there.
-_Avoid_: Partial log, clipped history, head cut
 
 ### Work and results
 
@@ -913,22 +836,12 @@ database has no scheduled recovery point (ADR-0134). Take one by hand — `sqlit
 '<somewhere>/app.db'"` — on a stopped or drained machine.
 _Avoid_: Snapshot (that is the message snapshot and the WIP snapshot)
 
-**Tool image**:
-One image a tool's result carried, stored as its own file beside the call's text:
-`<data>/sessions/<id>/tool/<tool_id>-<block index>.<ext>`. It is named by `tool.end`'s `images` entries
-(`index`, `mime`, `output_ref`) and read through `GET /api/sessions/{id}/tool-image/{tool_id}/{index}`,
-which serves the bytes with the type the *file* has. The bytes are never in an event payload, for the
-reason a **tool call**'s output is a file, and the `index` is the block's position in pi's
-`result.content`. The text of the same result keeps `[image]`, so a result with no store still says one
-was there, and the transcript draws **one link per picture** rather than the picture itself.
-_Avoid_: Attachment, picture, screenshot, image blob
-
 **Changes view**:
 The answer to `GET /api/sessions/{id}/changes`: what a session's branch changed against its **base commit** and whether it would merge into its **target branch**. Eleven keys — `branch`, `base_commit`, `head`, `target`, `ahead`, `behind`, `dirty`, `mergeable`, `files[]` (`path`, `status`, `additions`, `deletions`), `touches_ci` — plus the additive `mergeable_reason`, and the additive `choices` (`targets[]` = the configured **targets** that exist as branches, in the config's order; `remotes[]` = `[publish] remotes` verbatim) that the **Changes sheet**'s two pickers read. It is a **host** read (never a container), it writes no ref and no working tree (`merge-tree --write-tree` writes an unreferenced tree object, which is its documented cost), and `dirty` uses the same definition of work as the **WIP snapshot**. Its machine names are `changes::Changes::read`, `changes::Choices` and `http::changes`; its second route is the **Unified diff**.
 _Avoid_: Diff viewer, explorer, file tree
 
 **Changes sheet**:
-The **Session screen**'s folded section for reviewing and landing a session's branch (spec item 12's UI): a *Changes* toggle, the file list from the **Changes view** with each file's **Unified diff** behind a tap, the ahead and behind counts, the `touches_ci` warning, the target and **Merge strategy** pickers with the Merge button, the Publish button when the machine names a remote, and rule 3's conflict state with Resolve with agent. Its disabled reasons are the **Merge** route's own order — a `running` turn, then no target, then the session's uncommitted work — and its two prompts are ADR-0065 D4's and ADR-0064 D10's, so the shortcut and the refusal it pre-empts describe one next step. Its rules are `web/src/transcript.ts`'s functions — among them `mergeBlocked`, `countsLine`, `fileLine`, `ciWarning`, `publishVisible`, `publishQuestion`, `conflictLine`, `mergedNotice` and `publishedNotice` — with tests in `web/test/transcript.test.ts`, and its DOM is `main.ts`'s `changesSection`; no gate case may need a browser, so the gate measures that the artifact ships the sheet (ADR-0067).
+The **Session screen**'s folded section for reviewing and landing a session's branch (spec item 12's UI): a *Changes* toggle, the file list from the **Changes view** with each file's **Unified diff** behind a tap, the ahead and behind counts, the `touches_ci` warning, the target and **Merge strategy** pickers with the Merge button, the Publish button when the machine names a remote, and rule 3's conflict state with the paths git named. Its disabled reasons are the **Merge** route's own order — a `running` turn, then no target, then the session's uncommitted work — and the refusal it pre-empts describes the same next step. It draws **two** requests, merge and publish: the "ask the agent to commit" and "Resolve with agent" buttons went with the prompt route (ADR-0147 D5), so the agent's half of a refusal is typed in the terminal. Its rules are `web/src/copy.ts`'s functions — among them `mergeBlocked`, `countsLine`, `fileLine`, `ciWarning`, `publishVisible`, `publishQuestion`, `conflictLine`, `mergedNotice` and `publishedNotice` — with tests in `web/test/copy.test.ts`, and its DOM is `main.ts`'s `changesSection`; no gate case may need a browser, so the gate measures that the artifact ships the sheet (ADR-0067).
 _Avoid_: Changes panel, diff screens, review page, drawer
 
 **Unified diff**:
@@ -1112,7 +1025,7 @@ and what changes is whether anything answers on that address — so "off" means 
 reachable. The **boot** measures the proxy's half of that (a network nothing is joined to reaches nothing, and
 joining the proxy is what changes it) and `case_internet_toggle` measures a **session's** (the row's choice, the two
 networks it produces, and the same choice after a resume). Its machine names are `sessions::NewSession::network`,
-`DockerBackend::apply_proxy` and `selftest::PROXY_TARGET`; the phrase an operator reads is `transcript.ts`'s
+`DockerBackend::apply_proxy` and `selftest::PROXY_TARGET`; the phrase an operator reads is `copy.ts`'s
 `networkText`.
 _Avoid_: Network flag, online mode
 
@@ -1377,16 +1290,6 @@ different candidate rebuilds and the same candidate again does not. It is not on
 promotion never ships it, and a deploy's images phase does not build it.
 _Avoid_: Test image, session image (that is the product one), fake image, mock image
 
-**Recorded turn**:
-`crates/holosmith/fixtures/smoke-turn.jsonl`: one header line (`{"type":"fixture","version":1,"schema":8,"recorded":
-"","turn":"tool"}`) and then the `pi-turn-tool.jsonl` **verbatim** — `agent_start`, deltas, one tool round
-trip, non-zero usage, closing `agent_settled`. Embedded in the binary (`include_str!`) because the container runs the
-candidate and has no file to read, and its header's `schema` is compared with `schema::SCHEMA_VERSION` by a test, so a
-schema change is a failure naming both numbers rather than a surprise at a promotion. At run time a newer header is
-refused and an older one replays with one printed note. It is a *recording plus a header*, not a hand-written fixture:
-a second test asserts the body is byte-identical to the file.
-_Avoid_: Fixture, test data, sample session, golden transcript
-
 **Remote deploy**:
 A deploy that runs on **another machine**: `scripts/deploy.sh --ssh user@host` copies **four files** — this script, its
 two templates (`scripts/deploy/config.toml.in`, `scripts/deploy/holosmith.service.in`) and the artifact this machine
@@ -1495,49 +1398,18 @@ The local unix socket used for commands that must never be reachable over HTTP: 
 0700 directory whose own protection is the whole authorisation. Its one verb is the **drain**.
 _Avoid_: Control socket, IPC
 
-### Notifications
-
-**Web Push subscription**:
-One browser's registration, stored in the `push_subscriptions` table as `endpoint`, `p256dh`, `auth` and
-`created_at`: the endpoint it receives on, the two keys RFC 8291 encrypts to, and when this machine first heard from
-it. It is the **browser's** material and not the machine's — `vapid.toml`'s pair signs, a subscription's keys are
-sealed to — so it is rows rather than a file. Machine-wide, not per session: item 11's payload carries the session,
-and a subscription that named one would be a registration no browser makes. Its machine name is
-`push::repository::Stored`.
-_Avoid_: Push target, device, client, subscriber
-
-**Push endpoint**:
-The capability URL a subscription's row is keyed by — `https://host[:port]/…` on a push service. Its **origin** is
-the VAPID token's `aud`, and the URL itself never appears in a log line: anybody holding it can send to that browser.
-_Avoid_: Push URL, push channel, subscription URL
-
-**Notification**:
-The message a subscription earns when a turn ends (spec item 11): a VAPID-signed, sealed body whose plaintext is
-exactly `{host, session_id, kind}`. `host` is the sending machine's **Machine name** (`local` for a machine that has
-none of its own), `session_id` is the row's id and `kind` is one of four
-words — `error`, `turn_timeout`, `budget_exceeded` and `turn_finished` — the first three of which are words this
-build already uses for the same fact. It is not sent while an SSE stream for that session is open, and the envelope
-never carries a message's content. Its machine names are `push::Pusher::announce` and `push::Watcher::observe`
-for the sender, and `web/src/sw.ts`'s `push` handler for the four sentences a phone shows.
-_Avoid_: Push notification (the *module* is `push`; the thing a phone shows is a Notification), alert, message
-
-**Application server key**:
-The Web Push pair's **public** half, base64url, 87 characters — the `k=` of every VAPID token this machine signs and
-the value a browser hands to `pushManager.subscribe`. It is public by design; the private half never leaves
-`<data>/secrets/vapid.toml`. serves it as `GET /api/health`'s sixth key (`application_server_key`), read at
-the moment of asking, `null` on a machine with no pair; `vapid::public_key` is the reader.
-_Avoid_: VAPID public key, push key (a **Push subscription**'s `p256dh` is the browser's, not this)
+### The installed app
 
 **Installed app**:
 Holosmith running from a home-screen icon rather than a browser tab: `display: standalone` from the **app manifest**,
-or iOS's own `navigator.standalone`. It is not a second build — the same shell, served from the same origin — and
-iOS delivers a **Notification** only to it, which is why the **Settings screen** says so.
+or iOS's own `navigator.standalone`. It is not a second build — the same shell, served from the same origin, with no
+service worker and no notification channel behind it (ADR-0147).
 _Avoid_: Native app, wrapper, home-screen shortcut
 
 **App manifest**:
 `/manifest.webmanifest`, shipped in the app and served as `application/manifest+json`: name, `start_url` and `scope`
 `/`, `display: standalone`, the theme and background colours, and the **app icons**. Its shape is a node test's
-(`web/test/push.test.ts`) and its served bytes are `case_pwa`'s.
+(`case_pwa` reads the file's own bytes, because no node test can see a served content type).
 _Avoid_: PWA config, web app config
 
 **App icons**:
@@ -1546,20 +1418,3 @@ link — because iOS will not take an SVG home-screen icon and Chrome will not o
 sizes. Generated once, outside the build, and committed as bytes.
 _Avoid_: Favicon (that is the separate SVG the tab shows), logo
 
-**Service worker**:
-The one script the app registers at `/sw.js` (scope `/`), built from `web/src/sw.ts` so its rules — the four
-`kind` sentences, the sixteen-hex id rule, the flattened subscription body — are `web/src/push.ts`'s, typechecked and
-node-tested like every other sentence. It handles `push`, `notificationclick` and `pushsubscriptionchange`, takes
-over at once, and has **no `fetch` handler**: it caches nothing, because a cache is a second source of truth for a
-page whose every value came from a response or a frame.
-_Avoid_: Worker thread, background page, PWA script
-
-**Settings screen**:
-The app's third screen, at `/settings`: this machine's **Web Push subscription** state (one row, because there is one
-control origin), the one control the browser's state allows, and the iOS home-screen sentence. It is a path of its
-own rather than a section of the **Sessions screen** because a subscription belongs to the machine — and a machine
-just installed has no sessions. What it *says* is `web/src/push.ts`'s and has a node test per sentence — the state
-sentence and its detail, the button's label, the per-machine row, the two install sentences and the four a
-notification draws; what the page adds (the heading, the busy label and the two refusals it makes about its own
-failed request) is the DOM's, like every other affordance's.
-_Avoid_: Preferences, config screen (the **Config** is the machine's TOML file, and this screen edits nothing in it)

@@ -1,5 +1,8 @@
 # The session screen is a terminal, and the transcript retires
 
+**Its remaining premise is spent (ADR-0147):** "the tree this file is committed to is still the transcript's" is no
+longer true — the transcript is retired, and its screens are the pane.
+
 The session screen is a transcript today: the agent's output arrives as records, becomes frames, becomes rows,
 and the page folds those rows into one block per message. This ADR replaces that chain with a **pty in the
 session's container**, a **stream of bytes** to the browser, and an emulator on the other end. It is the

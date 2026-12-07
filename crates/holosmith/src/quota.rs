@@ -8,32 +8,26 @@
 //! `Config::session_disk_soft_gb` is the number the code reads; it was raised because one Rust session's `target/`
 //! measured 9.6 GB once offline builds made a full test run and both release builds the normal command set
 //! (ADR-0105, ADR-0106, ADR-0107). This module is the
-//! watchdog, and it is the third of the build's periodic policies — after the idle stop and
-//! compaction — with one thing the other two do not have: it has to **end a turn**, not only move a
-//! row.
+//! watchdog, and it is the second of the build's periodic policies — after the idle stop — and the one that
+//! writes an `error` frame beside the row, because a stop this policy makes is news an operator must be told.
 //!
 //! Six rules it keeps:
 //!
 //! - **The candidate set is the repository's rows, filtered by a pure function.** [`watchable`] takes the
-//!   `list(None)` answer the reconciler and the compactor already read: `running` and `idle` rows, and only
-//!   those whose worktree is recorded. `starting` is not a candidate — a fresh row has no worktree to measure
-//!   and a recovered one is being re-provisioned, so a pass over it would race the provisioner — and
-//!   `stopped`, `error` and `deleting` belong to flows of their own. It is also why one crossing is one event:
-//!   a row this policy stopped is no longer a candidate.
-//! - **The row moves before the container, and the turn ends before the row.** A `running` session ends
-//!   through the abort ladder's second rung ([`Ladder::end_turn`] — rung 1 asks the agent, rung 2 is the
-//!   table's `abort_ladder` row with this policy's reason), and an `idle` one through the table's own
-//!   `disk_quota` row. Both end in `stopped`; neither ends in `error`, which is the story's third acceptance
-//!   bullet. `Ladder::climb` is deliberately **not** used: it resumes after a forced stop, and a session over
-//!   its cap must stay stopped until the operator has cleaned up.
+//!   `list(None)` answer the reconciler already read: `idle` rows whose worktree is recorded. `starting` is not a
+//!   candidate — a fresh row has no worktree to measure and a recovered one is being re-provisioned, so a pass
+//!   over it would race the provisioner — and `stopped`, `error` and `deleting` belong to flows of their own. It
+//!   is also why one crossing is one event: a row this policy stopped is no longer a candidate.
+//! - **The row moves before the container.** The table's own `disk_quota` row takes an `idle` session straight to
+//!   `stopped`; it does not end in `error`, which is the story's third acceptance bullet. There is no turn to end
+//!   first: nothing produces `running` any more (ADR-0147), and an agent's work is on its terminal.
 //! - **The container's stop is [`Stopper`]'s, and it is best effort.** Spec item 6's `expected_stop` flag is
 //!   written before the call, so the exit this stop produces is classified as ours rather than as a crash
 //!   (ADR-0038), and a stop that fails is a log line rather than a retry — the operator can delete a session
 //!   whose container outlived it.
 //! - **The measurement is not under the lock.** `du` of a multi-gigabyte tree is hundreds of milliseconds, so
 //!   the rows are read, the guard is dropped, and each measurement runs on `spawn_blocking` — the rule every
-//!   subprocess follows here (the compactor's per-session step may hold the mutex because its work is
-//!   synchronous; this one may not).
+//!   subprocess follows here.
 //! - **A measurement that cannot run is not a pass.** A `du` that is missing, refuses, or prints something
 //!   that is not a `du -sk` answer stops nothing and is a `warn` line: item 14's own rule, the one that story's
 //!   `df` reads the same way.
@@ -58,9 +52,8 @@ use tokio::time::Instant;
 use crate::clock;
 use crate::db::Database;
 use crate::events::{EventWriter, NewEvent};
-use crate::ladder::{Ending, Ladder};
 use crate::sessions::state::{StateError, Transitioner, Trigger};
-use crate::sessions::{Session, SessionTurn, Status};
+use crate::sessions::{Session, Status};
 use crate::stop::Stopper;
 
 /// The cap's one word: the reason a stopped row records, the table's trigger word, and the `code` on the
@@ -174,30 +167,26 @@ pub fn over(size_kib: u64, limit_gb: u64) -> bool {
 
 /// The rows this pass may measure, in id order so a pass is repeatable.
 ///
-/// `running` and `idle` are the two states that are working and have files: a `running` turn is what the cap
-/// exists to abort, and an `idle` session's build tree is still on the disk. The worktree filter is the row's
-/// own column — `Worktree::of` names it and the provisioner records it — so "each live session's worktree" is
-/// a column read rather than a path this module invents.
+/// `idle` is the one state that is live and has files: an idle session's build tree is still on the disk. The
+/// worktree filter is the row's own column — `Worktree::of` names it and the provisioner records it — so "each
+/// live session's worktree" is a column read rather than a path this module invents.
 pub fn watchable(rows: &[Session]) -> Vec<Session> {
     let mut watch: Vec<Session> = rows
         .iter()
-        .filter(|row| {
-            matches!(row.status, Status::Running | Status::Idle) && !row.worktree.is_empty()
-        })
+        .filter(|row| row.status == Status::Idle && !row.worktree.is_empty())
         .cloned()
         .collect();
     watch.sort_by(|left, right| left.id.cmp(&right.id));
     watch
 }
 
-/// The per-session disk cap's watchdog: the ladder a running turn ends through, the stopper an idle session's
-/// container goes through, the rows, the writer, the program and the limit.
+/// The per-session disk cap's watchdog: the stopper a session's container goes through, the rows, the writer,
+/// the program and the limit.
 ///
 /// `Clone` for the same reason [`crate::sweeper::Sweeper`] is: `serve` builds one at startup and hands it to a
 /// task, and the fields are handles and numbers rather than state.
 #[derive(Debug, Clone)]
 pub struct Quota {
-    ladder: Ladder,
     stopper: Stopper,
     database: Arc<Mutex<Database>>,
     events: EventWriter,
@@ -207,7 +196,6 @@ pub struct Quota {
 
 impl Quota {
     pub fn new(
-        ladder: Ladder,
         stopper: Stopper,
         database: Arc<Mutex<Database>>,
         events: EventWriter,
@@ -215,7 +203,6 @@ impl Quota {
         limit_gb: u64,
     ) -> Self {
         Self {
-            ladder,
             stopper,
             database,
             events,
@@ -303,11 +290,9 @@ impl Quota {
             limit_gb = self.limit_gb,
             "swept for sessions over the disk cap"
         );
-        // Serial, and therefore bounded: a `running` candidate's ending waits out at most `abort_grace` (the
-        // ladder's own bound), so a pass costs `running candidates × abort_grace` in the worst case. Nothing
-        // anybody waits on is behind it — the tick is five minutes and a stop is the policy's answer, not a
-        // request's — so this is a delay rather than a stall, and awaiting it is what lets a test assert the row
-        // the pass wrote instead of racing a task.
+        // Serial, so a pass is one session's measurement and one row's write at a time. The tick is five minutes
+        // and a stop is the policy's answer rather than a request's, so this is a delay rather than a stall — and
+        // awaiting it is what lets a test assert the row the pass wrote instead of racing a task.
         for session in candidates {
             let Some(size_kib) = self.size_of(&session).await else {
                 continue;
@@ -361,81 +346,37 @@ impl Quota {
         }
     }
 
-    /// Stop one session that is over the cap, end its turn if it has one, and report it once.
+    /// Stop one session that is over the cap, and report it once.
     ///
-    /// The two arms differ only in how the row reaches `stopped`: a `running` turn is the ladder's to end (rung
-    /// 1 asks the agent, rung 2 forces it), and an `idle` session has no turn, so the table's `disk_quota` row
-    /// takes it straight to `stopped`. A row that is neither — it left the candidate set between the read and
-    /// this call — is an `info` line: it is a race with a prompt, a resume or a delete, not a bug.
+    /// The row is read again first: a row that has gone, or that left `idle` between the pass's read and this
+    /// call, is an `info` line — it is a race with a resume or a delete, not a bug.
     async fn stop(&self, session: Session, size_kib: u64) {
-        // The row as it stands now, not as the pass read it: a turn that settled between the read and here
-        // has to be stopped as an idle session, and a row that has gone has nothing to stop. The turn goes
-        // with it, because the ladder is told which turn it is ending (ADR-0020).
-        let row = match self.turn(&session.id) {
-            Ok(Some(row)) => row,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(
-                    target: "holosmith::quota",
-                    session = %session.id,
-                    %error,
-                    "the session could not be read before it was stopped"
-                );
-                return;
+        match self.row(&session.id) {
+            Ok(Some(current)) if current.status == Status::Idle => {
+                self.stop_idle(current, size_kib).await;
             }
-        };
-        let current = row.session;
-        match current.status {
-            Status::Running => {
-                let ending = self.ladder.end_turn(&current, row.turn, DISK_QUOTA).await;
-                if ending == Ending::Forced {
-                    // Rung 2 moved the row to `stopped` and stopped the container: the log line and the report
-                    // are all that is left, and they happen for a forced stop as much as for an asked one.
-                    self.announce(&current, size_kib);
-                    self.report(&current, size_kib).await;
-                    return;
-                }
-                // Rung 1 worked: the turn runner wrote `running -> idle` with `abort_completed`, so the rest of
-                // this is the idle arm's. Anything else (a delete, a resume) is nobody's to stop here.
-                match self.row(&session.id) {
-                    Ok(Some(idle)) if idle.status == Status::Idle => {
-                        self.stop_idle(idle, size_kib).await;
-                    }
-                    // A `prompt` accepted in the window is the race this sentence must not call "left the row":
-                    // the row is live, with a turn nobody aborted, and the next pass will end it. So the state
-                    // the row actually has is in the line.
-                    Ok(Some(other)) => tracing::info!(
-                        target: "holosmith::quota",
-                        session = %session.id,
-                        state = other.status.as_str(),
-                        "the session was no longer idle after its turn ended, so the cap left it alone"
-                    ),
-                    Ok(None) => tracing::info!(
-                        target: "holosmith::quota",
-                        session = %session.id,
-                        "the session left the row before the cap could stop it"
-                    ),
-                    Err(error) => tracing::warn!(
-                        target: "holosmith::quota",
-                        session = %session.id,
-                        %error,
-                        "the session could not be read after the turn ended"
-                    ),
-                }
-            }
-            Status::Idle => self.stop_idle(current, size_kib).await,
-            _ => tracing::info!(
+            Ok(Some(other)) => tracing::info!(
                 target: "holosmith::quota",
                 session = %session.id,
-                state = current.status.as_str(),
+                state = other.status.as_str(),
                 "the session left the disk cap's candidates between the read and the stop"
+            ),
+            Ok(None) => tracing::info!(
+                target: "holosmith::quota",
+                session = %session.id,
+                "the session left the row before the cap could stop it"
+            ),
+            Err(error) => tracing::warn!(
+                target: "holosmith::quota",
+                session = %session.id,
+                %error,
+                "the session could not be read before it was stopped"
             ),
         }
     }
 
     /// The one log line per stop, which is what an operator reading journald greps for — the sweeper's own
-    /// fourth bullet, kept in one function so both endings (the ladder's forced rung and the idle row) write the
-    /// same words and neither can report a stop the table refused.
+    /// fourth bullet, kept in one function so neither the row's write nor the report can print different words.
     fn announce(&self, session: &Session, size_kib: u64) {
         tracing::info!(
             target: "holosmith::quota",
@@ -446,7 +387,7 @@ impl Quota {
         );
     }
 
-    /// The idle arm: the row first, then the container, then the report.
+    /// The stop itself: the row first, then the container, then the report.
     async fn stop_idle(&self, session: Session, size_kib: u64) {
         match self
             .transitioner()
@@ -526,13 +467,6 @@ impl Quota {
         database.sessions().get(session_id)
     }
 
-    /// The row and the turn it is running, in one statement: the stop may only name a turn it read
-    /// together with the state that decided to end it (ADR-0020).
-    fn turn(&self, session_id: &str) -> Result<Option<SessionTurn>, crate::sessions::RepoError> {
-        let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
-        database.sessions().turn(session_id)
-    }
-
     /// The one state function, wired to this watchdog's two handles.
     fn transitioner(&self) -> Transitioner {
         Transitioner::new(Arc::clone(&self.database), self.events.clone())
@@ -607,10 +541,9 @@ mod tests {
     }
 
     #[test]
-    fn the_candidates_are_the_live_rows_that_have_a_worktree() {
+    fn the_candidates_are_the_idle_rows_that_have_a_worktree() {
         let rows = vec![
             row("a", Status::Idle, "/p/.worktrees/a"),
-            row("b", Status::Running, "/p/.worktrees/b"),
             row("c", Status::Starting, "/p/.worktrees/c"),
             row("d", Status::Stopped, "/p/.worktrees/d"),
             row("e", Status::Error, "/p/.worktrees/e"),
@@ -619,7 +552,7 @@ mod tests {
             row("g", Status::Idle, ""),
         ];
         let ids: Vec<String> = watchable(&rows).into_iter().map(|row| row.id).collect();
-        assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(ids, vec!["a".to_string()]);
     }
 
     #[test]

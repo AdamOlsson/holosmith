@@ -1,5 +1,9 @@
 # The transcript's event contract, one block per message id, and a renderer without a browser
 
+**Superseded by ADR-0147.** A session's transcript is its terminal's byte stream and the screen is a VT
+emulator: there is no message to key a block by, no delta to append and no renderer that folds a frame. The wire shape
+below is the record of what was decided here, not of what a stream carries.
+
 This is the first screen that renders agent output, and it lands one story before the first
 producer of that output. That order is deliberate — the story slicing puts the renderer
 first because its acceptance bullets are all renderer-side — but it leaves two things that a later

@@ -368,8 +368,8 @@ async fn a_stream_is_relayed_by_its_event_bytes() {
     // A peer that answers `text/event-stream` in one chunk, with a `Last-Event-ID` request beside it: what must
     // arrive unchanged is the event bytes (`id:`/`data:`), never the transfer framing — the hub frames for its own
     // client (ADR-0074 D6).
-    const EVENTS: &str =
-        "id: 41\ndata: {\"kind\":\"turn.start\"}\n\nid: 42\ndata: {\"kind\":\"turn.end\"}\n\n";
+    const EVENTS: &str = "id: 41\ndata: {\"from\":\"starting\",\"to\":\"idle\"}\n\n\
+                          id: 42\ndata: {\"code\":\"disk_quota\"}\n\n";
     let dir = TempDir::new("forward-sse");
     let peer = Peer::start(move |_| {
         Some(

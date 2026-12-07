@@ -78,7 +78,7 @@ const TAKE_EXPECTED_STOP: &str =
 const REMOVE: &str = "DELETE FROM sessions WHERE id = ?1";
 
 /// The event counter's bump: one per event, inside the event insert's transaction, returning the
-/// value it assigned. A column, not `MAX(seq)`, because compaction deletes rows and a
+/// value it assigned. A column, not `MAX(seq)`, because a log's rows can go and a
 /// derived counter would rewind and reuse a seq (ADR-0013).
 const BUMP_LAST_SEQ: &str =
     "UPDATE sessions SET last_seq = last_seq + 1 WHERE id = ?1 RETURNING last_seq";
@@ -443,7 +443,7 @@ impl<'a> SessionRepository<'a> {
     /// The log goes first and through the events repository's own statement, so no `events` SQL
     /// lives here; that statement borrows the transaction this call opened, exactly as
     /// `EventRepository::insert_batch` borrows it for the sessions repository's counter bump. One
-    /// transaction, because a session whose log was half-removed is a session whose transcript
+    /// transaction, because a session whose log was half-removed is a session whose report
     /// would jump backwards on a reconnect.
     ///
     /// **The last thing a delete does**, and only after the backend has said it owns nothing any

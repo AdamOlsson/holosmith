@@ -72,8 +72,8 @@ body {
   color: var(--screen-ink);
 }
 
-/* No page-level scroll on the session screen (ADR-0143 D1): the terminal scrolls its own scrollback and the transcript
-   its own few lines, and a page that also moved under a finger already scrolling the pane is two scrollers for one
+/* No page-level scroll on the session screen (ADR-0143 D1): the terminal scrolls its own scrollback and the frames
+   their own few lines, and a page that also moved under a finger already scrolling the pane is two scrollers for one
    gesture. `:has` rather than a class the screen sets, because every other screen *is* a document that scrolls: a class
    left on `body` by a screen that forgot to remove it is a bug that only shows up on the screen after it. */
 body:has(> #app > .session-screen) {
@@ -297,7 +297,7 @@ button:disabled {
 }
 
 
-/* The session screen: the terminal, the chrome around it, and the retiring transcript beneath it (ADR-0143). */
+/* The session screen: the terminal, the chrome around it, and the machine's own frames beneath it (ADR-0143). */
 .session-link {
   color: inherit;
   text-decoration: none;
@@ -339,11 +339,11 @@ button:disabled {
    it are one surface. `overflow: hidden` is the box's own promise that the grid fits in it rather than spilling over
    the key row under it.
 
-   The floor is the pane's, and it is why the transcript below yields rather than the other way round: `12rem` is a
+   The floor is the pane's, and it is why the frames below yield rather than the other way round: `12rem` is a
    desktop's minimum and `25vh` is the same claim on a phone, where the chrome above and the keys below have already
    taken most of a 375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
    `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a clipped
-   empty box with the retiring transcript keeping the height.
+   empty box with the frames keeping the height.
 
    The box is a column of two rows since ADR-0145: the head, which is what a state with no terminal behind it says, and
    the screen the pane draws in. A live session's head is empty and costs nothing; a stopped or failed one draws its
@@ -410,11 +410,10 @@ button:disabled {
   overflow: hidden;
 }
 
-/* The transcript is the retiring half of this screen — the machine's own frames, not the agent's output — so it is the
-   child that gives its height away: it may grow to `6rem` of lines while it has content, and it shrinks to nothing
-   before the pane loses a row. `max-height` replaces the generic rule's `60vh` here, which is the cap that let it take
-   most of a phone's screen from a pane that then had none (ADR-0142 D6). */
-.session-screen > .transcript {
+/* The machine's frames are the small half of this screen — a policy stop, a drain, and nothing the agent printed — so
+   the block is the child that gives its height away: it may grow to `6rem` of lines while it has content, and it
+   shrinks to nothing before the pane loses a row (ADR-0142 D6). */
+.session-screen > .frames {
   flex: 1 1 auto;
   min-height: 0;
   max-height: 6rem;
@@ -462,134 +461,15 @@ button:disabled {
   overflow-y: auto;
 }
 
-.transcript {
+.frames {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   margin: 1rem 0;
   max-height: 60vh;
   overflow-y: auto;
-  /* A growing transcript must not push the keys off a phone's screen. */
+  /* A growing block must not push the keys off a phone's screen. */
   overscroll-behavior: contain;
-  /* No `scroll-behavior: smooth` here, deliberately: the latch in `scroll.ts` owns `scrollTop`, and an animation
-     per delta would lag a streaming turn and make "is the pane at the bottom" false mid-flight, which unlatches. */
-}
-
-.message {
-  border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
-  padding-left: 0.75rem;
-  overflow-wrap: anywhere;
-}
-
-/* Thinking is the agent's reasoning, not its answer: quieter, and never mistaken for output. */
-.thinking {
-  font-style: italic;
-  font-size: 0.875rem;
-  opacity: 0.7;
-  white-space: pre-wrap;
-  margin-bottom: 0.25rem;
-}
-
-.text {
-  white-space: pre-wrap;
-}
-
-/* A tool call: the call's name, then its output, in its own block so it is never mistaken
-   for something the agent said. */
-.tool {
-  border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
-  padding-left: 0.75rem;
-  overflow-wrap: anywhere;
-}
-
-.tool-name {
-  font-size: 0.875rem;
-  font-family: ui-monospace, monospace;
-  opacity: 0.8;
-}
-
-.tool-arguments {
-  font-family: ui-monospace, monospace;
-  font-size: 0.75rem;
-  white-space: pre-wrap;
-  opacity: 0.7;
-  margin-top: 0.125rem;
-}
-
-.tool-meta {
-  font-size: 0.75rem;
-  opacity: 0.6;
-}
-
-.tool-meta:empty {
-  display: none;
-}
-
-.tool-full {
-  font-size: 0.75rem;
-  display: inline-block;
-  margin-top: 0.25rem;
-}
-
-/* One link per picture a tool's result carried: the bytes are a file, so the block names them rather
-   than carrying them. */
-.tool-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.25rem;
-}
-
-.tool-image {
-  font-size: 0.75rem;
-}
-
-.tool-output {
-  font-family: ui-monospace, monospace;
-  font-size: 0.8125rem;
-  white-space: pre-wrap;
-  margin-top: 0.25rem;
-  opacity: 0.8;
-}
-
-/* The operator's guidance, drawn where it landed in the turn: its own block, marked so it is
-   never mistaken for something the agent said, and its text keeps the line breaks the guidance had — the same rule
-   `.text` follows. Nothing on this screen sends one any more (steering is typing, ADR-0135 D6), so this block is the
-   machine's record of a frame rather than the page's own echo. */
-.steer {
-  border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
-  padding-left: 0.75rem;
-  overflow-wrap: anywhere;
-}
-
-.steer-label {
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  opacity: 0.6;
-}
-
-.steer-text {
-  white-space: pre-wrap;
-}
-
-/* Something the turn could not do: one block per turn.error frame, drawn like a steer's and marked
-   so an operator can see it was the machine that acted, not them. */
-.turn-error {
-  border-left: 2px solid color-mix(in srgb, var(--danger) 55%, transparent);
-  padding-left: 0.75rem;
-  overflow-wrap: anywhere;
-}
-
-.turn-error-label {
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  opacity: 0.6;
-}
-
-.turn-error-text {
-  white-space: pre-wrap;
 }
 
 /* A machine policy ending the session: the per-session disk cap's `error` frame. Drawn like a turn
@@ -660,7 +540,7 @@ button:disabled {
   white-space: pre-line;
 }
 
-/* The Changes sheet. A folded section rather than an overlay: the transcript stays where it was, a
+/* The Changes sheet. A folded section rather than an overlay: the pane stays where it was, a
    merge's notice cannot be dismissed by Escape, and one `hidden` attribute is the whole fold. The diff is a
    `pre` because a patch's own line breaks *are* its content. */
 .changes {

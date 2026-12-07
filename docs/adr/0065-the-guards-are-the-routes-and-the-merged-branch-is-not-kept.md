@@ -1,5 +1,9 @@
 # The merge's guards are the route's, and the branch a `delete_session` merge leaves is the one it landed
 
+**Amended by ADR-0147:** the delete's bounded wait — the reason a blanket `5 s` `fetch` timeout is wrong here — is no
+longer a wait. A delete ends no turn (nothing produces `running`), so its request is the snapshot and the transition; the
+merge's own 60 seconds is what the two numbers below still describe.
+
 This is the last of spec item 12's merge: rule 1's two guards, rule 5's `delete_session` and rule 6's pair of
 timeouts. ADR-0063 and ADR-0064 already decided what a *write* to the project repository is allowed to assume —
 its own module, the changes view's rules by import, every answer measured rather than parsed out of git's
@@ -95,6 +99,11 @@ The offer itself is the (ADR-0064 D10's precedent: there is no screen, so there 
 on). What this ADR can do for that story is name the prompt, so it inherits a decision instead of inventing one:
 
 > Commit every change in the working tree, with a message that describes it, and tell me the commit's hash.
+
+**Amended by ADR-0147 D5:** the offer arrived and then retired with the prompt route. There is no "ask the agent to
+commit" button and no prompt it sends — the operator commits by typing in the session's terminal — so the refusal's
+sentence names the terminal instead of a button: *the session has uncommitted work, so nothing was merged; commit it in
+the session's terminal, then merge again*. The two quotes above are this decision's record, not the shipped words.
 
 ## D4 — `delete_session` is the route's field, not `Request`'s
 

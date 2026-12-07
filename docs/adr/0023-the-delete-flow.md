@@ -1,5 +1,9 @@
 # The delete flow: what the request does, what the task does, and what survives
 
+**Amended by ADR-0147:** the `abort_grace` wait this file prices is gone. Nothing produces `running` any more, so a
+delete has no turn to end and no grace to wait out; it reads the row and snapshots it. The paragraph below is kept because
+it is the reason the wait existed, not because it is the flow.
+
 This is the first story that destroys something, and the spec's one sentence about it (item 9's
 "Delete flow (returns 202, state `deleting`): abort if running; snapshot; `docker stop`; `git worktree
 remove --force`; remove the session directory and network; delete the row. If the snapshot fails,

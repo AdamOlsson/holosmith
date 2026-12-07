@@ -18,7 +18,7 @@
 //! url = "https://attic.tail1234.ts.net:8443"
 //! ```
 //!
-//! **Read by hand, strictly**, [`crate::vapid::parse`]'s taste at the size a list needs: any line that is not blank,
+//! **Read by hand, strictly**, the key store's taste at the size a list needs: any line that is not blank,
 //! a `#` comment, a `[[hosts]]` header, or a `name`/`url` assignment inside a table is a refusal that names its line
 //! number. The `toml` crate is not a dependency of this build and two keys do not earn it (ADR-0001) — but a file
 //! somebody edited into something else must not be read as *some* of a registry, which is what leniency would do.

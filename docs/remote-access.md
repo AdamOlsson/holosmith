@@ -21,7 +21,7 @@ Open `http://192.168.1.42:8080` on the phone, and open 8080 (and 8081, for previ
 - **Only `control_origin` may change anything, and it holds one address**, port included; `allowed_hosts` is a list and
   `localhost` always loads. A new LAN address is therefore an edit plus a restart — give the machine a DHCP reservation,
   or use the name it answers on, rather than chasing the address.
-- **Plain HTTP on the wifi is not a secure context**: no installable app, no push notifications, and narrower rules for
+- **Plain HTTP on the wifi is not a secure context**: no installable app, and narrower rules for
   browser storage and the clipboard. The tailnet section is how to get HTTPS.
 - **Anyone on the wifi who types the address can drive every session.** The host and origin checks stop another web
   page, not a person; the tailnet is how to stay off the shared network.

@@ -56,13 +56,11 @@ pub fn run_snapshot() -> ExitCode {
 /// smoke image's `pi` is this binary — answering the pin makes that check *measured* through the real launch path
 /// instead of skipped. Every other argument is pi's and is ignored.
 ///
-/// **Two behaviours, and the flag decides.** A session's container runs the fake on a terminal the helper owns, and
-/// what the smoke run measures there is the launch, the terminal's bytes and the exit ([`fake_pi::draw_on_terminal`]);
-/// [`fake_pi::TERMINAL_FLAG`] is the smoke image's wrapper's, so the choice is the caller's rather than the kernel's.
-/// Without it the fake is the RPC peer of [`fake_pi::replay`], which is what the agent's own tests drive.
-///
-/// A refusal is on stderr with exit 1: a fixture this build may not replay (a newer schema) must fail the launch with
-/// a sentence rather than print a turn whose frames are quietly incomplete.
+/// **One behaviour, and the flag only says so.** A session's container runs the fake on a terminal the helper owns, and
+/// what the smoke run measures there is the launch, the terminal's bytes and the exit
+/// ([`fake_pi::draw_on_terminal`]); [`fake_pi::TERMINAL_FLAG`] is the smoke image's wrapper's, so the choice is the
+/// caller's rather than the kernel's. The RPC replay the fake used to speak has no caller: with no record mapping there
+/// is nothing to replay through (ADR-0147), so a run without the flag draws the same line and exits.
 pub fn run_fake_pi(pi_args: &[String]) -> ExitCode {
     if pi_args
         .iter()
@@ -84,8 +82,7 @@ pub fn run_fake_pi(pi_args: &[String]) -> ExitCode {
             }
         };
     }
-    let stdin = std::io::stdin();
-    match fake_pi::replay(stdin.lock(), stdout.lock()) {
+    match fake_pi::draw_on_terminal(stdout.lock()) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("holosmith: container fake-pi: {error}");

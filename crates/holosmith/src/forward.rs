@@ -53,10 +53,9 @@ use crate::preflight::Tools;
 /// the dial, the request and the reply's head — never the body: an event stream has no natural end (ADR-0018).
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long the two routes that legitimately take their time get (spec item 3's "merge and publish use 60 s"),
-/// plus the delete, which waits out the peer's own `abort_grace` (ten seconds by default) before it takes the
-/// worktree's snapshot. The number is this machine's constant, not the peer's config, so a peer configured with a
-/// longer grace can still outlast its arm and get a `504` — recorded in ADR-0074.
+/// How long the two routes that legitimately take their time get (spec item 3's "merge and publish use 60 s"), plus a
+/// delete, which is slow because its snapshot is git in the peer's repository. The number is this machine's constant,
+/// not the peer's config, so a peer whose work outlasts its arm answers `504` — recorded in ADR-0074.
 pub const SLOW_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long dialling a peer may take. Short, like the preview listener's: a machine on the tailnet either answers
@@ -75,8 +74,8 @@ const READ: usize = 8 * 1024;
 /// The two timeouts, as one value the state hands a handler.
 ///
 /// A struct rather than two constants read at the call site because a test that measured `504` by waiting five
-/// seconds would be a slow test of a fast rule — the seam [`crate::compactor::Compactor::with_window`] and
-/// [`crate::push::Pusher::with_threshold`] have, for the same reason.
+/// seconds would be a slow test of a fast rule — the seam [`crate::quota::TICK`] and `hold` have, for the same
+/// reason.
 #[derive(Debug, Clone, Copy)]
 pub struct Forwarding {
     pub default: Duration,
@@ -95,11 +94,11 @@ impl Default for Forwarding {
 impl Forwarding {
     /// What one forwarded call gets, by the method and the path this machine is relaying.
     ///
-    /// Three arms, and each is a route this build has: `merge` and `publish` (the spec's own pair), and a `DELETE`
-    /// of one session, which is slow because the **peer** is slow — its delete asks the agent to stop and waits out
-    /// `abort_grace` before it snapshots the worktree ([`crate::http::sessions::deletion`]). A blanket five seconds
-    /// would answer `504` for a delete the peer is executing, which is the failure an earlier development note predicted when
-    /// ADR-0065 D8 left rule 6 to this story.
+    /// Three arms, and each is a route this build has: `merge` and `publish` (the spec's own pair), and a `DELETE` of
+    /// one session, which is slow because the **peer** is slow — its delete takes a worktree snapshot before it
+    /// removes anything ([`crate::http::sessions::deletion`]). A blanket five seconds would answer `504` for a delete
+    /// the peer is executing, which is the failure an earlier development note predicted when ADR-0065 D8 left rule 6
+    /// to this story.
     pub fn timeout(&self, method: &str, rest: &str) -> Duration {
         let last = rest.rsplit('/').next().unwrap_or("");
         let slow = matches!(last, "merge" | "publish")

@@ -1,6 +1,6 @@
 //! The control listener's HTTP surface: the route table, the health endpoint, the error
-//! envelope, the session's event stream, and the layer every request passes through (ADR-0007,
-//! ADR-0008).
+//! envelope, the session's event stream and terminal pane, and the layer every request passes through
+//! (ADR-0007, ADR-0008).
 
 pub mod app;
 mod changes;
@@ -9,19 +9,15 @@ pub mod error;
 mod forward;
 pub mod guard;
 pub mod health;
-mod history;
 // `pub(crate)`: `holosmith hub host` is a **client** of these three routes, and a client that
 // re-declared `HostList` would be a second spelling of one wire shape.
 pub(crate) mod hosts;
 mod merge;
 mod publish;
-mod push;
 mod sessions;
 mod streams;
 // `pub(crate)`: the route table is the only caller, and the module's constants are the pane's own vocabulary.
 mod terminal;
-mod tool_image;
-mod tool_output;
 // `pub`: [`AppState::updater`] names the handle the two `/api/update` routes that start and read the job are answered
 // from, so the type is part of what a caller of the state can see — the same reason `error` and `health` are open.
 pub mod update;
