@@ -58,7 +58,7 @@ over a role.
 | `preview_upstream_port` | integer | `3000` | The port a session's own dev server listens on **inside its container**. The preview listener forwards to it over the session's private network; one key for every session, because each container has its own network namespace and the image declares no exposed port. |
 | `allowed_hosts` | string array | `[]` | The `Host` values this machine answers. Each is a bare name (`letters`, digits, `.`, `-`, `_`) or a bracketed IPv6 literal — no scheme, no path, no port. `localhost` and `127.0.0.1` are always allowed, so a default build serves its own app out of the box; `[::1]` is not, and a machine that wants it lists it. Duplicates are refused. |
 | `owner` | string | unset | The tailnet login requests must come from. When set, a request carrying a `Tailscale-User-Login` header must match it exactly, and two values for that header are refused. A request with no such header — direct access, not behind `tailscale serve` — passes, so this is a check on the proxy in front, not an alternative to tailnet ACLs. |
-| `machine_name` | string | `"local"` | What this machine calls itself: the word a push notification's payload carries, the path segment a tap opens (`/hosts/<name>/sessions/<id>`), and `/api/health`'s `name`. Lowercase letters, digits and `-`, at most 63 characters. `local` is the reserved word for *the machine whose page this is*; a multi-machine deployment sets it to the registry row's own name, and a mismatch is a `404 unknown_host` when a notification is tapped. |
+| `machine_name` | string | `"local"` | What this machine calls itself: the path segment a forwarded call is built from (`/api/hosts/<name>/sessions/<id>`) and a key of `/api/health`, so a page can label its own row. Lowercase letters, digits and `-`, at most 63 characters. `local` is the reserved word for *the machine whose page this is*; a multi-machine deployment sets it to the registry row's own name, and a mismatch is a `404 unknown_host`. |
 
 The four browser-facing checks — `bad_host`, `bad_origin`, `bad_client`, `bad_owner` — are decided by these keys and
 applied to every route but the health probe. There is one more rule they do not cover: a machine accepts forwarded
@@ -82,8 +82,6 @@ the table is written only while it holds a key, because the release before this 
 `models.json` names it. A `[providers]` row whose id names a tool is a row an operator added by hand before the tool
 table existed: it is read as a tool key, and the next write of the file — any `key set`, or a boot that starts the key
 proxy, which prepares the file it mounts — moves it into `[tools]`.
-`<data_root>/secrets/vapid.toml` holds the push keys, written once by the first
-deploy — its tree phase, through `holosmith key vapid` — and never regenerated (ADR-0058).
 
 ## What a session's container is
 
@@ -143,12 +141,10 @@ may reach is the row's, and what it is configured with is the key's (ADR-0100).
 |---|---|---|---|
 | `max_live_sessions` | integer | `3` | How many sessions may be live at once (starting, idle or running). At least 1. A create at the cap evicts the least recently used **idle** session, or is refused `409 cap_reached` when nothing is idle (ADR-0024). |
 | `idle_stop_min` | integer | `30` | Minutes a session's terminal may be quiet before the sweeper stops it. **`0` is the off switch** (no sweeper). Minutes are whole, and the sweeper ticks every five seconds. Quiet is the **recorded terminal output**, not the row's age alone: a session whose terminal has produced a chunk inside the bound is left alone, and so is one with a terminal pane attached, because a session somebody is reading is never swept (ADR-0141). |
-| `abort_grace` | duration | `"10s"` | How long an aborted turn's process gets after its first signal before the abort ladder escalates (ADR-0020). Greater than zero. |
 | `stopped_ttl_days` | integer | `7` | Days a `stopped` session is kept before the expiry sweep deletes it and its worktree. At least 1 (ADR-0070). |
 | `min_free_gb` | integer | `20` | Free space, in whole GB, this machine must have on the data root. It is a **preflight** floor — `serve` refuses to boot below it and `doctor` reports it — and the create and the resume answer `507 disk_floor`. `0` disables the floor. |
 | `session_disk_soft_gb` | integer | `20` | A per-session soft cap on the worktree's size. Past it the session is stopped with reason `disk_quota`. **`0` is the off switch** (no watchdog). The worktree's size includes `target/` and `node_modules/`, so a large project should raise this rather than rebuild on every resume (ADR-0069). The default is 20 because offline builds made a session's full command set normal: one Rust session's `target/` measured **9.2 GB** after `cargo build --locked`, `cargo clippy --all-targets` and `cargo test --no-run`, and **9.6 GB** after both musl release builds. Against the 10 this key used to default to, that is 0.4 GB of headroom — less than the checkout the same worktree holds outside `target/` — so the next configuration or the next build crosses it (ADR-0107). |
 | `project_backup` | boolean | `false` | Take one verified backup bundle of the project per day (ADR-0034). |
-| `history_window` | integer | `50` | How many messages a client that opens an event stream with no `Last-Event-ID` is replayed, plus a `history.truncated` frame saying where the replay started. At least 1: a client replayed nothing cannot tell an empty session from a cut one. Older history is paged. |
 
 ## Git: what a merge and a publish touch
 
@@ -265,9 +261,9 @@ allowed_hubs = ["hub"]
 
 `scripts/deploy.sh`'s tree phase renders this file from the config **the binary it installs loaded** (`config show`,
 three lines changed) and rewrites it when that rendering differs, so hand edits survive a re-run. A file with a problem in it is a refusal **before** any step runs, never a
-silent fallback; only a missing file at the default path means the built-in defaults are used and written. Two files
-in the same step are treated differently on purpose: `secrets/keys.toml` is created when absent and never written
-over, and `secrets/vapid.toml` is generated once. The deploy never edits either.
+silent fallback; only a missing file at the default path means the built-in defaults are used and written.
+`secrets/keys.toml` is treated differently from everything else on purpose: it is created when absent and never
+written over, because it holds provider keys a deploy has no business reading, let alone rewriting.
 
 The order that works on a fresh machine: run `scripts/deploy.sh --dry-run`, run the deploy, edit the config (the
 deploy's own defaults are `localhost` origins and an empty allow-list), then run the deploy again — the second run is a
@@ -285,6 +281,8 @@ still carries finds the answer.
 | `agent_toolchains` | Nothing. A recipe's package set is fixed, and a session has no network unless its operator gives it one, so a package a project needs goes in that project's own `docker/Dockerfile`: its sessions then run `hs-<project>:<digest>`, built from that file over the project root (ADR-0123). A project that vendors a lock file into its image **checks that image itself**: the digest the recipe writes beside its crates is compared with the tree's lock by a script in the project's own CI, and this repository's `docker/Dockerfile` plus `scripts/check-crate-set.sh` are the pair to copy — Holosmith checks no project's crate set (ADR-0127). A project with no recipe runs `base_image`, which has no compiler. This project's own recipe carries `python3` — which the gate's `command -v python3` guards measure with, so an image without it would turn those cases into `SKIP`s — and `ripgrep` beside it. |
 | `max_session_tokens` | Nothing: the ceiling it set has no source. It compared a session's spend with a number, and that number was a tally of the `usage` each `message.end` carried — a key that retired with the transcript's records, so nothing adds to the columns any more and a configured bound could never fire (ADR-0146). pi counts its own tokens and draws them in the terminal, which is where an operator reads them; what bounds a session that prints nothing is `idle_stop_min` (ADR-0141). `budget_exceeded` survives as one more `status_reason` word a climb may carry. |
 | `turn_timeout_min` | Nothing: the deadline it set has no subject. A session's container runs pi on a pty, and a pty does not say when a program finished a piece of work, so a served session has no turn for a deadline to bound. What bounds a session that prints nothing is `idle_stop_min`, which reads when the terminal last produced output (ADR-0141). `turn_timeout` survives as one more `status_reason` word a climb may carry. |
+| `abort_grace` | Nothing: the wait it bounded has no subject. It was the span an aborted turn's process got before the abort ladder's second rung, and the ladder retired with the turn it cancelled (ADR-0147). Ctrl-C in a terminal is what ends what the agent is doing, and a delete no longer waits for a turn. |
+| `history_window` | Nothing: the window it set counted messages. A replay now carries a session's whole log — a `session.status` per transition and an `error` per policy — so there is no cut to compute, no `history.truncated` frame and no history route (ADR-0147). |
 | `agent_image` | The same value under the name `base_image`: the image Holosmith owns and projects extend, defaulting to `holosmith-base:<version>`, which is what a deploy's images phase builds and what a session runs when its project has no recipe (ADR-0117, ADR-0123). A project that needs more writes `<project root>/docker/Dockerfile` instead, and its sessions run `hs-<project>:<digest>` (ADR-0126). |
 
 ## Where the reasons are

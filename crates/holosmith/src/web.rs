@@ -97,14 +97,13 @@ mod tests {
     }
 
     #[test]
-    fn the_app_ships_a_manifest_and_a_worker_in_a_real_build() {
+    fn the_app_ships_a_manifest_and_its_icons_in_a_real_build() {
         if std::env::var("HOLOSMITH_REQUIRE_WEB").as_deref() != Ok("1") {
             return;
         }
-        // the installability, as far as the embedded bytes can prove it: the shell names the manifest, the
-        // manifest and the worker are files the app carries, and the worker is JavaScript rather than the shell
-        // (a `/sw.js` answered by the fallback's shell would register a page as a service worker, and every
-        // browser refuses it — silently).
+        // The installability, as far as the embedded bytes can prove it: the shell names the manifest, the manifest is
+        // a file the app carries, and its icons are the PNGs the tree built. There is no service worker: it existed
+        // for the notification channel, which retired with the turn (ADR-0147).
         //
         // The `HOLOSMITH_REQUIRE_WEB` guard is the same one the index test keeps: a tree without `web/dist` serves
         // a placeholder on purpose (ADR-0007). `scripts/verify.sh` exports the variable for its `test` phase when a
@@ -121,12 +120,6 @@ mod tests {
         assert!(
             std::str::from_utf8(manifest).is_ok_and(|text| text.contains("\"standalone\"")),
             "the manifest does not ask for a standalone display"
-        );
-        let (worker, content_type) = asset("/sw.js").expect("the app has a service worker");
-        assert_eq!(content_type, "text/javascript; charset=utf-8");
-        assert!(
-            !worker.starts_with(b"<!doctype html"),
-            "the worker is the app shell, which every browser refuses to register"
         );
         for icon in [
             "/icons/icon-192.png",

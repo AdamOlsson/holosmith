@@ -1,5 +1,7 @@
 # What a token count is, and what "no usage" means
 
+**Its subject is gone (ADR-0147):** there is no `message.end` and no screen that could print a cost.
+
 **Superseded by ADR-0146:** there is nothing left to count. The arithmetic below is right and its subject is gone:
 `usage` came on `message.end`, the records retired with the transcript (ADR-0135), and Holosmith no longer computes a
 spend at all — so `rpc::usage()`'s three-counter sum, the `usage` key on the frame, the writer's tally of it and the

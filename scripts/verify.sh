@@ -33,7 +33,7 @@
 # envelope, every browser-facing guard refusal and the loopback spelling of the control origin
 # (ADR-0010), the create endpoint's 202/422/409
 # answers, the sessions list, one session by id, the session screen's path, the session's event
-# stream, an abort down to `abort_completed`, a steer's own frame, a resume's two
+# stream, a resume's two
 # refusals, a delete from its 202 to the row that is gone, an idle session stopped by the sweeper with
 # its reason, its event and its log line, a create at the cap evicting the idle session before it
 # succeeds, the expected-stop flag an eviction records and a resume clears, a worktree made in a real
@@ -74,23 +74,23 @@
 # phase lines, a detail that is one sentence), a drain socket the case itself probes and then never sees a connection on
 # until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
 # never half-written, and `--report` without a gate writing a repair's and a rollback's steps; the unit's bytes and the
-# VAPID pair are that first case's tree section, and `doctor`'s `perms` arms are `case_doctor_quick`'s), and
+# tree's modes are that first case's tree section, and `doctor`'s `perms` arms are `case_doctor_quick`'s), and
 # `case_deploy_ssh`: the transport — four copies over a stand-in `ssh`, four digests read back on the target, and the
 # target's own run of the same script streamed back (ADR-0078). The three service commands (`case_status`: one line per fact, with
 # the uptime read from the endpoint the boot answers; `case_logs`: the journald child's argv through a stand-in and a
 # session's log printed byte for byte; `case_uninstall`: the unit and the three proxies gone, the data kept, a second
 # run saying `nothing`, and a purge refused over a live row until `--force`), the drain in two cases
 # (`case_drain`: the admin socket exists and is not an HTTP route, a wait shorter than a turn exits 1 and leaves
-# the drain on, the create and the prompt answer 503 `draining` while the reads answer 200, and the drain that
+# the drain on, the create and a resume answer 503 `draining` while the reads answer 200, and the drain that
 # does finish stops the idle sessions with reason `server_restart`; `case_drain_restart`: the row an expired drain
 # and a `kill -9` left `running` comes back `idle · interrupted`, and the new process is not draining), the two
 # product images' own build against the daemon and — with no daemon and no network at all — the one failure that is
 # not a verdict about the tree
 # (`case_server_images`; `case_image_fetch`: a `docker` stand-in whose `build` prints musl.cc gone, so the deploy must
 # answer 4, name the fetch and tag nothing), the smoke run in three arms and with
-# no skip (`case_smoke`: the artifact's own `container fake-pi` over two pipes, a `docker` stand-in that refuses the
-# smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose terminal's bytes and
-# clean exit are asserted,
+# no skip (`case_smoke`: the artifact's own `container fake-pi --version` answering the pin, a `docker` stand-in that
+# refuses the smoke image and must be exit 1 with the smoke config on disk, and the real run — a session whose
+# terminal's bytes and clean exit are asserted,
 # then deleted, with the machine's three proxies compared by id before and after), a session's terminal on a real
 # daemon (`case_terminal_chunks`: the recorded output of a session no pane ever attached, read out of `app.db` and
 # removed with the row; `case_terminal_pane`: a pane on a real pty — a typed string and the command it runs, a resize
@@ -534,12 +534,8 @@ fetch_stream() {
 # `fetch_stream`, then body lines until one contains <needle>. An event stream never ends, so
 # "read until the event that settles the question" is the only bounded way to watch a producer:
 # every line has its own three-second timeout, so a stalled stream fails the case after one of them
-# instead of hanging the run. The line budget is 800 rather than 200 because a stream replays the
-# session's log from its beginning — the shared boot keeps the default `history_window`, so nothing it
-# reads is truncated — and the log grows with every turn this run takes: by the abort and steer
-# cases the shared session has had four or five turns, which is 300-odd lines, so a budget sized for the
-# log as it was at would end the read before the frame the case came for. A stream that has not
-# settled after 200 events would be a bug of its own, and 200 events is what 800 lines is.
+# instead of hanging the run. The line budget is 800 rather than 200 because a stream replays the whole
+# session's log from its beginning, and every case after this one adds transitions to the shared session's row.
 fetch_sse_until() {
   local label="$1" path="$2" needle="$3"
   shift 3
@@ -616,19 +612,12 @@ serve_cases=(
   case_sessions_list
   case_session_detail
   case_session_screen
-  case_prompt_bad_body
-  case_prompt_unknown_session
-  case_abort
-  case_abort_on_an_idle_session
-  case_steer
-  case_steer_on_an_idle_session
   case_resume_on_an_idle_session
   case_resume_unknown_session
   case_delete_without_the_client_header
   case_delete_session
   case_delete_keeps
   case_stopped_expiry
-  case_push
   case_pwa
   case_hosts
   case_forward
@@ -683,7 +672,6 @@ serve_cases=(
   case_terminal_chunks
   case_terminal_pane
   case_docker_resume
-  case_docker_turn
   case_delete_keeps_the_work
   case_reconcile
   case_reconcile_orphans
@@ -1185,7 +1173,6 @@ import time
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CONTINUATION, TEXT, BINARY, CLOSE = 0x0, 0x1, 0x2, 0x8
 
-
 class Refused(Exception):
     """The handshake was answered with ADR-0008's envelope instead of 101."""
 
@@ -1196,7 +1183,6 @@ class Refused(Exception):
     @property
     def body(self):
         return self.head.split(b"\r\n\r\n", 1)[-1].decode(errors="replace")
-
 
 class Pane:
     """One connection to one session's terminal, and the grid it reports."""
@@ -1314,7 +1300,6 @@ class Pane:
             collected += part
             if close is not None or not part:
                 return collected, close
-
 
 def size(pane, expect=None, tries=20):
     """The grid the terminal reports, read **through the pty** and not from anything Holosmith keeps.
@@ -1717,164 +1702,6 @@ case_docker_resume() {
   rm -rf "$root"
 }
 
-# the proof from the artifact of what a prompt on a Docker session does **in this build's shape**: the route still
-# accepts it (202, and the row it answers says `running`), the turn ends in `error` with one sentence — a session's
-# agent is pi on a terminal and there is no channel to write a prompt to (ADR-0137) — and the session is resumable
-# afterwards, which is what makes that sentence's advice true rather than rhetoric.
-#
-# **What this case used to measure, and where that went.** It prompted twice and judged pi's records: a refusal in
-# pi's own words, the container still alive, and a second round trip through `POST /resume`. There are no records to
-# judge any more: `agent::Agent` is the helper's client, `rpc::pump` is gone, and the frames this case's row would
-# have carried have no producer. The real turn's measurement returns with the terminal's channel later in this
-# milestone, and ADR-0137's Consequences says the same thing in the same words. What is measured meanwhile is the
-# consequence that ADR records: the row, the sentence, and the way back.
-#
-# Its projects root and data root live under `target/` for `case_agent_launch`'s reason.
-case_docker_turn() {
-  local name=case_docker_turn body id image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local root="$repo_root/target/verify-turn-$$" projects="$repo_root/target/verify-turn-$$/projects"
-  local repo="$repo_root/target/verify-turn-$$/projects/holosmith"
-  local data="$repo_root/target/verify-turn-$$/data"
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
-  git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
-  git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
-    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
-    "$owner" "$projects" "$image" >"$WORK/config-turn-agent.toml"
-  start_serve "$WORK/config-turn-agent.toml" "$data"
-
-  fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-turn-agent-1" ||
-    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  body="$(cat "$WORK/responses/${name}_create.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
-  docker_session_id="$id"
-
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_row" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_row/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_row.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_row/status" "the session did not become idle: $body"
-  assertions=$((assertions + 1))
-
-  # The prompt: accepted by the handler (202, `running`), then ended by the turn runner, which has no channel to
-  # write it to.
-  fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"say hello"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$id/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-  body="$(cat "$WORK/responses/${name}_prompt.body")"
-  printf '%s\n' "$body" | grep -qF '"status":"running"' ||
-    fail "${name}_prompt/status" "the answer is not a running session: $body"
-  assertions=$((assertions + 1))
-
-  # The row leaves `running` — a turn that never ended would sit here for ever, and the deadline is minutes away — and
-  # it leaves `error` with the one sentence the backend writes for this shape. The sentence is pinned whole: it is what
-  # an operator reads on a phone, and a case that matched a prefix would let a reworded one through.
-  body=""
-  for _ in $(seq 1 600); do
-    fetch "${name}_ended" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_ended/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_ended.body")"
-    case "$body" in
-      *'"status":"running"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  case "$body" in
-    *'"status":"error"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}_ended/status" "the turn did not end in error: $body"
-      ;;
-  esac
-  printf '%s\n' "$body" | grep -qF \
-    '"status_reason":"the prompt ended this session: pi runs on the session'"'"'s terminal, which has no input channel yet — resume the session and retry when typing reaches the terminal"' ||
-    fail "${name}_ended/reason" "the row does not carry the one sentence this shape records: $body"
-  assertions=$((assertions + 1))
-
-  # The agent is still there: the prompt ended the *session*, and nothing about it killed the process — which is what
-  # makes the resume below a resume rather than a restart of something that had died.
-  docker inspect --format '{{.State.Running}}' "s_$id" 2>/dev/null | grep -qx true ||
-    fail "${name}/container" "the ended session left no running container"
-  assertions=$((assertions + 1))
-
-  # The way back, which is what the sentence's advice names: `POST /resume` re-provisions the session and the row is
-  # `idle` again. Without this arm the sentence would be advice nobody measured.
-  fetch_body "${name}_resume" POST "/api/sessions/$id/resume" '' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_resume/no_answer" "POST /api/sessions/$id/resume did not answer"
-  expect_status "${name}_resume" "$(answer "${name}_resume")" 202
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_row2" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_row2/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_row2.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_row2/status" "the resumed session did not reach idle: $body"
-  assertions=$((assertions + 1))
-
-  # The delete takes the row, and this case's session is the last thing standing: its container and its network go
-  # with it, and the session's own directory — which the `error` above wrote a log into — goes too.
-  fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_delete/no_answer" "DELETE did not answer"
-  expect_status "${name}_delete" "$(answer "${name}_delete")" 202
-  local gone=""
-  for _ in $(seq 1 300); do
-    fetch "${name}_gone" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_gone/no_answer" "GET /api/sessions/$id did not answer"
-    gone="$(answer "${name}_gone" | sed -n '1s/^HTTP\/1\.[01] \([0-9][0-9][0-9]\).*/\1/p')"
-    [ "$gone" = "404" ] && break
-    sleep 0.1
-  done
-  check "${name}_gone/status" "404" "$gone"
-  if docker container inspect "s_$id" >/dev/null 2>&1; then
-    fail "${name}/container_left" "the delete left the container behind"
-  fi
-  assertions=$((assertions + 1))
-  if docker network inspect "agents_$id" >/dev/null 2>&1; then
-    fail "${name}/network_left" "the delete left the network behind"
-  fi
-  assertions=$((assertions + 1))
-  [ ! -d "$data/sessions/$id" ] ||
-    fail "${name}/session_dir_left" "the delete left the session's own directory at $data/sessions/$id"
-  assertions=$((assertions + 1))
-  docker_session_id=""
-  # Its server is left running: `phase_serve` stops whatever is up after the last case.
-  rm -rf "$root"
-}
-
 # the real half: a session with a commit on `agent/<id>` and an uncommitted change, deleted from the
 # shipped artifact against a real repository. The branch and the snapshot ref survive, the worktree and the
 # session directory do not, and the command the 202 carried recovers the work — the story's demo, as a gate.
@@ -1986,15 +1813,15 @@ case_delete_keeps_the_work() {
 }
 
 case_reconcile() {
-  local name=case_reconcile body id other seqs_checked=1
+  local name=case_reconcile body id other
   local root="$repo_root/target/verify-reconcile-$$"
   local data="$root/data"
-  # The counter is a column no client is sent (`Session` is the API's body), so it is read the way
-  # `case_exit_classification` reads `expected_stop`. Without python3 the row half still runs and the counter
-  # half prints one SKIP line: `tests/reconcile.rs` covers it.
+  # python3 is this case's whole instrument now: the `running` row is written by hand (nothing produces one any
+  # more, ADR-0147), the crash's two facts are read out of the dead process's own file, and the seq half is read the
+  # way `case_exit_classification` reads `expected_stop`. `tests/reconcile.rs` covers all three without it.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read sessions.last_seq and the committed seqs (tests/reconcile.rs covers the counter)\n' "$name"
-    seqs_checked=0
+    printf 'SKIP %s: no python3 to plant the running row and read the database (tests/reconcile.rs covers the rows and the counter)\n' "$name"
+    return 0
   fi
   stop_serve
   rm -rf "$root"
@@ -2034,52 +1861,42 @@ case_reconcile() {
     *) fail "${name}_other/starting" "the second session was not provisioning: $(cat "$WORK/responses/${name}_other.body")" ;;
   esac
 
-  # The turn. Its 202 moved the row to `running` before the stub's first frame (200 ms later), so the kill
-  # below is in the middle of a turn and not between two of them.
-  fetch_body "${name}_prompt" POST "/api/sessions/$id/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$id/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
-  fetch "${name}_running" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-    fail "${name}_running/no_answer" "GET /api/sessions/$id did not answer"
-  case "$(cat "$WORK/responses/${name}_running.body")" in
-    *'"status":"running"'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_running" "the prompt did not put the row in running: $(cat "$WORK/responses/${name}_running.body")" ;;
-  esac
+  # The `running` row. Nothing in this build moves a row there any more (the prompt route retired with the
+  # transcript, ADR-0147), so the state is written by hand: it is the state an **upgraded database** carries — a row
+  # a release before this one left mid-turn — and recovering it is exactly what the boot's reconcile is for.
+  # `tests/reconcile.rs` plants the same row through the server's own table (`force(..., Status::Running)`).
+  set_row_status "$data/app.db" "$id" running || fail "${name}_running" "the row's status was not writable"
+  assertions=$((assertions + 1))
 
   # **The crash**: no drain, no signal handler, no last event. `kill -9` is the story's own word.
   kill -9 "$serve_pid" || fail "${name}/kill" "could not kill the server (pid $serve_pid)"
   wait "$serve_pid" 2>/dev/null || true
   serve_pid=""
-  # What the kill left, read out of the dead process's own database — the same read the restart's assertions
-  # rest on. A turn that had already settled would make `_back/reason` fail for the machine's speed rather
-  # than the product's, so the race is named here instead (the window is the stub's 800 ms turn against one
-  # HTTP round trip, and a timeout on this would be worth knowing about).
-  if [ "$seqs_checked" -eq 1 ]; then
-    if ! python3 - "$data/app.db" "$id" "$other" >"$WORK/responses/$name.crash" 2>&1 <<'PYCRASH'
+  # What the kill left, read out of the dead process's own database — the same read the restart's assertions rest
+  # on. Two facts: the row the boot must recover was `running`, and the one it must re-provision was `starting`. The
+  # first is now the case's own write rather than a turn's, so it cannot drift; the second is a race with the stub's
+  # provisioner and is named here rather than being discovered by a timeout.
+  if ! python3 - "$data/app.db" "$id" "$other" >"$WORK/responses/$name.crash" 2>&1 <<'PYCRASH'
 import sqlite3, sys
 path, turn, provisioning = sys.argv[1:]
 rows = dict(sqlite3.connect(path).execute("SELECT id, status FROM sessions").fetchall())
 if rows.get(turn) != "running":
-    print(f"the turn had settled before the kill landed: {turn} was {rows.get(turn)}, so this run did not")
-    print("test a crash mid-turn (the machine was too slow); tests/reconcile.rs plants the same row")
+    print(f"the row this case wrote as running is {rows.get(turn)} in the file: the write did not land")
     sys.exit(1)
 if rows.get(provisioning) != "starting":
     print(f"the provision had finished before the kill landed: {provisioning} was {rows.get(provisioning)}")
     sys.exit(1)
 print("ok")
 PYCRASH
-    then
-      fail "$name/crash" "$(cat "$WORK/responses/$name.crash")"
-    fi
-    assertions=$((assertions + 1))
+  then
+    fail "$name/crash" "$(cat "$WORK/responses/$name.crash")"
   fi
+  assertions=$((assertions + 1))
 
   # The restart: the shipped artifact again, on the same data root.
   start_serve "$WORK/config-reconcile.toml" "$data"
 
-  # The turn is recorded as a reason, not a state: the row comes back `idle` and *says* the turn was cut.
+  # The run is recorded as a reason, not a state: the row comes back `idle` and *says* it was interrupted.
   body=""
   for _ in $(seq 1 300); do
     fetch "${name}_back" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -2096,7 +1913,7 @@ PYCRASH
   esac
   case "$body" in
     *'"status_reason":"interrupted"'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}_back/reason" "the restarted row does not carry the turn's word: $body" ;;
+    *) fail "${name}_back/reason" "the restarted row does not carry the recovery's word: $body" ;;
   esac
   case "$body" in
     *'"status":"interrupted"'*)
@@ -2125,8 +1942,7 @@ PYCRASH
   esac
 
   # **V9's seq half**: no duplicate and no missing seq, and the counter is the log's highest.
-  if [ "$seqs_checked" -eq 1 ]; then
-    if ! python3 - "$data/app.db" "$id" "$other" >"$WORK/responses/$name.seq" 2>&1 <<'PY'
+  if ! python3 - "$data/app.db" "$id" "$other" >"$WORK/responses/$name.seq" 2>&1 <<'PY'
 import sqlite3, sys
 path, *ids = sys.argv[1:]
 db = sqlite3.connect(path)
@@ -2150,11 +1966,10 @@ for session in ids:
         sys.exit(1)
 print("ok")
 PY
-    then
-      fail "$name/seq" "$(cat "$WORK/responses/$name.seq")"
-    fi
-    assertions=$((assertions + 1))
+  then
+    fail "$name/seq" "$(cat "$WORK/responses/$name.seq")"
   fi
+  assertions=$((assertions + 1))
 
   # Its server is left running: `phase_serve` stops whatever is up after the last case, and the next case that
   # needs its own boot stops it.
@@ -2793,7 +2608,6 @@ case_reconcile_orphans() {
   rm -rf "$root"
   # Its server is left running: `phase_serve` stops whatever is up after the last case.
 }
-
 
 # this machine's isolation, measured. The probe is `tests/selftest.rs`'s subject too, with a bridge
 # control; what only the *shipped artifact* can add is that a real boot runs it, that the answer is in the log,
@@ -3986,7 +3800,7 @@ PROBE
   fi
   assertions=$((assertions + 1))
   # Its server is left running: `phase_serve` stops whatever is up after the last case, and that server's data root
-  # is this case's — so the scratch tree goes now, like `case_docker_turn`'s.
+  # is this case's — so the scratch tree goes now.
   rm -rf "$root"
 }
 
@@ -4094,7 +3908,7 @@ case_preview() {
   # (`className="preview"` — esbuild minifies identifiers, not string literals), the health key it builds its URL
   # from (`t.preview_origin`), and the host segment itself (the bundle keeps it as `"local"`, and the template
   # that uses it is one character of arithmetic away from unreadable — the *shape* of the path is
-  # `web/test/transcript.test.ts`'s, which is where a rule is tested).
+  # `web/test/copy.test.ts`'s, which is where a rule is tested).
   for ws in "preview_origin" '"local"' 'className="preview"'; do
     if ! grep -q -F -- "$ws" "$WORK/responses/$name-asset.body"; then
       fail "$name/link" "the shipped page carries no $ws: the session screen's preview link is not in it"
@@ -4352,167 +4166,6 @@ case_session_screen() {
   assertions=$((assertions + 1))
 }
 
-# a prompt's body is one non-empty `prompt`, and a body that is not is 422 `bad_body` — the
-# same envelope the create's validation answers with.
-case_prompt_bad_body() {
-  local name=case_prompt_bad_body response
-  fetch_body "$name" POST "/api/sessions/$created_id/prompt" '{"prompt":""}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST /api/sessions/$created_id/prompt did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 422
-  expect_header "$name" "$response" content-type "application/json"
-  expect_code "$name" "$response" bad_body
-}
-
-# a prompt for a session the table does not hold is ADR-0008's 404 `not_found`, decided
-# after the body and before any state is read.
-case_prompt_unknown_session() {
-  local name=case_prompt_unknown_session response
-  fetch_body "$name" POST "/api/sessions/0000000000000000/prompt" '{"prompt":"hello"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST an unknown session's prompt did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 404
-  expect_header "$name" "$response" content-type "application/json"
-  expect_code "$name" "$response" not_found
-}
-
-# abort answers 202 with the running row, the ladder ends the turn off-request, and the
-# reason on the transition says which rung fired. The stub honours an abort, so this is rung 1 —
-# rung 2 is a constructor argument only a test can set, and `tests/abort.rs` drives it.
-case_abort() {
-  local name=case_abort response body
-  # A turn to abort: the prompt's own turn has settled by the time the previous case returns.
-  fetch_body "case_abort_prompt" POST "/api/sessions/$created_id/prompt" \
-    '{"prompt":"read the app shell"}' "Host: 127.0.0.1" "Origin: $control_origin" \
-    "Content-Type: application/json" "X-Holosmith-Client: 1" \
-    "Tailscale-User-Login: $owner" ||
-    fail "case_abort_prompt/no_answer" "POST /api/sessions/$created_id/prompt did not answer"
-  response="$(answer case_abort_prompt)"
-  expect_status case_abort_prompt "$response" 202
-
-  # No body at all, which is what the endpoint takes; the content type is still sent because the
-  # guards read it on every request that changes something (ADR-0010).
-  fetch "$name" POST "/api/sessions/$created_id/abort" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST /api/sessions/$created_id/abort did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 202
-  expect_header "$name" "$response" content-type "application/json"
-  body="$(cat "$WORK/responses/$name.body")"
-  case "$body" in
-    *'"status":"running"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/status" "the answer is not the running row a 202 promises: $body"
-      ;;
-  esac
-
-  # The ladder's progress is events, so the proof is the stream: the turn ends `running -> idle`
-  # with the abort's own reason, which is how a client reads which rung fired.
-  name=case_abort_stream
-  fetch_sse_until "$name" "/api/sessions/$created_id/events" '"reason":"abort_completed"' \
-    "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET /api/sessions/$created_id/events did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 200
-  body="$(cat "$WORK/responses/$name.body")"
-  case "$body" in
-    *'"from":"running","to":"idle","step":null,"reason":"abort_completed"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/transition" "the abort's transition is not in the stream: $body"
-      ;;
-  esac
-}
-
-# an abort with no turn to abort is `409 session_idle` — the code the family gained for it —
-# because aborting an idle session is not a request that silently does nothing.
-case_abort_on_an_idle_session() {
-  local name=case_abort_on_an_idle_session response
-  fetch "$name" POST "/api/sessions/$created_id/abort" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST an idle session's abort did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 409
-  expect_header "$name" "$response" content-type "application/json"
-  expect_code "$name" "$response" session_idle
-}
-
-# a steer hands guidance to the running turn, answers 202 with the row, and is recorded as a
-# `turn.steer` frame — which is how the transcript shows what was delivered and when. The abort left the
-# session idle, so this case starts its own turn.
-case_steer() {
-  local name=case_steer response body
-  fetch_body "case_steer_prompt" POST "/api/sessions/$created_id/prompt" \
-    '{"prompt":"read the app shell"}' "Host: 127.0.0.1" "Origin: $control_origin" \
-    "Content-Type: application/json" "X-Holosmith-Client: 1" \
-    "Tailscale-User-Login: $owner" ||
-    fail "case_steer_prompt/no_answer" "POST /api/sessions/$created_id/prompt did not answer"
-  response="$(answer case_steer_prompt)"
-  expect_status case_steer_prompt "$response" 202
-
-  fetch_body "$name" POST "/api/sessions/$created_id/steer" '{"guidance":"and the lexer too"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST /api/sessions/$created_id/steer did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 202
-  expect_header "$name" "$response" content-type "application/json"
-  body="$(cat "$WORK/responses/$name.body")"
-  case "$body" in
-    *'"status":"running"'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/status" "the answer is not the running row: $body"
-      ;;
-  esac
-
-  # The frame the transcript reads, and then the proof that the turn continued: the same stream
-  # carries the settle the stub was going to produce anyway.
-  name=case_steer_stream
-  fetch_sse_until "$name" "/api/sessions/$created_id/events" '"text":"and the lexer too"' \
-    "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET /api/sessions/$created_id/events did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 200
-  body="$(cat "$WORK/responses/$name.body")"
-  case "$body" in
-    *'event: turn.steer'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/kind" "the steer's frame is not on the stream: $body"
-      ;;
-  esac
-
-  # The turn continued: the steer did not end it, and the row reaches idle on its own. The row is the
-  # question rather than a stream needle, because a settle's payload is the same shape for every turn
-  # and the replay would answer with the previous turn's.
-  wait_for_idle case_steer_settles
-}
-
-# a steer with no running turn is `409 session_idle`, the code added for it.
-case_steer_on_an_idle_session() {
-  local name=case_steer_on_an_idle_session response
-  fetch_body "$name" POST "/api/sessions/$created_id/steer" '{"guidance":"too late"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/no_answer" "POST an idle session's steer did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 409
-  expect_header "$name" "$response" content-type "application/json"
-  expect_code "$name" "$response" session_idle
-}
-
 # wait_for_idle <label>: poll `created_id`'s row until it says idle, bounded and counted once.
 wait_for_idle() {
   wait_for_idle_id "$1" "$created_id"
@@ -4521,8 +4174,7 @@ wait_for_idle() {
 # wait_for_idle_docker <label> <id>: the same question with a Docker create's patience.
 #
 # Ninety seconds and not `wait_for_idle_id`'s ten: a Docker create runs four steps and ends with the terminal's first
-# bytes, which is what `case_docker_turn` also allows 90 s for. A slow *first* create on a machine that has to
-# unpack the image is not a failure of the story that asked. Top-level rather than nested inside its one caller,
+# bytes. A slow *first* create on a machine that has to unpack the image is not a failure of the story that asked. Top-level rather than nested inside its one caller,
 # so the name exists on a machine where that case SKIPs at its guard.
 wait_for_idle_docker() {
   local label="$1" id="$2" body="" _
@@ -4655,8 +4307,7 @@ wait_for_stopped_id() {
 #
 # `force` is the `?force=true`, and a Docker run needs it: the WIP snapshot the delete asks the backend
 # for before it removes anything is that story's, so a Docker session with a worktree answers `409 unsaved_work`
-# until then — the spelling `case_docker_turn` uses, and the reason the stub is where the snapshot's own
-# refusal is exercised.
+# until then — and the reason the stub is where the snapshot's own refusal is exercised.
 remove_session() {
   local label="$1" id="$2" force="${3:-}" response path
   path="/api/sessions/$id"
@@ -4945,258 +4596,17 @@ PY
   start_serve
 }
 
-# the Web Push subscription **store** (spec item 11). A **daemon-free** case: the stub backend and a data root of
-# its own, and nothing else.
-#
-# What it measures: the store, through the API. A subscribe is one row keyed by its endpoint; a re-subscribe of the
-# same endpoint is still one row, with the new secret and the original `created_at`, because a browser re-subscribing
-# does not make itself a second device; three subscribes are three rows; and the four refusals a request can earn are
-# each their own code — `bad_endpoint` (not HTTPS, and a URL with no host), `bad_subscription_key` (a `p256dh` that is
-# not a 65-octet uncompressed point, an `auth` that is not 16 octets), `unknown_field` (a fourth body key) and
-# `bad_query` (a `DELETE` that names no endpoint). Then the `DELETE` itself: one row out of three, `204`, and `404`
-# for the same endpoint a second time, which is the row being gone rather than a request that failed twice.
-#
-# What it does **not** measure, and why: **that a notification is delivered, or suppressed.** This case used to reach
-# a `budget_exceeded` from the stub's own turn, with a `node` receiver standing in for the phone so the token's
-# signature, the sealed body and the payload's three keys were measured rather than claimed. That trigger was the
-# token budget, and it went with the tally it counted, so a stub-only boot can produce none of the four triggers the
-# watcher names: `error` needs a container, `turn_timeout` and `budget_exceeded` are words no policy of this build
-# writes, and a long turn is twenty seconds of spec with no pace to shorten. The stream-open rule needs a delivery to
-# suppress, so it has no subject either. Those halves are `tests/push.rs`'s:
-# `the_trigger_table_fires_on_four_shapes_and_nothing_else` for the four triggers,
-# `three_triggers_and_the_negative_reach_the_recorder` for the request a push service reads and the payload's
-# `{host, session_id, kind}`, `a_pair_a_real_ecparam_child_generated_signs_a_token_a_second_child_verifies` for the
-# signature, and `an_open_stream_suppresses_the_send_and_a_machine_with_no_pair_sends_nothing` with
-# `a_gone_endpoint_loses_its_row_and_a_key_problem_keeps_it` for the two arms that need a send. A real push service
-# and a real browser subscription are nobody's test environment.
-#
-# The keys below are python3's own base64 of bytes this case chooses, not an `openssl` key pair: nothing here signs
-# or verifies, and the route checks the two shapes — a 65-octet point, 16 octets of `auth` — rather than a curve.
-# The SEC1 walk: a 121-octet `openssl ecparam` key read as the two base64url strings a `vapid.toml` holds.
-# `python3` reads the DER rather than a second hand parser in bash, and a long-form length is refused rather than
-# misread — the same rule `vapid::from_der` keeps in Rust.
-#
-# One writer, one case (`case_cross_machine`'s peer, whose pair has to be a real point for the hop's answer to be
-# compared byte for byte). The two hex halves it once printed went with the receiver that needed the private scalar.
-write_sec1_walk() {
-  cat >"$WORK/sec1.py" <<'PY'
-import base64, sys
-der = open(sys.argv[1], "rb").read()
-# One TLV: the tag, the content's first offset and the offset after it. Every length in a 121-octet SEC1 key is
-# short-form (the longest is the 0x77 SEQUENCE), so one length octet is the whole of the rule -- and a long form is
-# refused rather than misread, which is the same rule `vapid::from_der` keeps in Rust.
-def element(at):
-    tag = der[at]
-    length = der[at + 1]
-    assert length < 0x80, "a long-form length in a 121-octet key"
-    start = at + 2
-    return tag, start, start + length
-tag, body, end = element(0)
-assert tag == 0x30, "not a SEQUENCE: %r" % der[:4]
-tag, _, after_version = element(body)
-assert tag == 0x02, "no version: %r" % der[:4]
-tag, start, after_scalar = element(after_version)
-assert tag == 0x04, "no private scalar: %r" % der[:4]
-scalar = der[start:after_scalar]
-tag, _, after_curve = element(after_scalar)
-assert tag == 0xa0, "no named curve"
-tag, start, after_public = element(after_curve)
-assert tag == 0xa1, "no public key"
-tag, start, after_bits = element(start)
-assert tag == 0x03 and der[start] == 0x00, "no BIT STRING"
-point = der[start + 1:after_bits]
-assert len(point) == 65 and point[0] == 0x04, "not an uncompressed point"
-assert after_bits == end, "trailing octets after the public key"
-b64 = lambda value: base64.urlsafe_b64encode(value).rstrip(b"=").decode()
-print(b64(point), b64(scalar))
-PY
-}
-
-case_push() {
-  local name=case_push
-  local root="$repo_root/target/verify-push-$$"
-  local data="$root/data"
-  local body rows created_at short_point short_auth
-  local arm arm_endpoint arm_point arm_auth arm_code
-  local subscription_public auth_b64 rotated
-  local first_endpoint second_endpoint third_endpoint
-  if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to build the subscription keys and read the store (tests/push.rs covers the rows)\n' "$name"
-    return 0
-  fi
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$data" || fail "$name/mkdir" "could not create $root"
-
-  # The subscription's own two keys, in the shapes a browser sends: `p256dh` is an uncompressed P-256 point (65
-  # octets, base64url, no padding) and `auth` is 16 octets of secret. The values are this case's choice — the route
-  # checks the shapes, not the curve — and `rotated` is what the re-subscribe arm re-keys the row with.
-  subscription_public="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04" + bytes(range(1, 65))).rstrip(b"=").decode())')"
-  auth_b64="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(16))).rstrip(b"=").decode())')"
-  rotated="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(16, 32))).rstrip(b"=").decode())')"
-  short_point="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04"*64).rstrip(b"=").decode())')"
-  short_auth="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x00"*15).rstrip(b"=").decode())')"
-  first_endpoint="https://push.example/one/1"
-  second_endpoint="https://push.example/two/1"
-  third_endpoint="https://push.example/three/1"
-
-  # The boot: the stub backend, no idle stop (nothing here is left idle long enough to matter), and a data root of
-  # this case's own, which is what makes the table empty when the first subscribe lands.
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nidle_stop_min = 0\nprojects_root = "%s"\nmin_free_gb = 1\n' \
-    "$owner" "$root/projects" >"$WORK/config-push.toml"
-  start_serve "$WORK/config-push.toml" "$data"
-
-  # 1. The store, through the API. One subscribe is one row.
-  fetch_body "${name}_sub" POST /api/push/subscribe \
-    "{\"endpoint\":\"$first_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$auth_b64\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_sub/no_answer" "POST /api/push/subscribe did not answer"
-  expect_status "${name}_sub" "$(answer "${name}_sub")" 204
-  rows="$(python3 - "$data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-for row in connection.execute("SELECT endpoint, p256dh, auth, created_at FROM push_subscriptions ORDER BY endpoint"):
-    print("|".join(str(value) for value in row))
-connection.close()
-PY
-)"
-  [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] ||
-    fail "${name}/row" "one subscribe is not one row: $rows"
-  assertions=$((assertions + 1))
-  created_at="$(printf '%s\n' "$rows" | sed -n 's/^.*|\([0-9][0-9]*\)$/\1/p')"
-
-  # A re-subscribe of the same endpoint with a rotated `auth`: still one row, the new secret, the original
-  # `created_at` — a browser re-subscribing does not make itself a second device.
-  fetch_body "${name}_resub" POST /api/push/subscribe \
-    "{\"endpoint\":\"$first_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_resub/no_answer" "the re-subscribe did not answer"
-  expect_status "${name}_resub" "$(answer "${name}_resub")" 204
-  check "${name}/resub_row" "$first_endpoint|$subscription_public|$rotated|$created_at" \
-    "$(python3 - "$data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-rows = list(connection.execute("SELECT endpoint, p256dh, auth, created_at FROM push_subscriptions"))
-connection.close()
-print("|".join(str(value) for value in rows[0]) if len(rows) == 1 else ", ".join(str(row) for row in rows))
-PY
-)"
-
-  # Two more subscriptions, which is what makes the `DELETE`'s count a fact about one row out of three.
-  for arm_endpoint in "$second_endpoint" "$third_endpoint"; do
-    fetch_body "${name}_more" POST /api/push/subscribe \
-      "{\"endpoint\":\"$arm_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\"}" \
-      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-      fail "${name}_more/no_answer" "a second subscribe did not answer"
-    expect_status "${name}_more" "$(answer "${name}_more")" 204
-  done
-  check "${name}/three_rows" 3 \
-    "$(python3 - "$data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-print(str(connection.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]))
-connection.close()
-PY
-)"
-
-  # 2. The refusals, one code each, because each code names a different fix.
-  local -a refusals=(
-    "http://localhost/one/1|$subscription_public|$rotated|bad_endpoint"
-    "https://|$subscription_public|$rotated|bad_endpoint"
-    "$first_endpoint|$short_point|$rotated|bad_subscription_key"
-    "$first_endpoint|$subscription_public|$short_auth|bad_subscription_key"
-  )
-  for arm in "${refusals[@]}"; do
-    IFS='|' read -r arm_endpoint arm_point arm_auth arm_code <<<"$arm"
-    fetch_body "${name}_bad" POST /api/push/subscribe \
-      "{\"endpoint\":\"$arm_endpoint\",\"p256dh\":\"$arm_point\",\"auth\":\"$arm_auth\"}" \
-      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-      fail "${name}_bad/no_answer" "a refused subscribe did not answer"
-    expect_status "${name}_bad" "$(answer "${name}_bad")" 422
-    body="$(cat "$WORK/responses/${name}_bad.body")"
-    case "$body" in
-      *"\"code\":\"$arm_code\""*) assertions=$((assertions + 1)) ;;
-      *) fail "${name}/refusal" "the refusal is not $arm_code: $body" ;;
-    esac
-  done
-  # A fourth key, and a `DELETE` that names nothing.
-  fetch_body "${name}_extra" POST /api/push/subscribe \
-    "{\"endpoint\":\"$first_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$rotated\",\"keys\":{}}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_extra/no_answer" "a subscribe with a fourth key did not answer"
-  body="$(cat "$WORK/responses/${name}_extra.body")"
-  case "$body" in
-    *'"code":"unknown_field"'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}/extra" "a fourth body key is not unknown_field: $body" ;;
-  esac
-  fetch "${name}_noendpoint" DELETE /api/push/subscribe \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_noendpoint/no_answer" "DELETE with no endpoint did not answer"
-  expect_status "${name}_noendpoint" "$(answer "${name}_noendpoint")" 422
-  body="$(cat "$WORK/responses/${name}_noendpoint.body")"
-  case "$body" in
-    *'"code":"bad_query"'*) assertions=$((assertions + 1)) ;;
-    *) fail "${name}/noendpoint" "a DELETE with no endpoint is not bad_query: $body" ;;
-  esac
-
-  # 3. The `DELETE`: one row removed, and the same endpoint a second time is `404` — the row is gone rather than the
-  # request having failed twice. The endpoint is percent-quoted, which is what its `/` segments need.
-  local quoted
-  quoted="$(printf '%s' "$first_endpoint" | python3 -c \
-    'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')"
-  fetch "${name}_delete" DELETE "/api/push/subscribe?endpoint=$quoted" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_delete/no_answer" "DELETE /api/push/subscribe did not answer"
-  expect_status "${name}_delete" "$(answer "${name}_delete")" 204
-  check "${name}/one_left" 2 \
-    "$(python3 - "$data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-print(str(connection.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]))
-connection.close()
-PY
-)"
-  fetch "${name}_delete2" DELETE "/api/push/subscribe?endpoint=$quoted" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_delete2/no_answer" "the second DELETE did not answer"
-  expect_status "${name}_delete2" "$(answer "${name}_delete2")" 404
-
-  # The case's own machine is put back, so the next case's `stop_serve` finds the run's server (`case_disk_quota`'s
-  # idiom).
-  rm -rf "$root"
-  stop_serve
-  start_serve
-}
-
 # the installable app. "Installable" is a browser's judgement and **no gate may have one** (ADR-0046), so
-# this case measures the four things a browser would otherwise be the only witness of, as bytes:
+# this case measures the three things a browser would otherwise be the only witness of, as bytes:
 #
-#   1. the shell names the manifest (and iOS's own PNG link), and `/settings` — the third screen — is that shell;
+#   1. the shell names the manifest and iOS's own PNG link;
 #   2. `/manifest.webmanifest` is this tree's file, served as a manifest, and carries the fields an install needs;
-#   3. `/sw.js` is this tree's worker, served as JavaScript, and is **not** the shell (a `/sw.js` answered by the
-#      fallback's shell is a registration every browser refuses, silently);
-#   4. every icon the manifest names is the PNG this tree built.
+#   3. every icon the manifest names is the PNG this tree built.
 #
-# And the story's one server-side claim, which is what makes a subscribe possible at all: `/api/health`'s sixth key
-# is this machine's `vapid.toml` `public_key`, byte for byte — and `null` once the file is removed, because the
-# answer is read at the moment of asking rather than cached at boot.
-#
-# The pair is written by hand rather than generated: it only has to *be* a pair for the health answer to carry it
-# (`vapid::parse` refuses anything else, and the assertion below is what would catch a bad literal), so this case
-# needs no `openssl` and prints **no `SKIP` line at all** — a skip here would fire exactly when the feature was
-# deleted, which is this project's P1 (the gate rule).
+# There is no service worker and no notification channel: both went with the turn they existed for (ADR-0147), so the
+# app is served with a manifest and nothing registers a worker.
 case_pwa() {
   local name=case_pwa root data config response asset
-  local vapid_public='BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A'
-  local vapid_private='ERERERERERERERERERERERERERERERERERERERERERE'
   local icon
   # Two statements, not one, because every right-hand side of a single `local` expands before either assignment
   # (`case_changes`'s note).
@@ -5208,11 +4618,6 @@ case_pwa() {
   rm -rf "$root"
   mkdir -p "$root/projects" "$data/secrets" || fail "$name/mkdir" "could not create $root"
   chmod 0700 "$data/secrets"
-  # The header line `vapid::render` writes, because a reader who opens the file should meet the same sentence.
-  printf '# The machine'"'"'s Web Push key pair. `holosmith key vapid` writes this once and never rewrites it.\npublic_key = "%s"\nprivate_key = "%s"\n' \
-    "$vapid_public" "$vapid_private" >"$data/secrets/vapid.toml" ||
-    fail "$name/vapid" "could not write the machine's pair"
-  chmod 0600 "$data/secrets/vapid.toml"
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nprojects_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\npreview_listen = "127.0.0.1:0"\n' \
     "$owner" "$root/projects" >"$config"
   start_serve "$config" "$data"
@@ -5255,37 +4660,6 @@ case_pwa() {
     assertions=$((assertions + 1))
   done
 
-  # 3. The worker: this tree's `dist/sw.js`, JavaScript, and **not** the shell. The `cmp` against index.html comes
-  # first on purpose: a `/sw.js` answered by the fallback would still be a 200 with `text/html`, and a case that
-  # only grepped for a sentence would pass over a page.
-  fetch "${name}_worker" GET /sw.js "Host: 127.0.0.1" ||
-    fail "${name}_worker/no_answer" "GET /sw.js did not answer"
-  response="$(answer "${name}_worker")"
-  expect_status "${name}_worker" "$response" 200
-  expect_header "${name}_worker" "$response" "Content-Type" "text/javascript; charset=utf-8"
-  [ -f web/dist/sw.js ] || fail "${name}_worker/dist" "web/dist/sw.js is missing: run scripts/build.sh"
-  cmp -s "$WORK/responses/${name}_worker.body" web/dist/sw.js ||
-    fail "${name}_worker/bytes" "the served worker is not this tree's web/dist/sw.js"
-  assertions=$((assertions + 1))
-  if cmp -s "$WORK/responses/${name}_worker.body" web/dist/index.html; then
-    fail "${name}_worker/shell" "/sw.js is the app shell, which no browser will register as a worker"
-  fi
-  assertions=$((assertions + 1))
-  # The four `kind` sentences and the three events, in the bytes the artifact serves: the rules themselves are
-  # `web/test/push.test.ts`'s, and this is the evidence that the built worker is the one they describe.
-  for needle in \
-    'a turn finished' 'a session failed' 'a turn timed out' 'a turn ran out of its budget' \
-    'pushsubscriptionchange' 'notificationclick' 'openWindow' 'addEventListener("push"' \
-    'there is news about a session' 'notificationData'; do
-    grep -qF -- "$needle" "$WORK/responses/${name}_worker.body" ||
-      fail "${name}_worker/sentences" "the served worker does not carry $needle"
-    assertions=$((assertions + 1))
-  done
-  # The id rule, as the worker really spells it: a tap may only open a path built from sixteen lowercase hex.
-  grep -qF -- '/^[0-9a-f]{16}$/' "$WORK/responses/${name}_worker.body" ||
-    fail "${name}_worker/id" "the served worker does not gate a tap on the session id's alphabet"
-  assertions=$((assertions + 1))
-
   # 4. The icons: the manifest's three and iOS's own, each the PNG this tree built.
   for icon in icon-192.png icon-512.png icon-512-maskable.png apple-touch-icon-180.png; do
     fetch "${name}_$icon" GET "/icons/$icon" "Host: 127.0.0.1" ||
@@ -5300,16 +4674,6 @@ case_pwa() {
     assertions=$((assertions + 1))
   done
 
-  # 5. `/settings` is the third screen, and it is the same shell: the fallback answers it, so the address bar
-  # survives a reload with no route and no rewrite (ADR-0007, ADR-0072 D2).
-  fetch "${name}_settings" GET /settings "Host: 127.0.0.1" ||
-    fail "${name}_settings/no_answer" "GET /settings did not answer"
-  response="$(answer "${name}_settings")"
-  expect_status "${name}_settings" "$response" 200
-  cmp -s "$WORK/responses/${name}_settings.body" web/dist/index.html ||
-    fail "${name}_settings/shell" "/settings is not this tree's web/dist/index.html"
-  assertions=$((assertions + 1))
-
   # 6. The screen itself, as far as a served bundle can be read: the **bundle** (the `<script src>` the shell
   # names, fetched from the artifact and compared with the file) carries every element the screen is made of and
   # the iOS sentence item 11 asks for. A needle is the assignment's own quotes, so deleting the container element
@@ -5323,52 +4687,14 @@ case_pwa() {
   cmp -s "$WORK/responses/${name}_asset.body" "web/dist$asset" ||
     fail "${name}_asset/bytes" "the served bundle is not this tree's web/dist$asset"
   assertions=$((assertions + 1))
-  # `serviceWorker.register("/sw.js")` is in this list because the first draft of this screen forgot the call, and a
-  # manifest without a registration is an installable app a push can never arrive at — a fact no gate can see a
-  # browser decide (this story's demo found it).
-  #
-  # These needles spell `id="…"` while the source spells `machine.id = "settings-machine"`: they match because
-  # Vite minifies the app bundle by default, which strips the spaces. That is the opposite of the **worker**'s
-  # config, which turns minification off on purpose (ADR-0072 D4) — so turning it off for the app too would red
-  # this loop with a message pointing at the wrong thing.
-  #
-  # `nav-link` is a **class** and no longer an id: the header draws one link per other screen, and an
-  # id two elements share is not an id.
-  for needle in \
-    'id="settings"' 'id="settings-machine"' 'id="settings-state"' 'id="settings-action"' \
-    'id="settings-detail"' 'id="settings-install"' 'id="settings-per-machine"' 'id="settings-notice"' \
-    'id="nav"' 'nav-link' 'serviceWorker.register("/sw.js")' \
-    'iOS delivers notifications only to an app on the home screen: tap Share, then Add to Home Screen, and open Holosmith from the icon' \
-    'each machine has its own Web Push key pair, so a phone subscribes on every machine it uses' \
-    'notifications are blocked for this app' \
-    'this machine has no Web Push key pair' 'applicationServerKey' 'push/subscribe'; do
+  # These needles spell `id="…"` while the source spells `element.id = "…"`: they match because Vite minifies the app
+  # bundle by default, which strips the spaces. `nav-link` is a **class** and not an id: the header draws one link per
+  # other screen, and an id two elements share is not an id.
+  for needle in 'id="nav"' 'nav-link' 'id="computers"' 'id="terminal"' 'id="frames"'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "${name}_asset/settings" "the served bundle does not carry $needle"
     assertions=$((assertions + 1))
   done
-
-  # 7. The sixth health key: this machine's pair, byte for byte, and `null` once the file is gone — which is the
-  # measurement that a browser could really subscribe, and that two machines cannot agree by accident.
-  fetch "${name}_health" GET /api/health "Host: 127.0.0.1" ||
-    fail "${name}_health/no_answer" "GET /api/health did not answer"
-  response="$(answer "${name}_health")"
-  expect_status "${name}_health" "$response" 200
-  grep -qF -- "\"application_server_key\":\"$vapid_public\"" "$WORK/responses/${name}_health.body" ||
-    fail "${name}_health/key" "the health answer does not carry the machine's own pair: $(cat "$WORK/responses/${name}_health.body")"
-  assertions=$((assertions + 1))
-  # The private half is never served: it is the one string a browser must not be given.
-  if grep -qF -- "$vapid_private" "$WORK/responses/${name}_health.body"; then
-    fail "${name}_health/private" "the health answer carries the private key"
-  fi
-  assertions=$((assertions + 1))
-  rm -f "$data/secrets/vapid.toml"
-  fetch "${name}_health2" GET /api/health "Host: 127.0.0.1" ||
-    fail "${name}_health2/no_answer" "the second GET /api/health did not answer"
-  response="$(answer "${name}_health2")"
-  expect_status "${name}_health2" "$response" 200
-  grep -qF -- '"application_server_key":null' "$WORK/responses/${name}_health2.body" ||
-    fail "${name}_health2/key" "a machine without a pair must answer null: $(cat "$WORK/responses/${name}_health2.body")"
-  assertions=$((assertions + 1))
 
   # The whole tree is this case's: it gives the shared boot back, so the next case's `stop_serve` finds a pid.
   rm -rf "$root"
@@ -5456,9 +4782,8 @@ import socket, ssl, sys, threading
 
 cert, key, log = sys.argv[1], sys.argv[2], sys.argv[3]
 healthy = (b'{"name":"holosmith","version":"verify","role":"server","uptime_s":0,'
-           b'"preview_origin":"http://localhost:8081","application_server_key":null}')
+           b'"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}')
 nameless = b'{"version":"verify","role":"server","uptime_s":0}'
-
 
 def answer(status, body, location=None):
     head = "HTTP/1.1 %s\r\n" % status
@@ -5466,7 +4791,6 @@ def answer(status, body, location=None):
         head += "Location: %s\r\n" % location
     head += "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
     return head.encode() + body
-
 
 def serve(kind):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -5501,7 +4825,6 @@ def serve(kind):
             except Exception:
                 pass
             wrapped.close()
-
 
 for kind in ("good", "redirect", "nameless"):
     threading.Thread(target=serve, args=(kind,), daemon=True).start()
@@ -5796,7 +5119,7 @@ import socket, sys
 
 port = int(sys.argv[1])
 healthy = (b'{"name":"holosmith","version":"silent","role":"server","uptime_s":0,'
-           b'"preview_origin":"http://127.0.0.1:1","application_server_key":null}')
+           b'"preview_origin":"http://127.0.0.1:1","machine_name":"local","draining":false}')
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(("127.0.0.1", port))
@@ -5837,7 +5160,6 @@ import socket, sys, threading
 
 relay_port, upstream_port = int(sys.argv[1]), int(sys.argv[2])
 
-
 def pump(source, target):
     try:
         while True:
@@ -5852,7 +5174,6 @@ def pump(source, target):
             target.shutdown(socket.SHUT_WR)
         except OSError:
             pass
-
 
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -5990,16 +5311,10 @@ EOF
   assertions=$((assertions + 1))
 
   # ---- 3. the event stream, event byte for event byte --------------------------------------------
-  # A create is answered from the row it just wrote and provisions in the background, so the turn has to wait for
-  # `idle` — polled **through the hub**, which is the relayed row read as the peer's own.
-  forward_wait_idle
-  fetch_body "$name-prompt" POST "/api/hosts/workshop/sessions/$id/prompt" '{"prompt":"hello through the hub"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" ||
-    fail "$name/prompt" "the forwarded prompt did not answer"
-  expect_status "$name/prompt" "$(answer "$name-prompt")" 202
-  # And the turn has to finish before two reads of the stream can agree: the replay is the whole log, and a turn
-  # still running would make the two reads stop at different frames.
+  # A create is answered from the row it just wrote and provisions in the background, so the stream is read only once
+  # the row has reached `idle` — polled **through the hub**, which is the relayed row read as the peer's own. The log
+  # is the create's own `starting` and its four provisioning steps and then `idle`, which is the whole of what it can
+  # hold: nothing else in this build appends to a session's events (ADR-0147), so two reads of it agree by then.
   forward_wait_idle
   cat >"$root/stream.py" <<'PY'
 import socket, sys, time
@@ -6118,7 +5433,8 @@ PY
   # rule ADR-0074 records ("register a machine by an origin its guard accepts"), and the forwarded refusal arriving
   # intact is the measurement.
   label="$name-wrong-origin"
-  fetch_body "$label" POST "/api/hosts/wrongport/sessions/$id/abort" '' \
+  fetch_body "$label" POST "/api/hosts/wrongport/sessions" \
+    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" || fail "$label" "did not answer"
   expect_status "$name/wrong_origin" "$(answer "$label")" 403
@@ -6329,7 +5645,6 @@ PYWS
   start_serve
 }
 
-
 # the Computers screen (spec Roles, item 4, ADR-0076). The screen is a page, and no gate may run a browser
 # — so this case measures **the data the page draws** and **the bytes the artifact ships**, which is the same split
 # `case_changes_screen` makes. Two boots on one box (`case_forward`'s shape, and its reason: a row naming a machine
@@ -6354,38 +5669,25 @@ PYWS
 #      classes and its sentences.
 #
 # What it cannot measure, and does not pretend to: the DOM. A needle in a bundle is not a rendered element — the
-# weak half is why each sentence is a `web/test/transcript.test.ts` function with its own test — and the demo is
+# weak half is why each sentence is a `web/test/copy.test.ts` function with its own test — and the demo is
 # what watches the page draw.
-# one session list and one subscription store across machines.
+# one session list across machines.
 #
-# Two machines on one box — `case_computers`' two boots — and the values this story adds: what a machine calls itself
-# in a health answer, which machine a create names, which machine each subscription belongs to, and what a machine
-# that is away says per session. The peer is a `server` with `machine_name = "workshop"`, so the word the hub's
-# registry row carries and the word the peer answers with are the same one; the hub is a `hub` whose `hosts.toml` names
-# that peer `workshop`, which is the segment a session's path is built from.
+# Two machines on one box — `case_computers`' two boots — and the value this story adds: what a machine calls itself
+# in a health answer, which machine a create names, and what a machine that is away says per session. The peer is a
+# `server` with `machine_name = "workshop"`, so the word the hub's registry row carries and the word the peer answers
+# with are the same one; the hub is a `hub` whose `hosts.toml` names that peer `workshop`, which is the segment a
+# session's path is built from.
 #
 # What it measures, in the acceptance's own order:
 #
-#   1. each machine's own name and its own key: the hub names no machine, so it is `local`, and the peer's health
-#      read through the hop carries the peer's `machine_name` and its own application-server key;
-#   2. each machine keeps its own subscriptions: a subscribe through the hop writes **one row in the peer's
-#      `app.db`** and the hub's own subscribe writes one in the hub's;
-#   3. a create through the hub names its machine in the **path**, and the peer's own route answers the row;
-#   4. the peer stopping is a `502 upstream_unreachable` naming the machine, not an empty list;
-#   5. the hub's own create is still refused, and deleting a subscription removes it from the machine that stored it
-#      (the page loops; the route pair is what a gate can measure).
+#   1. each machine's own name: the hub names no machine, so it is `local`, and the peer's health read through the hop
+#      carries the peer's `machine_name`;
+#   2. a create through the hub names its machine in the **path**, and the peer's own route answers the row;
+#   3. the peer stopping is a `502 upstream_unreachable` naming the machine, not an empty list;
+#   4. the hub's own create is still refused.
 #
-# What it does **not** measure, and why: **the notification a session on the peer used to earn.** This case used to
-# subscribe with a `node` receiver standing in for the phone and prompt the created session, so the payload's `host`
-# and `session_id` were measured rather than claimed. The trigger was the peer's `max_session_tokens = 1` and its stub
-# turn's `budget_exceeded`, and that key went with the tally it counted: a stub-backed peer can produce none of the
-# four triggers the watcher names, and `case_push`'s header says why for each. So the payload's three keys, the
-# signature, the sealed body and the two dispositions are `tests/push.rs`'s until whatever sends a notification
-# regains a trigger. The tap's path — `/hosts/workshop/sessions/<id>`, the same name this case's hop measures — is
-# `web/test/push.test.ts`'s, which is the half no gate can see anyway.
-#
-# It needs `openssl` (the peer's real pair) and `python3` (the four ports and the two `app.db` reads), and no daemon,
-# no image and no `node`.
+# There is no subscription and no notification: both went with the turn they existed for (ADR-0147).
 case_cross_machine() {
   local name=case_cross_machine root="$repo_root/target/verify-cross-$$"
   local hub_root="$root/hub" peer_root="$root/peer"
@@ -6393,15 +5695,10 @@ case_cross_machine() {
   local hub_data="$hub_root/data" peer_data="$peer_root/data"
   local seed="$hub_root/hosts.toml" tls="$root/tls" projects="$peer_root/projects"
   local hub_control hub_preview peer_control peer_preview
-  local vapid_public vapid_private subscription_public
-  local auth_b64 response body id peer_endpoint hub_endpoint rows try
+  local response body id rows try
 
-  if ! command -v openssl >/dev/null 2>&1; then
-    printf 'SKIP %s: no openssl to generate the peer'"'"'s pair (tests/push.rs covers the keys and the signing)\n' "$name"
-    return 0
-  fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to ask for four ports, walk the SEC1 key and read two app.db files\n' "$name"
+    printf 'SKIP %s: no python3 to ask for four ports and read an app.db\n' "$name"
     return 0
   fi
 
@@ -6418,31 +5715,6 @@ case_cross_machine() {
   hub_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
   peer_preview="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-
-  # The peer's pair is **real** — `ecparam`'s own point, walked in `write_sec1_walk` — because the assertion below
-  # compares the hop's key with the file byte for byte, and a pair that is a shape rather than a point would make that
-  # comparison a claim about a string. The hub's is the literal, since nothing reads it here.
-  openssl ecparam -name prime256v1 -genkey -noout -outform DER -out "$tls/vapid.der" ||
-    fail "$name/ecparam" "openssl ecparam did not write a key"
-  write_sec1_walk
-  read -r vapid_public vapid_private < <(python3 "$WORK/sec1.py" "$tls/vapid.der")
-  [ -n "$vapid_public" ] && [ -n "$vapid_private" ] ||
-    fail "$name/vapid" "the generated pair did not parse"
-  printf 'public_key = "%s"\nprivate_key = "%s"\n' "$vapid_public" "$vapid_private" \
-    >"$peer_data/secrets/vapid.toml" || fail "$name/vapid" "could not write the peer's pair"
-  printf 'public_key = "%s"\nprivate_key = "%s"\n' \
-    'BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0E' \
-    'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI' >"$hub_data/secrets/vapid.toml" ||
-    fail "$name/vapid" "could not write the hub's pair"
-  chmod 0600 "$peer_data/secrets/vapid.toml" "$hub_data/secrets/vapid.toml"
-
-  # The subscription's two keys, in the shapes a browser sends them: an uncompressed P-256 point and 16 octets of
-  # `auth`. Nothing here signs or decrypts — the store is what this case measures — so the values are this case's
-  # choice.
-  subscription_public="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(b"\x04" + bytes(range(1, 65))).rstrip(b"=").decode())')"
-  auth_b64="$(python3 -c 'import base64; print(base64.urlsafe_b64encode(bytes(range(16))).rstrip(b"=").decode())')"
-  peer_endpoint="https://push.example/peer/1"
-  hub_endpoint="https://push.example/hub/1"
 
   # The two machines. The peer's own name is the value this story adds.
   cat >"$peer_config" <<EOF
@@ -6477,7 +5749,7 @@ EOF
   start_peer "$peer_config" "$peer_data" "$peer_control"
   start_serve "$hub_config" "$hub_data" "$hub_control"
 
-  # ---- 1. each machine's own name and its own key, read through the hop ---------------------------
+  # ---- 1. each machine's own name, read through the hop -------------------------------------------
   fetch "$name-hub-health" GET /api/health "Host: 127.0.0.1" || fail "$name/hub-health" "GET /api/health did not answer"
   expect_status "$name-hub-health" "$(answer "$name-hub-health")" 200
   body="$(cat "$WORK/responses/$name-hub-health.body")"
@@ -6491,49 +5763,13 @@ EOF
     fail "$name/peer-health" "GET /api/hosts/workshop/health did not answer"
   expect_status "$name/peer-health" "$(answer "$name-peer-health")" 200
   body="$(cat "$WORK/responses/$name-peer-health.body")"
-  # The peer's **own** name, and its **own** pair: this is the value the page subscribes with, one hop out.
+  # The peer's **own** name: this is the value a forwarded path and a page's own row are built from, one hop out.
   case "$body" in
     *'"machine_name":"workshop"'*) assertions=$((assertions + 1)) ;;
     *) fail "$name/peer-health/name" "the peer's health through the hop does not name it workshop: $body" ;;
   esac
-  case "$body" in
-    *"\"application_server_key\":\"$vapid_public\""*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer-health/key" "the hop does not carry the peer's own pair: $body" ;;
-  esac
 
-  # ---- 2. the subscriptions: one per machine, each in that machine's own table --------------------
-  fetch_body "$name-peer-sub" POST /api/hosts/workshop/push/subscribe \
-    "{\"endpoint\":\"$peer_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$auth_b64\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/peer-sub" "POST /api/hosts/workshop/push/subscribe did not answer"
-  expect_status "$name/peer-sub" "$(answer "$name-peer-sub")" 204
-  fetch_body "$name-hub-sub" POST /api/push/subscribe \
-    "{\"endpoint\":\"$hub_endpoint\",\"p256dh\":\"$subscription_public\",\"auth\":\"$auth_b64\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/hub-sub" "POST /api/push/subscribe did not answer"
-  expect_status "$name/hub-sub" "$(answer "$name-hub-sub")" 204
-  rows="$(python3 - "$peer_data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-print(" ".join(row[0] for row in connection.execute("SELECT endpoint FROM push_subscriptions ORDER BY endpoint")))
-connection.close()
-PY
-)"
-  check "$name/peer-row" "$peer_endpoint" "$rows"
-  rows="$(python3 - "$hub_data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-print(" ".join(row[0] for row in connection.execute("SELECT endpoint FROM push_subscriptions ORDER BY endpoint")))
-connection.close()
-PY
-)"
-  # The hub's own table has the hub's own subscription and **not** the peer's: a subscription is stored by the
-  # machine that will sign for it, which is what "each machine keeps its own subscriptions" means.
-  check "$name/hub-row" "$hub_endpoint" "$rows"
-
-  # ---- 3. a create through the hub names its machine in the path ---------------------------------
+  # ---- 2. a create through the hub names its machine in the path ---------------------------------
   fetch_body "$name-create" POST /api/hosts/workshop/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -6591,32 +5827,6 @@ PY
     *) fail "$name-hub-create/code" "the hub's own create is not sessions_disabled: $body" ;;
   esac
 
-  # The page's delete loops every machine; what a gate can measure is the route pair it loops over. The peer goes up
-  # again for it, because the arm that matters is the one that really removes a row.
-  start_peer "$peer_config" "$peer_data" "$peer_control"
-  fetch "$name-delete-peer" DELETE \
-    "/api/hosts/workshop/push/subscribe?endpoint=$(printf '%s' "$peer_endpoint" | python3 -c \
-      'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/delete-peer" "DELETE on the peer did not answer"
-  expect_status "$name/delete-peer" "$(answer "$name-delete-peer")" 204
-  rows="$(python3 - "$peer_data/app.db" <<'PY'
-import sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-print(str(connection.execute("SELECT count(*) FROM push_subscriptions").fetchone()[0]))
-connection.close()
-PY
-)"
-  check "$name/peer-deleted" "0" "$rows"
-  # A mutating request carries `Content-Type` even with no body (ADR-0010's `bad_client` arm, and the page's own
-  # `JSON_HEADERS` does the same).
-  fetch "$name-delete-hub" DELETE "/api/push/subscribe?endpoint=$hub_endpoint" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/delete-hub" "DELETE on the hub did not answer"
-  expect_status "$name/delete-hub" "$(answer "$name-delete-hub")" 204
-
   # The two machines are this case's, and the shared boot goes back for the cases after it.
   stop_peer
   rm -rf "$root"
@@ -6637,7 +5847,7 @@ case_computers() {
   # teardown with no pid to signal. `free_port` is `python3`'s, and pinned ports are the whole reason this case can
   # name one machine from another machine's config.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to ask the kernel for the four pinned ports this case needs (web/test/transcript.test.ts covers the screen'"'"'s rules)\n' "$name"
+    printf 'SKIP %s: no python3 to ask the kernel for the four pinned ports this case needs (web/test/copy.test.ts covers the screen'"'"'s rules)\n' "$name"
     return 0
   fi
 
@@ -7201,12 +6411,10 @@ PYCLIENT
   start_serve
 }
 
-
-
 # the idle stop. A session left alone stops costing money, and it is the artifact's *own*
 # timer that does it — no request asks for this — so the case creates one session, waits out the
 # one-minute `idle_stop_min` the config sets, and asserts four things: the row is `stopped` with the
-# reason, the transition is in the transcript a client replays, the sweeper wrote its one log line, and
+# reason, the transition is in the log a client replays, the sweeper wrote its one log line, and
 # the slot the session held is free.
 #
 # "Frees a slot" is asserted *without* a second policy in the way: a `stopped` row holds no slot, so the
@@ -7254,7 +6462,7 @@ case_idle_stop() {
       ;;
   esac
 
-  # The fourth bullet's first half: the transition, in the transcript, with the reason.
+  # The fourth bullet's first half: the transition, in the stream, with the reason.
   fetch_sse_until "${name}_stream" "/api/sessions/$idle/events" '"reason":"idle_stop"' \
     "Host: 127.0.0.1" ||
     fail "${name}_stream/no_answer" "GET /api/sessions/$idle/events did not answer"
@@ -7268,7 +6476,7 @@ case_idle_stop() {
       ;;
     *)
       fail "${name}_stream/transition" \
-        "the idle stop's transition is not in the session's transcript: $body"
+        "the idle stop's transition is not in the session's stream: $body"
       ;;
   esac
 
@@ -7442,14 +6650,15 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
   [ -n "$second" ] || fail "${name}_create2/id" "the response names no id: $body"
   wait_for_idle_id "${name}_create2_idle" "$second"
 
-  fetch_body "${name}_prompt" POST "/api/sessions/$second/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$second/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
+  # A row held `running` by hand, which is the state an upgraded database carries: nothing in this build produces
+  # one any more (the prompt route retired with the transcript, ADR-0147), and the drain's wait is a question about
+  # the row. `tests/drain.rs` seeds the same row through the server's own table.
+  set_row_status "$WORK/data-drain/app.db" "$second" running ||
+    fail "${name}_running" "the row's status was not writable"
 
-  # 4. A wait shorter than the stub's turn: the command must be honest about it. `--wait 200ms` is under one
-  #    frame of the turn, so the deadline cannot be met by luck on any machine that runs this case at all.
+  # 4. A wait shorter than the row it is waiting for: the command must be honest about it. `--wait 200ms` is spent
+  #    long before the next boot, and nothing will settle this row, so the deadline cannot be met by luck on any
+  #    machine that runs this case at all.
   status="$(run_drain "${name}_expired" "$admin" --wait 200ms)"
   check "${name}_expired/exit" 1 "$status"
   grep -qx 'drain: state: draining' "$WORK/${name}_expired.out" ||
@@ -7461,8 +6670,9 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
   grep -q 'still draining' "$WORK/${name}_expired.out" ||
     fail "${name}_expired/left_on" "the report does not say the drain was left on: $(cat "$WORK/${name}_expired.out")"
 
-  # 5. In that window: the two requests the spec names are refused, with the envelope and the new code, and the
-  #    reads still answer. This is the acceptance's second bullet, measured in one moment rather than hoped for.
+  # 5. In that window: the create and the resume are refused, with the envelope and the new code, and the reads
+  #    still answer. This is the acceptance's second bullet, measured in one moment rather than hoped for. A resume
+  #    is the surviving work route — it provisions a container, which is the thing a drain exists to prevent.
   fetch_body "${name}_refused_create" POST /api/sessions "$create_body" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-drain-3" ||
@@ -7475,13 +6685,13 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
     fail "${name}_refused_create/sentence" \
       "the refusal does not name the drain and its wait: $(cat "$WORK/responses/${name}_refused_create.body")"
 
-  fetch_body "${name}_refused_prompt" POST "/api/sessions/$first/prompt" '{"prompt":"hello"}' \
+  fetch_body "${name}_refused_resume" POST "/api/sessions/$first/resume" '' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_refused_prompt/no_answer" "POST /api/sessions/$first/prompt did not answer"
-  response="$(answer "${name}_refused_prompt")"
-  expect_status "${name}_refused_prompt" "$response" 503
-  expect_code "${name}_refused_prompt" "$response" draining
+    fail "${name}_refused_resume/no_answer" "POST /api/sessions/$first/resume did not answer"
+  response="$(answer "${name}_refused_resume")"
+  expect_status "${name}_refused_resume" "$response" 503
+  expect_code "${name}_refused_resume" "$response" draining
 
   fetch "${name}_read_list" GET /api/sessions "Host: 127.0.0.1" ||
     fail "${name}_read_list/no_answer" "GET /api/sessions did not answer"
@@ -7514,9 +6724,20 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
       ;;
   esac
 
-  # 6. A drain that waits: the turn finishes (the stub settles `running -> idle`), and the idle sessions are
-  #    stopped after it — the acceptance's third bullet, which is a sequence and not two independent facts.
-  status="$(run_drain "${name}_drained" "$admin" --wait 30s)"
+  # 6. A drain that waits: the held row settles while the command is waiting, and the idle sessions are stopped
+  #    after it — the acceptance's third bullet, which is a sequence and not two independent facts. The settle is
+  #    this case's own write, so the sequence is the drain's rather than a turn's: nothing else will move the row.
+  # `extra_pid` rather than a name of its own: a `fail` between the fork and the wait would otherwise leave a drain
+  # holding the admin socket, and the trap is what knows about that slot.
+  "$artifact" drain --admin-dir "$admin" --wait 30s \
+    >"$WORK/${name}_drained.out" 2>"$WORK/${name}_drained.err" &
+  extra_pid=$!
+  sleep 0.3
+  set_row_status "$WORK/data-drain/app.db" "$second" idle ||
+    fail "${name}_drained/settle" "the row's status was not writable"
+  status=0
+  wait "$extra_pid" || status=$?
+  extra_pid=""
   check "${name}_drained/exit" 0 "$status"
   grep -qx 'drain: result: drained' "$WORK/${name}_drained.out" ||
     fail "${name}_drained/result" "the drain did not finish: $(cat "$WORK/${name}_drained.out")"
@@ -7536,7 +6757,7 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
     check "${name}_row_${session}" "stopped server_restart 1" "$row"
   done
 
-  #    And the transition reached the transcript, which is the client's copy of why a row stopped.
+  #    And the transition reached the stream, which is the client's copy of why a row stopped.
   fetch_sse_until "${name}_stream" "/api/sessions/$first/events" '"reason":"server_restart"' \
     "Host: 127.0.0.1" ||
     fail "${name}_stream/no_answer" "GET /api/sessions/$first/events did not answer"
@@ -7544,7 +6765,7 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
   grep -q '"from":"idle","to":"stopped","step":null,"reason":"server_restart"' \
     "$WORK/responses/${name}_stream.body" ||
     fail "${name}_stream/transition" \
-      "the drain's transition is not in the session's transcript: $(cat "$WORK/responses/${name}_stream.body")"
+      "the drain's transition is not in the session's stream: $(cat "$WORK/responses/${name}_stream.body")"
 
   #    One line per stop, for an operator reading journald.
   grep -q "holosmith::drain: the session was stopped for a restart session=$first" "$serve_err" ||
@@ -7616,13 +6837,14 @@ case_drain_restart() {
   [ -n "$first" ] || fail "${name}_create/id" "the response names no id: $body"
   wait_for_idle_id "${name}_idle" "$first"
 
-  fetch_body "${name}_prompt" POST "/api/sessions/$first/prompt" '{"prompt":"read the app shell"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_prompt/no_answer" "POST /api/sessions/$first/prompt did not answer"
-  expect_status "${name}_prompt" "$(answer "${name}_prompt")" 202
+  # A `running` row written by hand: the state an upgraded database carries, and the state this case's crash must
+  # recover. Nothing in this build produces one any more (ADR-0147); `tests/drain.rs` seeds the same row through the
+  # server's own table.
+  set_row_status "$WORK/data-drain-restart/app.db" "$first" running ||
+    fail "${name}_running" "the row's status was not writable"
 
   # The drain that cannot finish, and the bullet's other half: it exits 1, and the state it was asked for is on.
+  # Nothing will settle the row, so the expiry is the machine's rather than a race.
   status="$(run_drain "${name}_expired" "$admin" --wait 200ms)"
   check "${name}_expired/exit" 1 "$status"
   grep -qx 'drain: result: expired' "$WORK/${name}_expired.out" ||
@@ -7635,7 +6857,7 @@ case_drain_restart() {
   expect_status "${name}_still" "$response" 503
   expect_code "${name}_still" "$response" draining
 
-  # **The crash**, while the row is `running` and the drain is on: `kill -9`, the story's own word, so nothing
+  # **The crash**, while the row stands `running` and the drain is on: `kill -9`, the story's own word, so nothing
   # shuts anything down gracefully and the reconcile is the only thing left that can bring the row back.
   kill -9 "$serve_pid" || fail "${name}/kill" "could not kill the server (pid $serve_pid)"
   wait "$serve_pid" 2>/dev/null || true
@@ -7704,7 +6926,7 @@ case_delete_without_the_client_header() {
 # so the slot is free — and it is the last case, so nothing after it depends on what it leaves.
 #
 # "Nothing is deleted by the cap" is asserted twice: the row is still there and `stopped`, and its
-# stream still replays its transcript, whose last event is the eviction itself.
+# stream still replays the log, whose last event is the eviction itself.
 case_create_at_cap_evicts() {
   local name=case_create_at_cap_evicts response body victim fresh
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
@@ -7763,7 +6985,7 @@ case_create_at_cap_evicts() {
       ;;
     *)
       fail "${name}_victim_stream/transition" \
-        "the eviction's transition is not in the victim's transcript: $body"
+        "the eviction's transition is not in the session's stream: $body"
       ;;
   esac
 
@@ -7884,7 +7106,7 @@ PY
 # project repository once, a second session on the same day adds nothing, the bundle is one git can
 # restore, and the prune keeps the last seven days per project.
 #
-# It boots its own server, like `case_push`: `project_backup` is a config key, and the shared boot must
+# It boots its own server, like `case_expiry`: `project_backup` is a config key, and the shared boot must
 # keep the default (off) so its creates cost nothing. The backend is `stub`, so the create needs no daemon
 # and no worktree — the bundle is of the host checkout, which is the same path a Docker run would use.
 case_backup() {
@@ -8199,7 +7421,7 @@ SHIM
 # clean. (Before the network step refused outright, naming its story in the reason; now it fails on a
 # daemon that cannot create a network, so the reason names the step instead of a story number.)
 #
-# It boots its own server, like `case_push`: the backend is `docker` and the projects root has to be a
+# It boots its own server, like `case_expiry`: the backend is `docker` and the projects root has to be a
 # real repository, which the shared boot's stub neither needs nor should carry.
 case_worktree() {
   local name=case_worktree response body id base
@@ -8487,7 +7709,7 @@ case_changes() {
 #   3. the changes answer carries the pickers' options — the one key this story added — with the configured targets
 #      the repository has (in the config's order) and the publish remote passed through verbatim.
 #
-# The sheet's *behaviour* is `web/test/transcript.test.ts`'s: `npm test` is the only gate that can see a sentence,
+# The sheet's *behaviour* is `web/test/copy.test.ts`'s: `npm test` is the only gate that can see a sentence,
 # and a rule that only the DOM could show would not be a gate case at all (the gate rule).
 case_changes_screen() {
   local name=case_changes_screen response body id base wt asset needle
@@ -8498,7 +7720,7 @@ case_changes_screen() {
   # The guard comes first, before `stop_serve`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (web/test/transcript.test.ts covers the rules)\n' "$name"
+    printf 'SKIP %s: no python3 to answer the docker preflight (web/test/copy.test.ts covers the rules)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-screen.sock" || return 0
@@ -8582,9 +7804,10 @@ case_changes_screen() {
   cmp -s "$WORK/responses/${name}_asset.body" "web/dist$asset" ||
     fail "${name}_asset/bytes" "the served bundle is not this tree's web/dist$asset"
   assertions=$((assertions + 1))
-  # One id per element the sheet is made of, and the three sentences a decision already fixed: the CI warning
-  # (ADR-0066 D11), the commit prompt (ADR-0065 D4) and the Resolve prompt (ADR-0064 D10's affordance, spelled by
-  # ). A `for` over needles rather than fourteen `grep`s, and every needle counted so a needle that found
+  # One id per element the sheet is made of, and the one sentence a decision fixed: the CI warning (ADR-0066 D11). The
+  # sheet's two prompt buttons — "ask the agent to commit" and "Resolve with agent" — went with the prompt route
+  # (ADR-0147 D5), so neither their ids nor their sentences are needles any more; the agent's half is typed in the
+  # terminal. A `for` over needles rather than a dozen `grep`s, and every needle counted so a needle that found
   # nothing cannot pass as one that did.
   # Each needle names the assignment's own quotes (`id="changes-conflict"`), not the bare word: `changes-conflict`
   # is a prefix of `changes-conflict-text` and `changes-publish` one of `changes-publish-start`, so a bare word
@@ -8592,12 +7815,10 @@ case_changes_screen() {
   for needle in \
     'id="changes-toggle"' 'id="changes-body"' 'id="changes-counts"' 'id="changes-warning"' 'id="changes-files"' \
     'id="changes-diff"' 'id="changes-target"' 'id="changes-strategy"' 'id="changes-merge"' 'id="changes-reason"' \
-    'id="changes-commit"' 'id="changes-conflict"' 'id="changes-resolve"' 'id="changes-publish"' \
+    'id="changes-conflict"' 'id="changes-publish"' \
     'id="changes-confirm"' 'id="changes-conflict-text"' 'id="changes-conflict-paths"' 'id="changes-remote"' \
     'id="changes-question"' \
-    'this branch changes CI configuration, so publishing it may run workflows in the remote repository' \
-    "Commit every change in the working tree, with a message that describes it, and tell me the commit's hash." \
-    "Merge the target branch into your branch and resolve the conflicts, then commit the result and tell me the commit's hash."; do
+    'this branch changes CI configuration, so publishing it may run workflows in the remote repository'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "${name}_asset/sheet" "the served bundle does not carry $needle"
     assertions=$((assertions + 1))
@@ -9220,12 +8441,12 @@ case_merge_strategies() {
 
 # `set_row_status <database> <id> <status>`: the one write a case makes by hand.
 #
-# Rule 1's first guard is about a row whose turn is running, and this gate cannot run a turn: its Docker boot is a
-# `_ping` shim, so a session's network step fails and no agent is ever launched. What the guard reads is one
-# column, so the column is what the case writes — with `sqlite3` from `python3`, the way `case_exit_classification`
+# A `running` row is what an **upgraded database** carries: the prompt route retired with the transcript, so nothing in
+# this build moves a row there any more (ADR-0147), and the merge's rule-1 guard, the drain's wait and the reconcile
+# still read the column. So the case writes it — with `sqlite3` from `python3`, the way `case_exit_classification`
 # reads `expected_stop` out of the same file. The server's connection is in WAL, so a committed write from another
-# process is what its next read sees. `tests/merge.rs` drives the same row through the server's own table, which is
-# why this shortcut is the gate's and not the code's.
+# process is what its next read sees. `tests/merge.rs` and `tests/drain.rs` plant the same row through the server's own
+# table, which is why this shortcut is the gate's and not the code's.
 set_row_status() {
   python3 - "$1" "$2" "$3" <<'PY'
 import sqlite3, sys
@@ -9339,12 +8560,12 @@ case_merge_guards() {
   printf '%s\n' "$body" | grep -qF 'nothing was merged' ||
     fail "${name}_dirty/sentence" "the sentence does not say nothing happened: $body"
   assertions=$((assertions + 1))
-  # The sentence is what the Changes sheet's offer will render, so it has to name a commit — the affordance
-  # adds is a prompt to the agent, and a refusal that named no next step would leave it inventing one.
-  # The needle is the offer and not the word "commit": "uncommitted" contains that, so a bare-word guard stays
-  # green when the whole next-step half is deleted (S1).
-  printf '%s\n' "$body" | grep -qF 'ask the agent to commit' ||
-    fail "${name}_dirty/offer" "the sentence names no commit to ask for: $body"
+  # The sentence is what an operator acts on next, so it has to name a commit and where to make it: the session's
+  # terminal, because the sheet's prompt button retired with the prompt route (ADR-0147 D5). The needle is the next
+  # step and not the word "commit": "uncommitted" contains that, so a bare-word guard stays green when the whole
+  # next-step half is deleted (S1).
+  printf '%s\n' "$body" | grep -qF "commit it in the session's terminal" ||
+    fail "${name}_dirty/offer" "the sentence names no commit to make: $body"
   assertions=$((assertions + 1))
   check "${name}_dirty/ref" "$main" "$(git -C "$repo" rev-parse refs/heads/main)"
   check "${name}_dirty/branch" "$tip" "$(git -C "$repo" rev-parse "agent/$id")"
@@ -10674,8 +9895,8 @@ deploy_room_stand_in() {
 #   stopped   the row is `stopped` with `status_reason: "disk_quota"` — the third acceptance bullet, which is the
 #             row and not the event ("not `error`").
 #   reported  the transition carries the reason on the stream, and the `error` event with `code: "disk_quota"` is
-#             in the durable log both ways — the raw payload on the stream and the `type: "error"` frame in a page
-#             of `GET …/events/history`.
+#             in the durable log beside it — the frame's kind on its `event:` line and the payload on its `data:`
+#             line, read back out of a replay.
 #   resumed   `POST …/resume` answers 202 and the row walks back to `idle`: "resumable after cleanup", measured. The
 #             shim still reports 15 GB, and the session is not stopped again inside this case because the next pass
 #             is five minutes away — which is the interval doing its job, not a hole.
@@ -10781,7 +10002,7 @@ case_disk_quota() {
       assertions=$((assertions + 1))
       ;;
     *)
-      fail "${name}_stream/transition" "the cap's transition is not in the transcript: $body"
+      fail "${name}_stream/transition" "the cap's transition is not in the stream: $body"
       ;;
   esac
 
@@ -10803,20 +10024,7 @@ case_disk_quota() {
       "the watchdog wrote no line for $id: $(grep 'holosmith::quota' "$serve_err" | sed -n '1,5p')"
   assertions=$((assertions + 1))
 
-  # 4. The same frame in a page of history, which is the durable half: the kind is the page's own field.
-  fetch "${name}_history" GET "/api/sessions/$id/events/history?before=1000000" "Host: 127.0.0.1" ||
-    fail "${name}_history/no_answer" "GET /api/sessions/$id/events/history did not answer"
-  response="$(answer "${name}_history")"
-  expect_status "${name}_history" "$response" 200
-  body="$(cat "$WORK/responses/${name}_history.body")"
-  # Only the kind: the page's `payload` is an escaped string, so the code and the numbers are asserted on the
-  # stream above, where they are not escaped. (A `"status"` needle would also be a lie here — an event's payload
-  # has `from`/`to`/`step`/`reason`, and `tool.end`'s has its own `status`.)
-  printf '%s\n' "$body" | grep -qF '"type":"error"' ||
-    fail "${name}_history/kind" "history does not carry the cap's event: $body"
-  assertions=$((assertions + 1))
-
-  # 5. Resumable after cleanup: the operator frees space and asks for the session back.
+  # 4. Resumable after cleanup: the operator frees space and asks for the session back.
   fetch "${name}_resume" POST "/api/sessions/$id/resume" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -12197,16 +11405,16 @@ case_image_run() {
 
 # the smoke run — a candidate binary proving itself against the real daemon through a fake pi.
 #
-# Three arms and **no SKIP**. The first two are daemon-free and always run, so deleting the verb, the subcommand, the
-# fixture or the smoke config fails this case on any machine: the artifact's own `container fake-pi` over two pipes
-# (the recorded turn, its echoed ids and its `agent_settled`), and a `docker` stand-in that answers about itself and
-# refuses the image build, which must be exit **1** with the harness's own sentence and a smoke config on disk with
-# the four settings the acceptance names. The third arm is the real run — the candidate served, a session created, a
-# turn whose frames are asserted, the delete and the names gone — and prints a `note` (never a SKIP) when this machine
-# has no daemon, because a note withholds the `ok` line that says something was measured.
+# Three arms and **no SKIP**. The first two are daemon-free and always run, so deleting the verb, the subcommand or the
+# smoke config fails this case on any machine: the artifact's own `container fake-pi --version` answering the pin, and
+# a `docker` stand-in that answers about itself and refuses the image build, which must be exit **1** with the
+# harness's own sentence and a smoke config on disk with the four settings the acceptance names. The third arm is the
+# real run — the candidate served, a session created, the terminal's line asserted, the delete and the names gone — and
+# prints a `note` (never a SKIP) when this machine has no daemon, because a note withholds the `ok` line that says
+# something was measured.
 case_smoke() {
-  local name=case_smoke root="$repo_root/target/verify-smoke-$$" bin fake
-  local answer code pin containers networks proxies_before proxies_after first
+  local name=case_smoke root="$repo_root/target/verify-smoke-$$" bin
+  local answer code pin containers networks proxies_before proxies_after
   # A second statement, because `local a=$x b=$a/b` expands every word *before* it assigns anything: under `set -u`
   # that is `b: unbound variable`, which is how this case first failed.
   bin="$root/bin"
@@ -12218,43 +11426,12 @@ case_smoke() {
   rm -rf "$root"
   mkdir -p "$bin"
 
-  # Arm 1: the artifact's own fake pi, over two pipes. `--version` is the pin, because the image's `pi` is what
-  # `agent::version_of` asks; the two commands are a handshake and a prompt, and what must come out is the recorded
-  # turn — never the header line, never the recording's own command id (`req-1`), and always `agent_settled` last.
+  # Arm 1: the artifact's own fake pi answers the pin. `--version` is the pin because the image's `pi` is what
+  # `agent::version_of` asks, so answering it is what keeps the launch's version check *measured* through the real
+  # path. The fake's other behaviour is the terminal's, and arm 3 measures that on a real container.
   pin="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
   answer="$("$artifact" container fake-pi --version)" || fail "$name/version" "the fake refused --version"
   check "$name/version" "$pin" "$(printf '%s' "$answer" | tr -d '[:space:]')"
-
-  fake="$(printf '%s\n' \
-    '{"id":"ready-1","type":"get_state"}' \
-    '{"id":"turn-1","type":"prompt","message":"replay the recorded turn"}' |
-    "$artifact" container fake-pi)" || fail "$name/fake_pi" "the fake pi did not answer"
-  # One line, two fields, in whatever order the encoder wrote them: serde_json sorts an object's keys, so a pattern
-  # that pinned `id` before `command` asserted the encoder rather than the answer (measured: this case's first run).
-  first="$(printf '%s\n' "$fake" | sed -n '1p')"
-  case "$first" in
-    *'"id":"ready-1"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/handshake" "the first answer does not carry the id that was sent: $first" ;;
-  esac
-  case "$first" in
-    *'"command":"get_state"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/handshake" "the first answer is not the get_state response: $first" ;;
-  esac
-  case "$fake" in
-    *'"id":"turn-1"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/prompt" "no response echoed the prompt's own id" ;;
-  esac
-  case "$fake" in
-    *'"command":"prompt"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/prompt" "no answer named the prompt command" ;;
-  esac
-  case "$fake" in
-    *'"type":"fixture"'*) fail "$name/header" "the fixture's header line reached the client" ;;
-    *'"id":"req-1"'*) fail "$name/recorded_id" "the recording's own command id was replayed as an answer" ;;
-    *'"type":"tool_execution_start"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/tool" "the replayed turn holds no tool call" ;;
-  esac
-  check "$name/settled" '{"type":"agent_settled","aborted":false}' "$(printf '%s\n' "$fake" | tail -1)"
 
   # Arm 2: a daemon that answers about itself and refuses to build the smoke image. Exit **1**, the harness's own
   # sentence, and the smoke config on disk carrying the four settings that keep the run off the machine's state.
@@ -13663,7 +12840,6 @@ deploy_stage_unit() {
   chmod 0644 "$deploy_unit"
 }
 
-
 # every phase line, every mode, every file and the manager's argv measured on the way.
 #
 # The contract is the script's own header: `deploy: mode: install`, then the ten phases in their order, then
@@ -13759,7 +12935,6 @@ WORDS
   check "$name/mode/data" 755 "$(stat -c '%a' "$deploy_tree/data" 2>/dev/null || echo absent)"
   check "$name/mode/secrets" 700 "$(stat -c '%a' "$deploy_tree/data/secrets" 2>/dev/null || echo absent)"
   check "$name/mode/keys" 600 "$(stat -c '%a' "$deploy_tree/data/secrets/keys.toml" 2>/dev/null || echo absent)"
-  check "$name/mode/vapid" 600 "$(stat -c '%a' "$deploy_tree/data/secrets/vapid.toml" 2>/dev/null || echo absent)"
   check "$name/mode/config" 644 "$(stat -c '%a' "$deploy_config_path" 2>/dev/null || echo absent)"
   check "$name/mode/unit" 644 "$(stat -c '%a' "$deploy_unit" 2>/dev/null || echo absent)"
   check "$name/mode/log" 644 "$(stat -c '%a' "$deploy_tree/data/deploy.log" 2>/dev/null || echo absent)"
@@ -13895,7 +13070,7 @@ DRIVER
     "$deploy_tree" "$deploy_tree/data" "$deploy_tree/data/secrets"
     "$deploy_tree/current" "$deploy_tree/releases/$tag" "$deploy_tree/releases/$tag/holosmith"
     "$deploy_tree/releases/$tag/holosmith.sha256" "$deploy_config_path" "$deploy_unit"
-    "$deploy_tree/data/secrets/keys.toml" "$deploy_tree/data/secrets/vapid.toml"
+    "$deploy_tree/data/secrets/keys.toml"
     "$deploy_logs/systemctl.log" "$deploy_logs/loginctl.log"
   )
   before="$(deploy_fingerprint "${paths[@]}")"
@@ -15694,8 +14869,6 @@ SHIM
     fail "$name/tree/unit" "could not create the unit"
   install -m 0600 /dev/null "$tree/data/secrets/keys.toml" ||
     fail "$name/tree/keys" "could not create the key store"
-  install -m 0600 /dev/null "$tree/data/secrets/vapid.toml" ||
-    fail "$name/tree/vapid" "could not create the VAPID pair"
   status=0
   PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
     >"$root/first.out" 2>&1 || status=$?
@@ -15731,9 +14904,6 @@ SHIM
   assertions=$((assertions + 1))
   [ -f "$tree/data/secrets/keys.toml" ] ||
     fail "$name/first/keys" "the provider keys were removed without --purge"
-  assertions=$((assertions + 1))
-  [ -f "$tree/data/secrets/vapid.toml" ] ||
-    fail "$name/first/vapid" "the VAPID pair was removed without --purge"
   assertions=$((assertions + 1))
 
   # The second run: nothing installed, nothing removed, and exit 0 — a teardown of nothing is not a failure.

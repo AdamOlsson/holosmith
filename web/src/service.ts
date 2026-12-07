@@ -3,8 +3,8 @@
 //
 // `main.ts` turns these answers into nodes and decides nothing, and `web/test/service.test.ts` is the only gate that
 // can see a sentence — `npm test`, with no browser, so every branch here is a pure function of plain values. The clock
-// is not read here either: a rule that needs "now" takes it as an argument (`transcript.ts`'s `expiryText`), which is
-// what makes a report's dates testable.
+// is not read here either: a rule that needs "now" takes it as an argument (`copy.ts`'s `expiryText`), which is what
+// makes a report's dates testable.
 //
 // The screen exists for **one wait**: a press is not a request that answers, it is a job of about 45 minutes whose
 // progress is a log file, so the page's work is making that wait legible — the candidate the button would send, the
@@ -19,9 +19,10 @@
 //
 // No state, no I/O, no DOM.
 
-// The two routes this screen reads, and the one it posts to — which are two paths, because a press and its job's
-// record are one route and the candidate is another. Spelled once, here: `push.ts` keeps the screens' own paths, and
-// a path spelled twice is a read that 404s in one place.
+// The screen's own address, and the two routes it reads and posts to — which are two paths, because a press and its
+// job's record are one route and the candidate is another. Spelled once, here: `copy.ts` keeps the other screens'
+// paths, and a path spelled twice is a read that 404s in one place.
+export const SERVICE_PATH = "/service";
 export const UPDATE_PATH = "/api/update";
 export const CANDIDATE_PATH = "/api/update/candidate";
 

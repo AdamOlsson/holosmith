@@ -285,7 +285,7 @@ fn status_of(rows: &[Session], id: &str) -> Option<Status> {
 
 /// The reconcile, wired to this run's handles.
 ///
-/// A value rather than free functions for [`crate::compactor`]'s reason: it is a task with handles, `serve`
+/// A value rather than free functions for [`crate::sweeper`]'s reason: it is a task with handles, `serve`
 /// builds it once, and a test can `run` it without racing a spawn.
 #[derive(Debug, Clone)]
 pub struct Reconciler {

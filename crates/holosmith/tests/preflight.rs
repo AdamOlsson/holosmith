@@ -75,7 +75,7 @@ fn tools(dir: &TempDir, version: &str, available_kb: u64) -> Tools {
         df: df_shim(dir, available_kb),
         // The soft cap's program: no preflight check runs it, so this test never cares which it is.
         du: std::path::PathBuf::from("du"),
-        // The Web Push sender's: no preflight check runs it either.
+        // The key proxy's: no preflight check runs it either.
         openssl: std::path::PathBuf::from("openssl"),
         // Machine trust's whois: no preflight check runs it.
         tailscale: std::path::PathBuf::from("tailscale"),

@@ -87,11 +87,10 @@ const RUNNING: &str = "a turn is running in this session, so nothing was merged;
 
 /// A merge of a session whose worktree holds uncommitted work (rule 1).
 ///
-/// "Only commits are merged", so the refusal names the two things that are true: nothing was merged, and the
-/// next step is a commit. The offer to *make* that commit is the Changes-sheet affordance; ADR-0065 names
-/// the prompt it sends, because a sentence the operator reads and a prompt the agent gets should not be two
-/// guesses.
-const DIRTY_WORKTREE: &str = "the session has uncommitted work, so nothing was merged; ask the agent to commit it, then merge again";
+/// "Only commits are merged", so the refusal names the two things that are true: nothing was merged, and the next step
+/// is a commit. The commit itself is typed in the session's terminal — the sheet's "ask the agent to commit" button
+/// went with the prompt route (ADR-0147 D5) — so the sentence names the terminal rather than a button that is gone.
+const DIRTY_WORKTREE: &str = "the session has uncommitted work, so nothing was merged; commit it in the session's terminal, then merge again";
 
 /// The four `no_worktree` facts, in this route's words.
 ///

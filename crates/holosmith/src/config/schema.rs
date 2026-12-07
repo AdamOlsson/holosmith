@@ -7,12 +7,11 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use toml_edit::{Document, Item, Key, Value};
 
 use super::problem::{Position, Problem};
-use super::{Config, Duration, LinearMcp, Origin, Role};
+use super::{Config, LinearMcp, Origin, Role};
 use crate::runtime::Backend;
 
 /// How a key's value is written in TOML.
@@ -22,14 +21,13 @@ pub enum Kind {
     Integer,
     Boolean,
     StringArray,
-    Duration,
 }
 
 impl Kind {
     /// True when `value` has the shape this kind is written in.
     fn accepts(self, value: &Value) -> bool {
         match self {
-            Self::String | Self::Duration => value.is_str(),
+            Self::String => value.is_str(),
             Self::Integer => value.is_integer(),
             Self::Boolean => value.is_bool(),
             Self::StringArray => value
@@ -45,7 +43,6 @@ impl Kind {
             Self::Integer => "integer",
             Self::Boolean => "boolean",
             Self::StringArray => "array of strings",
-            Self::Duration => "duration string with a unit suffix (s, ms, m), like \"10s\"",
         }
     }
 }
@@ -215,12 +212,6 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_idle_stop_min,
     },
     KeySpec {
-        path: "abort_grace",
-        section: None,
-        kind: Kind::Duration,
-        set: set_abort_grace,
-    },
-    KeySpec {
         path: "min_free_gb",
         section: None,
         kind: Kind::Integer,
@@ -237,12 +228,6 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         section: None,
         kind: Kind::Integer,
         set: set_stopped_ttl_days,
-    },
-    KeySpec {
-        path: "history_window",
-        section: None,
-        kind: Kind::Integer,
-        set: set_history_window,
     },
     KeySpec {
         path: "keep_releases",
@@ -722,11 +707,6 @@ fn set_idle_stop_min(config: &mut Config, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn set_abort_grace(config: &mut Config, value: &Value) -> Result<(), String> {
-    config.abort_grace = Duration::from_str(string(value)?)?;
-    Ok(())
-}
-
 fn set_min_free_gb(config: &mut Config, value: &Value) -> Result<(), String> {
     config.min_free_gb = u64_setting(value)?;
     Ok(())
@@ -739,11 +719,6 @@ fn set_session_disk_soft_gb(config: &mut Config, value: &Value) -> Result<(), St
 
 fn set_stopped_ttl_days(config: &mut Config, value: &Value) -> Result<(), String> {
     config.stopped_ttl_days = u64_setting(value)?;
-    Ok(())
-}
-
-fn set_history_window(config: &mut Config, value: &Value) -> Result<(), String> {
-    config.history_window = u32_setting(value)?;
     Ok(())
 }
 
@@ -840,7 +815,7 @@ mod tests {
     /// The shape [`KNOWN_KEYS`] says a key is written in.
     fn table_shape(kind: Kind) -> &'static str {
         match kind {
-            Kind::String | Kind::Duration => "string",
+            Kind::String => "string",
             Kind::Integer => "integer",
             Kind::Boolean => "boolean",
             Kind::StringArray => "array of strings",
@@ -903,7 +878,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 37);
+        assert_eq!(KNOWN_KEYS.len(), 35);
     }
 
     #[test]

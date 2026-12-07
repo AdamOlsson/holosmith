@@ -1,8 +1,8 @@
 deploy: mode: rollback
 deploy: preflight: ok <preflight>
 deploy: images: skipped (a hub builds no images: it runs no containers, so there is nothing for it to build)
-deploy: smoke: skipped (a plan runs nothing: @TREE@/releases/two/holosmith is proven by a session, a recorded turn and the frames they assert, and a plan starts no container)
-deploy: drain: skipped (a plan drains nothing: no turn was waited for and no session was stopped)
+deploy: smoke: skipped (a plan runs nothing: @TREE@/releases/two/holosmith is proven by a session, its terminal's bytes and its exit, and a plan starts no container)
+deploy: drain: skipped (a plan drains nothing: no running row was waited for and no idle session was stopped)
 deploy: release: ok (releases/two/holosmith checks against its own holosmith.sha256, and a rollback writes no release)
 deploy: switch: changed (a plan: current -> releases/two)
 deploy: restart: skipped (a plan restarts nothing: systemctl --user restart holosmith.service is the one command it would run)

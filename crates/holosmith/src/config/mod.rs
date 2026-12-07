@@ -434,12 +434,12 @@ pub struct Config {
     pub preview_upstream_port: u16,
     pub allowed_hosts: Vec<String>,
     pub owner: Option<String>,
-    /// What this machine calls itself in a notification's payload (spec item 11).
+    /// What this machine calls itself (spec item 4).
     ///
-    /// Two consumers, one value: `push::Payload::host` — the word a phone's notification carries, and the segment a
-    /// tap's path is built from — and `/api/health`'s `machine_name`, so a page can label its own row with the name
-    /// the notification will show. The default is [`crate::hosts::LOCAL`], the reserved word that means *the machine
-    /// whose page this is* (see `set_machine_name` for the contract a multi-machine deployment keeps).
+    /// Two consumers, one value: `/api/health`'s `machine_name` — so a page can label its own row — and the segment a
+    /// forwarded call is built from, `/api/hosts/<name>/…`, so the name in a URL and the name on the page are one
+    /// string. The default is [`crate::hosts::LOCAL`], the reserved word that means *the machine whose page this is*
+    /// (see `set_machine_name` for the contract a multi-machine deployment keeps).
     pub machine_name: String,
     pub data_root: PathBuf,
     pub projects_root: PathBuf,
@@ -481,7 +481,6 @@ pub struct Config {
     pub max_live_sessions: u32,
     pub project_backup: bool,
     pub idle_stop_min: u64,
-    pub abort_grace: Duration,
     pub min_free_gb: u64,
     /// The per-session disk soft cap, in whole GB (spec item 14): a session whose worktree grows past
     /// this is stopped with reason `disk_quota`, and `0` is the off switch (no watchdog, no `du`). A worktree's
@@ -498,12 +497,6 @@ pub struct Config {
     /// exists to be (ADR-0107).
     pub session_disk_soft_gb: u64,
     pub stopped_ttl_days: u64,
-    /// How many messages a client that opens a stream with no `Last-Event-ID` is replayed.
-    /// The newest `history_window` messages, plus a `history.truncated` frame naming where the
-    /// replay started; older history is paged with `GET /api/sessions/{id}/events/history`. A
-    /// machine setting rather than a constant because the story says it is configurable, and a
-    /// refusal of `0` because a client shown nothing cannot tell an empty session from a cut one.
-    pub history_window: u32,
     /// How many release directories a promotion leaves in the release tree (spec item 10).
     ///
     /// A prune keeps the newest `keep_releases`, and always the live release and the one behind it (the rollback
@@ -549,11 +542,9 @@ impl Default for Config {
             max_live_sessions: 3,
             project_backup: false,
             idle_stop_min: 30,
-            abort_grace: Duration::from_millis(10_000),
             min_free_gb: 20,
             session_disk_soft_gb: 20,
             stopped_ttl_days: 7,
-            history_window: 50,
             keep_releases: 5,
             merge: Merge::default(),
             publish: Publish::default(),
@@ -898,16 +889,6 @@ fn semantic_problems(
             text,
             "stopped_ttl_days",
             "must be at least 1",
-        );
-    }
-    if config.history_window < 1 {
-        report(
-            &mut problems,
-            document,
-            text,
-            "history_window",
-            "must be at least 1: a client replayed nothing cannot tell an empty session from a \
-             truncated one",
         );
     }
     if config.keep_releases < 2 {
@@ -1307,11 +1288,9 @@ network_default = true
 max_live_sessions = 4
 project_backup = true
 idle_stop_min = 15
-abort_grace = "1500ms"
 min_free_gb = 5
 session_disk_soft_gb = 2
 stopped_ttl_days = 3
-history_window = 12
 keep_releases = 4
 
 [merge]
@@ -1478,11 +1457,9 @@ source = "/tmp"
         assert_eq!(config.max_live_sessions, 4);
         assert!(config.project_backup);
         assert_eq!(config.idle_stop_min, 15);
-        assert_eq!(config.abort_grace, Duration::from_millis(1500));
         assert_eq!(config.min_free_gb, 5);
         assert_eq!(config.session_disk_soft_gb, 2);
         assert_eq!(config.stopped_ttl_days, 3);
-        assert_eq!(config.history_window, 12);
         assert_eq!(config.keep_releases, 4);
         assert_eq!(config.merge.targets, ["develop"]);
         assert_eq!(config.publish.remotes, ["origin"]);
@@ -1663,15 +1640,6 @@ source = "/tmp"
     }
 
     #[test]
-    fn history_window_must_be_at_least_one() {
-        assert_eq!(
-            problems_of("history_window = 0\n"),
-            "config.toml:1:1: history_window: must be at least 1: a client replayed nothing cannot \
-             tell an empty session from a truncated one\n1 problem in config.toml\n"
-        );
-    }
-
-    #[test]
     fn keep_releases_cannot_be_below_the_two_a_rollback_needs() {
         // The acceptance's "never the live one or the rollback target" is the count's floor: `1` would leave the tree
         // one release, and `0` reads as "keep everything" to an operator and as "delete everything" to a loop.
@@ -1748,24 +1716,6 @@ source = "/tmp"
             problems_of("max_live_sessions = -1\n"),
             "config.toml:1:1: max_live_sessions: must not be negative, not -1\n\
              1 problem in config.toml\n"
-        );
-    }
-
-    #[test]
-    fn abort_grace_needs_a_unit_and_a_non_zero_value() {
-        assert_eq!(
-            problems_of("abort_grace = 10\n"),
-            "config.toml:1:1: abort_grace: expected duration string with a unit suffix (s, ms, m), \
-             like \"10s\", found integer\n1 problem in config.toml\n"
-        );
-        assert_eq!(
-            problems_of("abort_grace = \"10\"\n"),
-            "config.toml:1:1: abort_grace: \"10\" has no unit: write \"10s\", \"1500ms\" or \"2m\", \
-             because a bare number does not say which unit it means\n1 problem in config.toml\n"
-        );
-        assert_eq!(
-            problems_of("abort_grace = \"0s\"\n"),
-            "config.toml:1:1: abort_grace: \"0s\" must be greater than zero\n1 problem in config.toml\n"
         );
     }
 

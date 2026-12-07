@@ -1,5 +1,7 @@
 # A steer's frame, and who records that it was delivered
 
+**Its subject is gone (ADR-0147):** a steer is a keystroke in the terminal, and `turn.steer` has no producer.
+
 This is the story that turns the composer's third button into something real. The spec asks for one
 endpoint (item 8) and the story adds one requirement the spec does not spell: "The steer is recorded as
 an event so the transcript shows what was injected and when." Three things had to be decided, and each

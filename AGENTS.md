@@ -31,10 +31,9 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | Path | What lives there |
 |---|---|
 | `crates/holosmith/src/` | The binary: CLI, HTTP, sessions, events, Docker backend, proxies, the release tree the script writes and this crate reads |
-| `crates/holosmith/tests/` | Integration tests; `tests/support/` and `tests/fixtures/` hold shared helpers and real pi recordings |
+| `crates/holosmith/tests/` | Integration tests; `tests/support/` holds the shared helpers and `tests/fixtures/` the node fixture project |
 | `crates/holosmith/migrations/` | Embedded, forward-only SQL migrations |
 | `crates/holosmith/images/` | Embedded Dockerfiles for the proxy, base and smoke images |
-| `crates/holosmith/fixtures/` | The recorded turn the smoke image replays |
 | `docker/Dockerfile` | This repository's own session recipe — a project's image, built from the project root, not a product one |
 | `web/` | Vite + TypeScript PWA; built into `web/dist` and embedded in the binary |
 | `scripts/` | Build, static-artifact checks, embed checks and the end-to-end gate |
@@ -180,7 +179,7 @@ either way.
 
 `cleanup` is an `EXIT` trap, and SIGKILL runs no trap. A run that is killed — a worker's turn ending, a
 tool timeout, `kill -9` — leaves its children reparented to `systemd --user`: a `holosmith serve` that
-holds a port, node push receivers, python stand-ins. They do not exit on their own, and the gate never
+holds a port, node stand-ins, python servers. They do not exit on their own, and the gate never
 notices, so they accumulate across runs.
 
 `verify.sh` therefore sweeps *before* its first phase and claims a record for itself (ADR-0089):
@@ -258,11 +257,9 @@ no visible reason is usually one of them missing:
   `--experimental-strip-types`). A bare `cargo build` never runs npm.
 - **git 2.38 or newer**: the merge check runs `git merge-tree --write-tree`. macOS' `/usr/bin/git` shim reports
   2.20 until the Command Line Tools are installed; the preflight prints the version it found.
-- **`openssl`, twice, for different jobs**: in a session's image, because `holosmith proxy key` runs
-  `openssl s_client` (the artifact is static and has no TLS stack, ADR-0048) — a missing one is a 502 from the
-  proxy, never a silent fallback; and on the host, because web push signs, derives and delivers through four
-  `openssl` children per message (ADR-0071), which `doctor --full` reports as `Check::Openssl` rather than
-  something `serve` refuses to start over.
+- **`openssl`**, in a session's image and on the host, for one reason: `holosmith proxy key` runs `openssl s_client`
+  (the artifact is static and has no TLS stack, ADR-0048, ADR-0071) — a missing one is a 502 from the proxy, never a
+  silent fallback — and `doctor --full` reports `Check::Openssl` rather than something `serve` refuses to start over.
 - **`install`, `chmod`, `openssl`, `df`, `sha256sum`** for `scripts/deploy.sh`: every file action is one child, and
   the script's tree, gate and `--ssh` phases run those for real in the gate's cases, since a shim cannot show that
   `install -m 0600` produces a 0600 file. The programs the cases *do* stand in for are the ones a deploy cannot own
@@ -418,8 +415,8 @@ the two. Facts that cost an hour when you learn them the hard way:
   helper exits with pi's code. "Ready" is the **first bytes** off the helper, under a 30 s bound, and the pi version is
   asserted against `pins/pi.txt` once per image per process, before the launch. Every start is `docker rm -f` then
   `docker run`, serialised per session (ADR-0037). **Typing reaches the terminal through one WebSocket per pane**
-  (`GET /api/sessions/{id}/terminal`, ADR-0138), which attaches to the pty the launch made and never spawns one;
-  `POST …/prompt` still ends a docker session in `error` with one sentence until the transcript retires it.
+  (`GET /api/sessions/{id}/terminal`, ADR-0138), which attaches to the pty the launch made and never spawns one. There is
+  no prompt route: typing is the pane's, and the turn the server used to run retired with the transcript (ADR-0147).
 - **The isolation is measured at every boot** (ADR-0044): a probe from `base_image` on a temporary internal
   network. `Passed` is a debug line, `Unknown` (no image, no daemon, a probe that did not finish) one warn, and
   `Failed` refuses the boot with the sentence naming what was reached. `hub` and `stub` run neither, and
@@ -433,36 +430,30 @@ is below. It needs a daemon and `base_image`, a git repository under `projects_r
 `target/`, and `min_free_gb` low enough for the machine.
 
 **Two of the three are not runnable in this build, and saying so is the point.** A session's terminal has an input
-channel — one WebSocket per pane — but its *prompt route* has none: a `POST …/prompt` on a docker session ends it in
-`error` with one sentence (ADR-0137), and the transcript that answered `message.delta` has no producer. V3's end-to-end
-and V5's "real turn" come back with the durable recording and the retirement of the prompt route; what measures the
-key path today is `case_key_proxy` (the proxy's bytes against a stand-in `openssl`), the store's own checks (`holosmith
-key list`, `doctor --full`'s `key-*` and `tool-key` findings, and their gate case, which names a `401` and a `200`), and
-V4, which still asks a container a question.
+channel — one WebSocket per pane — and there is no prompt route behind it: the agent's calls are what spend a provider
+key, and they happen on the terminal Holosmith hands it. V3's end-to-end and V5's "real turn" both needed a prompt and a
+transcript, and neither exists (ADR-0147); what measures the key path today is `case_key_proxy` (the proxy's bytes
+against a stand-in `openssl`), the store's own checks (`holosmith key list`, `doctor --full`'s `key-*` and `tool-key`
+findings, and their gate case, which names a `401` and a `200`), and V4, which still asks a container a question.
 
 - **Never put the key on argv**: `… holosmith key set <provider>` reads it from **stdin**.
-- **V3** — **not measurable in this build's shape, and deliberately kept as the procedure to run when it is.** It was:
-  create a session, let it reach `idle`, prompt it twice (one prompt that makes it call a tool, one that makes it
-  think), and read the transcript back from
-  `GET /api/sessions/<id>/events/history?before=<big>&limit=1000`: both `message.delta` kinds, one
-  `tool.start`/`tool.end` pair, `usage` on `message.end`. What is gone is the prompt, the transcript and the whole
-  spend line — the frame carries no `usage` and no screen prints a cost (ADR-0146); what is
-  **still worth running today** is the half that reads the container rather than the agent: `docker inspect s_<id>`
-  must show no provider key in the environment, and the `pi-home` must carry the dummy. That half is a fact about the
-  credential path and needs no turn.
+- **V3** — **the half that runs today reads the container, not the agent.** `docker inspect s_<id>` must show no
+  provider key in the environment, and the `pi-home` must carry the dummy. That is a fact about the credential path and
+  needs no turn. The end-to-end half — a prompt, a transcript read back — no longer exists: there is no prompt route
+  and no transcript (ADR-0147), and the agent's own calls are what spend the key, on the terminal Holosmith hands it.
 - **V4** — the bundled catalog, asked of the image's pi in a container of its own:
   `docker run --rm --network none --entrypoint pi <base_image> --version` answers `pins/pi.txt`, which is what the
   launch's version assertion reads. (What this used to be — `printf '{"type":"get_available_models","id":"m1"}\n' |
   docker exec -i s_<id> pi --mode rpc --no-session` — described a session's process, and a session's process is now pi
-  on a terminal: there is no RPC mode to ask. The transcript's replay is `tests/rpc.rs`'s committed fixtures, and the
-  session's own screen is the terminal.)
+  on a terminal: there is no RPC mode to ask. The session's own screen is the terminal, and the record mapping's
+  fixtures went with the mapping (ADR-0147).)
 - **V5** — `docker logs hs_key` names the session for a real turn (`session=<id> … status=forwarded`). Put a
   competing value where precedence says it wins (`<data>/sessions/<id>/pi-home/auth.json`) and the proxy logs
   `status=bad-key` with `session=-`; remove it and the turn works again. The provider's environment variable is
   the **weakest** source and does not displace the `models.json` key — which is why the seeded `pi-home` carries
-  no `auth.json` and the container environment no provider key. **The "real turn" is V3's blocker too**: a session's
-  prompt has no channel yet, so the half that runs today is the precedence one — the competing `auth.json` and the
-  proxy's `bad-key` line, which a `docker exec`'d or restarted container's own first request produces, not a turn.
+  no `auth.json` and the container environment no provider key. **The "real turn" half is gone with the prompt route**,
+  so what runs today is the precedence one — the competing `auth.json` and the proxy's `bad-key` line, which a
+  `docker exec`'d or restarted container's own first request produces.
 
 Two failure signatures worth recognising first: a `502 the provider closed the connection before answering`
 means the forwarded request declared a `Content-Length` it did not carry, and `401 … session=- … status=bad-key`
@@ -492,29 +483,16 @@ the report's shape over a store it wrote (one `unknown` per row with no key, one
 store, and nothing at all on `--quick`) with no socket, and `mcpproxy`'s and `relay`'s unit tests pin the probe's
 bytes and the one `openssl s_client` argument list.
 
-## Fixtures: re-recording one
+## Fixtures
 
-`tests/fixtures/pi-turn-*.jsonl` are five real turns replayed by `tests/rpc.rs` through the production mapping:
-one answer, one that thought first, one that called a tool, one whose tool result carried an image, and one where
-a project-local extension asked the client a question (ADR-0040, ADR-0041, ADR-0043). Replaying needs no key, no
-daemon and no network — the records are committed. **Refreshing one needs all three**, and four traps:
+`tests/fixtures/node-project/` is the one fixture left: a project carrying node and no compiler, which
+`case_session_build` and the gate's build case run in a session's shape. It is a fixture of an **image**, not of a
+recording.
 
-- One prompt against a container with the operator's own provider credentials, answered with a driver that
-  **keeps pi's stdin open until `agent_settled`** — closing it is pi's orderly shutdown, so a
-  `docker run -i < prompt.txt` records the system prompt and stops. Drive from a scratch agent directory under
-  `target/`, because a mount source the daemon cannot see is an empty directory, not an error.
-- **Every fixture's last line must end with a newline**: the reader splits on LF, so a final record without one
-  waits for EOF, which a fake agent holding its stdout open never gives.
-- The tool fixture needs a prompt that makes the agent call a tool; the image fixture needs a tool result
-  carrying an `image` block, which `read` on a PNG in the container's working directory produces; the extension
-  fixture needs `.pi/extensions/<name>.ts` calling `ctx.ui.select(...)` from a `turn_start` handler **and** the
-  run launched with `--approve`, which is what makes a project's extensions load. Its `notify` after the dialog
-  is the record proving the cancel arrived.
-- Answering that dialog is `{"type": "extension_ui_response", "id": …, "cancelled": true}` — the same exchange
-  production code has.
-
-`tests/rpc.rs`'s `a_fixture_whose_records_drifted_fails_this_guard` counts the record types per fixture, so a
-silent refresh is visible where a mapping assertion cannot be.
+The five recorded pi turns and the replay that folded them through the production mapping are gone (ADR-0147). They
+were the only automated driver the record mapping ever had, and a recording replayed through a mapping has nothing to
+replay through once the mapping is deleted; what a session's output is now is bytes, and `case_terminal_pane` measures
+those. **Do not re-record them**: a fixture whose subject does not exist is a file that can only drift.
 
 ## Migrations and the schema snapshot
 
@@ -533,8 +511,8 @@ A database from a **newer** release is not a refusal to start: `serve` warns and
 case expand/contract exists to make safe. `doctor --quick` is where the sentence becomes a refusal, which is why
 a rollback across a schema-migrating release cannot start its `serve`.
 
-Compaction (ADR-0032) rewrites the delta rows of messages older than 24 hours into one `message.snapshot` each,
-so a seq is **strictly increasing with gaps** and the next one is `last_seq + 1`, never `MAX(seq) + 1`.
+Compaction (ADR-0032) retired with the message kinds it folded (ADR-0147), but the rule it left behind is a fact
+about the log: a seq is **strictly increasing with gaps** and the next one is `last_seq + 1`, never `MAX(seq) + 1`.
 
 ## The release path: build, then one script
 
@@ -588,8 +566,8 @@ the job runs the *candidate* tree's own script. Read the script's header before 
   report file the script writes and the log. The route names no verb.
 
 `holosmith smoke --binary <artifact> --root <dir>` is the deploy's own candidate check and the only automated evidence
-that a candidate can serve a session at all (ADR-0081). Its `pi` is `holosmith container fake-pi` replaying
-`crates/holosmith/fixtures/smoke-turn.jsonl`, so **no provider call is made** and the key proxy is never exercised.
+that a candidate can serve a session at all (ADR-0081). Its `pi` is `holosmith container fake-pi --terminal`, which draws
+one line on the pty and exits, so **no provider call is made** and the key proxy is never exercised.
 Exit **0** passed, **1** a measurement failed — including the smoke image build, so a promotion must refuse it — and
 **2** could not run here (no daemon, no `git`, a `--binary` that is missing, not executable, or for another CPU). The
 script's `smoke` phase maps those three onto its line: 0 `ok`, 1 `failed`, and **2 `skipped` with the child's own
@@ -639,7 +617,7 @@ next boot resumes them.
 ## Invariants an agent must not break
 
 - **One binary, three roles.** `serve` runs the role in the config: `hub`, `server`, or `both`. A hub has no Docker and no sessions; it forwards. A server runs containers and owns the session API.
-- **The event log is the source of truth for a session's transcript.** One writer commits batches to SQLite (WAL, `synchronous=FULL`), then broadcasts. Do not add a second writer or bypass the transition table in `sessions/state.rs`.
+- **The event log is the source of truth for a session's *state*, and the terminal's record is the source of truth for what the agent printed.** One writer commits batches to SQLite (WAL, `synchronous=FULL`), then broadcasts; the log carries `session.status` and `error` and nothing else. Do not add a second writer or bypass the transition table in `sessions/state.rs`, and do not add an event kind for agent output — that stream is `terminal_chunks` (ADR-0140, ADR-0147).
 - **All git work happens on the host.** Sessions get a git worktree and an `agent/<id>` branch; the server merges, diffs, snapshots and publishes. A container never owns the repository.
 - **Isolation is topology, not configuration.** Per-session internal Docker networks, an egress proxy for allow-listed HTTPS, a key proxy that keeps provider keys out of containers, an MCP proxy that spends a tool's key for the same hosts (joined by the egress proxy's condition, so a tool's host is unreachable with Internet access off), hardened read-only `.git` mounts, `--cap-drop ALL`, no Docker socket in a session.
 - **Two listeners.** The control listener serves the API and the app; the preview listener serves only `/host/id/*` on its own origin. Do not merge them.

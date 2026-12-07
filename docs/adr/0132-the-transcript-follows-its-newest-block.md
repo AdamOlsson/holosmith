@@ -1,5 +1,9 @@
 # The transcript follows its newest block, until the operator scrolls away
 
+**Its subject is gone (ADR-0147):** the transcript's pane, the latch that followed its newest block and `web/src/scroll.ts`
+itself are deleted. A session's output is its terminal's byte stream, drawn in a VT emulator that scrolls its own
+scrollback (ADR-0142); what this decision added has nothing left to follow.
+
 The session screen's transcript is its own scrollable pane (ADR-0018 made it bounded so a long turn cannot push the
 composer off a phone's screen). Nothing owned where that pane was scrolled to, so a session opened showing the
 **oldest** block of its replay window, and a streaming turn appended every delta below the fold. On a phone, where the

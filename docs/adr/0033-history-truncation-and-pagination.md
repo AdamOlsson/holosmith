@@ -1,5 +1,8 @@
 # History truncation and pagination
 
+**Its subject is gone (ADR-0147):** truncation counted messages, so `history_window`, the `history.truncated` frame
+and the history route went with them; a replay carries the whole log.
+
 This is spec item 15's third sentence: "a new device opening a session must not hang the phone". The log
 is append-only in spirit and unbounded in practice — a 200k-event session is what a long turn looks like —
 and until this story a client opening the stream with no `Last-Event-ID` was replayed **all** of it. The

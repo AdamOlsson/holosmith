@@ -115,6 +115,15 @@ and their claims live where they can fail without a daemon:
 | `case_history` | a replay under `history_window` is cut with a `history.truncated` frame naming the cursor, and `events/history?before=` answers the page below it | `tests/history.rs` (`a_new_client_gets_the_windows_oldest_message_and_a_truncation_frame`, `a_page_returns_the_events_below_the_cursor_in_order`, `a_page_does_not_shift_when_events_arrive_above_it`) |
 | `case_usage_survives_resume` | the turn's two token counts are a column that survives an eviction and a resume | `tests/token_budget.rs` (`counts_survive_a_stop_and_a_resume`) |
 
+**Amended by ADR-0147: every row of the table above is retired, and so are eight cases this ADR's gate still ran.**
+The rows — `case_prompt_turn`, `case_event_coalescing`, `case_tool_output`, `case_tool_image`, `case_compaction`,
+`case_history` and `case_usage_survives_resume` — measured a rendering nothing produces, and the tests they point at
+(`tests/turns.rs`, `tests/events.rs`'s coalescing half, `tests/tool_output.rs`, `tests/compaction.rs`, `tests/history.rs`,
+`tests/token_budget.rs`) went with it. The live cases that went this release are `case_prompt_bad_body`,
+`case_prompt_unknown_session`, `case_abort`, `case_abort_on_an_idle_session`, `case_steer`,
+`case_steer_on_an_idle_session`, `case_push` and `case_docker_turn`. What is left of the table is the record of a gate
+that measured a rendering nothing produces; the terminal cases below are the screen's own, and they stayed.
+
 **Amended by ADR-0146:** the last row's claim owns nothing now. `tests/token_budget.rs` went with the tally it measured
 — the frame that added to it retired with the transcript's other records, so `usage_in`/`usage_out` are read and never
 written — and with the columns frozen there is no count left for an eviction and a resume to survive. What is measured

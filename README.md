@@ -55,7 +55,6 @@ holosmith logs -f                    # journalctl --user -u holosmith.service
 holosmith doctor --full              # every check, including the network self-test
 holosmith doctor --deploy            # would an install go ahead here? the deploy's preflight, alone
 holosmith image build --product      # the two images this binary belongs in, built now
-holosmith key vapid                  # the Web Push pair, once; a deploy's tree phase calls this for you
 holosmith uninstall [--purge]        # unit, proxies, networks; --purge takes the data root too
 ```
 

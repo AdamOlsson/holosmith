@@ -136,7 +136,10 @@ pub const SESSION_ERROR: &str = "session_error";
 /// A request was refused because the session is being deleted.
 pub const SESSION_DELETING: &str = "session_deleting";
 
-/// An abort was refused because there is no turn to abort.
+/// A request the session's state refuses was answered for an `idle` session.
+///
+/// It was an abort's code first ("there is no turn to abort"); the abort route retired with the transcript (ADR-0147),
+/// and what still answers it is a resume of a session that is already idle (ADR-0022).
 pub const SESSION_IDLE: &str = "session_idle";
 
 /// A pane was refused because the session has no live terminal to attach to (ADR-0138).
@@ -346,20 +349,6 @@ pub const PUSH_REJECTED: &str = "push_rejected";
 /// differ.
 pub const DISK_FLOOR: &str = "disk_floor";
 
-/// A `push_subscriptions` endpoint is not a URL a notification can be sent to (spec item 11).
-///
-/// One code for two facts — not `https`, and no host — because the client's move is one (register again from a
-/// browser that is allowed to push) while the operator's next step is the sentence's (ADR-0008). A third fact has
-/// its own code: a URL that *is* an endpoint but whose keys are the wrong shape is
-/// [`BAD_SUBSCRIPTION_KEY`].
-pub const BAD_ENDPOINT: &str = "bad_endpoint";
-
-/// A subscription's `p256dh` or `auth` is not the key material RFC 8291 asks for.
-///
-/// The two keys share one code for [`BAD_TARGET`]'s reason: the client's next step is one — re-read
-/// `pushManager.getSubscription()` and send what the browser holds — while which key was wrong is the sentence's.
-pub const BAD_SUBSCRIPTION_KEY: &str = "bad_subscription_key";
-
 /// The body of every error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorBody {
@@ -504,31 +493,6 @@ impl ApiError {
         )
     }
 
-    /// The same code as [`Self::bad_body`], with the sentence a prompt's body deserves.
-    ///
-    /// The code is the API and the sentence is prose (ADR-0008), so a second answer to "this body
-    /// is not a prompt" is a message, not a code: a client that told the operator the create's
-    /// fields would be describing the wrong request.
-    pub fn bad_prompt() -> Self {
-        Self::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            BAD_BODY,
-            "the body must be a JSON object with a non-empty `prompt` string",
-        )
-    }
-
-    /// The same code as [`Self::bad_body`], with the sentence a steer's body deserves.
-    ///
-    /// A steer carries one `guidance` string and nothing else, so telling the operator about a
-    /// prompt's or a create's fields would describe the wrong request (ADR-0008).
-    pub fn bad_steer() -> Self {
-        Self::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            BAD_BODY,
-            "the body must be a JSON object with a non-empty `guidance` string",
-        )
-    }
-
     /// What a create naming a field the endpoint does not accept answers.
     pub fn unknown_field() -> Self {
         Self::new(
@@ -625,7 +589,7 @@ impl ApiError {
     /// A sentence each rather than one shared sentence, because the operator's next step depends on
     /// which hole was found: a checkout that is not a plain one, submodules whose hooks would live
     /// inside the mount, or a per-worktree config the agent could write. The page prints the sentence alone
-    /// (`createFailure` in `web/src/transcript.ts`): the story asks for an explanation, not a code.
+    /// (`createFailure` in `web/src/copy.ts`): the story asks for an explanation, not a code.
     pub fn git_not_directory() -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -692,9 +656,8 @@ impl ApiError {
 
     /// What a merge whose body is not `{target, strategy?, message?, delete_session?}` answers.
     ///
-    /// The same code as [`Self::bad_body`] with this request's own fields, for the reason
-    /// [`Self::bad_prompt`] has the prompt's: a client told about a create's fields would be describing the
-    /// wrong request (ADR-0008).
+    /// The same code as [`Self::bad_body`] with this request's own fields: the code is the API and the sentence is
+    /// prose (ADR-0008), so a client told about a create's fields would be describing the wrong request.
     pub fn bad_merge_body() -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -719,8 +682,8 @@ impl ApiError {
 
     /// What a merge whose session has uncommitted work answers (rule 1).
     ///
-    /// `409` and, like [`Self::target_dirty`], a sentence that says nothing was merged: the client's next step is
-    /// a prompt to the agent, so the refusal must not read like a machine failure.
+    /// `409` and, like [`Self::target_dirty`], a sentence that says nothing was merged: the client's next step is a
+    /// commit, so the refusal must not read like a machine failure.
     pub fn dirty_worktree(message: &'static str) -> Self {
         Self::new(StatusCode::CONFLICT, DIRTY_WORKTREE, message)
     }
@@ -793,26 +756,6 @@ impl ApiError {
     /// name the project's repository has no remote for are one code and two next steps.
     pub fn bad_remote(message: &'static str) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, BAD_REMOTE, message)
-    }
-
-    /// What a subscription whose endpoint is not a URL a notification can be sent to answers.
-    ///
-    /// The **message** is the caller's, like [`Self::bad_target`]'s: an `http://` endpoint and an `https://` URL
-    /// with no host are one code and two next steps.
-    pub fn bad_endpoint(message: &'static str) -> Self {
-        Self::new(StatusCode::UNPROCESSABLE_ENTITY, BAD_ENDPOINT, message)
-    }
-
-    /// What a subscription whose `p256dh` or `auth` is not the key material RFC 8291 asks for answers.
-    ///
-    /// The message is the caller's for [`Self::bad_endpoint`]'s reason: which key is wrong, and what shape the
-    /// right one has, is what the sentence is for.
-    pub fn bad_subscription_key(message: &'static str) -> Self {
-        Self::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            BAD_SUBSCRIPTION_KEY,
-            message,
-        )
     }
 
     /// What a promotion request answers while another one is running (ADR-0110 D4).
@@ -936,8 +879,8 @@ impl ApiError {
 
     /// What a promotion request whose body is not `{commit}` answers.
     ///
-    /// The same code as [`Self::bad_body`] with this request's own field, for the reason [`Self::bad_prompt`] has the
-    /// prompt's: a client told about a create's four fields would be describing the wrong request (ADR-0008).
+    /// The same code as [`Self::bad_body`] with this request's own field: the code is the API and the sentence is
+    /// prose (ADR-0008), so a client told about a create's four fields would be describing the wrong request.
     pub fn bad_update_body() -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -947,22 +890,10 @@ impl ApiError {
         )
     }
 
-    /// What a subscribe whose body is not `{endpoint, p256dh, auth}` answers.
-    ///
-    /// The same code as [`Self::bad_body`] with this request's own fields, for the reason [`Self::bad_prompt`] has
-    /// the prompt's: a client told about a create's fields would be describing the wrong request (ADR-0008).
-    pub fn bad_subscription_body() -> Self {
-        Self::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            BAD_BODY,
-            "the body must be a JSON object with an `endpoint`, a `p256dh` and an `auth` string",
-        )
-    }
-
     /// What a registration whose body is not `{name, url}` answers.
     ///
-    /// The same code as [`Self::bad_body`] with this request's own fields, for the reason [`Self::bad_prompt`] has
-    /// the prompt's: a client told about a create's fields would be describing the wrong request (ADR-0008).
+    /// The same code as [`Self::bad_body`] with this request's own fields: the code is the API and the sentence is
+    /// prose (ADR-0008), so a client told about a create's fields would be describing the wrong request.
     pub fn bad_host_body() -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1019,9 +950,8 @@ impl ApiError {
 
     /// What a forwarded request whose body is too large answers.
     ///
-    /// The create's code with **this** route's sentence, for [`Self::bad_prompt`]'s reason: a body over the bound is
-    /// the same fact wherever it arrives, and a client told about the create's four fields would be describing the
-    /// wrong request.
+    /// The create's code with **this** route's sentence: a body over the bound is the same fact wherever it arrives,
+    /// and a client told about the create's four fields would be describing the wrong request.
     pub fn bad_forward_body() -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1046,7 +976,7 @@ impl ApiError {
 
     /// What a registration whose `name` is not one a registry row may have answers.
     ///
-    /// The **message** is the caller's, like [`Self::bad_endpoint`]'s: an uppercase name, a name too long for a path
+    /// The **message** is the caller's, like [`Self::bad_target`]'s: an uppercase name, a name too long for a path
     /// segment and `local` are one code and three sentences.
     pub fn bad_host_name(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, BAD_HOST_NAME, message)
@@ -1184,7 +1114,7 @@ impl ApiError {
         )
     }
 
-    /// What a create, a prompt or a resume answers while the machine drains for a restart.
+    /// What a create or a resume answers while the machine drains for a restart.
     ///
     /// `503` because the machine is temporarily unable to do what the request asks and the operator is the one
     /// who decides when it can again — not a `409`, which would say the *session* is in the wrong state, and not a
@@ -1208,10 +1138,9 @@ impl ApiError {
     /// and names it too (a steer with no turn). The family is the rule rather than a list of the codes the spec
     /// happens to spell, so `idle` is a member like the rest and there is no umbrella code.
     ///
-    /// The **message** is the caller's, because it has to describe its own request: an abort's
-    /// refusal must not read like a prompt's (the demo caught the prompt reusing the create's
-    /// sentence). Every caller passes a fixed sentence, which is why the envelope can keep its
-    /// borrowed `&'static str`.
+    /// The **message** is the caller's, because it has to describe its own request: a resume's refusal must not read
+    /// like a create's (the demo caught one route reusing another's sentence). Every caller passes a fixed sentence,
+    /// which is why the envelope can keep its borrowed `&'static str`.
     pub fn not_in_state(status: crate::sessions::Status, message: &'static str) -> Self {
         use crate::sessions::Status;
         let code = match status {

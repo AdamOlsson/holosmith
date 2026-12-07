@@ -283,7 +283,7 @@ async fn a_slow_subscriber_does_not_delay_another() {
 /// The payload is large on purpose: the lag has to come from the server running out of room, so
 /// the socket buffers must not be able to hold the volume.
 async fn flood_until_lagged(state: &AppState, session: &Session, slow: &mut Sse) -> (Frame, i64) {
-    let payload = format!("{{\"text\":\"{}\"}}", "x".repeat(8 * 1024));
+    let payload = format!("{{\"message\":\"{}\"}}", "x".repeat(8 * 1024));
     let total = 3_000_i64;
 
     // Produced while nothing reads, which is the case the acceptance names: a subscriber that
@@ -293,7 +293,7 @@ async fn flood_until_lagged(state: &AppState, session: &Session, slow: &mut Sse)
         let session = session.clone();
         tokio::spawn(async move {
             for _ in 0..total {
-                append_payload(&state, &session, "message.delta", &payload).await;
+                append_payload(&state, &session, "error", &payload).await;
             }
         })
     };

@@ -172,7 +172,7 @@ pub async fn remove(state: &AppState, name: &str, query: RawQuery) -> Response {
 /// The body's two strings: a JSON object with exactly the accepted fields.
 ///
 /// The `unknown_field` check runs before the type check so a body with a third key is told *that* rather than being
-/// described as malformed (`http::push::parse_body`, the same order and for the same reason).
+/// described as malformed (`http::changes::parse_query`, the same order and for the same reason).
 fn parse_body(bytes: &[u8]) -> Result<Registration, ApiError> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| ApiError::bad_host_body())?;
     let object = value.as_object().ok_or_else(ApiError::bad_host_body)?;

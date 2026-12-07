@@ -5,7 +5,7 @@
   "type": "module",
   "description": "The Holosmith app shell, built into web/dist and embedded in the binary",
   "scripts": {
-    "build": "tsc --noEmit && vite build && vite build --config vite.sw.config.ts",
+    "build": "tsc --noEmit && vite build",
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {

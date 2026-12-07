@@ -1,9 +1,9 @@
 //! The drain: refusing new work until the machine is quiet enough to restart (spec item 10 step 3).
 //!
 //! Item 10's promotion runs `drain` between the smoke test and `systemctl --user restart`, so that an upgrade does
-//! not kill a turn somebody is watching. The drain is therefore **not** a shutdown: it flips one flag, waits
-//! for the turns that are already running, stops the sessions that are merely idle, and then says so — while
-//! `serve` keeps answering reads, exactly as item 7's 202s keep answering while work goes on.
+//! not kill work somebody is watching. The drain is therefore **not** a shutdown: it flips one flag, waits for the
+//! sessions whose row says `running`, stops the sessions that are merely idle, and then says so — while `serve` keeps
+//! answering reads, exactly as item 7's 202s keep answering while work goes on.
 //!
 //! # The six things this module is
 //!
@@ -31,10 +31,15 @@
 //!
 //! # Why the wait is a poll over the rows
 //!
-//! "Waits for running turns" has two candidate readers: the in-process turn tasks and the `sessions` rows. The
-//! row is the honest one — a turn ends through [`crate::turn`] or [`crate::ladder`], both of which move the row
-//! first, and a row is what a crash also leaves behind. A count of tasks would answer for this process only,
-//! and would answer "no turns" for a machine whose database says otherwise.
+//! The subject is a `running` row, and the `sessions` table is the only reader of it. Every state change goes through
+//! the transition table's one function ([`crate::sessions::state`]), and a row is also what a crash leaves behind — so
+//! a row that still says `running` is a session this process must not restart under, whichever process wrote it.
+//!
+//! **Nothing in this build produces `running` any more.** The prompt route retired with the transcript (ADR-0147), so
+//! what a row in that state is now is an **upgraded database**: a session a release before this one left mid-turn. The
+//! drain still waits for it (a restart must not be the thing that decides what happens to it) and the boot's
+//! reconcile moves it with `crash_recovery`. The wait is therefore a real question about a real row, just not one this
+//! process can create.
 //!
 //! # What the drain is not
 //!

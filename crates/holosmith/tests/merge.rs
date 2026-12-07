@@ -1863,10 +1863,14 @@ async fn an_uncommitted_file_refuses_the_merge_and_the_offer_is_a_commit() {
     assert_eq!(body["code"], "dirty_worktree");
     let message = body["message"].as_str().expect("a sentence");
     assert!(message.contains("nothing was merged"), "{message}");
-    // The needle is the offer, not the word "commit": "uncommitted" contains it, so a guard on the bare word
+    // The needle is the next step, not the word "commit": "uncommitted" contains it, so a guard on the bare word
     // stays green when the whole next-step half is deleted — measured, and this assertion's own reason for
-    // existing (review S1).
-    assert!(message.contains("ask the agent to commit"), "{message}");
+    // existing (review S1). The step is the terminal's, because the sheet's prompt button retired with the prompt
+    // route (ADR-0147 D5).
+    assert!(
+        message.contains("commit it in the session's terminal"),
+        "{message}"
+    );
     assert_eq!(fixture.rev("refs/heads/main"), before, "the target moved");
     assert_eq!(
         std::fs::read(fixture.worktree.join("wip.txt")).expect("the agent's file"),

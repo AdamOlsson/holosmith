@@ -1,5 +1,9 @@
 # The turn runner, the backend's events, and one code per state a prompt is refused in
 
+**Superseded by ADR-0147.** The turn runner and the backend's events are deleted with the kinds they emitted:
+typing reaches a session through its terminal (ADR-0138), no backend produces a frame, and the table keeps its rows
+without a producer. The record below is history.
+
 This is the story the product exists for: a prompt becomes a turn, and the turn's output reaches
 the screen. Three things had to be decided that the spec does not decide, and each would be
 expensive to change once (abort), (steer), (deltas), (tools) and

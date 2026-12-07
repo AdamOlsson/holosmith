@@ -4,13 +4,11 @@
 //! docker` — which is the default (ADR-0001) — answers honestly instead of pretending a session is
 //! provisioned. **All four provisioning steps are real:** the worktree, the session's private network, the container
 //! and the agent inside it. The WIP snapshot is real (ADR-0049): the delete flow's `SessionBackend::snapshot` call is
-//! its `409 unsaved_work` guard, and the turn runner and `Stopper` take one before the work can be lost.
+//! its `409 unsaved_work` guard, and `Stopper` takes one before the work can be lost.
 //!
-//! **The prompt route has no channel, and that is a decision rather than an omission.** pi runs on the session's
-//! terminal, which typing reaches through a pane (ADR-0138), and a *prompt* is a question with an answer to read back,
-//! which the transcript no longer produces — so the four turn operations answer [`NO_PROMPT_CHANNEL`]: a prompt sent at
-//! a docker session ends it in `error` with that sentence until the transcript retires the route (ADR-0135 D6,
-//! ADR-0137). The stub backend still drives turns, which is what the transcript's own tests use.
+//! **The backend runs no turn.** pi runs on the session's terminal, which typing reaches through a pane (ADR-0138),
+//! and the prompt route that used to ask for one is gone with the transcript (ADR-0147): what a session's container
+//! does with its agent is the terminal's business.
 //!
 //! Whether the machine *can* run Docker sessions at all is not this file's question: [`crate::preflight`]
 //! answers it once, at startup, and `serve` refuses to bring up a Docker run that fails it. A
@@ -36,16 +34,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{
-    BackendError, ExitWatcher, ProcessEnd, Provisioned, SessionBackend, Step, StepNotes, TurnEnd,
-};
+use super::{BackendError, ExitWatcher, ProcessEnd, Provisioned, SessionBackend, Step, StepNotes};
 use crate::agent::{self, Agent, Ended};
 use crate::config::LinearMcp;
 use crate::container::{
     ContainerSettings, GIT_CONFIG_FILE, SessionContainer, container_name, network_name,
 };
 use crate::docker::{Docker, DockerError};
-use crate::events::EventWriter;
 use crate::exit::SessionLog;
 use crate::key::{self, Store as KeyStore};
 use crate::mcpproxy;
@@ -956,31 +951,6 @@ impl SessionBackend for DockerBackend {
         }
     }
 
-    async fn start_turn(
-        &self,
-        _session: &Session,
-        _prompt: &str,
-        _events: &EventWriter,
-    ) -> Result<TurnEnd, BackendError> {
-        Err(no_prompt_channel())
-    }
-
-    async fn steer(&self, _session: &Session, _text: &str) -> Result<(), BackendError> {
-        Err(no_prompt_channel())
-    }
-
-    async fn clear_queue(&self, _session: &Session) -> Result<(), BackendError> {
-        Err(no_prompt_channel())
-    }
-
-    /// Ask the agent to end the running turn (the ladder's rung one).
-    ///
-    /// There is no rung one for a session whose agent has no command channel: the row's own stop and the ladder's
-    /// second rung are what end one (ADR-0137).
-    async fn abort(&self, _session: &Session) -> Result<(), BackendError> {
-        Err(no_prompt_channel())
-    }
-
     /// Stop the container, keeping the worktree, the history and the events (spec item 6).
     ///
     /// `docker stop --time 10` and not `rm --force`: the ten seconds are what lets pi flush a frame it is
@@ -1180,21 +1150,6 @@ impl SessionBackend for DockerBackend {
         );
         Ok(())
     }
-}
-
-/// Why a prompt has no channel, as the row's reason and the turn's failure.
-///
-/// The container's main process is the helper and pi runs on the terminal it owns, so typing reaches it through a pane
-/// (ADR-0138) and a prompt — a question with an answer to read back — has nowhere to go: there is no record to read an
-/// answer from, because the transcript that produced one is gone (ADR-0135 D6, ADR-0137). The sentence is the row's
-/// `status_reason` — a phone reads it — so it says what happened rather than that something is unavailable, and the
-/// row is still resumable.
-pub const NO_PROMPT_CHANNEL: &str = "the prompt ended this session: pi runs on the session's terminal, which has no input channel yet — resume the \
-     session and retry when typing reaches the terminal";
-
-/// [`NO_PROMPT_CHANNEL`] as the operation's failure.
-fn no_prompt_channel() -> BackendError {
-    BackendError::failed(NO_PROMPT_CHANNEL.to_string())
 }
 
 /// What one start did with the session's MCP configuration.
@@ -1478,45 +1433,6 @@ mod tests {
         // The provisioner asks after a successful pi step; a backend that has launched nothing answers
         // `None` rather than a watcher that would wait for a report nobody sends.
         assert!(backend().supervise(&session()).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_turn_is_refused_because_a_session_has_no_prompt_channel() {
-        // The container's main process is the helper and pi runs on the terminal it owns, so there is no stdin to
-        // write a prompt to: the four turn operations answer one sentence, and that sentence is the row's reason
-        // (ADR-0137).
-        let backend = backend();
-        let session = session();
-        let (_scratch, events) = crate::events::scratch_writer();
-        let start_turn = backend
-            .start_turn(&session, "a prompt", &events)
-            .await
-            .map(|_| ());
-        for error in [
-            start_turn,
-            backend.steer(&session, "more").await,
-            backend.clear_queue(&session).await,
-            backend.abort(&session).await,
-        ] {
-            let error = error.expect_err("a session with no channel refuses a prompt");
-            assert_eq!(error.to_string(), NO_PROMPT_CHANNEL);
-        }
-        // The sentence says what happened and what to do about it, because a phone reads it.
-        assert!(
-            NO_PROMPT_CHANNEL.contains("terminal"),
-            "{NO_PROMPT_CHANNEL}"
-        );
-        assert!(NO_PROMPT_CHANNEL.contains("resume"), "{NO_PROMPT_CHANNEL}");
-        // There is no worktree at the backend's `/nonexistent/projects`, so the snapshot fails for the
-        // reason an operator can act on.
-        let snapshot = backend
-            .snapshot(&session)
-            .await
-            .expect_err("there is no worktree to snapshot");
-        assert!(
-            snapshot.to_string().contains("there is no worktree at"),
-            "{snapshot}"
-        );
     }
 
     #[test]

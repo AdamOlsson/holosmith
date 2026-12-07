@@ -1,5 +1,8 @@
 # The abort ladder, how a turn is cancelled, and the second owner of a running turn
 
+**Its subject is gone (ADR-0147):** the abort ladder is deleted with the turn it cancelled. A session's Ctrl-C is
+the terminal's, and `Stopper`'s forced stop is the one path that still exists.
+
 This is the story that closes the worst hole in the lifecycle: a turn that will not end. Before it,
 `SessionBackend::abort`/`stop` were recordings, the turn runner awaited `start_turn` with nothing able
 to interrupt it, and the stub's script was unconditional — so `running` had exactly one way out and a

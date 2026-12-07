@@ -322,8 +322,8 @@ async fn a_recovery_never_resets_the_seq_counter() {
         .events
         .append(holosmith::events::NewEvent {
             session_id: session.id.clone(),
-            kind: "turn.start".to_string(),
-            payload: "{}".to_string(),
+            kind: "error".to_string(),
+            payload: "{\"code\":\"disk_quota\"}".to_string(),
             created_at: NOW,
         })
         .await

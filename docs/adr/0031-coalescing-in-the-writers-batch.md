@@ -1,5 +1,8 @@
 # Coalescing happens in the writer's batch, and the writer parses one more payload
 
+**Its subject is gone (ADR-0147):** coalescing merged `message.delta` rows and there are no deltas. The commit
+window stays as a latency ceiling.
+
 This is spec item 15's first sentence: "inside each 25 ms commit, consecutive deltas of the same kind and
 message become one row with one seq." That names both the place and the unit — the commit and its batch —
 and three consequences follow: who merges, what must match, and what happens to a payload the writer does

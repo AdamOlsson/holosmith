@@ -1,5 +1,8 @@
 # A tool call's output is a file, and its frame says where
 
+**Its subject is gone (ADR-0147):** the tool-output files and their two routes are deleted; the preview, the
+`output_ref` and the images have no frame to travel on.
+
 This is the story that makes a tool call legible without making the log heavy. turned pi's records
 into the transcript's frames for text and thinking; the records a tool leaves behind — its arguments, its
 result, how long it took, whether it failed — were *declined*, and the story that owns them has to answer two

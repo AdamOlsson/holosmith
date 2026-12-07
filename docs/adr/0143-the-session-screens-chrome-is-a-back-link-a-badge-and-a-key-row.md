@@ -1,5 +1,9 @@
 # The session screen's chrome is a back link, a badge and a key row
 
+**Amended by ADR-0147:** `transcript.ts` no longer exists. The file it names as the home of a screen's rules is
+`web/src/copy.ts`, which keeps the sentences, labels and paths and loses the fold; `resumeOffered` and `stateText` live
+there, and the scroll latch the composer's removal left behind (`web/src/scroll.ts`) went with the transcript.
+
 ADR-0142 put the app's emulator behind one module and named this change as out of scope in one sentence: "The chrome's
 **terminal keys** (Esc, Tab, Ctrl and the four arrows — ADR-0135 D6) and the composer's retirement". ADR-0135 D6 had
 already decided the shape of the page — no prompt box, no steer, no send, typing happens in the terminal — and left the

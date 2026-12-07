@@ -833,7 +833,6 @@ fn a_session_container_carries_no_git_credential() {
             ".netrc",
             ".config/git",
             "keys.toml",
-            "vapid.toml",
             "/secrets",
         ] {
             assert!(

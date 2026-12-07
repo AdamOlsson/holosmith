@@ -31,15 +31,15 @@ serves the app, the host registry, and forwards API and preview requests. A serv
 API. Every role answers the same paths.
 
 **Sessions are a state machine.** A create answers `202` and the provisioner walks `starting → idle` (or `error`),
-creating the network, worktree, container and agent. Turns move `idle → running → idle`; abort, steer, resume,
-delete, idle-stop, drain, disk cap and expiry all apply transitions through one table. Crash recovery
-reconciles rows and containers on boot. The session screen is where you prompt it, steer or abort a turn, read the
-changes view (the diff of `agent/<id>` against the base) and merge into one of `merge.targets` — `main` and `master`
-by default.
+creating the network, worktree, container and agent. Resume, delete, idle-stop, drain, disk cap and expiry all apply
+transitions through one table. Crash recovery reconciles rows and containers on boot. The session screen is the
+agent's **terminal** — you type into it, and its bytes are the agent's output — beside the changes view (the diff of
+`agent/<id>` against the base) and the merge into one of `merge.targets` — `main` and `master` by default.
 
-**The transcript is an append-only event log.** One writer batches events into SQLite (`WAL`, `synchronous=FULL`) and
-broadcasts after commit. Clients read replayable SSE streams and paginated history; tool output and images are files
-under the session directory, not log payloads.
+**A session's record is two durable things, and neither is the other's.** The agent's output is the terminal's byte
+stream, recorded per session (`terminal_chunks`) and replayed into a pane; the event log is the machine's news — a
+`session.status` per transition and an `error` per policy — written by one writer that batches into SQLite (`WAL`,
+`synchronous=FULL`) and broadcasts after commit, and read by clients as a replayable SSE stream (ADR-0140, ADR-0147).
 
 **Work happens on the host.** Each session has a git worktree and an `agent/<id>` branch. The server reads changes,
 computes diffs, merges into a target branch, and optionally pushes; the container only edits files. The `.git` mount

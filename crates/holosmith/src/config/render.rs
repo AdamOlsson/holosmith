@@ -227,7 +227,6 @@ mod tests {
         config.role = crate::config::Role::Hub;
         config.max_live_sessions = 5;
         config.owner = Some("me@example.com".to_string());
-        config.abort_grace = crate::config::Duration::from_millis(1500);
         config.merge.targets = vec!["develop".to_string()];
         config.egress.allow = vec!["crates.io".to_string()];
         config.linear.mcp = crate::config::LinearMcp::Write;

@@ -1,5 +1,8 @@
 # The smoke run replays a recording as `pi`, and owns every name it makes
 
+**Half of it is gone (ADR-0147):** the first smoke arm drove the fake pi's RPC replay through the mapping, and the
+replay went with the mapping. What `case_smoke` measures is the launch, the terminal's bytes and the exit.
+
 This is spec item 10's second step — "run the candidate with a smoke config (alternate port, temporary data
 directory, `container_prefix=smoke_`, `network_prefix=smoke_`) against the real Docker daemon, using a fake pi in the
 image that replays the session recorded in phase 1. Create a session, run a turn, delete it" — and the sentence it

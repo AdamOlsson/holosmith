@@ -21,15 +21,13 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use holosmith::backend::Call;
-use holosmith::config::{Config, Duration as ConfigDuration};
+use holosmith::config::Config;
 use holosmith::http::{self, AppState};
 use holosmith::quota::{self, DISK_QUOTA, Quota};
 use holosmith::sessions::Session;
 use holosmith::sessions::Status;
-use holosmith::sessions::state::{Transitioner, Trigger};
 use serde_json::Value;
 
 mod support;
@@ -59,7 +57,6 @@ fn capped(gb: u64) -> Config {
         session_disk_soft_gb: gb,
         max_live_sessions: 8,
         // A forced stop waits this out before rung 2, so a test that measures the forced rung wants it short.
-        abort_grace: ConfigDuration::from_millis(50),
         idle_stop_min: 0,
         ..Config::default()
     }
@@ -179,14 +176,6 @@ async fn wait_status(state: &AppState, id: &str, want: Status) {
         row(state, id).status == want
     })
     .await;
-}
-
-/// One state change through the one state function, for the states no endpoint produces on its own.
-async fn drive(state: &AppState, id: &str, trigger: Trigger, reason: Option<&str>) {
-    Transitioner::new(Arc::clone(&state.database), state.events.clone())
-        .apply(id, trigger, reason)
-        .await
-        .expect("the move is in the table");
 }
 
 /// The watchdog this state's config asks for: the wiring `serve` uses, not a second one.
@@ -351,107 +340,6 @@ async fn the_key_at_zero_builds_no_watchdog() {
 }
 
 #[tokio::test]
-async fn a_running_turn_is_forced_stopped_after_the_grace() {
-    let _one = one_at_a_time().await;
-    let dir = TempDir::new("quota-forced");
-    let log = dir.file("du.log");
-    let shim = du_shim(&dir, 15 * 1024 * 1024, &log);
-    // The hung agent rung 2 exists for: `clear_queue` and `abort` answer, and the turn does not stop. The
-    // flag is a constructor argument, so it is set before the stub is cloned into the state.
-    let stub = fast_stub().ignoring_abort();
-    let mut state = with_stub(state_in(&dir, capped(10)), stub.clone());
-    state.tools.du = shim;
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-
-    let id = created_id(&post_create(served.addr, "quota-forced-1").await);
-    wait_status(&state, &id, Status::Idle).await;
-    let worktree = dir.path().join("worktrees").join(&id);
-    std::fs::create_dir_all(&worktree).expect("a worktree path");
-    record_worktree(&state, &id, &worktree);
-    // A turn is in flight: the prompt is the handler's, and there is no runner here — which is exactly the
-    // wedge rung 2 exists for (the agent that will not stop).
-    drive(&state, &id, Trigger::Prompt, None).await;
-    assert_eq!(row(&state, &id).status, Status::Running);
-
-    quota(&state).sweep().await;
-
-    // Rung 1 was asked (the queue cleared, the abort sent) and rung 2 is what ended it: `abort_ladder`'s row
-    // with *this* policy's reason, so the row says `disk_quota` and not `forced_abort`.
-    let calls = lifecycle(&stub, &id);
-    assert!(calls.contains(&Call::ClearQueue), "{calls:?}");
-    assert!(calls.contains(&Call::Abort), "{calls:?}");
-    let stopped = row(&state, &id);
-    assert_eq!(stopped.status, Status::Stopped);
-    assert_eq!(stopped.status_reason.as_deref(), Some(DISK_QUOTA));
-    wait_until("the stop reached the backend", || {
-        lifecycle(&stub, &id).contains(&Call::Stop)
-    })
-    .await;
-    wait_until("the cap's event is committed", || {
-        !reported(&state, &id).is_empty()
-    })
-    .await;
-    assert_eq!(reported(&state, &id)[0]["code"], DISK_QUOTA);
-}
-
-#[tokio::test]
-async fn a_turn_that_aborts_politely_is_stopped_as_an_idle_session() {
-    let _one = one_at_a_time().await;
-    let dir = TempDir::new("quota-asked");
-    let log = dir.file("du.log");
-    let shim = du_shim(&dir, 15 * 1024 * 1024, &log);
-    let (state, stub) = harness(&dir, 10, shim);
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-
-    let id = created_id(&post_create(served.addr, "quota-asked-1").await);
-    wait_status(&state, &id, Status::Idle).await;
-    let worktree = dir.path().join("worktrees").join(&id);
-    std::fs::create_dir_all(&worktree).expect("a worktree path");
-    record_worktree(&state, &id, &worktree);
-    drive(&state, &id, Trigger::Prompt, None).await;
-
-    // The turn ends itself while the ladder is waiting — the turn runner's own `abort_completed` ending — so
-    // rung 1 worked and rung 2 is not needed. The session must still be stopped, and the row's reason must be
-    // this policy's rather than the abort's.
-    let ending = {
-        let state = state.clone();
-        let id = id.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            drive(
-                &state,
-                &id,
-                Trigger::AbortCompleted,
-                Some("abort_completed"),
-            )
-            .await;
-        })
-    };
-    quota(&state).sweep().await;
-    ending.await.expect("the ending task ran");
-
-    let stopped = row(&state, &id);
-    assert_eq!(stopped.status, Status::Stopped);
-    assert_eq!(
-        stopped.status_reason.as_deref(),
-        Some(DISK_QUOTA),
-        "the stop kept the abort's reason instead of its own"
-    );
-    assert!(
-        lifecycle(&stub, &id).contains(&Call::Abort),
-        "rung 1 was not asked"
-    );
-    wait_until("the stop reached the backend", || {
-        lifecycle(&stub, &id).contains(&Call::Stop)
-    })
-    .await;
-    wait_until("the cap's event is committed", || {
-        !reported(&state, &id).is_empty()
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn one_crossing_is_one_event() {
     let _one = one_at_a_time().await;
     let dir = TempDir::new("quota-once");
@@ -498,28 +386,24 @@ async fn the_event_is_at_the_wire() {
     })
     .await;
 
-    // The frame a client reads: the kind, the code and the two numbers, over the endpoint history uses.
-    let page = support::fetch(
-        served.addr,
-        &format!("/api/sessions/{id}/events/history?before=1000000"),
-    )
-    .await;
-    assert_eq!(page.status, 200, "{}", page.body);
-    assert_eq!(
-        page.header("content-type"),
-        Some("application/json"),
-        "the page is JSON"
-    );
-    let body: Value = serde_json::from_str(&page.body).expect("a page is JSON");
-    let frame = body["events"]
-        .as_array()
-        .expect("a page carries events")
-        .iter()
-        .find(|event| event["type"] == "error")
-        .expect("the page carries the cap's event");
-    let payload: Value =
-        serde_json::from_str(frame["payload"].as_str().expect("the payload is text"))
-            .expect("the payload is JSON");
+    // The frame a client reads: the kind, the code and the two numbers, off the session's own stream.
+    let mut stream = support::Sse::connect(served.addr, &id, None).await;
+    assert_eq!(stream.status, 200);
+    // A bounded read of the replay: the frame the cap wrote is in it, and a stream that never carried one would
+    // exhaust the bound rather than wait for a live event that cannot come.
+    let mut found = None;
+    for _ in 0..32 {
+        let block = stream
+            .next_block(std::time::Duration::from_secs(5))
+            .await
+            .expect("the replay ends within thirty-two blocks");
+        if block.kind.as_deref() == Some("error") {
+            found = Some(block.data);
+            break;
+        }
+    }
+    let data = found.expect("the stream carries the cap's event");
+    let payload: Value = serde_json::from_str(&data).expect("the payload is JSON");
     assert_eq!(payload["code"], DISK_QUOTA);
     assert_eq!(payload["limit_gb"], 10);
     assert_eq!(payload["size_kib"], 15 * 1024 * 1024);

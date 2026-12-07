@@ -23,7 +23,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
 
 use crate::backend::Backends;
-use crate::compactor::Compactor;
 use crate::config::{Config, Role};
 use crate::db::Database;
 use crate::deleter::Deleter;
@@ -34,18 +33,13 @@ use crate::http::error::ApiError;
 use crate::http::forward;
 use crate::http::guard::{self, Guards};
 use crate::http::health::{self, Health};
-use crate::http::history;
 use crate::http::hosts;
 use crate::http::merge;
 use crate::http::publish;
-use crate::http::push;
 use crate::http::sessions;
 use crate::http::streams;
 use crate::http::terminal;
-use crate::http::tool_image;
-use crate::http::tool_output;
 use crate::http::update;
-use crate::ladder::Ladder;
 use crate::merge::Merges;
 use crate::provisioner::Provisioner;
 use crate::reconcile::Reconciler;
@@ -54,7 +48,6 @@ use crate::runtime::Runtime;
 use crate::sessions::state::Transitioner;
 use crate::stop::Stopper;
 use crate::sweeper::Sweeper;
-use crate::turn::Turn;
 use crate::web;
 
 /// What a handler may read: the config in force, this run's backend and start time, the one open
@@ -145,18 +138,6 @@ impl AppState {
         )
     }
 
-    /// A turn runner wired to this state's backend, database and event writer.
-    ///
-    /// Here for the same reason as [`Self::provisioner`]: the prompt handler clones the three
-    /// handles a background turn needs in one place, rather than each caller wiring its own.
-    pub fn turner(&self) -> Turn {
-        Turn::new(
-            self.backend.clone(),
-            Arc::clone(&self.database),
-            self.events.clone(),
-        )
-    }
-
     /// The one state function, wired to this state's database and event writer.
     ///
     /// Here for the same reason as [`Self::provisioner`]: a story that changes a session's state
@@ -164,21 +145,6 @@ impl AppState {
     /// half-wired.
     pub fn transitioner(&self) -> Transitioner {
         Transitioner::new(Arc::clone(&self.database), self.events.clone())
-    }
-
-    /// An abort ladder wired to this state's backend, database, event writer and `abort_grace`
-    ///
-    ///
-    /// Here for the same reason as [`Self::turner`]: the abort handler clones the handles a
-    /// background ladder needs in one place, and the grace period is the config's rather than a
-    /// second number a caller could choose.
-    pub fn ladder(&self) -> Ladder {
-        Ladder::new(
-            self.backend.clone(),
-            Arc::clone(&self.database),
-            self.events.clone(),
-            self.config.abort_grace.into(),
-        )
     }
 
     /// The delete flow's removal task, wired to this state's backend, database and stream registry
@@ -199,8 +165,8 @@ impl AppState {
     /// The one way a session's container is stopped, wired to this state's backend and database
     ///
     ///
-    /// Its three users — the sweeper, the create's eviction and the abort ladder — all need the same two
-    /// handles, and spec item 6's flag has to be written before the call in all three (ADR-0038). A
+    /// Its users — the sweeper, the create's eviction, the disk cap and the delete — all need the same two
+    /// handles, and spec item 6's flag has to be written before the call in all of them (ADR-0038). A
     /// helper here is what keeps that order in one place.
     pub fn stopper(&self) -> Stopper {
         Stopper::new(self.backend.clone(), Arc::clone(&self.database))
@@ -236,35 +202,21 @@ impl AppState {
         ))
     }
 
-    /// The compaction task, wired to this state's database.
-    ///
-    /// Always present, unlike [`Self::sweeper`]: the window is the spec's 24 hours rather than a config
-    /// key, so there is no key that could turn it off (ADR-0032). It needs neither the backend nor the event
-    /// writer — compaction folds rows and emits nothing.
-    ///
-    /// Here for the same reason as the five above: a background policy's handles are cloned in one place,
-    /// so a test can drive the wiring `serve` uses rather than a second one.
-    pub fn compactor(&self) -> Compactor {
-        Compactor::new(Arc::clone(&self.database))
-    }
-
-    /// The per-session disk soft cap's watchdog, wired to this state's ladder, stopper, rows, writer, the
-    /// `du` this run measures with and the cap itself (spec item 14).
+    /// The per-session disk soft cap's watchdog, wired to this state's stopper, rows, writer, the `du` this run
+    /// measures with and the cap itself (spec item 14).
     ///
     /// `None` when `session_disk_soft_gb` is 0, which is the key's off switch: an operator who wants no cap
     /// should not pay for a task that measures nothing (the sweeper's rule, ADR-0025). The decision lives here
     /// rather than in `serve` so there is one place that reads the key — and so a `0` never reaches
     /// [`crate::quota::over`], whose comparison against a zero cap would answer "over" for any worktree at all.
     ///
-    /// Here for the same reason as the six above: the handles a background policy needs are cloned in one
-    /// place, and the ladder is the state's own, so the `abort_grace` a forced stop waits out is the config's.
+    /// Here for the same reason as the six above: the handles a background policy needs are cloned in one place.
     pub fn quota(&self) -> Option<crate::quota::Quota> {
         let limit_gb = self.config.session_disk_soft_gb;
         if limit_gb == 0 {
             return None;
         }
         Some(crate::quota::Quota::new(
-            self.ladder(),
             self.stopper(),
             Arc::clone(&self.database),
             self.events.clone(),
@@ -289,23 +241,6 @@ impl AppState {
     /// place, so a test drives the wiring `serve` uses rather than a second one.
     pub fn expiry(&self) -> crate::expiry::Expiry {
         crate::expiry::Expiry::new(self.clone(), self.config.stopped_ttl_days)
-    }
-
-    /// The Web Push notification task, wired to this state (spec item 11).
-    ///
-    /// **Always present, unlike [`Self::sweeper`] and [`Self::quota`]**: item 11 names no config key that could turn
-    /// it off (ADR-0071's D10), so a `None` arm would be a second spelling of an answer the spec already gives. It
-    /// reads the machine's VAPID pair itself, at the moment of sending, because a machine that never deployed has no
-    /// pair and that must be one `warn` per notification rather than a task that refuses to start.
-    ///
-    /// The **state** carries the stream registry the rule reads, which is what makes "not sent while an SSE stream
-    /// for that session is open" a fact about this process's real streams rather than about a registry a task
-    /// happened to be built with.
-    ///
-    /// Here for the same reason as the nine above: the handles a background policy needs are cloned in one place, so
-    /// a test drives the wiring `serve` uses rather than a second one.
-    pub fn pusher(&self) -> crate::push::Pusher {
-        crate::push::Pusher::new(self)
     }
 
     /// The startup reconcile, wired to this state's rows, backend, writer, config and this run's backend
@@ -582,9 +517,8 @@ impl RequestCounter {
 }
 
 /// The control listener's route table: the health endpoint, the sessions collection (its list, its
-/// create and one row), the session's event stream, a session's prompt, abort, steer and resume, the
-/// machine's push subscriptions and host registry, the promotion, the embedded app, and the two answers to an unknown
-/// path (ADR-0007).
+/// create and one row), the session's event stream and its terminal pane, a session's resume and delete, the host
+/// registry, the promotion, the embedded app, and the two answers to an unknown path (ADR-0007).
 pub fn router(state: AppState) -> Routes {
     let state = Arc::new(state);
     let health_state = Arc::clone(&state);
@@ -592,23 +526,15 @@ pub fn router(state: AppState) -> Routes {
     let one_state = Arc::clone(&state);
     let create_state = Arc::clone(&state);
     let stream_state = Arc::clone(&state);
-    let history_state = Arc::clone(&state);
-    let tool_output_state = Arc::clone(&state);
-    let tool_image_state = Arc::clone(&state);
     let changes_state = Arc::clone(&state);
     let changes_diff_state = Arc::clone(&state);
     let merge_state = Arc::clone(&state);
     let publish_state = Arc::clone(&state);
-    let prompt_state = Arc::clone(&state);
-    let abort_state = Arc::clone(&state);
-    let steer_state = Arc::clone(&state);
     let resume_state = Arc::clone(&state);
     let delete_state = Arc::clone(&state);
     let hosts_state = Arc::clone(&state);
     let host_register_state = Arc::clone(&state);
     let host_remove_state = Arc::clone(&state);
-    let subscribe_state = Arc::clone(&state);
-    let unsubscribe_state = Arc::clone(&state);
     let forward_state = Arc::clone(&state);
     let update_state = Arc::clone(&state);
     let candidate_state = Arc::clone(&state);
@@ -699,47 +625,6 @@ pub fn router(state: AppState) -> Routes {
                 }
             },
         )
-        // One older page of the same log. Read-only like its neighbours, so the manifest records
-        // it `ReadOnly` and the guards apply with nothing new. The query is taken as `RawQuery`, whose
-        // rejection is `Infallible`: `before` is required and `limit` is clamped, and both are the
-        // handler's to read and to refuse with `bad_query`.
-        //
-        // The path is a `Result` for the same reason as its siblings — a `%FF` segment is a session the
-        // table does not hold — and a second route on the same prefix that answered `text/plain` would be
-        // one rule with two spellings.
-        .get(
-            "/api/sessions/{id}/events/history",
-            move |id: Result<Path<String>, PathRejection>, query: RawQuery| {
-                let state = Arc::clone(&history_state);
-                let id = id.map(|Path(id)| id).unwrap_or_default();
-                async move { history::respond(&state, &id, query).await }
-            },
-        )
-        // One tool call's full output, as a file. Read-only like its neighbours, so the manifest
-        // records `ReadOnly` and every guard applies with nothing new. Both path segments are taken as
-        // `Result`s: a `%FF` segment is not UTF-8, and an id that is not a name is a file that cannot exist —
-        // the handler answers `not_found` for each, which is one answer to one question (a traversal is
-        // impossible because the id is checked against an allow-list before anything is joined).
-        .get(
-            "/api/sessions/{id}/tool-output/{tool_id}",
-            move |captured: Result<Path<(String, String)>, PathRejection>| {
-                let state = Arc::clone(&tool_output_state);
-                let (id, tool_id) = captured.map(|Path(pair)| pair).unwrap_or_default();
-                async move { tool_output::respond(&state, &id, &tool_id).await }
-            },
-        )
-        // One image a tool returned, as a file beside that output. Read-only on the same terms as the
-        // route above, and the same three `Result`s: the index is a number the handler parses, so a segment that
-        // is not one is `not_found` rather than a second kind of error.
-        .get(
-            "/api/sessions/{id}/tool-image/{tool_id}/{index}",
-            move |captured: Result<Path<(String, String, String)>, PathRejection>| {
-                let state = Arc::clone(&tool_image_state);
-                let (id, tool_id, index) =
-                    captured.map(|Path(captured)| captured).unwrap_or_default();
-                async move { tool_image::respond(&state, &id, &tool_id, &index).await }
-            },
-        )
         // The changes view's summary: what a session changed and whether it can merge. Read-only on the
         // same terms as its neighbours — the manifest records it `ReadOnly` and every guard applies — and it is
         // the one session route whose work is host git in the project repository rather than the database or the
@@ -771,7 +656,7 @@ pub fn router(state: AppState) -> Routes {
         // to the project repository. Mutating, so every guard applies and the manifest records it; `routes.post`
         // is what makes a `ReadOnly` kind unexpressible. Host git like the changes view beside it — no container
         // is asked anything — and the one route here that takes a lock the state owns, because two merges into
-        // one project must not interleave. The path and the body are `Result`s for the reason the prompt's are.
+        // one project must not interleave. The path and the body are `Result`s for the reason every route's are.
         .post(
             "/api/sessions/{id}/merge",
             move |id: Result<Path<String>, PathRejection>, body: Result<Bytes, BytesRejection>| {
@@ -783,7 +668,7 @@ pub fn router(state: AppState) -> Routes {
         // The publish: item 12's last route, and the first in this build whose work reaches **out** of
         // the machine. Mutating, so every guard applies and a `ReadOnly` kind is unexpressible; host git like the
         // merge beside it — the push is the server user's own git, and no container is asked anything — and the
-        // path and the body are `Result`s for the reason the prompt's are. The manifest's kind is what keeps a
+        // path and the body are `Result`s for the reason its neighbours' are. The manifest's kind is what keeps a
         // route that writes somebody else's repository behind ADR-0010's three headers.
         .post(
             "/api/sessions/{id}/publish",
@@ -791,38 +676,6 @@ pub fn router(state: AppState) -> Routes {
                 let state = Arc::clone(&publish_state);
                 let id = id.map(|Path(id)| id).unwrap_or_default();
                 async move { publish::respond(&state, &id, body).await }
-            },
-        )
-        // The prompt: a mutating route, so every guard applies and the manifest records it.
-        // The path is a `Result` for the same reason as the routes above — a `%FF` segment is a
-        // session the table does not hold — and the body is one, so a rejection axum would answer
-        // `text/plain` becomes ADR-0008's `bad_body`.
-        .post(
-            "/api/sessions/{id}/prompt",
-            move |id: Result<Path<String>, PathRejection>, body: Result<Bytes, BytesRejection>| {
-                let state = Arc::clone(&prompt_state);
-                let id = id.map(|Path(id)| id).unwrap_or_default();
-                async move { sessions::prompt(&state, &id, body).await }
-            },
-        )
-        // The abort: a mutating route on the same terms as the prompt. No body extractor:
-        // there is nothing to parse, so there is no rejection to map.
-        .post(
-            "/api/sessions/{id}/abort",
-            move |id: Result<Path<String>, PathRejection>| {
-                let state = Arc::clone(&abort_state);
-                let id = id.map(|Path(id)| id).unwrap_or_default();
-                async move { sessions::abort(&state, &id).await }
-            },
-        )
-        // The steer: a mutating route with a body, so it takes both extractors as `Result`s for the
-        // reason the prompt does.
-        .post(
-            "/api/sessions/{id}/steer",
-            move |id: Result<Path<String>, PathRejection>, body: Result<Bytes, BytesRejection>| {
-                let state = Arc::clone(&steer_state);
-                let id = id.map(|Path(id)| id).unwrap_or_default();
-                async move { sessions::steer(&state, &id, body).await }
             },
         )
         // The resume: a mutating route with no body. The path is a `Result` for the same
@@ -837,7 +690,7 @@ pub fn router(state: AppState) -> Routes {
         )
         // The delete: the one route in this table whose method is not `GET` or `POST`, and
         // `Routes::delete` already records it `Mutating`, so the guards apply as they do to a
-        // prompt. The query is taken as `RawQuery`, whose rejection is `Infallible`: `?force=true`
+        // resume. The query is taken as `RawQuery`, whose rejection is `Infallible`: `?force=true`
         // is the only thing a delete's query can say, and it is the handler's to read.
         .delete(
             "/api/sessions/{id}",
@@ -847,24 +700,6 @@ pub fn router(state: AppState) -> Routes {
                 async move { sessions::delete(&state, &id, query).await }
             },
         )
-        // The **first routes in this build whose subject is a browser's subscription rather than a session**
-        // (spec item 11). Both are mutating, so every guard applies and the manifest records the kind; the
-        // subscription is the machine's and not a session's, which is why neither path carries an id. The body and
-        // the query are taken the way their neighbours do: `Result<Bytes, BytesRejection>` so a rejection axum
-        // would answer in plain text becomes ADR-0008's envelope, and `RawQuery`, whose rejection is `Infallible`,
-        // because the `DELETE` names its row through `?endpoint=` — an arbitrary URL with slashes and escapes
-        // of its own, which is `?force=true`'s neighbour shape rather than a path segment's.
-        .post(
-            "/api/push/subscribe",
-            move |body: Result<Bytes, BytesRejection>| {
-                let state = Arc::clone(&subscribe_state);
-                async move { push::subscribe(&state, body).await }
-            },
-        )
-        .delete("/api/push/subscribe", move |query: RawQuery| {
-            let state = Arc::clone(&unsubscribe_state);
-            async move { push::unsubscribe(&state, query).await }
-        })
         // The **host registry** (spec items 4 and 16): three routes whose subject is a machine rather than a
         // session, one per sentence of item 4. The list is `ReadOnly` — it reads the table and never probes — while
         // the other two are `Mutating`, so every browser-facing guard applies to them; the probe runs off this thread

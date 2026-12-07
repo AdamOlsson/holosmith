@@ -178,6 +178,10 @@ Its placeholder sentence now says exactly that, because the one it carried ("the
 calls … appear here") stopped being true the moment the pane landed. Both retire together, with the transcript's own
 ticket.
 
+**Amended by ADR-0147 D5/D7:** the ticket this paragraph names was this one, and the transcript element did retire. The
+pane is the box's screen and nothing sits under it but the machine's own `error` blocks; `turn.steer` and `turn.error`
+have no producer, and the three frame kinds this paragraph listed are down to one.
+
 **The channel is the route's.** The pane's URL is `wss://` or `ws://` from `location`, over the route's own path
 (`sessionActionPath(host, id, "terminal")`); a binary message down goes into `write` unchanged, the bytes from `onData`
 go up, and the one text frame is `JSON.stringify({ cols, rows })` — the channel's only control frame, exactly as the

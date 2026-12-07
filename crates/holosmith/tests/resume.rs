@@ -3,10 +3,8 @@
 //! and the worktree path are what a stop leaves alone.
 //!
 //! **The stop is the table's.** Nothing in the API produces `stopped` yet: the spec makes it reachable
-//! from `idle` by `evict`, `idle_stop` and `drain` and from a killed `running`
-//! turn by `abort_ladder` (which resumes at once), and the API table lists no stop endpoint. So
-//! a test drives the one state function, exactly as the forced rung is driven, and this story owns
-//! the way back.
+//! from `idle` by `evict`, `idle_stop` and `drain`, and the API table lists no stop endpoint. So a test drives
+//! the one state function and this file owns the way back.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,9 +12,7 @@ use std::time::Duration;
 use axum::http::Method;
 use holosmith::backend::{Step, StubBackend};
 use holosmith::config::Config;
-use holosmith::http::error::{
-    CAP_REACHED, NOT_FOUND, SESSION_IDLE, SESSION_RUNNING, SESSION_STARTING, SESSION_STOPPED,
-};
+use holosmith::http::error::{CAP_REACHED, NOT_FOUND, SESSION_IDLE, SESSION_STARTING};
 use holosmith::http::{self, AppState, Guards, RouteKind};
 use holosmith::sessions::state::{Transitioner, Trigger};
 use holosmith::sessions::{Session, Status};
@@ -32,8 +28,6 @@ const GRACE: Duration = Duration::from_millis(100);
 const ORIGIN: &str = "http://localhost:8080";
 
 const BODY: &str = r#"{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}"#;
-
-const PROMPT: &str = r#"{"prompt":"read the app shell"}"#;
 
 async fn post_create(addr: SocketAddr, key: &str) -> Response {
     let text = format!(
@@ -51,26 +45,6 @@ async fn post_resume(addr: SocketAddr, id: &str) -> Response {
         "POST /api/sessions/{id}/resume HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
          Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: 0\r\n\
          Connection: close\r\n\r\n"
-    );
-    request(addr, &text).await
-}
-
-async fn post_prompt(addr: SocketAddr, id: &str) -> Response {
-    let text = format!(
-        "POST /api/sessions/{id}/prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
-         Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n{PROMPT}",
-        PROMPT.len()
-    );
-    request(addr, &text).await
-}
-
-async fn post_with_body(addr: SocketAddr, path: &str, body: &str) -> Response {
-    let text = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
-         Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n{body}",
-        body.len()
     );
     request(addr, &text).await
 }
@@ -307,14 +281,6 @@ async fn a_resume_is_refused_with_the_states_own_code() {
         SESSION_IDLE,
     );
 
-    // `running`: a turn is live, and a resume would provision over it.
-    assert_eq!(post_prompt(idle_served.addr, &idle_id).await.status, 202);
-    wait_status(&idle_state, &idle_id, Status::Running).await;
-    assert_envelope(
-        &post_resume(idle_served.addr, &idle_id).await,
-        409,
-        SESSION_RUNNING,
-    );
     idle_served.finish().await.expect("a clean shutdown");
 
     // `starting`: the slow stub leaves a create provisioning for a minute.
@@ -371,35 +337,6 @@ async fn a_resume_at_the_cap_is_refused_and_leaves_the_session_stopped() {
     );
     assert_eq!(row(&state, &stopped_id).status, Status::Stopped);
     assert!(row(&state, &stopped_id).stopped_at.is_some());
-    served.finish().await.expect("a clean shutdown");
-}
-
-#[tokio::test]
-async fn prompt_steer_and_abort_on_a_stopped_session_are_session_stopped() {
-    // The refusals the page's resume-and-retry hangs off (spec item 8).
-    let dir = TempDir::new("resume-stopped-refusals");
-    let state = with_stub(state_in(&dir, Config::default()), fast_stub());
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-    let id = created_id(&post_create(served.addr, "resume-stopped-refusals").await);
-    wait_status(&state, &id, Status::Idle).await;
-    drive(&state, &id, Trigger::IdleStop, None).await;
-
-    assert_envelope(&post_prompt(served.addr, &id).await, 409, SESSION_STOPPED);
-    assert_envelope(
-        &post_with_body(
-            served.addr,
-            &format!("/api/sessions/{id}/steer"),
-            r#"{"guidance":"too late"}"#,
-        )
-        .await,
-        409,
-        SESSION_STOPPED,
-    );
-    assert_envelope(
-        &post_with_body(served.addr, &format!("/api/sessions/{id}/abort"), "").await,
-        409,
-        SESSION_STOPPED,
-    );
     served.finish().await.expect("a clean shutdown");
 }
 

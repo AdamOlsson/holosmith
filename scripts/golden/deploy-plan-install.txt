@@ -2,7 +2,7 @@ deploy: mode: install
 deploy: build: skipped (the artifact is --binary's, so nothing was built: @ARTIFACT@)
 deploy: preflight: ok <preflight>
 deploy: images: skipped (a hub builds no images: it runs no containers, so there is nothing for it to build)
-deploy: tree: changed (a plan: 8 writes under @NEW_TREE@ and beside the config)
+deploy: tree: changed (a plan: 7 writes under @NEW_TREE@ and beside the config)
 deploy: release: changed (a plan: releases/@TAG@/holosmith, from this artifact (sha256 @DIGEST@))
 deploy: switch: changed (a plan: current -> releases/@TAG@)
 deploy: enable: changed (a plan: systemctl --user daemon-reload; systemctl --user enable --now holosmith.service)

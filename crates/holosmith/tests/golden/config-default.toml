@@ -23,11 +23,9 @@ network_default = false
 max_live_sessions = 3
 project_backup = false
 idle_stop_min = 30
-abort_grace = "10s"
 min_free_gb = 20
 session_disk_soft_gb = 20
 stopped_ttl_days = 7
-history_window = 50
 keep_releases = 5
 
 [merge]

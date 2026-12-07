@@ -93,10 +93,10 @@ pub enum Check {
     Proxy,
     /// Whether the configured agent image runs the pinned pi.
     Image,
-    /// Whether `openssl` runs, which the Web Push sender needs and nothing on the request path does.
+    /// Whether `openssl` runs, which `holosmith proxy key` needs (ADR-0048, ADR-0071).
     ///
     /// It is in this enum because it is reported like every other machine question and only `doctor` asks it: no
-    /// startup check runs it, because a missing notification channel must not refuse a boot (ADR-0071's D9).
+    /// startup check runs it, because a machine whose `holosmith proxy key` cannot run must still boot (ADR-0071's D9).
     Openssl,
     /// Whether the key this machine stores for a tool still answers, one finding per [`crate::key::TOOLS`] row.
     ///
@@ -292,7 +292,7 @@ impl fmt::Display for Finding {
 /// `git` and `df` are the startup check's and `df` is the disk floor's, on both request paths
 /// `du` is the per-session soft cap's watchdog, which is neither a request path nor a
 /// startup check — so the value rides here because this is the one place a test can own a program. `openssl` is
-/// the Web Push sender's, a background task's program like `du`, and it is here for the same reason.
+/// the key proxy's certificate reader and the forwarding hop's TLS client, and it is here for the same reason.
 /// `tailscale` is machine-to-machine trust's: the whois both listeners run on a request path, which a
 /// test can only stand in for by naming a shim.
 #[derive(Debug, Clone)]
@@ -311,7 +311,7 @@ impl Default for Tools {
             git: PathBuf::from("git"),
             df: PathBuf::from(crate::disk::DF),
             du: PathBuf::from(crate::quota::DU),
-            openssl: PathBuf::from(crate::push::OPENSSL),
+            openssl: PathBuf::from(crate::relay::OPENSSL),
             tailscale: PathBuf::from(crate::trust::PROGRAM),
         }
     }

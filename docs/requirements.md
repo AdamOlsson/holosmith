@@ -15,7 +15,7 @@ and a fresh machine's default is `both` — so `--role hub` on one builds no ima
 | git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree` |
 | a provider key | `opencode-go` (the default), `anthropic`, `openai` and nine more — a name it does not know is refused with the full list |
 | free space | `min_free_gb` (default **20** GB) on the data root: checked before a boot and before a create |
-| openssl | the deploy generates the Web Push key pair with it, and the notification sender uses it |
+| openssl | `holosmith proxy key` reads a provider's certificate through it, because the artifact is static and has no TLS stack |
 
 Optional, for reaching the machine from other devices:
 

@@ -1,13 +1,12 @@
 //! The sessions collection: `POST /api/sessions` validates the body, writes one `starting` row and
 //! answers 202 (ADR-0012); `GET /api/sessions` answers every row in the repository's own
 //! order together with the machine's network default (ADR-0017); `GET /api/sessions/{id}`
-//! answers one row, which is what the session screen opens with; and
-//! `POST /api/sessions/{id}/prompt` starts a turn and answers 202 with the now-`running` row
-//! `POST /api/sessions/{id}/abort` accepts an abort and answers 202 with the row while the
-//! ladder ends the turn off-request; `POST /api/sessions/{id}/steer` hands guidance to the
-//! running turn and records it as the event the transcript reads; and
+//! answers one row, which is what the session screen opens with;
 //! `POST /api/sessions/{id}/resume` brings a stopped (or failed) session back through the provisioner
-//! and `DELETE /api/sessions/{id}` removes a session once its uncommitted work is safe
+//! and `DELETE /api/sessions/{id}` removes a session once its uncommitted work is safe.
+//!
+//! There is no prompt, abort or steer: typing reaches a session through its terminal's one WebSocket
+//! (ADR-0138), and the turn the server used to run has no producer (ADR-0147).
 //!
 //!
 //! The body is parsed by hand rather than through `axum::Json<T>`: that extractor rejects a bad
@@ -30,31 +29,16 @@ use serde_json::Value;
 use crate::backend::SessionBackend;
 use crate::backup::Backups;
 use crate::clock;
-use crate::deleter;
-use crate::events::NewEvent;
 use crate::http::app::AppState;
 use crate::http::error::{ApiError, internal};
 use crate::key;
-use crate::ladder;
 use crate::sessions::activity;
 use crate::sessions::state::{StateError, Trigger};
-use crate::sessions::{NewSession, RepoError, Session, SessionTurn, Status, TurnGeneration};
+use crate::sessions::{NewSession, RepoError, Session, Status};
 use crate::worktree::{Refusal, Retained};
 
 /// The header a create's idempotency key travels in.
 const KEY_HEADER: &str = "idempotency-key";
-
-/// What a prompt is refused with: the sentence names the request, because an envelope that reads
-/// like another endpoint's is how a client builder picks the wrong branch.
-const NOT_IDLE_PROMPT: &str = "the session is not idle, so it cannot be prompted";
-
-/// What an abort is refused with. `abort` is the one request that needs a *running* turn, so a
-/// session in any other state is refused rather than answered with a 202 that does nothing
-/// (spec item 16: abort stops a turn, and there is no turn otherwise).
-const NOT_RUNNING_ABORT: &str = "the session is not running, so it has no turn to abort";
-
-/// What a steer is refused with, for the same reason: guidance belongs to a turn that is running.
-const NOT_RUNNING_STEER: &str = "the session is not running, so there is no turn to steer";
 
 /// What a resume is refused with. The transition table has exactly two `resume` rows — from `stopped`
 /// and from `error` — so those are the two states that accept one.
@@ -68,14 +52,6 @@ const NOT_RESUMABLE: &str =
 /// (ADR-0019) rather than a panic on a path a future row could open.
 const NOT_DELETABLE: &str = "the session is in a state that cannot be deleted";
 
-/// The event a steer is recorded as (ADR-0021), under the name it has with every other kind:
-/// `<subject>.<verb>`, like `turn.start`, and the subject is the turn, because the operator's guidance
-/// is something that happened *to a turn* rather than a message the agent produced. The payload is
-/// `{"text": "…"}` — no message id, because a steer is one frame that is never continued or replaced,
-/// so the block the renderer draws has nothing to be keyed by. The name lives in [`crate::events`];
-/// this is an import so the handler reads a word, not a literal.
-use crate::events::TURN_STEER;
-
 /// How many characters a key may hold. Generous for a UUID, small enough that the unique column
 /// cannot become a payload.
 const MAX_KEY_CHARS: usize = 200;
@@ -88,22 +64,6 @@ pub const EVICTED: &str = "evicted";
 
 /// The body's fields, exactly: any other key is `unknown_field`.
 const FIELDS: [&str; 4] = ["project", "model", "thinking", "network"];
-
-/// A prompt's body: one field, exactly, and a body that is anything else is `bad_body` (D1). No
-/// length cap beyond axum's own 2 MiB: the spec sets none, and a cap would be an invented number.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PromptBody {
-    prompt: String,
-}
-
-/// A steer's body: one `guidance` string and nothing else. The word is the composer's own
-/// field name and the glossary's **Steer**, so the page and the API say the same thing.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SteerBody {
-    guidance: String,
-}
 
 const MAX_MODEL_CHARS: usize = 128;
 
@@ -545,7 +505,7 @@ async fn evict_one(state: &AppState) -> bool {
     // The row is `stopped`, which is what frees the slot, so the create must not wait for the
     // container: spec item 7's rule (an answer never waits for container work) applies here exactly
     // as it does to provisioning. The order still holds — the row moved first — and the stop is best
-    // effort in a task of its own, like the ladder's second rung, with the same "a container that
+    // effort in a task of its own, like the sweeper's stop, with the same "a container that
     // outlived its row is still deletable" reason.
     // The stopper, not the backend: spec item 6's flag is written before the stop, so the exit this
     // produces reads as one we asked for.
@@ -746,198 +706,6 @@ fn one_locked(state: &AppState, id: &str) -> Result<Option<Session>, ApiError> {
         .map_err(|error| internal("get", error))
 }
 
-/// The row **and the turn it is running**, read in one statement.
-///
-/// What an abort, a delete or a quota stop needs before it may name a turn: "the session is `running`"
-/// and "which turn" are one question, and two reads would let a prompt land between them and answer
-/// the state of one turn with the identity of the next (ADR-0020).
-fn turn_locked(state: &AppState, id: &str) -> Result<Option<SessionTurn>, ApiError> {
-    let database = state
-        .database
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    database
-        .sessions()
-        .turn(id)
-        .map_err(|error| internal("turn", error))
-}
-
-/// A prompt's body: the one field, non-empty. Anything else — a non-object, a missing or empty
-/// `prompt`, a second field — is `bad_body` (D1).
-fn parse_prompt(bytes: &[u8]) -> Result<String, ApiError> {
-    let body: PromptBody = serde_json::from_slice(bytes).map_err(|_| ApiError::bad_prompt())?;
-    if body.prompt.trim().is_empty() {
-        return Err(ApiError::bad_prompt());
-    }
-    Ok(body.prompt)
-}
-
-/// Answer `POST /api/sessions/{id}/prompt`: 202 and the row, now `running`, or ADR-0008's envelope.
-///
-/// The decisions are in this order, and each one can only be reached by passing the ones above it:
-/// the body (`bad_body`), the row (`not_found`), the state (`not_in_state` — one code per state, D2), and
-/// the transition itself. The transition is the [table's](crate::sessions::state), applied by the one
-/// function that applies it; a lost race — the row moved between the read and the apply — is refused
-/// with the code of the state it moved to, so a client never gets a 202 for a session that is not
-/// running (D3).
-///
-/// The row moves **before** the answer and before any event (D4): the body is refetched after the
-/// transition, so a client that acts on the 202 finds `running`, and the turn runner is spawned only
-/// once the answer is built, so no response waits for a turn.
-pub async fn prompt(state: &AppState, id: &str, body: Result<Bytes, BytesRejection>) -> Response {
-    let body = match body {
-        Ok(body) => body,
-        // Every rejection — a body hyper could not buffer, or one over axum's 2 MiB default — is
-        // `bad_body`, the same rule the create follows.
-        Err(_) => return ApiError::bad_prompt().into_response(),
-    };
-    let prompt = match parse_prompt(&body) {
-        Ok(prompt) => prompt,
-        Err(error) => return error.into_response(),
-    };
-    // A draining machine starts no turn whatever this session's state is, and the refusal comes before the row
-    // is read so it is one sentence rather than a state's. `503` and not `409` is the operator's answer:
-    // the page must not offer to resume-and-retry a session the drain itself just stopped.
-    if state.drain.is_draining() {
-        return ApiError::draining().into_response();
-    }
-    let current = match one_locked(state, id) {
-        Ok(Some(session)) => session,
-        Ok(None) => return ApiError::unknown_session().into_response(),
-        Err(error) => return error.into_response(),
-    };
-    // Refused before the transition is asked for, so the code names the state the client can see
-    // rather than the state the table happened to find.
-    if current.status != Status::Idle {
-        return ApiError::not_in_state(current.status, NOT_IDLE_PROMPT).into_response();
-    }
-    // The turn the prompt just took, read from the transitioner's own answer rather than from a second
-    // query: the runner carries it, and it is what keeps the ladder a timeout spawns about this turn
-    // (ADR-0020).
-    let turn = match apply_prompt(state, id).await {
-        Ok(turn) => turn,
-        Err(error) => return error.into_response(),
-    };
-    // The row is `running` now, so the turn is started **before** anything else can fail: a refetch
-    // that failed would otherwise leave a `running` row whose turn never began. The abort ladder
-    //  can end such a row, which is why this order is defensible rather than merely fast.
-    // The row the runner is handed is the one read above with the status the table has just written;
-    // the refetch only improves the 202's body.
-    let mut running = current;
-    running.status = Status::Running;
-    running.status_reason = None;
-    if let Ok(Some(row)) = one_locked(state, id) {
-        running = row;
-    }
-    state.turner().spawn(running.clone(), prompt, turn);
-    (StatusCode::ACCEPTED, Json(running)).into_response()
-}
-
-/// Answer `POST /api/sessions/{id}/abort`: 202 and the row as it stands, or ADR-0008's envelope.
-///
-/// Two decisions, in this order: the row (`not_found`), then the state — only a `running` session
-/// has a turn to abort, and every other state is `409 session_<state>`, `idle` included (,
-/// ADR-0020). Nothing is parsed: the request has no body, and a client that sends one is ignored
-/// rather than refused, because no field of it could change what an abort does.
-///
-/// The ladder runs **off** the request's task, so the 202 means "accepted": progress arrives as
-/// `session.status` events (spec item 16), and the body is the row as it stands — `running` — not a
-/// promise about the state it will hold. A second abort racing the first is refused by the state
-/// check, or climbs a ladder whose rungs are both already spent.
-///
-/// **The row and its turn are one read**, and the turn is what the climb is asked for: a ladder that
-/// starts after the row has moved on finds that out before it asks the agent anything and does nothing
-/// (ADR-0020).
-pub async fn abort(state: &AppState, id: &str) -> Response {
-    let current = match turn_locked(state, id) {
-        Ok(Some(row)) => row,
-        Ok(None) => return ApiError::unknown_session().into_response(),
-        Err(error) => return error.into_response(),
-    };
-    if current.session.status != Status::Running {
-        return ApiError::not_in_state(current.session.status, NOT_RUNNING_ABORT).into_response();
-    }
-    // Spawned after the decision and before the answer is built, so no response ever waits for a
-    // grace period — and so a ladder that fired instantly still answers the row it was given.
-    state
-        .ladder()
-        .spawn(current.session.clone(), current.turn, ladder::FORCED_ABORT);
-    (StatusCode::ACCEPTED, Json(current.session)).into_response()
-}
-
-/// A steer's one field, non-empty after trimming. Anything else — a non-object, a missing or blank
-/// `guidance`, a second field — is `bad_body` with the steer's own sentence (ADR-0008).
-fn parse_steer(bytes: &[u8]) -> Result<String, ApiError> {
-    let body: SteerBody = serde_json::from_slice(bytes).map_err(|_| ApiError::bad_steer())?;
-    if body.guidance.trim().is_empty() {
-        return Err(ApiError::bad_steer());
-    }
-    Ok(body.guidance)
-}
-
-/// Answer `POST /api/sessions/{id}/steer`: 202 and the row, or ADR-0008's envelope.
-///
-/// The order is the decision (ADR-0021): the body (`bad_body`), the row (`not_found`), the state
-/// (`409 session_<state>` — only a running turn can take guidance), the agent, the record. The agent
-/// comes before the record because the transcript must show what was **delivered**, not what was
-/// attempted; a backend that cannot deliver the guidance answers `500 internal`, because the client
-/// can fix neither the backend nor a turn that stopped underneath it.
-///
-/// A steer changes no state: the transition table has no row for it, so this handler never asks for
-/// one. What it does do is move `last_active_at` — the acceptance names prompt, settle and steer
-/// — and append the `turn.steer` frame the transcript renders.
-pub async fn steer(state: &AppState, id: &str, body: Result<Bytes, BytesRejection>) -> Response {
-    let body = match body {
-        Ok(body) => body,
-        Err(_) => return ApiError::bad_steer().into_response(),
-    };
-    let guidance = match parse_steer(&body) {
-        Ok(guidance) => guidance,
-        Err(error) => return error.into_response(),
-    };
-    let current = match one_locked(state, id) {
-        Ok(Some(session)) => session,
-        Ok(None) => return ApiError::unknown_session().into_response(),
-        Err(error) => return error.into_response(),
-    };
-    if current.status != Status::Running {
-        return ApiError::not_in_state(current.status, NOT_RUNNING_STEER).into_response();
-    }
-    if let Err(error) = state.backend.steer(&current, &guidance).await {
-        // The turn may have ended between the read and the call, which is an ordinary race; a
-        // backend that does not implement steering is a deployment mistake. Neither is something the
-        // client can act on differently, so both are the fixed 500 — and `internal` is what logs the
-        // error, once.
-        return internal("steer", error).into_response();
-    }
-    activity::touch(&state.database, &current.id);
-    record_steer(state, &current.id, &guidance).await;
-    (StatusCode::ACCEPTED, Json(current)).into_response()
-}
-
-/// Append the `turn.steer` frame, so the transcript can show what was delivered and when.
-///
-/// A failed append means the writer has stopped, which in a served process means the process is
-/// going down; the loss is logged and the request still answers 202, because the guidance reached the
-/// agent and the record of it is the report rather than the act.
-async fn record_steer(state: &AppState, id: &str, guidance: &str) {
-    let payload = serde_json::json!({ "text": guidance }).to_string();
-    let event = NewEvent {
-        session_id: id.to_string(),
-        kind: TURN_STEER.to_string(),
-        payload,
-        created_at: clock::unix_now(),
-    };
-    if let Err(error) = state.events.append(event).await {
-        tracing::warn!(
-            target: "holosmith::http::sessions",
-            session = id,
-            %error,
-            "a steer's event was not queued"
-        );
-    }
-}
-
 /// Answer `POST /api/sessions/{id}/resume`: 202 and the row, now `starting`, or ADR-0008's envelope.
 ///
 /// The decisions run in this order: the row (`not_found`), the state (the table's two `resume` rows are
@@ -956,9 +724,7 @@ async fn record_steer(state: &AppState, id: &str, guidance: &str) {
 /// worktree path are what a stop left alone (spec item 15).
 pub async fn resume(state: &AppState, id: &str) -> Response {
     // A resume provisions a container and starts a session, which is the thing a drain exists to prevent — so it
-    // is refused first, before the row is read. The abort ladder's own way back is untouched: it resumes
-    // through the provisioner rather than through this handler, so a turn the drain is waiting for can still be
-    // ended and brought back.
+    // is refused first, before the row is read.
     if state.drain.is_draining() {
         return ApiError::draining().into_response();
     }
@@ -1076,20 +842,19 @@ pub async fn delete(state: &AppState, id: &str, query: RawQuery) -> Response {
 ///    that state answers 202 and re-runs the removal, which is how a removal that failed half way is
 ///    retried; a request after the row is gone is `not_found`. Both are deterministic on the row a
 ///    client can see.
-/// 2. **The turn**, if the session is running: the ladder's [`Ladder::end_turn`](crate::ladder) with
-///    the reason `deleted`. The snapshot must not race an agent that is still writing files, and the
-///    end is bounded by `abort_grace` — a delete is the one request allowed to wait for a turn, and
-///    only because the alternative is discarding work it did not snapshot.
-/// 3. **The snapshot**, which is why this endpoint can answer `409 unsaved_work` at all: the row is
-///    still whatever step 2 left it, so a refused snapshot leaves nothing half-done. `?force=true`
+/// 2. **The snapshot**, which is why this endpoint can answer `409 unsaved_work` at all: the row is
+///    still as step 1 read it, so a refused snapshot leaves nothing half-done. `?force=true`
 ///    forgives the failure but does not skip the attempt — spec item 9 says the snapshot runs before
 ///    a delete, and a caller asking to force has already been told it fails.
-/// 4. **The transition** (`any + delete → deleting`), the answer, and then the removal off the
+/// 3. **The transition** (`any + delete → deleting`), the answer, and then the removal off the
 ///    request's task. From here the client has a `deleting` row and the 202 never waits for a
 ///    `docker rm`.
 ///
-/// A `deleting` row is the one state no other request in this file accepts, so a delete cannot race
-/// a prompt, an abort or a resume: those are refused with `409 session_deleting`.
+/// A delete has no turn to end first: nothing produces `running` any more (ADR-0147), and the agent's own
+/// work is on the terminal it is attached to.
+///
+/// A `deleting` row is the one state no other request in this file accepts, so a delete cannot race a
+/// resume: that is refused with `409 session_deleting`.
 ///
 /// **`landed`** is the one thing that changes the keep-rule's answer, and only for the merge's rule 5
 /// when it is `Some(commit)`, the request that is asking is the one that measured that commit and
@@ -1101,39 +866,20 @@ pub(crate) async fn deletion(
     force: bool,
     landed: Option<&str>,
 ) -> Result<DeleteAnswer, ApiError> {
-    let mut current = match turn_locked(state, id) {
+    let current = match one_locked(state, id) {
         Ok(Some(row)) => row,
         Ok(None) => return Err(ApiError::unknown_session()),
         Err(error) => return Err(error),
     };
-    if current.session.status == Status::Deleting {
+    if current.status == Status::Deleting {
         // Already asked, not yet removed: answer the row the client can see and give the removal
         // another run. No snapshot and no second event — the point of no return was crossed by the
         // request that moved the row here.
-        let retained = retained_for(state, &current.session, landed).await;
-        state
-            .deleter()
-            .spawn(current.session.clone(), retained.clone());
-        return Ok(DeleteAnswer::of(current.session, &retained));
+        let retained = retained_for(state, &current, landed).await;
+        state.deleter().spawn(current.clone(), retained.clone());
+        return Ok(DeleteAnswer::of(current, &retained));
     }
-    if current.session.status == Status::Running {
-        let ending = state
-            .ladder()
-            .end_turn(&current.session, current.turn, deleter::DELETED)
-            .await;
-        tracing::info!(
-            target: "holosmith::http::sessions",
-            session = id,
-            ending = %ending,
-            "the running turn's ending, asked for before the session is deleted"
-        );
-        // The row the snapshot and the backend are handed is the one the turn's end left behind,
-        // not the `running` row read above: its reason and its state are what the removal is about.
-        if let Ok(Some(row)) = one_locked(state, id) {
-            current.session = row;
-        }
-    }
-    complete_deletion(state, current.session, Trigger::Delete, force, landed).await
+    complete_deletion(state, current, Trigger::Delete, force, landed).await
 }
 
 /// The delete flow's **second half**, from a row nobody's turn is running to the spawned removal: the
@@ -1148,8 +894,7 @@ pub(crate) async fn deletion(
 /// be wrong about somebody's work.
 ///
 /// `trigger` is the only thing the two callers do not share, and it is the difference between a request and a
-/// policy: [`Trigger::Delete`] admits any row (a request may end a turn first, which `deletion` does before
-/// calling this), while [`Trigger::Expire`] admits `stopped` only — so a row the operator resumed in the window
+/// policy: [`Trigger::Delete`] admits any row, while [`Trigger::Expire`] admits `stopped` only — so a row the operator resumed in the window
 /// is refused by the table rather than removed under them (ADR-0016, ADR-0070).
 ///
 /// The snapshot's failure is [`ApiError::unsaved_work`] for both: the request answers the `409` that names
@@ -1290,48 +1035,6 @@ pub(crate) fn force_requested(query: Option<&str>) -> bool {
         .unwrap_or_default()
         .split('&')
         .any(|pair| pair == "force=true")
-}
-
-/// Move the row to `running`, or the refusal to answer, and answer the turn the prompt took.
-///
-/// The table is the authority (ADR-0016); the read above only chose the fast refusal. A lost race is
-/// retried **once**: if the row is `idle` again, the turn that won has already settled and the
-/// prompt is legal now, so a client is not refused for a session that is idle the instant it asks.
-/// A row that is gone is `not_found`, and any other state is refused with its own code.
-///
-/// The generation is the transitioner's answer and not a second read: the prompt that moved the row
-/// carries the turn it took, and that number is what the ladder a timeout spawns is about (ADR-0020).
-async fn apply_prompt(state: &AppState, id: &str) -> Result<TurnGeneration, ApiError> {
-    for _ in 0..2 {
-        match state.transitioner().apply(id, Trigger::Prompt, None).await {
-            Ok(applied) => return Ok(applied.turn),
-            // The row moved but its event did not reach the writer — a process on its way down.
-            // The row is what a client acts on, so this is the prompt succeeding, not failing; the
-            // turn it took is read back, because the answer that would have carried it went with the
-            // event.
-            Err(StateError::Unreported(_)) => {
-                return match turn_locked(state, id)? {
-                    Some(row) => Ok(row.turn),
-                    None => Err(ApiError::unknown_session()),
-                };
-            }
-            Err(StateError::Illegal { .. }) => {}
-            Err(StateError::UnknownSession(_)) => return Err(ApiError::unknown_session()),
-            Err(error) => return Err(internal("prompt", error)),
-        }
-        match one_locked(state, id) {
-            Ok(Some(session)) if session.status == Status::Idle => continue,
-            Ok(Some(session)) => {
-                return Err(ApiError::not_in_state(session.status, NOT_IDLE_PROMPT));
-            }
-            Ok(None) => return Err(ApiError::unknown_session()),
-            Err(error) => return Err(error),
-        }
-    }
-    // Two races in a row, the last of which left the row `idle`: a third attempt would be a loop
-    // around a state that keeps moving, and no state code would be true. The fixed sentence is the
-    // honest answer (ADR-0008).
-    Err(ApiError::internal())
 }
 
 #[cfg(test)]
@@ -1527,38 +1230,6 @@ mod tests {
         );
     }
 
-    /// a steer's body is one non-empty `guidance`, and the sentence it is refused with is
-    /// its own — the code is shared with a prompt's `bad_body`, which is the point of ADR-0008.
-    #[test]
-    fn a_steer_body_is_one_non_empty_guidance_and_nothing_else() {
-        assert_eq!(
-            parse_steer(br#"{"guidance":"and the lexer too"}"#).expect("the body parses"),
-            "and the lexer too"
-        );
-        for text in [
-            "",
-            "not json",
-            "[]",
-            "null",
-            "42",
-            "{}",
-            r#"{"guidance":""}"#,
-            r#"{"guidance":"   "}"#,
-            r#"{"guidance":42}"#,
-            r#"{"guidance":null}"#,
-            r#"{"guidance":"g","extra":1}"#,
-            r#"{"text":"a steer"}"#,
-        ] {
-            let error = refusal(parse_steer(text.as_bytes()));
-            assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text:?}");
-            assert_eq!(error.body.code, BAD_BODY, "{text:?}");
-            assert!(
-                error.body.message.contains("guidance"),
-                "the sentence must name the steer's own field: {text:?}"
-            );
-        }
-    }
-
     /// a delete's only query is `force=true`, and everything else fails safe.
     #[test]
     fn force_is_the_literal_force_true_and_nothing_else() {
@@ -1589,31 +1260,6 @@ mod tests {
             Some("force=false&force=false"),
         ] {
             assert!(!force_requested(query), "{query:?}");
-        }
-    }
-
-    #[test]
-    fn a_prompt_body_is_one_non_empty_prompt_and_nothing_else() {
-        assert_eq!(
-            parse_prompt(br#"{"prompt":"fix the parser"}"#).expect("the body parses"),
-            "fix the parser"
-        );
-        for text in [
-            "",
-            "not json",
-            "[]",
-            "null",
-            "42",
-            "{}",
-            r#"{"prompt":""}"#,
-            r#"{"prompt":42}"#,
-            r#"{"prompt":null}"#,
-            r#"{"prompt":"p","extra":1}"#,
-            r#"{"prompt":"p","model":"m"}"#,
-        ] {
-            let error = refusal(parse_prompt(text.as_bytes()));
-            assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text:?}");
-            assert_eq!(error.body.code, BAD_BODY, "{text:?}");
         }
     }
 

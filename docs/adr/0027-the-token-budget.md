@@ -1,5 +1,7 @@
 # The token budget counts a column the writer adds to, and the runner is what trips it
 
+**Its subject is gone (ADR-0147):** there is no turn to bound; the columns stay because migrations are forward-only.
+
 **Superseded in part by ADR-0146:** the tally has no source and the ceiling has no tally. The counts arrived as
 `message.end`'s `usage`, that key retired with the transcript's records, so `usage_in`/`usage_out` stop being added to
 and `max_session_tokens` is gone from the config — along with `Turn::over_budget`, the runner's poll and

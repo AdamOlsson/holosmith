@@ -1,5 +1,9 @@
 # The hub forwards from two places, and a host name is a path segment
 
+**Amended by ADR-0147:** the `abort_grace` this file budgets for on a forwarded `DELETE` is gone. A delete ends no turn
+(nothing produces `running`), so the peer answers after its snapshot; the timeout's numbers stay as they are, because the
+merge's five git children are what need the ceiling.
+
 This is where one origin starts reaching more than one machine. Item 3 says the hub's **preview** listener forwards
 `/<host>/<id>/*` "to that machine's preview listener over the Tailnet, including WebSocket upgrades", and that local
 sessions use the name `local`. Item 16's second bullet says preview routing for non-hub machines "is in item 3".

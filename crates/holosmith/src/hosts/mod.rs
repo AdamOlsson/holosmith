@@ -36,7 +36,7 @@ use crate::preflight::Tools;
 /// The lowest port a registry row may name that is not its own scheme's default.
 ///
 /// Item 4 asks for "the port in an allowed range" and names no number, so this is a **constant** and not a config
-/// key — item 11's `push::LONG_TURN` is the precedent for "a policy the spec names and no key spells". The range is
+/// key — the idle stop's `idle_stop_min` is the precedent for "a policy the spec names and a key spells". The range is
 /// the unprivileged one, plus each scheme's own default (80/443): a tailnet host answers on 443 because that is the
 /// port Tailscale's certificate is for, so a rule that refused it would make `https://box.tail1234.ts.net` legal
 /// only when the port is left out — the same URL with two answers.

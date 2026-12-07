@@ -42,7 +42,7 @@ import {
   type Candidate,
   type Report,
 } from "../src/service.ts";
-import { SERVICE_PATH } from "../src/push.ts";
+import { SERVICE_PATH } from "../src/service.ts";
 
 // The commit a promotion would make live, as the candidate route answers it.
 const CANDIDATE: Candidate = {

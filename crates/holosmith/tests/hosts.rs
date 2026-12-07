@@ -45,7 +45,7 @@ const ORIGIN: &str = "http://localhost:8080";
 const LOCAL_ROW: &str = "thisbox";
 
 /// A healthy payload, spelled exactly as `/api/health` answers one.
-const PAYLOAD: &str = r#"{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"preview_origin":"http://localhost:8081","application_server_key":null}"#;
+const PAYLOAD: &str = r#"{"name":"holosmith","version":"verify","role":"server","uptime_s":0,"preview_origin":"http://localhost:8081","machine_name":"local","draining":false}"#;
 
 /// The four headers a mutating request needs (ADR-0010) plus the host.
 const HEADERS: &[(&str, &str)] = &[

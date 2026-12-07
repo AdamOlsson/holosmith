@@ -618,9 +618,8 @@ impl Store {
 /// store lives one level below it — so the mode is set only when the parent did not exist, and an operator's own
 /// mode is left alone.
 ///
-/// `pub(crate)` because the VAPID pair lives in this directory too: [`crate::vapid::ensure`] creates it through this
-/// function and writes it through [`write_file`], so the two secrets cannot end up with two modes or two answers to
-/// "what may the directory be".
+/// `pub(crate)` because the deploy's tree phase creates this directory through the same call, so a store and a
+/// deploy cannot end up with two modes or two answers to "what may the directory be".
 pub(crate) fn create_directories(directory: &Path) -> io::Result<()> {
     let data_root = directory.parent();
     let created = data_root.is_some_and(|root| !root.exists());
@@ -652,8 +651,8 @@ pub(crate) fn empty_text() -> String {
 
 /// One secret written, mode 0600, through a temporary file in the same directory and one rename.
 ///
-/// Every writer of a file under `secrets/` goes through this: the key store's own writes, and the VAPID pair's single
-/// generation ([`crate::vapid::ensure`]). The temporary file is created 0600 and the final mode is set again after the
+/// Every writer of a file under `secrets/` goes through this: the key store's own writes, and nothing else since the
+/// VAPID pair retired (ADR-0147). The temporary file is created 0600 and the final mode is set again after the
 /// rename, so there is no window in which a secret is world-readable — and a reader watching the directory sees
 /// either nothing or a whole file.
 pub(crate) fn write_file(path: &Path, text: &str) -> Result<(), KeyError> {

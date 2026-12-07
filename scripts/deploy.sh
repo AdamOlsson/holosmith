@@ -1433,9 +1433,9 @@ phase_images() {
 
 # ---- smoke ----------------------------------------------------------------------------------------
 #
-# The candidate proven while this machine still serves the release it replaces: `holosmith smoke` creates a session, runs
-# one recorded turn and asserts the frames, so a candidate that fails it cannot serve anything and a promotion must not
-# switch to it (ADR-0081).
+# The candidate proven while this machine still serves the release it replaces: `holosmith smoke` creates a session,
+# launches it and asserts the terminal's first bytes and a clean exit, so a candidate that fails it cannot serve anything
+# and a promotion must not switch to it (ADR-0081).
 #
 # The child's three codes are mapped one to one, because they are three different facts: **0** the candidate passed;
 # **1** a measurement failed, which ends the run — nothing was drained, nothing was switched and nothing was written;
@@ -1449,7 +1449,7 @@ phase_images() {
 phase_smoke() {
   local status=0 said
   if [ "$dry_run" = 1 ]; then
-    say smoke skipped "a plan runs nothing: $bin is proven by a session, a recorded turn and the frames they assert, and a plan starts no container"
+    say smoke skipped "a plan runs nothing: $bin is proven by a session, its terminal's bytes and its exit, and a plan starts no container"
     return 0
   fi
   holosmith smoke --binary "$bin" --root "$data/smoke" || status=$?
@@ -1459,7 +1459,7 @@ phase_smoke() {
   said="$(printf '%s\n' "$output" | sed -n 's/^holosmith: smoke: //p' | head -1)"
   [ -n "$said" ] || said="$(first_line "$output")"
   case "$status" in
-    0) say smoke ok "the candidate ran a session, one recorded turn and the frames it asserts, under $data/smoke" ;;
+    0) say smoke ok "the candidate ran a session, its terminal's bytes and its exit, under $data/smoke" ;;
     1) failed smoke "the candidate failed its smoke test, so nothing was drained, nothing was switched and nothing was written: $said" ;;
     2) say smoke skipped "$said" ;;
     *) failed smoke "\`holosmith smoke\` answered $status, which is not one of its three codes: $said" ;;
@@ -1469,13 +1469,13 @@ phase_smoke() {
 # ---- drain ----------------------------------------------------------------------------------------
 #
 # The machine quiet before it is restarted: `holosmith drain` over the local unix socket — refuse new work, wait for the
-# turns that are running, stop the sessions that are only idle — and then say so. The socket is `<data>/run/drain.sock`,
+# sessions whose row says `running`, stop the sessions that are only idle — and then say so. The socket is `<data>/run/drain.sock`,
 # the one `serve` binds, and `--admin-dir` is how this run names it: a drain reads no config (`holosmith drain` accepts
 # `--config` and has no question for it), because a drain that had to parse the machine's file could not tell an
 # operator its socket path when the file is the thing that is broken.
 #
 # Three endings, and only one of them goes on. `result: drained` is the go-ahead: the machine stays draining until the
-# restart below, which is what clears it. `result: expired` is a turn that outlasted `--wait`, and it is a refusal
+# restart below, which is what clears it. `result: expired` is a running row that outlasted `--wait`, and it is a refusal
 # **before** anything is written or switched — with the sentence that says the machine keeps refusing new work and a
 # restart is what clears it (ADR-0084). A socket that does not answer at all is the drain not happening.
 #
@@ -1488,11 +1488,11 @@ phase_smoke() {
 phase_drain() {
   local status=0 result="" already=0
   if [ "$no_drain" = 1 ]; then
-    say drain skipped "--no-drain: the turns running on this machine were not stopped, and the restart below ends them where they are"
+    say drain skipped "--no-drain: the sessions running on this machine were not stopped, and the restart below ends them where they are"
     return 0
   fi
   if [ "$dry_run" = 1 ]; then
-    say drain skipped "a plan drains nothing: no turn was waited for and no session was stopped"
+    say drain skipped "a plan drains nothing: no running row was waited for and no idle session was stopped"
     return 0
   fi
   holosmith drain --wait "$wait" --admin-dir "$data/run" || status=$?
@@ -1507,13 +1507,13 @@ phase_drain() {
     if [ "$already" = 1 ]; then
       say drain changed "the machine was already draining, and this run joined that drain rather than waiting for a promotion that will not come: \`result: drained\`, so it stays draining until the restart below"
     else
-      say drain changed "the machine is quiet: \`result: drained\`, so no turn is running and every idle session is stopped — it stays draining until the restart below, which is what clears it"
+      say drain changed "the machine is quiet: \`result: drained\`, so no session is running and every idle session is stopped — it stays draining until the restart below, which is what clears it"
     fi
     drained=1
     return 0
   fi
   if [ "$result" = expired ]; then
-    failed drain "the drain's wait ran out with a turn still running, so nothing was written and nothing was switched: this machine keeps refusing new work and \`systemctl --user restart holosmith.service\` is what clears a drain"
+    failed drain "the drain's wait ran out with a session still running, so nothing was written and nothing was switched: this machine keeps refusing new work and \`systemctl --user restart holosmith.service\` is what clears a drain"
   fi
   failed drain "the drain did not happen, so nothing was written and nothing was switched: $(last_line "$output")"
 }
@@ -1521,20 +1521,18 @@ phase_drain() {
 # ---- tree -----------------------------------------------------------------------------------------
 #
 # The install tree: the root, the two directories beside the config when the account has none of them, the data root,
-# the secrets, the config, the key store, the Web Push key pair and the unit. Three of those are treated differently on
-# purpose, and the difference is the security property of this phase:
+# the secrets, the config, the key store and the unit. Two of those are treated differently on purpose, and the
+# difference is the security property of this phase:
 #
 #   * the **config** is this run's own rendering and is written when the bytes differ;
 #   * **keys.toml** holds every stored provider key and is never written over — created when absent, mode-repaired with
-#     `chmod`, and its bytes not even read;
-#   * **vapid.toml** is generated once, by `holosmith key vapid`, and never regenerated, because a new pair would stop
-#     every push subscription the machine already has.
+#     `chmod`, and its bytes not even read.
 #
 # The config's directory and the user manager's are the two items that are not under the root, and each is an item only
 # while it is absent: they are the operator's own directories, already there on a machine that has a session, and their
 # modes are not this run's to change.
 phase_tree() {
-  local wrote=0 body unit_body config_dir unit_dir unit keys vapid
+  local wrote=0 body unit_body config_dir unit_dir unit keys
 
   resolve_half tree
   config_value role tree
@@ -1599,18 +1597,6 @@ phase_tree() {
     detail "chmod 0600 $keys"
     if [ "$dry_run" = 0 ]; then
       chmod 0600 -- "$keys" || refuse "$keys cannot be made 0600"
-    fi
-  fi
-
-  # The Web Push key pair: absent is generated, a pair that is there is left byte for byte, and a file that is there and
-  # is not a pair is refused rather than replaced. All three are the child's, so this script makes no key material of
-  # its own.
-  vapid="$data/secrets/vapid.toml"
-  if [ ! -e "$vapid" ]; then
-    wrote=$((wrote + 1))
-    detail "openssl ecparam -name prime256v1 -genkey -noout -outform DER > <staged>; install -m 0600 <staged> $vapid"
-    if [ "$dry_run" = 0 ]; then
-      holosmith key vapid || failed tree "$(first_line "$output")"
     fi
   fi
 

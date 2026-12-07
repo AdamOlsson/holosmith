@@ -4,9 +4,9 @@
 //!
 //! - **The classifier is pure** — `classify`'s four cases are unit tests in `src/exit.rs`, where a
 //!   container would only be in the way.
-//! - **The flag, the record and the log need a database** — this file drives the three production stop
-//!   paths (the sweeper's, the create's eviction and the ladder's forced rung) and the three outcomes
-//!   (expected, clean, failed) through the server's own wiring.
+//! - **The flag, the record and the log need a database** — this file drives the production stop paths
+//!   (the sweeper's, the create's eviction and the one stopper) and the three outcomes (expected, clean,
+//!   failed) through the server's own wiring.
 //!
 //! **No test here starts a container.** The exit a real container produces cannot be observed in this
 //! build at all: the container runs detached (ADR-0036) until attaches pi's stdio, and `--rm`
@@ -22,16 +22,15 @@ use holosmith::clock;
 use holosmith::config::Config;
 use holosmith::exit::{Exits, LOG_FILE, PI_EXIT};
 use holosmith::http::{self, AppState};
-use holosmith::ladder::{FORCED_ABORT, Ladder};
 use holosmith::sessions::state::{Transitioner, Trigger};
-use holosmith::sessions::{NewSession, Session, SessionTurn, Status};
+use holosmith::sessions::{NewSession, Session, Status};
 use holosmith::stop::Stopper;
 use serde_json::Value;
 
 mod support;
 use support::{PATIENCE, Response, Served, TempDir, fast_stub, request, state_in, with_stub};
 
-/// The drain deadline a test gives `serve`, and the ladder's grace when a test wants rung 2 at once.
+/// The drain deadline a test gives `serve`.
 const GRACE: Duration = Duration::from_millis(100);
 
 const ORIGIN: &str = "http://localhost:8080";
@@ -65,16 +64,6 @@ fn row(state: &AppState, id: &str) -> Session {
     database
         .sessions()
         .get(id)
-        .expect("the row reads")
-        .expect("the session exists")
-}
-
-/// The row and the turn it is running: what a ladder is handed, and what it ends.
-fn turn(state: &AppState, id: &str) -> SessionTurn {
-    let database = state.database.lock().expect("the lock is not poisoned");
-    database
-        .sessions()
-        .turn(id)
         .expect("the row reads")
         .expect("the session exists")
 }
@@ -242,38 +231,6 @@ async fn the_eviction_records_the_flag() {
         "the eviction did not record that it was the server's"
     );
     served.finish().await.expect("a clean shutdown");
-}
-
-#[tokio::test]
-async fn the_forced_rung_records_the_flag() {
-    let dir = TempDir::new("exit-flag-forced");
-    let stub = fast_stub();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
-    let session = idle_session(&state, "exit-flag-forced").await;
-    drive(&state, &session.id, Trigger::Prompt, None).await;
-
-    // A grace of zero is spent before rung 1 runs, so the ladder goes straight to rung 2 — the forced
-    // stop the abort, the timeout and the budget all reach.
-    let ladder = Ladder::new(
-        state.backend.clone(),
-        Arc::clone(&state.database),
-        state.events.clone(),
-        Duration::ZERO,
-    );
-    let running = turn(&state, &session.id);
-    ladder
-        .end_turn(&running.session, running.turn, FORCED_ABORT)
-        .await;
-
-    assert_eq!(
-        row(&state, &session.id).status,
-        Status::Stopped,
-        "rung 2 did not move the row"
-    );
-    assert!(
-        flag(&state, &session.id),
-        "the forced rung did not record that it was the server's"
-    );
 }
 
 #[tokio::test]

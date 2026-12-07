@@ -1,5 +1,8 @@
 # Compaction is a per-session pass inside the database lock
 
+**Its subject is gone (ADR-0147):** compaction folded a message's deltas, and there are no deltas. The seq rule it
+depended on — strictly increasing with gaps — still holds.
+
 This is spec item 15's second sentence: for messages completed more than 24 hours ago, a compaction job
 replaces their delta rows with one `message.snapshot` taking the highest seq of the removed rows. The frame,
 the renderer and the seq counter already existed — ADR-0018 pinned the snapshot's payload and the page

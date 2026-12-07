@@ -1,5 +1,7 @@
 # A machine's name is its own config key, and a tap opens that machine's page
 
+**Its subject is gone (ADR-0147):** the settings screen was the per-machine notification rows, and both are gone.
+
 This is spec item 11's last bullet and two sentences of the **Roles** section ("a hub-only machine has no Docker and
 no sessions… the hub is the only thing the operator opens"), and its five acceptance bullets. Four values were
 missing, and every one of them is a *name*: what a machine calls itself in a payload, which machine a create names,
