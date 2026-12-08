@@ -59,9 +59,10 @@ pub const NETWORK: &str = "holosmith-selftest";
 pub struct Names {
     pub egress: String,
     pub key: String,
-    /// The MCP proxy. It is **not** joined to the probe's network by this test, and that is the point: it shares the
-    /// egress proxy's condition, so a session that asked for no internet access must reach neither — which makes
-    /// [`MCP_PROXY_TARGET`] one of the addresses nothing may answer on.
+    /// The MCP proxy. It is **not** joined to the probe's network by this test, and that is the point: a network nothing
+    /// is attached to must answer neither the egress proxy nor this one, which makes [`MCP_PROXY_TARGET`] one of the
+    /// addresses nothing may answer on. Which join puts it on a *session's* network is the file's rather than the
+    /// checkbox's (`DockerBackend::apply_mcp_proxy`), and the probe's network is nobody's session (ADR-0157).
     pub mcp: String,
     pub network: String,
 }
@@ -101,19 +102,20 @@ pub const PUBLIC: &str = "1.1.1.1:443";
 /// and not two with a comment.
 pub const PROXY_TARGET: &str = "egress-proxy:3128";
 
-/// The MCP proxy's alias, which **must not answer** on a network whose session asked for no internet access.
+/// The MCP proxy's alias, which **must not answer** on a network nothing is attached to.
 ///
-/// It is [`PROXY_TARGET`]'s second half rather than a third kind of target: `hs_mcp` is joined by the egress proxy's
-/// condition (`DockerBackend::apply_proxy`), so a probe that reached it would be proving that a tool's host is
-/// reachable with the checkbox off. ADR-0099 is why the container exists at all; this constant is why the boot
-/// measures it.
+/// It is [`PROXY_TARGET`]'s second half rather than a third kind of target: the probe's network is nobody's session, so
+/// `hs_mcp` is not on it either, and a probe that reached it would be proving that a tool's host is reachable with no
+/// file configuring it. The container exists so a session whose agent is configured with Linear can reach that host
+/// through it (ADR-0099, ADR-0157); this constant is why the boot measures it.
 pub const MCP_PROXY_TARGET: &str = "mcp-proxy:8090";
 
 /// The addresses that answer "a proxy, where nothing may": the egress proxy's alias and the MCP proxy's.
 ///
 /// A report that reached one of these is the wiring finding — a join that should not have happened — and anything else
-/// is the isolation one. Both are targets no session network with internet access off may reach, which is what makes
-/// the list a property of the checkbox rather than of one container.
+/// is the isolation one. Both are addresses no network with nothing joined to it may answer — the egress proxy's join
+/// is the row's checkbox and the MCP proxy's is `[linear] mcp`, and the probe makes neither — which is what makes the
+/// list a property of the probe's own network rather than of one container.
 pub const PROXY_TARGETS: [&str; 2] = [PROXY_TARGET, MCP_PROXY_TARGET];
 
 /// The key proxy's alias, which **must answer** on a session network (spec item 2).
@@ -492,8 +494,8 @@ pub fn decide(report: &Report, targets: &[String], names: &Names) -> Outcome {
 }
 
 /// Whether anything other than a proxy was reached — the question that decides which of the two `REACHED` sentences
-/// an operator reads, where "a proxy" is either of [`PROXY_TARGETS`]: the egress proxy and the MCP proxy share one
-/// condition, so both are wiring findings when they answer and neither is a leak.
+/// an operator reads, where "a proxy" is either of [`PROXY_TARGETS`]: no join makes either answer on the probe's own
+/// network, so both are wiring findings when they do and neither is a leak.
 ///
 /// The report's `reached` field is the probe's own words: `target verdict` pairs, comma-separated, in the order the
 /// probe printed them. The target is everything before the last space, because a target is `host:port` and a
@@ -574,8 +576,8 @@ mod tests {
             targets.contains(&MCP_PROXY_TARGET.to_string()),
             "a machine's probe does not ask about the MCP proxy: {targets:?}"
         );
-        // A report that reached it is the wiring finding, not the isolation one: the container is joined by the
-        // egress proxy's condition, so it is the same checkbox that would have failed.
+        // A report that reached it is the wiring finding, not the isolation one: nothing joins it to a network with no
+        // session, so a probe that reached it would be a join that should not have happened.
         let reached = Report {
             code: REACHED,
             reached: format!("{MCP_PROXY_TARGET} connected"),

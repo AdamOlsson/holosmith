@@ -2177,17 +2177,23 @@ phase_prune() {
 
 # ---- full -----------------------------------------------------------------------------------------
 #
-# `doctor --full` is the machine after a start: the network self-test, the proxies, the agent image's pi version and the
-# stored tool key, which `--quick` deliberately does not ask. It comes after the health phase because that is the
-# machine it describes — one that is serving, not one that is about to.
+# `doctor --full` is the machine after a start: the network self-test, the proxies, the agent image's pi version, the
+# stored tool key and whether this machine's Linear configuration has a key to spend, which `--quick` deliberately does
+# not ask. It comes after the health phase because that is the machine it describes — one that is serving, not one that is
+# about to.
 #
-# **One failure is a remark and not this phase's**, and it is the one that made a machine serving fine end a run 1: the
-# stored tool key. `doctor` exits 1 for every `fail:` finding alike, while a stored key is a workspace's credential and
-# not this machine's fitness — neither `serve` nor a deploy refuses over one, `holosmith key set <tool>` is the fix, and
-# an operator who has to re-deploy a machine whose workspace revoked a key must be able to. So the finding's own sentence
-# goes on the green line as a remark and every other failure still stops the run. That exemption was `deploy::blocking`'s
-# and `stored_key_remark`'s in the verb this script replaced (ADR-0101 D2), and `docs/keys.md` states it; a phase that
-# reads `doctor`'s exit code as the verdict loses it.
+# **Two failures are remarks and not this phase's**, and both are credentials rather than machine fitness: the stored
+# tool key (`tool-key`, a workspace's), and a `[linear] mcp` mode with no key stored (`linear`, an operator's). Either of
+# them would end a machine that serves fine at run 1: `doctor` exits 1 for every `fail:` finding alike, while neither is
+# something `serve` refuses over, `holosmith key set <tool>` is the fix for both, and an operator who has to re-deploy a
+# machine whose workspace revoked a key must be able to. So the finding's own sentence goes on the green line as a
+# remark, named for the check it came from, and every other failure still stops the run. The exemption was
+# `deploy::blocking`'s and `stored_key_remark`'s in the verb this script replaced (ADR-0101 D2, ADR-0157), and
+# `docs/keys.md` states it; a phase that reads `doctor`'s exit code as the verdict loses it.
+#
+# The list is one variable because the filter and the remark have to name the same findings: a second spelling of it
+# would leave a line that is exempt and still blocking, or a remark about a finding the run already refused.
+exempt_findings="tool-key linear"
 phase_full() {
   local status=0 tally blocking remark
   if [ "$dry_run" = 1 ]; then
@@ -2196,9 +2202,12 @@ phase_full() {
   fi
   holosmith doctor --full --root "$root" || status=$?
   # The first failure that is this phase's, as its sentence. `awk` rather than a `sed`-then-`grep` pipeline because
-  # `set -o pipefail` reads a `grep` that matched nothing as the pipeline's own failure.
+  # `set -o pipefail` reads a `grep` that matched nothing as the pipeline's own failure, and one program because the
+  # exempt names are a list rather than a name.
   blocking="$(printf '%s\n' "$output" |
-    awk -F': fail: ' '/^[a-z-]+: fail: / && $1 != "tool-key" { print $2; exit }')"
+    awk -F': fail: ' -v exempt="$exempt_findings" '
+      BEGIN { n = split(exempt, names, " "); for (i = 1; i <= n; i++) skip[names[i]] = 1 }
+      /^[a-z-]+: fail: / && !($1 in skip) { print $2; exit }')"
   if [ -n "$blocking" ]; then
     failed full "$blocking"
   fi
@@ -2209,9 +2218,15 @@ phase_full() {
     failed full "$(first_fail "$output")"
   fi
   tally="$(printf '%s\n' "$output" | sed -n 's/^doctor: \([0-9][0-9]* findings: .*\)$/\1/p' | tail -1)"
-  remark="$(printf '%s\n' "$output" | sed -n 's/^tool-key: fail: //p' | head -1)"
+  # The first exempt failure **with its own name**: the two are two different credentials — a stored key a workspace
+  # refused, and a configuration with no key at all — and a green line saying "a stored key" over the second would name a
+  # value this machine never held.
+  remark="$(printf '%s\n' "$output" |
+    awk -F': fail: ' -v exempt="$exempt_findings" '
+      BEGIN { n = split(exempt, names, " "); for (i = 1; i <= n; i++) skip[names[i]] = 1 }
+      /^[a-z-]+: fail: / && ($1 in skip) { print $1 ": " $2; exit }')"
   if [ -n "$remark" ]; then
-    say full ok "$tally; $remark — a stored key is a workspace's credential, not this machine's fitness, so neither this run nor \`serve\` refuses over it"
+    say full ok "$tally; $remark — a credential is a workspace's or an operator's to fix and not this machine's fitness, so neither this run nor \`serve\` refuses over it"
   else
     say full ok "$tally"
   fi

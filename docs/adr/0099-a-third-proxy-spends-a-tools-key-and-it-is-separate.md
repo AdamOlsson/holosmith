@@ -23,6 +23,13 @@ A third container fixes that by taking the **egress proxy's** condition rather t
 while `hs_key` keeps its own unconditional join. The checkbox is then the gate for a tool call as well as for a
 download, and the boot measures it (D2).
 
+**Amended by ADR-0157:** the condition is now **the file** rather than the checkbox — `[linear] mcp != off` is joined and
+`off` is left off — so a network-off session does reach Linear through this container, and nothing else by it.
+`apply_proxy` retires with the parameterisation it stood for: `apply_egress_proxy` keeps the checkbox and
+`apply_mcp_proxy` reads the mode, through one `set_join` for the connect/disconnect pair. The alias, the mount, the
+hardening and the route table are unchanged, and `selftest::PROXY_TARGETS` still holds because nothing joins either
+proxy to the probe's own network.
+
 The rest of the container is the key proxy's shape, because it reads the same file: the proxy image, the store's
 **directory** mounted read-only at its own host path (a file mount pins the inode, so a rename is invisible — the V3
 measurement ADR-0050 records), `--user` taken from the store's owner, `--cap-drop ALL`,

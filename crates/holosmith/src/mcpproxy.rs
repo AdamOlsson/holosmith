@@ -24,8 +24,12 @@
 //! *unconditionally*, because a model call must work with the Internet checkbox either way, and it stands on the
 //! machine's `egress` network, which has real egress. Routing a tool's host through it would therefore make that host
 //! reachable with Internet access off, which contradicts ADR-0046's "the checkbox is topology" and `docs/config.md`'s
-//! "off means a session reaches no Internet". So `hs_mcp` is a container of its own, joined by the **same condition
-//! the egress proxy is** (`DockerBackend::apply_proxy`), and the checkbox stays the gate. ADR-0099 records the rest.
+//! "off means a session reaches no Internet". So `hs_mcp` is a container of its own, and it is joined by **the file
+//! rather than the checkbox** (`DockerBackend::apply_mcp_proxy`): a session whose agent is configured with Linear —
+//! [`LinearMcp::configures`], the one word [`client_config`] writes its `mcp.json` from — may reach this proxy, and
+//! what it reaches through it is one host and the endpoints of a constant table, with the real key spent here and never
+//! in a mount. That is strictly narrower than Internet access, and it is the same class of exception `hs_key` is
+//! (ADR-0099 D1, ADR-0100 D1, ADR-0157).
 
 use std::fmt;
 use std::sync::Arc;
@@ -90,8 +94,8 @@ pub fn mcp_proxy_name(prefix: &str) -> String {
 /// key says off" and removes the file: a `write` whose row stopped naming its endpoint would then configure nothing
 /// and report success, which is the one outcome this file's design exists to prevent.
 ///
-/// The url is composed from [`MCP_PROXY_ALIAS`], [`MCP_PROXY_PORT`] and the endpoint [`endpoint`] reads out of
-/// [`key::tool`]'s `linear` row — the same three values [`Route::parse`] matches a request against, so a client this
+/// The url is [`url`]'s — [`MCP_PROXY_ALIAS`], [`MCP_PROXY_PORT`] and the endpoint [`endpoint`] reads out of
+/// [`key::tool`]'s `linear` row, the same three values [`Route::parse`] matches a request against, so a client this
 /// build configures is a route this build serves. `Authorization` carries the session's **dummy**, because this file
 /// sits inside a session mount and a real key there is a key the agent can read (ADR-0098).
 ///
@@ -99,21 +103,17 @@ pub fn mcp_proxy_name(prefix: &str) -> String {
 /// the model reaches with a `tool_search` call instead of one whose every tool is declared in every prompt, and
 /// `description` is the sentence that lists it until then.
 pub fn client_config(mode: LinearMcp, dummy: &str) -> Result<Option<String>, String> {
-    // Answered before the row is read, so a build that stopped carrying `linear` still answers the default mode.
-    if mode == LinearMcp::Off {
+    // Answered before the row is read, so a build that stopped carrying `linear` still answers the mode that
+    // configures nothing. `configures` is the same word `DockerBackend` joins this proxy by, so a file and a join
+    // cannot disagree about whether a session has Linear (ADR-0157).
+    if !mode.configures() {
         return Ok(None);
     }
-    let tool = key::tool("linear").ok_or_else(|| {
-        format!(
-            "a session cannot be configured with Linear's {} tools: this build has no linear tool row",
-            mode.as_str()
-        )
-    })?;
-    let endpoint = endpoint(tool.endpoints, mode)?;
+    let url = url(mode)?;
     let document = serde_json::json!({
         "mcpServers": {
             (SERVER_NAME): {
-                "url": format!("http://{MCP_PROXY_ALIAS}:{MCP_PROXY_PORT}/{}{endpoint}", tool.id),
+                "url": url,
                 "headers": {"Authorization": format!("Bearer {dummy}")},
                 "exposure": "deferred",
                 "timeout": 30,
@@ -129,6 +129,34 @@ pub fn client_config(mode: LinearMcp, dummy: &str) -> Result<Option<String>, Str
     })?;
     text.push('\n');
     Ok(Some(text))
+}
+
+/// The url a session's `mcp.json` points at for `mode`: this proxy's alias and port with the tool table's endpoint.
+///
+/// One spelling for two readers, because the file a session's agent reads and the sentence an operator reads about
+/// their own configuration must name one address: [`client_config`] writes it, and `doctor --full`'s `linear` finding
+/// prints it (ADR-0157). `Err` is a configured mode the tool table cannot answer — [`tool_row`]'s sentence, or
+/// [`endpoint`]'s.
+pub fn url(mode: LinearMcp) -> Result<String, String> {
+    let tool = tool_row(mode)?;
+    let endpoint = endpoint(tool.endpoints, mode)?;
+    Ok(format!(
+        "http://{MCP_PROXY_ALIAS}:{MCP_PROXY_PORT}/{}{endpoint}",
+        tool.id
+    ))
+}
+
+/// The tool row a configured mode spends, or the sentence naming the mode this build has no row for.
+///
+/// One function rather than the composition repeated, because two callers read the row ([`client_config`] and
+/// [`url`]) and "this build has no linear tool row" is one fact with one sentence.
+fn tool_row(mode: LinearMcp) -> Result<&'static Tool, String> {
+    key::tool("linear").ok_or_else(|| {
+        format!(
+            "a session cannot be configured with Linear's {} tools: this build has no linear tool row",
+            mode.as_str()
+        )
+    })
 }
 
 /// The endpoint `mode` reaches, chosen out of a tool row's endpoints.
@@ -863,6 +891,16 @@ mod tests {
             Ok(None),
             "off is the one mode that writes no file at all"
         );
+        // The url is `url`'s, so the address a session's file carries is the one `doctor --full`'s `linear` line prints:
+        // one function, because two spellings of one address is two answers to a question an operator asks once.
+        for mode in [LinearMcp::Write, LinearMcp::ReadOnly] {
+            assert_eq!(
+                url(mode).ok().as_deref(),
+                entry(&configured(mode, "hs-dummy-mcp"))["url"].as_str(),
+                "{} does not name the url this build writes",
+                mode.as_str()
+            );
+        }
     }
 
     /// The endpoint is the row's, and a row that cannot answer its mode is a sentence rather than a document that

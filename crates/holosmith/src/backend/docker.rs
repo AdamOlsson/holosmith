@@ -121,28 +121,6 @@ pub struct DockerBackend {
     helper: Option<PathBuf>,
 }
 
-/// One machine-wide proxy that joins a session's network only while its row says the session may reach the internet.
-///
-/// The name and the alias are the join (`docker network connect --alias`), and `what` is the words the log line
-/// uses: `hs_egress` and `hs_mcp` are one rule about two promises — a package download and a tool call — which is why
-/// they share [`DockerBackend::apply_proxy`] rather than each having their own (ADR-0099).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Proxy {
-    name: String,
-    alias: &'static str,
-    what: &'static str,
-}
-
-impl Proxy {
-    fn new(name: impl Into<String>, alias: &'static str, what: &'static str) -> Self {
-        Self {
-            name: name.into(),
-            alias,
-            what,
-        }
-    }
-}
-
 /// One launched agent process: the generation that names it, the agent, and the exit nobody has taken yet.
 #[derive(Debug)]
 struct Launched {
@@ -425,87 +403,131 @@ impl DockerBackend {
             network = %self.network(session),
             "the session's network is up"
         );
-        self.apply_proxy(
-            session,
-            Proxy::new(
-                self.egress_name(),
-                crate::container::PROXY_ALIAS,
-                "egress proxy",
-            ),
-        )
-        .await;
-        // The MCP proxy joins by the egress proxy's condition, not the key proxy's: a tool's host must not be
-        // reachable with Internet access off (ADR-0099).
-        self.apply_proxy(
-            session,
-            Proxy::new(
-                self.mcp_name(),
-                crate::mcpproxy::MCP_PROXY_ALIAS,
-                "MCP proxy",
-            ),
-        )
-        .await;
+        self.apply_egress_proxy(session).await;
+        // The MCP proxy is joined by **the file**, not the checkbox: a session whose agent is configured with Linear
+        // may reach that one proxy whatever its row says about Internet access (ADR-0157).
+        self.apply_mcp_proxy(session).await;
         self.apply_key_proxy(session).await;
         Ok(Provisioned::Nothing)
     }
 
-    /// Join one of the machine's conditional proxies to this session's network, or leave it off (spec item 2).
+    /// Ask the daemon to join `name` to this session's network under `alias`, or to leave it off.
     ///
-    /// Item 2 makes the checkbox **topology, not configuration**: the same `HTTPS_PROXY` is in a container
-    /// either way, and what changes is whether anything answers on that address. So a create whose row says
+    /// The one spelling of the `docker network connect`/`disconnect` pair, and it knows nothing about *why*: the two
+    /// callers below pass the row's choice and the file's, and each logs the answer in its own words. A second copy of
+    /// the pair would be a second place to forget `--alias`, and the alias is what makes the join findable at all.
+    async fn set_join(
+        &self,
+        session: &Session,
+        name: &str,
+        alias: &'static str,
+        join: bool,
+    ) -> Result<(), BackendError> {
+        let network = self.network(session);
+        let name = name.to_string();
+        Self::docker(Step::Network, self.settings.docker(), move |docker| {
+            if join {
+                docker.join_network(&network, &name, alias)?;
+            } else {
+                docker.leave_network(&network, &name);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Join the machine's egress proxy to this session's network, or leave it off (spec item 2).
+    ///
+    /// Item 2 makes the checkbox **topology, not configuration**: the same `HTTPS_PROXY` is in a container either
+    /// way, and what changes is whether anything answers on that address. So a create whose row says
     /// `network = false` is a network the proxy is *not* joined to, and a resume applies the same rule over a
     /// network that survived its stop — which is why this is one function used by both.
     ///
-    /// **Two containers take this rule**, which is why `proxy` is a parameter: `hs_egress` is the route out, and
-    /// `hs_mcp` is where a tool's real key is spent (ADR-0099). They share the condition because both are about the
-    /// same promise — with the checkbox off, nothing outside the session's own network is reachable — and `hs_key` is
-    /// the exception that proves it: a model call must work either way, so it is joined unconditionally
-    /// ([`Self::apply_key_proxy`]).
+    /// **The checkbox is this function's alone.** `hs_mcp` is joined by the file rather than the checkbox
+    /// ([`Self::apply_mcp_proxy`]), and `hs_key` is joined unconditionally ([`Self::apply_key_proxy`]): a model call
+    /// must work either way.
     ///
     /// **A failure is a `warn`, never a refusal.** A proxy that is not there fails a package download or a tool call,
     /// not a session: item 2's off case is a supported case, a machine whose proxy image is not built yet must still
     /// run sessions, and the alternative — failing a create over a machine-wide container — would take the
     /// control UI down with the thing the operator needs it for. The refusal that *is* a refusal is
     /// `--internal`, and measures that with a probe rather than trusting this process.
-    async fn apply_proxy(&self, session: &Session, proxy: Proxy) {
-        let network = self.network(session);
+    async fn apply_egress_proxy(&self, session: &Session) {
+        let name = self.egress_name();
         let wanted = session.network;
-        let Proxy { name, alias, what } = proxy;
-        let joined = {
-            let name = name.clone();
-            Self::docker(Step::Network, self.settings.docker(), move |docker| {
-                if wanted {
-                    docker.join_network(&network, &name, alias)?;
-                } else {
-                    docker.leave_network(&network, &name);
-                }
-                Ok(())
-            })
-            .await
-        };
+        let joined = self
+            .set_join(session, &name, crate::container::PROXY_ALIAS, wanted)
+            .await;
         match (joined, wanted) {
             (Ok(()), true) => tracing::debug!(
                 target: "holosmith::backend",
                 session = %session.id,
                 proxy = %name,
-                "the {} is on the session's network",
-                what
+                "the egress proxy is on the session's network"
             ),
             (Ok(()), false) => tracing::debug!(
                 target: "holosmith::backend",
                 session = %session.id,
                 proxy = %name,
-                "the session asked for no internet access, so the {} is not on its network",
-                what
+                "the session asked for no internet access, so the egress proxy is not on its network"
             ),
             (Err(error), _) => tracing::warn!(
                 target: "holosmith::backend",
                 session = %session.id,
                 proxy = %name,
                 %error,
-                "the {} could not be joined to (or left off) this session's network: the session will reach \
-                 nothing outside its own network, which is what item 2's off case is",
-                what
+                "the egress proxy could not be joined to (or left off) this session's network: the session will \
+                 reach nothing outside its own network, which is what item 2's off case is"
+            ),
+        }
+    }
+
+    /// Join the machine's MCP proxy to this session's network while `[linear] mcp` configures a session with Linear,
+    /// and leave it off while it does not.
+    ///
+    /// **The file, not the checkbox.** A session whose agent is configured with Linear — `[linear] mcp` is
+    /// `readonly` or `write`, the word [`crate::mcpproxy::client_config`] writes the session's `mcp.json` from and
+    /// [`crate::config::LinearMcp::configures`] is the one predicate for — may reach `hs_mcp`. What it reaches through
+    /// it is one host, at the endpoints a constant table names, with the real key spent by the proxy and never in a
+    /// mount: strictly narrower than Internet access, and the same class of exception `hs_key` is (ADR-0099 D1,
+    /// ADR-0157). The egress proxy's condition is [`Self::apply_egress_proxy`]'s, unchanged.
+    ///
+    /// **The leave arm is what a resume after `write` → `off` depends on.** A session's network survives its stop, so
+    /// a resume has to detach a join the file no longer configures rather than leave it where the previous start put
+    /// it.
+    ///
+    /// A failure is a `warn` for [`Self::apply_egress_proxy`]'s reason: a tool call that cannot reach its proxy is
+    /// not a session that cannot start.
+    async fn apply_mcp_proxy(&self, session: &Session) {
+        let name = self.mcp_name();
+        let mode = self.settings.mcp;
+        let wanted = mode.configures();
+        let joined = self
+            .set_join(session, &name, crate::mcpproxy::MCP_PROXY_ALIAS, wanted)
+            .await;
+        match (joined, wanted) {
+            (Ok(()), true) => tracing::debug!(
+                target: "holosmith::backend",
+                session = %session.id,
+                proxy = %name,
+                mode = mode.as_str(),
+                "[linear] mcp configures this session with Linear, so the MCP proxy is on its network"
+            ),
+            (Ok(()), false) => tracing::debug!(
+                target: "holosmith::backend",
+                session = %session.id,
+                proxy = %name,
+                mode = mode.as_str(),
+                "[linear] mcp configures no session with Linear, so the MCP proxy is not on its network"
+            ),
+            (Err(error), _) => tracing::warn!(
+                target: "holosmith::backend",
+                session = %session.id,
+                proxy = %name,
+                mode = mode.as_str(),
+                %error,
+                "the MCP proxy could not be joined to (or left off) this session's network: a Linear tool call will \
+                 fail, and `holosmith doctor --full` names the proxy's state"
             ),
         }
     }
@@ -918,9 +940,10 @@ impl DockerBackend {
     async fn remove_network(&self, session: &Session) {
         let name = self.network(session);
         // Leave first: `docker network rm` refuses a network that still has an endpoint on it, and **every** proxy
-        // the machine runs is one of them — the key proxy always, and the egress and MCP proxies for as long as the
-        // session allowed internet access. A detach that fails (a proxy that is already gone, a network that never
-        // had it) is the ordinary answer rather than a reason to skip the removal, so its result is only logged.
+        // the machine runs is one of them — the key proxy always, the egress proxy for as long as the session allowed
+        // internet access, and the MCP proxy while `[linear] mcp` configures one. A detach that fails (a proxy that is
+        // already gone, a network that never had it) is the ordinary answer rather than a reason to skip the removal,
+        // so its result is only logged.
         for proxy in [self.egress_name(), self.key_name(), self.mcp_name()] {
             let leaving = Self::docker(Step::Network, self.settings.docker(), {
                 let network = name.clone();
@@ -1058,22 +1081,13 @@ impl SessionBackend for DockerBackend {
             docker.create_internal_network(&network)
         })
         .await?;
-        // The conditional proxies join the re-created network too: a resume of a session that may use the internet
-        // must not come back without them, and a resume of one that may not must not come back with them.
-        for proxy in [
-            Proxy::new(
-                self.egress_name(),
-                crate::container::PROXY_ALIAS,
-                "egress proxy",
-            ),
-            Proxy::new(
-                self.mcp_name(),
-                crate::mcpproxy::MCP_PROXY_ALIAS,
-                "MCP proxy",
-            ),
-        ] {
-            self.apply_proxy(session, proxy).await;
-        }
+        // The two conditional proxies join by their own rule: the egress proxy by the row's checkbox and the MCP proxy
+        // by the file, so a resume after `write` → `off` must come back without the MCP join and a resume after
+        // `off` → `write` must come back with it — which is why both are applied here and not only on a create. The key
+        // proxy is not this step's: `provision_network` joins it, and a resume leaves it where it is, which is
+        // what `case_internet_toggle`'s off count depends on.
+        self.apply_egress_proxy(session).await;
+        self.apply_mcp_proxy(session).await;
         // Nobody is listening on a resume: its ladder has no row of its own to write, and the images it needs are the
         // ones the create built. It still ensures them, because a machine whose tags a `docker rmi` removed is
         // exactly the machine this step exists to repair.

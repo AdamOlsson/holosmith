@@ -101,13 +101,21 @@ is the ladder's path and joins too, but it is not what `POST /resume` takes.)
 The image has no `curl` (measured), so V6's `curl --noproxy '*'` is asked by node — the same `net.connect` the
 self-test's probe is built on, for the reason ADR-0044 gives: one image, and the one sessions already run.
 
+**Amended by ADR-0157:** the checkbox is still topology, and it is now the **egress proxy's** join alone. `hs_mcp` is
+joined by `[linear] mcp` rather than by the row, so a network-off session resolves `mcp-proxy` and reaches Linear
+through it — one host, a constant path table, the real key spent by the proxy and never in a mount — and
+`case_internet_toggle` asserts `mcp connected` on the off session's network while the egress proxy's alias stays
+`EAI_AGAIN` there. "Off means off" becomes "off means no Internet": the exception is the same class `hs_key` is, and the
+self-test's pair of targets is unchanged because nothing joins either proxy to the probe's own network.
+
 ## Consequences
 
 - A machine whose daemon cannot create networks, or that has no `agent_image`, gets `Unknown`: one `warn`, the
   boot continues, and nothing about the off case is claimed (ADR-0044's rule, unchanged).
 - A **proxy on a no-internet network** is now a *refusal*, not a `warn`. It is only reachable by joining
   `hs_egress` to `holosmith-selftest` by hand — the self-test's own network is created and removed within one
-  run, and `apply_proxy` only ever joins `agents_<id>` — so it is a misconfiguration an operator made, and the
+  run, and `apply_egress_proxy` and `apply_mcp_proxy` only ever join `agents_<id>` — so it is a misconfiguration an
+  operator made, and the
   alternative (a `warn` on a line nobody reads) is what lets "off" quietly become "on".
 - The gate's Docker cases now end with `?force=true` deletes: the WIP snapshot a delete asks for is that story's, so
   a Docker session with a worktree answers `409 unsaved_work` until then.

@@ -60,6 +60,12 @@ filter that leaves the tool key out, so the finding is printed verbatim as a rem
 nothing — `holosmith key set <tool>` is the fix, not a re-deploy. The report keeps its exit code; the step is the one
 deciding what a machine needs.
 
+**Amended by ADR-0157:** that filter is a **name list** (`tool-key linear`) rather than "everything but `tool-key`",
+because a second failing finding joins it: `linear`, a `[linear] mcp` mode with no key stored. One variable holds the
+list and both the phase's filter and its remark read it, and the remark picks the first exempt `fail:` **with its own
+name** — a stored key a workspace refused and a configuration with no key are two different credentials, and a green line
+that said "a stored key" over the second would name a value the machine never held.
+
 ## D3 — the probe is the proxies' TLS client, not a second one
 
 All TLS in this build is `relay::forward`'s `openssl s_client`, because the artifact is static and has no TLS stack

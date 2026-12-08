@@ -39,8 +39,9 @@
 # succeeds, the expected-stop flag an eviction records and a resume clears, a worktree made in a real
 # repository and taken back when the next step refuses, the three project refusals a create and a resume
 # answer with their own codes, the Internet-access checkbox measured on two real session networks (nothing
-# reachable directly, the proxy's alias resolvable in exactly one of them, and the flag as a network's endpoint
-# count after a resume), a `kill -9` of the server mid-turn and a restart (the row comes back idle with
+# reachable directly, the egress proxy's alias resolvable in exactly one of them and the MCP proxy's in both, and the
+# two joins' own endpoint count after a resume), a `kill -9` of the server mid-turn and a restart (the row comes back
+# idle with
 # `interrupted`, the seqs stay unique and the counter is the log's highest), the names a crash leaves behind
 # swept on a real daemon (a leftover container, an orphan network and worktree directory gone, a kept branch
 # and ref kept, the session's container replaced under the same name), a boot over a database from a newer
@@ -272,10 +273,10 @@ cleanup() {
   local id
   for id in ${docker_session_id:-} ${docker_second_session_id:-}; do
     docker rm --force "s_$id" >/dev/null 2>&1 || true
-    # The egress and MCP proxies are endpoints on a session network that allowed internet access, and `docker
-    # network rm` refuses a network with one — so a teardown that forgot the detach would leave the network behind
-    # with a `warn`, which is the orphan a later change owns. `DockerBackend::remove_network` leaves first for the
-    # same reason, over every proxy the machine runs.
+    # The egress proxy is an endpoint on a session network that allowed internet access, and the MCP proxy is one on
+    # every network `[linear] mcp` configures a session with, and `docker network rm` refuses a network with one — so
+    # a teardown that forgot the detach would leave the network behind with a `warn`, which is the orphan a later
+    # change owns. `DockerBackend::remove_network` leaves first for the same reason, over every proxy the machine runs.
     docker network disconnect --force "agents_$id" hs_egress >/dev/null 2>&1 || true
     docker network disconnect --force "agents_$id" hs_mcp >/dev/null 2>&1 || true
     docker network rm "agents_$id" >/dev/null 2>&1 || true
@@ -3349,7 +3350,7 @@ PY
 }
 
 #  (V6): the Internet-access checkbox is **topology**, not configuration. Two real sessions, one per
-# setting, both taken through the production path (a create's network step is what `apply_proxy` joins the
+# setting, both taken through the production path (a create's network step is what `apply_egress_proxy` joins the
 # machine's egress proxy from), and three measurements on each session's own network.
 #
 # The image has no `curl` (measured), so V6's `curl --noproxy '*'` and "a non-listed host through the proxy" are
@@ -3361,21 +3362,23 @@ PY
 #           stopped being internal at all.
 #   proxy   the egress proxy's alias. It must not resolve in the `off` case (`EAI_AGAIN` when nothing is
 #           attached — measured) and must answer `403` for a host that is not on the allow-list in the `on` one.
-#   mcp     the MCP proxy's alias, which is joined by the **same** condition as the egress proxy: `EAI_AGAIN` with
-#           the checkbox off, `connected` with it on. That pair is the whole reason `hs_mcp` is a container of its
-#           own rather than a route on `hs_key` (ADR-0099), which must answer either way.
+#   mcp     the MCP proxy's alias, which is joined by **the file rather than the checkbox**: `connected` with the
+#           checkbox off *and* with it on, because this boot's `[linear] mcp` is `write` and a session whose agent is
+#           configured with Linear may reach that one proxy either way (ADR-0157). The egress proxy, one line up, is
+#           then the checkbox's alone — which is what the pair measures.
 #
 # Then the halves that no container can show: `docker inspect`'s environment (identical modulo the session id,
 # which is the acceptance's "the difference is topology, not configuration"), the `hs_mcp` facts (alias, read-only
-# directory mount, `--cap-drop ALL`), each session's own `pi-home/mcp.json` (the entry named for the machine, the
-# proxy's alias, the table's full endpoint and a deferred exposure, on **both** sessions because which of them may
-# reach the proxy is the row's),
+# directory mount, `--cap-drop ALL`), each session's own `pi-home/mcp.json` (the entry named for the machine and the
+# proxy's alias with the table's full endpoint, on **both** sessions, and on the off session that address is now one it
+# reaches),
 # the two real keys' absence from every session directory and container, and a `kill` + `resume` pair after which
-# the network's endpoint count is the checkbox itself: **2** for the off session — the session and `hs_key`, which is
-# joined unconditionally — and **4**
-# for the on one, the same two plus `hs_egress` and `hs_mcp`, which are `apply_proxy`'s two callers and exist only
-# when the row allows Internet access. That is the assertion a wrong flag cannot survive, and the only proof that a
-# resume keeps the choice.
+# the network's endpoint count is the two joins' own answers: **3** for the off session — the session, `hs_key`, which is
+# joined unconditionally, and `hs_mcp`, which is joined by the file — and **4**
+# for the on one, the same three plus `hs_egress`, which is `apply_egress_proxy`'s and exists only when the row allows
+# Internet access. That is the assertion a wrong flag cannot survive, and the only proof that a resume keeps the choice
+# — and that `hs_mcp` comes back for a session it was detached from. Its `[linear] mcp` is `write` for both sessions,
+# because the mode is the machine's and the checkbox is the row's.
 case_internet_toggle() {
   local name=case_internet_toggle image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   local root="$repo_root/target/verify-toggle-$$"
@@ -3385,7 +3388,8 @@ case_internet_toggle() {
   local projects="$root/projects"
   local data="$root/data"
   local off_id="" on_id="" body label id verdicts env_off env_on got count want running why pair key_mounts
-  local mcp_networks mcp_source mcp_rw mcp_mounts mcp_caps mcp_privileges mcp_text
+  local mcp_running
+  local mcp_networks mcp_source mcp_rw mcp_mounts mcp_caps mcp_privileges mcp_text mcp_from_file
   # The probe's verdict words, spelled the way the `case` patterns below need them: a shell `$CONNECTING` would be
   # an unbound variable, because the node constants live inside the heredoc where the shell cannot see them.
   local not_listed="HTTP/1.1 403 Forbidden"
@@ -3493,6 +3497,20 @@ case_internet_toggle() {
         ;;
     esac
   done
+
+  # The file names an address the **off** session can now reach, and this is that assertion spelled as one fact: the
+  # host:port the file carries is the one the probe below answers on, read out of the file rather than assumed. It is
+  # the pair ADR-0157 decided — the join follows the file — so a file naming a proxy no session resolves, or a proxy
+  # joined for a session with no file, fails here.
+  mcp_from_file="$(sed -n 's/.*"url": "http:\/\/\([^"]*\)".*/\1/p' \
+    "$data/sessions/$off_id/pi-home/mcp.json" 2>/dev/null | head -1)"
+  case "$mcp_from_file" in
+    mcp-proxy:8090/*) assertions=$((assertions + 1)) ;;
+    *)
+      fail "${name}_off_mcp_endpoint" \
+        "the off session's mcp.json names no MCP proxy endpoint: '${mcp_from_file}'"
+      ;;
+  esac
 
   # The probe, one line per question. `node -e` because this image has node and no curl.
   cat >"$WORK/toggle-probe.js" <<'PROBE'
@@ -3608,14 +3626,30 @@ PROBE
           fail "${name}_off_proxy" "a session that asked for no internet resolved or reached the egress proxy: $verdicts"
           ;;
       esac
-      # The second half of the same promise, and the reason the MCP proxy exists: a tool's host must not be
-      # reachable with the checkbox off, so its alias must not resolve either.
+      # The MCP proxy answers on the off session's network, and that is the decision rather than an oversight: the join
+      # follows the file (`[linear] mcp` is `write` for this boot) and not the checkbox, so a session with no Internet
+      # access still reaches Linear through the one proxy that spends the key (ADR-0157). What is *not* reachable by it
+      # is anything but the tool table's one host — and the egress proxy's silence, one arm up, is the other half.
       case "$verdicts" in
-        *"mcp EAI_AGAIN"* | *"mcp ENOTFOUND"*)
+        *"mcp connected"*)
           assertions=$((assertions + 1))
           ;;
         *)
-          fail "${name}_off_mcp" "a session that asked for no internet resolved or reached the MCP proxy: $verdicts"
+          # The on arm's two causes, verbatim: a machine where `holosmith-proxy:<version>` is absent runs no `hs_mcp` (a
+          # supported machine), and a proxy that runs but was never joined is the file's join not happening. A SKIP has
+          # to name evidence the boot printed, or it would be a green run over the bug this case exists for.
+          running="$(docker inspect hs_mcp --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          if [ "$running" != "true" ]; then
+            why="$(grep -i 'MCP proxy' "$serve_err" | tr '\n' ' ' || true)"
+            [ -n "$why" ] ||
+              fail "${name}_off_mcp" "the MCP proxy is not running and the boot said nothing about it: $verdicts"
+            printf 'SKIP %s/off: the MCP proxy is not running, so the off half cannot be measured (the boot said: %s)\n' \
+              "$name" "$why"
+          else
+            fail "${name}_off_mcp" \
+              "the MCP proxy is running and was not on the off session's network, so a session with no Internet access \
+               reaches no Linear tools: $verdicts"
+          fi
           ;;
       esac
     else
@@ -3766,22 +3800,37 @@ PROBE
   done
 
   # A resume keeps the choice: the container is killed (its exit is `unexpected_exit`, which lands the row in
-  # `error` — a resumable state), resumed, and the network's endpoint count is then the choice itself: the session
-  # and the key proxy when nothing may be reached, and those two plus the machine's two conditional proxies when
+  # `error` — a resumable state), resumed, and the network's endpoint count is then the two joins' own answers: the
+  # session, the key proxy and the MCP proxy when nothing may be reached, and those three plus the egress proxy when
   # something may.
   #
-  # The conditional proxies are **detached first**, and that is what makes the count evidence rather than an
-  # inheritance: `resume` re-creates the network idempotently, so a network that survived the stop keeps whatever the
-  # create attached to it — an `on` session would report 4 even with `apply_proxy` deleted from `resume`. Detached and
-  # then 4 is a rejoin of both; detached and then 2 is the `off` case's whole answer (nothing to rejoin) and the `on`
-  # case's failure to rejoin.
+  # The two conditionally joined proxies are **detached first**, and that is what makes the count evidence rather than
+  # an inheritance: `resume` re-creates the network idempotently, so a network that survived the stop keeps whatever
+  # the create attached to it — an `on` session would report 4 even with `apply_egress_proxy` deleted from `resume`.
+  # Detached and then 4 is a rejoin of both; detached and then 3 is the `off` case's whole answer — the egress proxy is
+  # the checkbox's and stays off, and the MCP proxy is the file's and comes back.
+  #
+  # Whether the MCP proxy is running decides what the off session's count can be: a machine whose proxy image is not
+  # built runs no `hs_mcp` at all, which is a supported machine the boot warns about and the probe arm above SKIPs — so
+  # its off session has the session and the key proxy, and nothing to join.
+  mcp_running=0
+  if [ "$(docker inspect hs_mcp --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')" = true ]; then
+    mcp_running=1
+  fi
   for label in off on; do
-    # `hs_key` is joined to every session network unconditionally, so it is in both counts; `hs_egress` and `hs_mcp`
-    # are the two `apply_proxy` callers and exist only when the row allows Internet access. So the stable count is the
-    # session + the key proxy (**2**) for the off case and those plus the egress and MCP proxies (**4**) for the on
-    # one. The egress checkbox is still the only difference, which is what makes the assertion about it — and both
-    # conditional proxies are detached first, so a re-join is measured rather than inherited.
-    if [ "$label" = off ]; then id="$off_id"; want=2; else id="$on_id"; want=4; fi
+    # `hs_key` is joined to every session network unconditionally, so it is in both counts; `hs_mcp` is
+    # `apply_mcp_proxy`'s and this boot's `[linear] mcp` is `write`, so it is in both counts too, whatever the row says
+    # about Internet access (ADR-0157); `hs_egress` is `apply_egress_proxy`'s and exists only when the row allows it. So
+    # the stable count is the session + the key proxy + the MCP proxy (**3**) for the off case and those plus the egress
+    # proxy (**4**) for the on one. The egress checkbox is the only difference, which is what makes the assertion about
+    # it — and both proxies that could be inherited are detached first, so a re-join is measured rather than inherited.
+    if [ "$label" = off ]; then
+      id="$off_id"
+      if [ "$mcp_running" = 1 ]; then want=3; else want=2; fi
+    else
+      id="$on_id"
+      want=4
+    fi
     docker network disconnect --force "agents_$id" hs_egress >/dev/null 2>&1 || true
     docker network disconnect --force "agents_$id" hs_mcp >/dev/null 2>&1 || true
     docker kill "s_$id" >/dev/null 2>&1 || fail "${name}_${label}_kill" "could not kill s_$id"
@@ -9223,16 +9272,19 @@ PY
   rm -rf "$root"
 }
 
-# the stored tool key, measured by `doctor --full` and by nothing else: the three answers a rotation can leave
-# behind — no key stored, a key the tool's host refuses, and a key it accepts — with no real key, no internet, no
-# daemon and no python3.
+# the stored tool key and the machine's Linear configuration, measured by `doctor --full` and by nothing else: the three
+# answers a rotation can leave behind — no key stored, a key the tool's host refuses, and a key it accepts — and the two
+# the second line has — a `[linear] mcp` mode with no key to spend, and one with a key — with no real key, no internet,
+# no daemon and no python3.
 #
 # The TLS client is a process (`openssl s_client`), so a stand-in on `PATH` answers it: one bounded read of the
-# request the probe writes, then a canned HTTP answer this case rewrites between the three runs. That is
+# request the probe writes, then a canned HTTP answer this case rewrites between the runs. That is
 # `case_mcp_proxy_request`'s pattern, and it is the only way this gate can measure the check at all — the real host
-# needs the internet and a key issued in Linear's own settings. What it proves is the three finding sentences and
+# needs the internet and a key issued in Linear's own settings. What it proves is the five finding sentences and
 # that a stored key is what makes the probe happen; what it cannot prove is that Linear accepts a real key, which is
-# the by-hand step AGENTS.md records.
+# the by-hand step AGENTS.md records. The stand-in also **counts** its `s_client` calls, which is how the `linear` line
+# is proved to make no request of its own: the one probe in a run with a key stored is `tool-key`'s, and a run with no
+# key never starts the client at all.
 #
 # The lines are asserted rather than the exit code: the daemon question fails here by design (`backend = "stub"` with
 # a socket nothing listens on), so a `--full` run has one real failure in it whatever this check says. Faking a daemon
@@ -9240,7 +9292,8 @@ PY
 case_doctor_tool_key() {
   local name=case_doctor_tool_key root="$repo_root/target/verify-doctor-tool-key-$$"
   local config="$WORK/config-doctor-tool-key.toml" shim="$root/bin" capture="$root/request.bin"
-  local key='lin_api_verify_rotated' accepted_line line
+  local linear_config="$WORK/config-doctor-linear.toml" calls="$root/s_client.calls"
+  local key='lin_api_verify_rotated' accepted_line line linear_line calls_made
   rm -rf "$root"
   # `install -d -m 0755` and `-m 0700` for `case_doctor_quick`'s reason: `doctor`'s `perms` compares the tree against
   # the modes `server deploy` writes, and this shell's umask leaves directories wider than that. The fixture has to be
@@ -9253,10 +9306,12 @@ case_doctor_tool_key() {
 # Stand in for `openssl`, twice: `version` is what doctor's notification finding reads (it has to stay a pass, or this
 # case would be measuring two checks), and `s_client` is the TLS client the probe spawns. One bounded read rather than
 # a read-until-EOF, because the probe deliberately keeps our stdin open exactly as a forward does; the request is far
-# below PIPE_BUF and written in one `write_all`, so one read returns all of it.
+# below PIPE_BUF and written in one `write_all`, so one read returns all of it. Every `s_client` call is counted, so a
+# check that made a request of its own would show up as a second line here.
 case "$1" in
   version) printf 'OpenSSL 3.0.13 30 Jan 2024\n'; exit 0 ;;
 esac
+printf 's_client\n' >>"$CALLS"
 dd bs=8192 count=1 of="$CAPTURE" 2>/dev/null
 cat "$ANSWER"
 SH
@@ -9271,12 +9326,19 @@ SH
   printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" "$root" >"$config"
   chmod 0644 "$config" || fail "$name/chmod" "could not set the config to 0644"
+  # The same machine with a `[linear] mcp` mode, which is the second question `--full` asks about one credential: the
+  # store is this case's, and only the mode differs. `readonly` rather than `write` so the endpoint the line names is the
+  # read-only one — a sentence hardcoded to `/mcp` would be wrong on the half the operators choose.
+  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n\n[linear]\nmcp = "readonly"\n' \
+    "$owner" "$root/data" "$root/projects" "$root" >"$linear_config"
+  chmod 0644 "$linear_config" || fail "$name/chmod-linear" "could not set the linear config to 0644"
+  : >"$calls"
 
   # 1. A store with no `[tools]` row: the MCP proxy's own 503 sentence, so a session's refusal and this line are one
   # spelling of one fact.
   printf '[providers]\n\n[sessions]\n' >"$root/data/secrets/keys.toml"
   chmod 0600 "$root/data/secrets/keys.toml"
-  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" \
+  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
     "$artifact" doctor --full --config "$config" --root "$root" \
     >"$WORK/$name.none.out" 2>&1 || true
   grep -q '^tool-key: unknown: ' "$WORK/$name.none.out" ||
@@ -9293,7 +9355,7 @@ SH
   printf '[providers]\n\n[tools]\nlinear = "%s"\n\n[sessions]\n' "$key" >"$root/data/secrets/keys.toml"
   chmod 0600 "$root/data/secrets/keys.toml"
   rm -f "$capture"
-  PATH="$shim:$PATH" ANSWER="$root/answer-401" CAPTURE="$capture" \
+  PATH="$shim:$PATH" ANSWER="$root/answer-401" CAPTURE="$capture" CALLS="$calls" \
     "$artifact" doctor --full --config "$config" --root "$root" \
     >"$WORK/$name.refused.out" 2>&1 || true
   grep -q '^tool-key: fail: ' "$WORK/$name.refused.out" ||
@@ -9323,7 +9385,7 @@ SH
   # and this fixture config has no `[linear]` section — so the artifact must say `off`, and that this machine
   # configures no session with it. A line claiming a session spends the key is false of a machine whose mode is the
   # default, which is what this case's config is.
-  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" \
+  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
     "$artifact" doctor --full --config "$config" --root "$root" \
     >"$WORK/$name.accepted.out" 2>&1 || true
   grep -q '^tool-key: pass: ' "$WORK/$name.accepted.out" ||
@@ -9339,15 +9401,73 @@ SH
     esac
   done
 
-  # 4. `--quick` is the unit's `ExecStartPre` and asks none of it: a stored key must not decide whether a machine
-  # boots, so the check is `--full`'s and the word list in `case_doctor_quick` stays what it was.
-  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" \
-    "$artifact" doctor --quick --config "$config" --root "$root" \
-    >"$WORK/$name.quick.out" 2>&1 || true
-  if grep -q '^tool-key: ' "$WORK/$name.quick.out"; then
-    fail "$name/quick" "--quick asked about the stored tool key: $(cat "$WORK/$name.quick.out")"
+  # 4. A `[linear] mcp` mode with no key stored: the machine is configured to do something it cannot do, so the line is
+  # a **failure** and not an unknown — nothing here is unmeasured, and an operator reads the mode, the address every
+  # session is pointed at, and the command that makes it work. It is also the run that proves the line makes **no
+  # request**: no key is stored, so nothing may start the stand-in TLS client, and the capture file must not appear.
+  printf '[providers]\n\n[sessions]\n' >"$root/data/secrets/keys.toml"
+  chmod 0600 "$root/data/secrets/keys.toml"
+  rm -f "$capture"
+  : >"$calls"
+  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
+    "$artifact" doctor --full --config "$linear_config" --root "$root" \
+    >"$WORK/$name.linear-none.out" 2>&1 || true
+  grep -q '^linear: fail: ' "$WORK/$name.linear-none.out" ||
+    fail "$name/linear-none" \
+      "a configured mode with no key is not a failure: $(cat "$WORK/$name.linear-none.out")"
+  assertions=$((assertions + 1))
+  linear_line="$(grep '^linear: fail: ' "$WORK/$name.linear-none.out" || true)"
+  # `case` rather than a grep pattern: `[linear]` is a bracket expression to a regex, and these are the literal words the
+  # line has to carry — the mode, the endpoint the session's own `mcp.json` names, the proxy's 503, and the two facts
+  # about a session that make the mode worth having.
+  for line in '[linear] mcp is readonly' 'http://mcp-proxy:8090/linear/mcp/readonly' \
+    '503' 'no linear key is stored on this machine' 'key set linear' 'not marked error' 'Internet access off'; do
+    case "$linear_line" in
+      *"$line"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/linear-none/name" "the failure does not name '$line': $linear_line" ;;
+    esac
+  done
+  calls_made="$(wc -l <"$calls" | tr -d ' ')"
+  check "$name/linear-none/no_request" 0 "$calls_made"
+  if [ -e "$capture" ]; then
+    fail "$name/linear-none/capture" "the unmeasured line started the TLS client: $(head -c 400 "$capture")"
   fi
   assertions=$((assertions + 1))
+
+  # 5. The same mode with a key stored: the pass, naming the mode and the endpoint, and **deferring** the key's validity
+  # to `tool-key` — one probe of one key, which the call count is the proof of: the tool-key check is the only line that
+  # asked the host.
+  printf '[providers]\n\n[tools]\nlinear = "%s"\n\n[sessions]\n' "$key" >"$root/data/secrets/keys.toml"
+  chmod 0600 "$root/data/secrets/keys.toml"
+  : >"$calls"
+  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
+    "$artifact" doctor --full --config "$linear_config" --root "$root" \
+    >"$WORK/$name.linear-pass.out" 2>&1 || true
+  grep -q '^linear: pass: ' "$WORK/$name.linear-pass.out" ||
+    fail "$name/linear-pass" \
+      "a configured mode with a key is not a pass: $(cat "$WORK/$name.linear-pass.out")"
+  assertions=$((assertions + 1))
+  linear_line="$(grep '^linear: pass: ' "$WORK/$name.linear-pass.out" || true)"
+  for line in '[linear] mcp is readonly' 'http://mcp-proxy:8090/linear/mcp/readonly' 'tool-key'; do
+    case "$linear_line" in
+      *"$line"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/linear-pass/name" "the pass does not name '$line': $linear_line" ;;
+    esac
+  done
+  calls_made="$(wc -l <"$calls" | tr -d ' ')"
+  check "$name/linear-pass/one_request" 1 "$calls_made"
+
+  # 6. `--quick` is the unit's `ExecStartPre` and asks none of it: a stored key, or a mode with no key, must not decide
+  # whether a machine boots, so both checks are `--full`'s and the word list in `case_doctor_quick` stays what it was.
+  PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
+    "$artifact" doctor --quick --config "$linear_config" --root "$root" \
+    >"$WORK/$name.quick.out" 2>&1 || true
+  for line in tool-key linear; do
+    if grep -q "^$line: " "$WORK/$name.quick.out"; then
+      fail "$name/quick/$line" "--quick asked about $line: $(cat "$WORK/$name.quick.out")"
+    fi
+    assertions=$((assertions + 1))
+  done
   rm -rf "$root"
 }
 
@@ -12643,7 +12763,7 @@ case_deploy_install() {
   local name=case_deploy_install root="$repo_root/target/verify-deploy-install-$$"
   local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   local container="hs_install_$$_case_deploy_install"
-  local phase word tag
+  local phase word tag full_line
   # The guards are the harness's, not the command's: a machine with no daemon is a supported machine (AGENTS.md), and
   # the image and python3 are what hand the run a home of its own and pick the port its config names.
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -12706,6 +12826,22 @@ health ok
 full ok
 WORDS
   check "$name/run/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/install.out")"
+  # The `full` phase's exemption is a **name list** rather than "everything but `tool-key`", and this run is its green
+  # half: a hub answers `linear: unknown` (it runs no sessions) and stores no tool key, so the line is `doctor`'s tally
+  # with no remark after it. A phase whose filter had grown a second spelling, or one that remarked over a finding it did
+  # not have, would name a credential this machine never held. (The remarking half — a `tool-key` or `linear` failure a
+  # run records and does not refuse — cannot be reached here: a hub is asked neither question, and a server's `full`
+  # phase needs the two product images. `docs/keys.md` states the rule, and `case_doctor_tool_key` measures the two
+  # findings it exempts.)
+  full_line="$(grep '^deploy: full: ok (' "$root/install.out" || true)"
+  case "$full_line" in
+    *' findings: '*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/run/full" "the full phase did not report the doctor tally: $full_line" ;;
+  esac
+  case "$full_line" in
+    *' — '*) fail "$name/run/full_remark" "the full phase remarked over a credential this hub has none of: $full_line" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
   # Nothing else on stdout, and nothing at all on stderr: the answer is the answer and progress is stderr's (ADR-0092),
   # and a run without `--verbose` has no progress to print.
   check "$name/run/lines" 12 "$(grep -c '^deploy' "$root/install.out" || true)"

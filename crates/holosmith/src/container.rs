@@ -1018,11 +1018,12 @@ impl KeyProxy {
 /// alias `mcp-proxy`.
 ///
 /// [`KeyProxy`]'s shape — the same image, the same store mounted the same way, the same hardening — with one
-/// difference that is the whole reason it exists: **it is joined by the egress proxy's condition, not
-/// unconditionally.** A model call must work with Internet access off, so `hs_key` is on every session network; a
-/// tool's host must not be reachable with it off, so `hs_mcp` joins only the networks whose row says the session may
-/// reach the internet (`DockerBackend::apply_proxy`). That is ADR-0046's "the checkbox is topology" holding for the
-/// second kind of credential.
+/// difference that is the whole reason it exists: **it is joined by the file, not by the key proxy's unconditional
+/// rule and not by the egress proxy's checkbox.** A model call must work with Internet access off, so `hs_key` is on
+/// every session network; a session whose agent is configured with Linear may reach this one and nothing else by it,
+/// so `hs_mcp` joins exactly the networks whose `[linear] mcp` is not `off`
+/// (`DockerBackend::apply_mcp_proxy`, ADR-0157). What that gives a session is one host, at the endpoints of a constant
+/// table, with the real key spent here and never in a mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpProxy {
     /// The image the container runs, from [`crate::images::proxy_image`].
@@ -1893,9 +1894,9 @@ mod tests {
     #[test]
     fn the_mcp_proxy_is_the_key_proxy_s_shape_under_its_own_name_and_alias() {
         // The third container's whole difference from `hs_key` is which name and alias it takes and which subcommand
-        // it runs: the store is mounted the same way, and the hardening is the same hardening. A tool's host must be
-        // reachable only when a session's row says the session may reach the internet, and that difference is
-        // `DockerBackend`'s join (`apply_proxy`), not a flag here.
+        // it runs: the store is mounted the same way, and the hardening is the same hardening. A session reaches it only
+        // while `[linear] mcp` configures one, and that difference is `DockerBackend`'s join (`apply_mcp_proxy`), not a
+        // flag here.
         let proxy = McpProxy {
             image: crate::images::proxy_image(),
             name: crate::mcpproxy::MCP_PROXY_NAME.to_string(),

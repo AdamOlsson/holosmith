@@ -5,8 +5,9 @@
 //! `doctor --full`
 //! is item 10 §7 — run *after* the deploy, once the machine is already serving — which adds the egress
 //! self-test (whose bare probe **is** the network-off probe, ADR-0044/ADR-0046), the proxies' state, the pi
-//! version and labels of the image `base_image` names, and one line per tool row saying whether the key this
-//! machine stores for it still answers ([`tool_key`], ADR-0101). Both depths end with one line per project saying
+//! version and labels of the image `base_image` names, one line per tool row saying whether the key this
+//! machine stores for it still answers ([`tool_key`], ADR-0101), and one line saying whether this machine's Linear
+//! configuration has a key to spend at all ([`linear`], ADR-0157). Both depths end with one line per project saying
 //! which image its sessions run ([`project_images`], ADR-0123).
 //!
 //! Three rules hold the design together:
@@ -18,9 +19,11 @@
 //!   ADR-0044's rule for the self-test, applied to a machine with no systemd and no Tailscale daemon — where
 //!   `serve` by hand is a supported way to run (ADR-0054). The tool-key check leans on it again: a host that
 //!   answered 404, a TLS client that could not start and a machine with no key stored are all "not measured",
-//!   and only a 401 or a 403 is a failure. An [`Outcome::Information`] is the fourth word and not a third verdict:
-//!   it is a fact an operator is better off knowing — a project whose sessions have no compiler — printed without
-//!   claiming anything about whether the machine may run (ADR-0123).
+//!   and only a 401 or a 403 is a failure. The `linear` check is the one failure that is a **missing** value rather
+//!   than a refused one: a mode a session is configured with and no key at all is a machine doing something it cannot
+//!   do, so it is measured and it fails (ADR-0157). An [`Outcome::Information`] is the fourth word and not a third
+//!   verdict: it is a fact an operator is better off knowing — a project whose sessions have no compiler — printed
+//!   without claiming anything about whether the machine may run (ADR-0123).
 //! - **`doctor` starts nothing that outlives it.** The self-test removes its own network and probe container,
 //!   the image question is a `docker run --rm --network none`, and the proxies are *read*, not started. There is
 //!   no unit file to write: `ExecStartPre=holosmith doctor --quick` is the line, and this story's contract
@@ -424,6 +427,10 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
         for tool in key::TOOLS {
             findings.push(tool_key(config, tool));
         }
+        // …and then the other half of the same credential, which is a question about this machine's configuration
+        // rather than about the stored value: a mode a session is configured with and no key to spend answers every
+        // Linear call `503` (ADR-0157). No daemon, no `openssl` and no network: it reads the config and the store.
+        findings.push(linear(config));
     }
     Report { depth, findings }
 }
@@ -632,6 +639,112 @@ fn tool_key_from(
                 "whether the stored {} key still answers was not measured ({said}): this is not a verdict about the \
                  key",
                 tool.id
+            ),
+        ),
+    }
+}
+
+/// Whether this machine's Linear configuration has anything to spend.
+///
+/// A different question from [`tool_key`]'s, which asks whether the stored credential still answers. This one asks
+/// whether the machine is configured to make a session call Linear at all: `[linear] mcp` decides whether a session's
+/// agent is given the server (`mcpproxy::client_config`, and the same word `DockerBackend` joins the proxy by), so a
+/// mode that is not `off` with no key stored is a machine every Linear tool call of every session answers `503` on —
+/// while the session itself goes on unharmed after the failed call, which is why nothing else on the machine refuses
+/// over it (ADR-0100, ADR-0157).
+///
+/// **A pure function of the config and the store.** No daemon, no `openssl`, no network, no runtime: the key's
+/// validity is [`tool_key`]'s measurement, and repeating it here would be two probes of one key and two sentences that
+/// could disagree. What this line adds is the half `tool-key` cannot see — a machine configured to do something it has
+/// no credential to do.
+///
+/// **`--full` only**, for [`tool_key`]'s reason: `--quick` is the unit's `ExecStartPre`, and a configured mode with no
+/// key still serves, so it is nobody's boot to refuse.
+///
+/// The arms are in [`linear_finding`]'s table, which is also where the store's read is turned into a sentence.
+fn linear(config: &Config) -> Finding {
+    if config.role == Role::Hub {
+        return Finding::unknown(
+            Check::Linear,
+            not_measured(
+                "whether this machine's Linear configuration has a key to spend",
+                "a hub runs no sessions, so it configures none with Linear",
+            ),
+        );
+    }
+    let mode = config.linear.mcp;
+    let store = Store::from_data_root(&config.data_root);
+    let stored = store
+        .load()
+        .map(|secrets| Store::tool_key(&secrets, "linear").map(str::to_string))
+        .map_err(|error| error.to_string());
+    linear_finding(mode, &store, stored)
+}
+
+/// The arms of [`linear`], as one function of the mode, the store's path and the store's read.
+///
+/// | state | outcome |
+/// | --- | --- |
+/// | `[linear] mcp` is `off` | **unknown** — nothing is configured, so there is no verdict; `readonly` or `write` is what configures one |
+/// | configured, no key stored | **fail** — the mode, the endpoint every session is pointed at, the proxy's own 503, and that the session itself survives the call |
+/// | configured, key stored | **pass** — the mode and the endpoint, deferring the key's validity to `tool-key` |
+/// | the store cannot be read | **unknown** — naming the path and deferring to that same `fail`; one cause, one failure |
+/// | the tool table has no row for a configured mode | **fail** — the sentence a session's start would fail with |
+///
+/// The missing-key arm is a **failure** and not an unknown, which is the one arm worth arguing: an unknown is for a
+/// check that did not produce a verdict, and nothing here is unmeasured — the mode is a value in the config, the key's
+/// absence is a value in the store, and a machine told to configure a session with Linear and given nothing to spend is
+/// a machine doing something it cannot do. The deploy reads it as a remark rather than a refusal for `tool-key`'s
+/// reason (ADR-0101 D2): the fix is `holosmith key set linear`, and re-deploying is not.
+fn linear_finding(
+    mode: LinearMcp,
+    store: &Store,
+    stored: Result<Option<String>, String>,
+) -> Finding {
+    if !mode.configures() {
+        return Finding::unknown(
+            Check::Linear,
+            format!(
+                "[linear] mcp is {}, so this machine configures no session with Linear and has no key to spend: \
+                 readonly or write is what configures one",
+                mode.as_str()
+            ),
+        );
+    }
+    // A mode the tool table cannot answer is a defect of this build rather than of the machine, and it is still a
+    // failure: the sentence is the one a session's start fails with, so the two readings of one row agree.
+    let url = match mcpproxy::url(mode) {
+        Ok(url) => url,
+        Err(said) => return Finding::fail(Check::Linear, said),
+    };
+    match stored {
+        Err(error) => Finding::unknown(
+            Check::Linear,
+            format!(
+                "whether this machine's Linear {} configuration has a key to spend was not measured (the key store \
+                 at {} could not be read ({error})): `tool-key` is where that failure is reported, and one cause is \
+                 one failure",
+                mode.as_str(),
+                store.path().display()
+            ),
+        ),
+        Ok(None) => Finding::fail(
+            Check::Linear,
+            format!(
+                "[linear] mcp is {}, so every session's agent is pointed at {url}, and no linear key is stored: \
+                 every call there answers 503 ({}). The session is not marked error and goes on after the failed tool \
+                 call, and a session with Internet access off reaches this proxy too, so a Linear tool is a tool it \
+                 has and cannot use until `holosmith key set linear` stores one",
+                mode.as_str(),
+                mcpproxy::no_key_sentence("linear")
+            ),
+        ),
+        Ok(Some(_)) => Finding::pass(
+            Check::Linear,
+            format!(
+                "[linear] mcp is {}, so every session's agent is pointed at {url}, and a linear key is stored for \
+                 the proxy to spend: whether that key still answers is `tool-key`'s line and not this one's",
+                mode.as_str()
             ),
         ),
     }
@@ -2112,9 +2225,9 @@ mod tests {
             None,
             "a row that is not linear's has no [linear] mcp"
         );
-        let linear = key::tool("linear").expect("the table names linear");
+        let row = key::tool("linear").expect("the table names linear");
         assert_eq!(
-            linear_mode(&config, linear),
+            linear_mode(&config, row),
             Some(config.linear.mcp),
             "linear's row is the one the machine's mode is about"
         );
@@ -2196,6 +2309,161 @@ mod tests {
         assert!(
             read.sentence.contains("could not be read"),
             "{}",
+            read.sentence
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// This machine's Linear configuration, in the answers an operator can meet, and the reason the missing key is a
+    /// **failure** rather than an unknown (ADR-0157). Every arm is a function of the mode and the store's read, so no
+    /// arm needs a socket, a key, a daemon or a network — which is the property the check was built for: a `linear` line
+    /// that had to probe a host would be [`tool_key`]'s second copy.
+    #[test]
+    fn a_linear_configuration_is_an_unknown_a_fail_or_a_pass_by_what_is_configured() {
+        let dir =
+            std::env::temp_dir().join(format!("holosmith-doctor-linear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("secrets")).expect("the scratch store is creatable");
+        let store = Store::new(dir.join("secrets").join("keys.toml"));
+
+        // `off` configures nothing, so there is no verdict to give — and a stored key does not change that: the mode is
+        // the fact this line is about, and a key nothing is configured to spend is worth nothing to a session.
+        for stored in [Ok(None), Ok(Some("lin_api_rotated".to_string()))] {
+            let off = linear_finding(LinearMcp::Off, &store, stored);
+            assert_eq!(off.outcome, Outcome::Unknown, "{}", off.sentence);
+            assert!(!off.is_failure(), "{}", off.sentence);
+            for said in [
+                "[linear] mcp is off",
+                "no key to spend",
+                "readonly or write",
+            ] {
+                assert!(
+                    off.sentence.contains(said),
+                    "the off line does not name {said}: {}",
+                    off.sentence
+                );
+            }
+        }
+
+        // Configured with no key: the failure. It names the mode, the address every session's agent is pointed at, the
+        // proxy's own 503, and what a session does with it — the three facts that make it actionable rather than a
+        // verdict about a container.
+        for mode in [LinearMcp::ReadOnly, LinearMcp::Write] {
+            let url = mcpproxy::url(mode).expect("the tool table names an endpoint for both modes");
+            let missing = linear_finding(mode, &store, Ok(None));
+            assert_eq!(missing.outcome, Outcome::Fail, "{}", missing.sentence);
+            let mut wanted = vec![
+                format!("[linear] mcp is {}", mode.as_str()),
+                url,
+                mcpproxy::no_key_sentence("linear"),
+                "503".to_string(),
+                "not marked error".to_string(),
+                "Internet access off".to_string(),
+            ];
+            for said in wanted.drain(..) {
+                assert!(
+                    missing.sentence.contains(&said),
+                    "the failure does not name {said}: {}",
+                    missing.sentence
+                );
+            }
+        }
+
+        // Configured with a key: the pass, and it defers the key's validity rather than claiming it — `tool-key` is the
+        // line that asked the host.
+        for mode in [LinearMcp::ReadOnly, LinearMcp::Write] {
+            let url = mcpproxy::url(mode).expect("the tool table names an endpoint for both modes");
+            let configured = linear_finding(mode, &store, Ok(Some("lin_api_rotated".to_string())));
+            assert_eq!(configured.outcome, Outcome::Pass, "{}", configured.sentence);
+            for said in [
+                format!("[linear] mcp is {}", mode.as_str()),
+                url,
+                "tool-key".to_string(),
+            ] {
+                assert!(
+                    configured.sentence.contains(&said),
+                    "the pass does not name {said}: {}",
+                    configured.sentence
+                );
+            }
+            assert!(
+                !configured.sentence.contains("503"),
+                "a stored key is not a 503: {}",
+                configured.sentence
+            );
+        }
+
+        // A store this build cannot read is **not measured**, naming the path and the line that reports it: the report's
+        // one failure for one cause is `tool-key`'s, and two failures over one unreadable file would be two sentences an
+        // operator could fix in one place.
+        let unreadable = linear_finding(
+            LinearMcp::Write,
+            &store,
+            Err("the key file's line 3 is not key = value".to_string()),
+        );
+        assert_eq!(
+            unreadable.outcome,
+            Outcome::Unknown,
+            "{}",
+            unreadable.sentence
+        );
+        for said in [
+            store.path().display().to_string(),
+            "not key = value".to_string(),
+            "tool-key".to_string(),
+        ] {
+            assert!(
+                unreadable.sentence.contains(&said),
+                "the unmeasured line does not name {said}: {}",
+                unreadable.sentence
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub is asked nothing about its Linear configuration either, and the proof is the store it did not read: a mode
+    /// that is configured on a server would be a failure there.
+    #[test]
+    fn a_hub_is_not_asked_whether_its_linear_configuration_has_a_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "holosmith-doctor-hub-linear-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("secrets")).expect("the scratch store is creatable");
+        std::fs::write(dir.join("secrets").join("keys.toml"), "[not-a-table]\n")
+            .expect("the unreadable store is writable");
+        let config = Config {
+            role: Role::Hub,
+            data_root: dir.clone(),
+            linear: crate::config::Linear {
+                mcp: LinearMcp::Write,
+            },
+            ..Config::default()
+        };
+        let finding = linear(&config);
+        assert_eq!(finding.outcome, Outcome::Unknown, "{}", finding.sentence);
+        assert!(
+            finding.sentence.contains("hub")
+                && finding.sentence.contains("it configures none with Linear"),
+            "the sentence does not say why a hub is asked nothing: {}",
+            finding.sentence
+        );
+        assert!(
+            !finding.sentence.contains("could not be read"),
+            "a hub read the store anyway: {}",
+            finding.sentence
+        );
+        // The same store and mode on a server reach the store, so the line above is evidence of not reading it.
+        let server = Config {
+            role: Role::Server,
+            ..config
+        };
+        let read = linear(&server);
+        assert_eq!(read.outcome, Outcome::Unknown, "{}", read.sentence);
+        assert!(
+            read.sentence.contains("could not be read"),
+            "the server's line does not carry the store's own error: {}",
             read.sentence
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -26,6 +26,12 @@ configured Linear" is the absence of the file. A session with Internet access of
 one case that keeps an entry it cannot use, and that is deliberate: the operator asked for Linear and the session's
 own row asked for no Internet, so one of the two facts is a per-session override this file must not second-guess.
 
+**Amended by ADR-0157:** the gate is no longer the checkbox. The join follows **this file**: `hs_mcp` is joined while
+`[linear] mcp != off` and left off while it is `off`, `LinearMcp::configures` is the one word `client_config` and the
+join both read, and a session whose Internet access is off reaches Linear through that one proxy. So the paragraph
+above's "one case that keeps an entry it cannot use" is gone — the entry a configured mode writes is one the session can
+use — and `off` writing no file is now also the join's answer rather than only the file's.
+
 ## D2 — one word with three values, `off` by default
 
 `[linear] mcp` is `off`, `readonly` or `write`. It is an enum serialized as a string rather than a boolean, because

@@ -104,6 +104,14 @@ pub enum Check {
     /// machine that has stored no key runs sessions that never call the tool, which is a machine `serve` must start
     /// (ADR-0101).
     ToolKey,
+    /// Whether this machine's Linear configuration has a key to spend for the mode it names.
+    ///
+    /// A question of its own rather than a second [`ToolKey`](Self::ToolKey) sentence: `tool-key` asks whether the
+    /// stored credential still answers, and this one asks whether the machine is configured to make a session call
+    /// Linear at all — `[linear] mcp` says a session's agent is given the server, and a mode with no key stored answers
+    /// every one of those calls `503` (ADR-0157). Here for the same reason: only `doctor --full` asks it, and a word in
+    /// a second table would be a second way for an operator's grep to miss it.
+    Linear,
     /// The release tree: what `current` resolves to, and whether the unit can execute through it.
     ///
     /// One word for one question, so an operator greps `release` and finds the tree rather than a `version` line. It is
@@ -139,6 +147,7 @@ impl Check {
             Self::Openssl => "openssl",
             Self::Release => "release",
             Self::ToolKey => "tool-key",
+            Self::Linear => "linear",
             Self::Project => "project",
         }
     }

@@ -68,9 +68,10 @@ the key proxy reads the store per request, and the container only ever holds a p
 A tool's credential lives in the same file: `holosmith key set <tool-id>` stores one — `linear` is the tool this build
 knows — and `holosmith key revoke <tool-id>` forgets it. The MCP proxy (`hs_mcp`, reached by a session at
 `http://mcp-proxy:8090/<tool>/<endpoint>` with the session's dummy key) spends it, and it is joined to a session's
-network only when that session allows Internet access, so a tool's host is never reachable with the checkbox off
-(ADR-0098, ADR-0099). [Rotating a tool key](keys.md) is the runbook for that credential, including the
-`doctor --full` line that says whether the host accepts the stored one.
+network while `[linear] mcp` configures that session — so a session with Internet access off still reads and writes
+Linear, through the one proxy, and reaches no Internet (ADR-0098, ADR-0099, ADR-0157). [Rotating a tool key](keys.md)
+is the runbook for that credential, including the `tool-key` and `linear` lines that say whether the host accepts the
+stored one and whether there is one at all.
 
 ## Deploy, and what is not a verb
 

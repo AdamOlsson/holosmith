@@ -78,7 +78,7 @@ report ending `refused`; a **failed phase** is its line in `<data>/deploy.log` a
 | `422 git_not_directory` | the project has no `.git` directory, has submodules, or sets `extensions.worktreeConfig` |
 | unit restart-loops on `perms` | something under the data root is not owned by its owner — a `sudo` wrote it. Fix it with the command below |
 | session `error` at the container step | `docker ps`, `holosmith logs --session <id>` and `docker image ls` name it |
-| a tool call fails at `mcp-proxy:8090` | the MCP proxy is not running (`holosmith status` says so, `doctor --full` names it) or the session has Internet access off: the proxy is joined by the egress proxy's condition, and `key set <tool>` is what stores the key it spends. A `fetch failed` for a server named `linear` is a repository's own `.pi/mcp.json`: it points at the public host, which a session cannot reach — the machine's server is `holosmith-linear` and a project's entry never replaces it |
+| a tool call fails at `mcp-proxy:8090` | the MCP proxy is not running (`holosmith status` says so, and `doctor --full`'s `proxy` line names it), `[linear] mcp` is `off` (that mode writes no `mcp.json` and leaves the proxy off the session's network), or no key is stored — `key set <tool>` is what stores the one it spends, and `doctor --full`'s `linear` line says which of those other two it is. Internet access is not one of them: the join follows the file, so a network-off session reaches the proxy (ADR-0157). A `fetch failed` for a server named `linear` is a repository's own `.pi/mcp.json`: it points at the public host, which a session cannot reach — the machine's server is `holosmith-linear` and a project's entry never replaces it |
 
 ## The `perms` restart loop
 

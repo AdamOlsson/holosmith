@@ -918,7 +918,8 @@ something is attached; the second run is a `debug`/`warn` line and never a verdi
 join fails a download rather than a session. Its machine names are `selftest::run`, `selftest::Outcome`,
 `selftest::PROXY_TARGET`, `selftest::KEY_PROXY_TARGET`, `selftest::pair`, `selftest::key_pair` and
 `templates/selftest-probe.js`. **Amended by ADR-0099:** the MCP proxy's alias is one of the addresses nothing may
-reach (`selftest::PROXY_TARGETS`), because it is joined by the same condition the egress proxy is.
+reach (`selftest::PROXY_TARGETS`), because nothing joins it to a network no session owns — its join is `[linear] mcp`'s, and the probe's network is
+nobody's session (ADR-0157).
 _Avoid_: Health check, smoke test, probe
 
 **Key proxy**:
@@ -967,17 +968,20 @@ _Avoid_: MCP key, integration key, tool credential, provider
 
 **MCP proxy**:
 A **mode of this binary** (`holosmith proxy mcp`), run as the `hs_mcp` container on the `egress` network, and joined to
-a session network **by the egress proxy's condition** — only when the session's row allows Internet access, which is
-what keeps ADR-0046's "the checkbox is topology" true for a **tool key**. A tool's MCP client is configured with
+a session network **by the file** — while `[linear] mcp` is `readonly` or `write`, which is the same word that makes
+the backend write the session's **MCP server** file (`config::LinearMcp::configures`, ADR-0157). So a session with
+Internet access off does read and write Linear through it, and what keeps that from being ADR-0046's "topology" broken
+is how narrow it is: one container, one host, the endpoints `key::TOOLS` names, and the real key spent here and never in
+a mount — the same class of exception the **key proxy** is. A tool's MCP client is configured with
 `http://mcp-proxy:8090/<tool>/<endpoint>` and the session's **dummy key**, which is the entry the backend writes into
 the session's **MCP server** file on every start while `[linear] mcp` is not `off`; the proxy selects the tool row and
 endpoint from `key::TOOLS`, swaps in the stored key in the header that row names, and forwards over TLS through the
 shared plaintext-to-TLS relay (`relay`). The method and every header that is not hop-by-hop or a credential pass
 through, so `POST`, `GET` (an event stream), `DELETE`, `Mcp-Session-Id` and `MCP-Protocol-Version` all reach the host,
 and the answer is streamed
-rather than held. It mounts the key store's directory read-only, as the key proxy does, and its whole reason for a
-third container is that being on the key proxy would make a tool's host reachable with Internet access off
-(ADR-0099). Its machine names are `mcpproxy::{Route, MCP_PROXY_NAME, MCP_PROXY_ALIAS, MCP_PROXY_PORT, CLIENT_FILE}`,
+rather than held. It mounts the key store's directory read-only, as the key proxy does, and it is a container of its
+own rather than a route on the key proxy because that one is joined unconditionally and stands on the egress network
+(ADR-0099, ADR-0157). Its machine names are `mcpproxy::{Route, MCP_PROXY_NAME, MCP_PROXY_ALIAS, MCP_PROXY_PORT, CLIENT_FILE}`,
 `container::McpProxy` and `relay::forward`.
 _Avoid_: Tool proxy, integration proxy, MCP gateway
 
@@ -990,9 +994,11 @@ with a public host a session cannot reach (ADR-0102). It is one streamable-HTTP 
 `url` is the **MCP proxy**'s alias and port with the tool table's endpoint (`http://mcp-proxy:8090/linear/mcp`, or
 `/linear/mcp/readonly`), its `Authorization` header carries the session's **dummy key**, and its `exposure` is
 `deferred`, so a server with dozens of tools is reached by one `tool_search` call rather than declared in every
-prompt. It is a convenience and not the gate: a session with Internet access off resolves no `mcp-proxy` at all,
-which is why `off` writes no file rather than a disabled entry (ADR-0100). Its machine names are
-`mcpproxy::{client_config, CLIENT_FILE, SERVER_NAME}` and `config::LinearMcp`.
+prompt. The file and the **MCP proxy**'s join are one answer: `off` writes no file *and* leaves the proxy off the
+session's network, so a network-off session reaches the Linear it is configured with and nothing else (ADR-0100,
+ADR-0157). Its machine names are
+`mcpproxy::{client_config, url, CLIENT_FILE, SERVER_NAME}` and `config::LinearMcp` — with
+`config::LinearMcp::configures` the one predicate its file and the **MCP proxy**'s join both read.
 _Avoid_: MCP config, MCP endpoint, tool gateway, linear.json
 
 **Egress proxy**:
@@ -1033,11 +1039,13 @@ The per-session choice of whether the machine's egress proxy is joined to the se
 (`sessions.network`; `network_default` is only the create form's starting state, never a body's default). **Off by
 default.** It is **topology, not configuration**: a session's container carries the same `HTTPS_PROXY` either way,
 and what changes is whether anything answers on that address — so "off" means nothing outside the machine is
-reachable. The **boot** measures the proxy's half of that (a network nothing is joined to reaches nothing, and
-joining the proxy is what changes it) and `case_internet_toggle` measures a **session's** (the row's choice, the two
-networks it produces, and the same choice after a resume). Its machine names are `sessions::NewSession::network`,
-`DockerBackend::apply_proxy` and `selftest::PROXY_TARGET`; the phrase an operator reads is `copy.ts`'s
-`networkText`.
+reachable **except the two proxies joined by something other than the checkbox**: the **key proxy**, always, and the
+**MCP proxy** while `[linear] mcp` configures one (ADR-0157). The **boot** measures the egress proxy's half of that (a
+network nothing is joined to reaches nothing, and joining the proxy is what changes it) and `case_internet_toggle`
+measures a **session's** (the row's choice, the two networks it produces, and the same choice after a resume — with the
+MCP proxy on both of them, which is the other half of the decision). Its machine names are `sessions::NewSession::network`,
+`DockerBackend::apply_egress_proxy` and `selftest::PROXY_TARGET`; the phrase an operator reads is the create form's own
+label in `web/src/main.ts`.
 _Avoid_: Network flag, online mode
 
 **Control listener**:

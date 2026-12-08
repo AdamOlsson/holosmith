@@ -391,6 +391,16 @@ impl LinearMcp {
             .map(|(mcp, _)| *mcp)
     }
 
+    /// Whether this mode configures a session's agent with Linear at all.
+    ///
+    /// One answer with two readers, and the reason both read it: [`crate::mcpproxy::client_config`] writes a session's
+    /// `mcp.json` for a mode that configures one and removes it for a mode that does not, and
+    /// `DockerBackend::apply_mcp_proxy` joins the MCP proxy to the session's network by the same word. A file naming a
+    /// proxy that was not joined, or a join no file configures, is the drift a second spelling would allow (ADR-0157).
+    pub fn configures(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
     /// The word the config file spells this mode with.
     pub fn as_str(self) -> &'static str {
         Self::WORDS
@@ -1486,6 +1496,22 @@ source = "/tmp"
         let problem = problems_of("[linear]\nmcp = \"read\"\n");
         for expected in ["linear.mcp", "off", "readonly", "write"] {
             assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    /// `configures` is the one word a session's `mcp.json` and the MCP proxy's join both read, so `off` is the only
+    /// false: a mode that answered false here and wrote a file would be a server a session cannot reach, and one that
+    /// answered true for `off` would join a proxy no session is configured to call (ADR-0157).
+    #[test]
+    fn only_off_configures_no_session_with_linear() {
+        assert!(!LinearMcp::Off.configures());
+        for mode in [LinearMcp::ReadOnly, LinearMcp::Write] {
+            assert!(mode.configures(), "{} configures a session", mode.as_str());
+        }
+        // The word and the predicate are one table's, so a fourth mode added to `WORDS` and not to this test is a
+        // fixture that no longer covers the enum.
+        for (mode, word) in LinearMcp::WORDS {
+            assert_eq!(mode.configures(), word != "off", "{word}");
         }
     }
 

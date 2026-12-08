@@ -20,7 +20,7 @@ comes from. [Back to README](../README.md).
                     provisioner ──► Docker container (pi) on an internal network
                           │              │
                     git worktree         ├─ key proxy  (provider key never enters)
-                    agent/<id>           ├─ MCP proxy  (tool key never enters, only with Internet access)
+                    agent/<id>           ├─ MCP proxy  (tool key never enters, joined while [linear] mcp configures one)
                                          └─ egress proxy (allow-listed HTTPS)
 ```
 
@@ -47,9 +47,10 @@ is hardened read-only for hooks and config. Merges and pushes run on the host as
 so a project must be one you can push from.
 
 **Isolation is topology.** A session gets an `--internal` network. The only routes out are the key proxy (provider
-calls, with a per-session dummy key — always joined, because a model call works either way) and, when Internet access
-is enabled, the egress proxy (CONNECT/443, allow-list) and the MCP proxy (a tool's stored key, for the hosts
-`key::TOOLS` names).
+calls, with a per-session dummy key — always joined, because a model call works either way), the MCP proxy (a tool's
+stored key, for the hosts `key::TOOLS` names — joined while `[linear] mcp` configures the session, so a network-off
+session reads and writes Linear and reaches nothing else) and, when Internet access is enabled, the egress proxy
+(CONNECT/443, allow-list). The checkbox is the egress proxy's alone (ADR-0046, ADR-0157).
 
 **A session's image is where its toolchain comes from.** A session's network is an `--internal` one whose only routes are
 the proxies above, so a compiler, a linker or a package manager is either in the image or nowhere: an image build is the

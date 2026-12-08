@@ -40,7 +40,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `README.md` | The human overview, including the getting-started path: install, key, project, phone, tailnet |
 | `docs/*.md` | Operator guides: requirements, egress, remote access, hub, keys, troubleshooting, architecture |
 | `docs/config.md` | Every config key: type, default, rule, and what reads it |
-| `docs/keys.md` | The tool-key runbook: rotating a stored key, why no restart is needed, and the five `doctor --full` lines |
+| `docs/keys.md` | The tool-key runbook: rotating a stored key, why no restart is needed, and the `tool-key` and `linear` lines `doctor --full` prints |
 | `docs/gate.md` | What a full verification measures, phase by phase and case by case, and what each piece costs |
 | `docs/adr/` | Architecture decisions, one decision per file |
 | `docs/schema/previous.sql` | The previous release's schema; `tests/schema_previous.rs` compares it |
@@ -492,13 +492,19 @@ a session whose `[linear] mcp` is not `off`:
 - `holosmith doctor --full` on that machine shows `tool-key: pass` for the key, and the same line turns `fail` on a
   key revoked in the workspace's settings.
 
+The machine's own configuration is the other half of the same credential, and `doctor --full` prints it as one
+`linear` line (ADR-0157): `fail` when `[linear] mcp` is `readonly` or `write` with no key stored — the session's tool
+call answers `503` and goes on — and `pass` or `unknown` otherwise, with the key's validity left to `tool-key`.
+
 What the gate measures instead, with **no key and no internet**: `scripts/verify.sh`'s `case_doctor_tool_key` runs the
-artifact three times against a stand-in `openssl` on `PATH` and asserts the three findings — `unknown` with no key
-stored, `fail` for a `401`, `pass` for a `200` — plus that `--quick` says nothing about it. The two layers under that
-are split by what each can see: `doctor`'s own unit tests pin the sentences and the hub arm, `tests/doctor.rs` drives
-the report's shape over a store it wrote (one `unknown` per row with no key, one `fail` per row over an unreadable
-store, and nothing at all on `--quick`) with no socket, and `mcpproxy`'s and `relay`'s unit tests pin the probe's
-bytes and the one `openssl s_client` argument list.
+artifact five times against a stand-in `openssl` on `PATH` and asserts the findings — `unknown` with no key stored,
+`fail` for a `401`, `pass` for a `200`, `linear: fail` for a configured mode with no key, `linear: pass` with one —
+plus that `--quick` says nothing about either, and that the `linear` line starts no TLS client at all (the stand-in
+counts its `s_client` calls). The two layers under that are split by what each can see: `doctor`'s own unit tests pin
+the sentences and the hub arms, `tests/doctor.rs` drives the report's shape over a store it wrote (one `unknown` per
+row with no key, one `fail` per row and one `linear: unknown` over an unreadable store, and nothing at all on
+`--quick`) with no socket, and `mcpproxy`'s and `relay`'s unit tests pin the probe's bytes and the one
+`openssl s_client` argument list.
 
 ## Fixtures
 
@@ -643,7 +649,7 @@ next boot resumes them.
 - **One binary, three roles.** `serve` runs the role in the config: `hub`, `server`, or `both`. A hub has no Docker and no sessions; it forwards. A server runs containers and owns the session API.
 - **The event log is the source of truth for a session's *state*, and the terminal's record is the source of truth for what the agent printed.** One writer commits batches to SQLite (WAL, `synchronous=FULL`), then broadcasts; the log carries `session.status` and `error` and nothing else. Do not add a second writer or bypass the transition table in `sessions/state.rs`, and do not add an event kind for agent output — that stream is `terminal_chunks` (ADR-0140, ADR-0147).
 - **All git work happens on the host.** Sessions get a git worktree and an `agent/<id>` branch; the server merges, diffs, snapshots and publishes. A container never owns the repository.
-- **Isolation is topology, not configuration.** Per-session internal Docker networks, an egress proxy for allow-listed HTTPS, a key proxy that keeps provider keys out of containers, an MCP proxy that spends a tool's key for the same hosts (joined by the egress proxy's condition, so a tool's host is unreachable with Internet access off), hardened read-only `.git` mounts, `--cap-drop ALL`, no Docker socket in a session.
+- **Isolation is topology, not configuration.** Per-session internal Docker networks, an egress proxy for allow-listed HTTPS, a key proxy that keeps provider keys out of containers, an MCP proxy that spends a tool's key for one host (joined while `[linear] mcp` configures a session, so a network-off session reaches Linear and nothing else — ADR-0157), hardened read-only `.git` mounts, `--cap-drop ALL`, no Docker socket in a session.
 - **One listener.** The control listener serves the API and the app, on one origin and one port; a session's own dev server has no route through it (ADR-0151).
 - **Forward-only migrations.** Add columns and tables; never drop or rename something the previous release reads. `docs/schema/previous.sql` is the snapshot the contract test compares.
 - **The web app is embedded.** `build.rs` embeds `web/dist` (or a placeholder when it is absent). A release build must set `HOLOSMITH_REQUIRE_WEB=1`; `scripts/build.sh` does.

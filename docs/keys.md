@@ -15,6 +15,12 @@ holosmith key revoke linear                          # forget it
 holosmith doctor --full                              # does the stored one still answer?
 ```
 
+**Store the key, then set the mode.** `[linear] mcp` is what tells a session's agent to use Linear at all, and it is the
+same word the MCP proxy's join reads — but neither of them has anything to spend until a key is stored, so a machine
+whose mode is `readonly` or `write` with no key answers every Linear tool call `503`. `holosmith doctor --full` prints
+that as a `linear: fail:` line, and the order above is what avoids it: `key set linear`, then the mode, then a session
+start (the file and the join are rewritten on every start, so nothing needs a restart).
+
 `key set` reads the key from **stdin only**, which is why the first line is a pipe: a key on the command line is a
 key in the process list, in your shell's history and in whatever a crash report captured. Piped, the command reads
 to the end of the input with no prompt; run on a terminal it prints one sentence and turns the echo off, so the key
@@ -55,18 +61,40 @@ Only the last one changes `doctor`'s exit code. Everything that could not measur
 purpose: "could not measure" is not "measured a bad key", and a machine with no route to a tool's host is a machine
 that runs sessions.
 
+## What `doctor --full` says about the configuration
+
+One `linear` line, which is the other half of the same credential and a different question: not "does the stored key
+still answer" but "does this machine's Linear configuration have anything to spend". It reads the config and the store
+and nothing else — no daemon, no `openssl`, no network — so a host with no route to Linear still gets an answer.
+
+| Line | What it means |
+| --- | --- |
+| `linear: pass: [linear] mcp is readonly, so every session's agent is pointed at http://mcp-proxy:8090/linear/mcp/readonly, and a linear key is stored …` | a key is there for the mode a session is configured with; whether it still answers is the `tool-key` line's verdict |
+| `linear: fail: [linear] mcp is readonly, so every session's agent is pointed at … and no linear key is stored: every call there answers 503 …` | the machine is configured to give sessions Linear and has nothing to spend — `holosmith key set linear` is the fix, and the session is not stopped: it sees a failed tool call and goes on |
+| `linear: unknown: [linear] mcp is off, so this machine configures no session with Linear …` | nothing is configured, so there is no verdict: `readonly` or `write` is what configures one |
+| `linear: unknown: … the key store at … could not be read …` | the store is unreadable, and `tool-key`'s own `fail` is where that is reported — one cause, one failure |
+| `linear: unknown: … a hub runs no sessions, so it configures none with Linear …` | a hub has no sessions to configure |
+
+The line is `--full`'s and asks nothing of the network: the mode and the store are what it reads, and the key's validity
+is the `tool-key` line's measurement rather than a second probe (ADR-0157). A `linear: fail:` and a `tool-key: fail:`
+are the only two findings an install records rather than refuses, for the reason below: both are credentials, and
+neither is this machine's fitness.
+
 The probe reads its answer under its own 15-second deadline, not the 120 a session's forward waits for its first
 byte: a forward may stream for the life of a session, and a `--full` run is something a deploy's health step waits
 on. So a host that accepts the connection and then goes quiet is an `unknown` line, never a hang.
 
-`--quick` does not ask the question at all. It is the unit's `ExecStartPre`, so a check there decides whether the
-machine boots, and a stored tool key is not a requirement for serving.
+`--quick` asks neither question. It is the unit's `ExecStartPre`, so a check there decides whether the machine boots,
+and neither a refused tool key nor a mode with no key is a requirement for serving: a session whose Linear tools fail
+runs everything else.
 
 The same rule reaches `scripts/deploy.sh`: an install's `full` phase runs `doctor --full` and a repair's `health`
-phase does not, and a refused key does not fail either. The phase's line names the finding — and says it is the stored
-key rather than this machine's fitness — so a deploy stays green on a machine that is serving. `holosmith key set
-<tool>` is what fixes it, and re-deploying is not. `doctor --full` itself still exits 1, because the report is the
-measurement and the phase is the one deciding what a machine needs.
+phase does not, and neither a refused key nor a configured mode with no key fails either. The two findings are one
+exempt list (`tool-key` and `linear`), and the phase's line names the first of them that failed **with its own name** —
+`tool-key:` for a stored key a workspace refused, `linear:` for a configuration with no key at all — so a deploy stays
+green on a machine that is serving and the line says which credential is missing. `holosmith key set <tool>` is what
+fixes either, and re-deploying is not. `doctor --full` itself still exits 1, because the report is the measurement and
+the phase is the one deciding what a machine needs.
 
 ## What `key revoke linear` does to a running session
 

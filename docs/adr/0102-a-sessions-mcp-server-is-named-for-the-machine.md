@@ -61,6 +61,11 @@ false for a session whose project ships one. The configured sentence says *may r
 joined by the egress proxy's condition, so a session with Internet access off has no tool call that spends anything
 (ADR-0100).
 
+**Amended by ADR-0157:** that reason is gone with the condition. `hs_mcp` is joined by `[linear] mcp`, so a session with
+Internet access off **does** spend the key through the proxy: the pass sentence's "a session that may reach the proxy"
+stays true and stops being a hedge, and a machine configured with a mode and no key is now a finding of its own
+(`linear`, a failure) rather than something only that wording had to work around.
+
 The mode is the **Linear row's** and not a tool key's: `doctor::linear_mode` answers `[linear] mcp` for the row whose
 id is `linear` and `None` for every other row, and a row with no mode gets the pass ADR-0101 recorded, which claims no
 mode at all. D1's future second row therefore prints its own key and no `[linear]`.

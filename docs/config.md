@@ -144,18 +144,21 @@ session. A `timeoutMs` the extension cannot use is ignored and the launch's own 
 |---|---|---|---|
 | `network_default` | boolean | `false` | Whether a new session's "Internet access" checkbox starts checked. The create request still decides per session. |
 | `[egress] allow` | string array | `[]` | The domains the egress proxy lets a session reach, through `CONNECT` on 443. Lowercase bare domains: no scheme, port, path or wildcard; duplicates refused. Empty means a session has **no** Internet. |
-| `[linear] mcp` | string | `"off"` | Whether a session's agent is configured with Linear's MCP tools: `off` writes no MCP configuration at all, `readonly` points it at the read-only endpoint (its read tools, no create or update — the key's own permission in the workspace is the other half), and `write` uses the full endpoint. The file is written into the session's `pi-home` on every start and removed when the key says `off`; it names the MCP proxy and the session's dummy key, so it carries no credential (ADR-0100). The server it writes is named `holosmith-linear`, not `linear`, because pi lets a repository's own `.pi/mcp.json` replace a global entry of the same name and a session's file is the global scope: the machine's entry cannot be replaced by a repository's (ADR-0102). |
+| `[linear] mcp` | string | `"off"` | Whether a session's agent is configured with Linear's MCP tools: `off` writes no MCP configuration at all, `readonly` points it at the read-only endpoint (its read tools, no create or update — the key's own permission in the workspace is the other half), and `write` uses the full endpoint. The file is written into the session's `pi-home` on every start and removed when the key says `off`; it names the MCP proxy and the session's dummy key, so it carries no credential (ADR-0100). **The same word is the MCP proxy's join**, so `off` is also the one mode whose sessions cannot reach Linear at all (ADR-0157). The server it writes is named `holosmith-linear`, not `linear`, because pi lets a repository's own `.pi/mcp.json` replace a global entry of the same name and a session's file is the global scope: the machine's entry cannot be replaced by a repository's (ADR-0102). A mode set with no key stored answers every Linear call `503`, which `doctor --full`'s `linear` line reports. |
 
 A session's network is `--internal`: the only ways out are the key proxy (provider calls, with a per-session dummy
-key) and, when Internet access is on, the egress proxy for the allow-list and the MCP proxy for a tool's host. The
-key proxy is joined either way, because a model call must work with the checkbox off; the other two are the checkbox,
-which is why a tool's key is spent through a container of its own rather than as a route on the key proxy (ADR-0099).
-Provider and tool keys never enter a container (ADR-0045, ADR-0048, ADR-0098).
+key), the MCP proxy (a tool's host, with the same dummy) and, when Internet access is on, the egress proxy for the
+allow-list. The key proxy is joined either way, because a model call must work with the checkbox off; the MCP proxy is
+joined by `[linear] mcp`, so a session whose agent is configured with Linear reaches that one host through that one
+container whatever its row says about Internet access; the egress proxy is the checkbox's alone (ADR-0099, ADR-0157).
+That is why a tool's key is spent through a container of its own rather than as a route on the key proxy, and why the
+exception is a narrow one: one container, one host, the endpoints the tool table names, and the real key spent by the
+proxy and never in a mount. Provider and tool keys never enter a container (ADR-0045, ADR-0048, ADR-0098).
 
-The `mcp.json` that `[linear] mcp` writes is a **convenience, and the join is the gate**: a session whose Internet
-access is off resolves no `mcp-proxy` alias at all, so the file can name the proxy and still reach nothing. That is
-why `off` writes no file rather than a disabled entry, and why the file is rewritten on every start: what the session
-may reach is the row's, and what it is configured with is the key's (ADR-0100).
+The `mcp.json` that `[linear] mcp` writes and the MCP proxy's join are **one answer**: `off` writes no file and leaves
+the proxy off the session's network, and `readonly`/`write` do both. That is why `off` writes no file rather than a
+disabled entry, and why the file is rewritten on every start — a resume after `write → off` has to come back with
+neither (ADR-0100, ADR-0157).
 
 ## When a session stops, and what it costs
 
@@ -309,4 +312,5 @@ still carries finds the answer.
 The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed config, defaults < file < CLI), ADR-0010
 (the four browser-facing checks), ADR-0044 and ADR-0054 (the preflight), ADR-0073 (the registry and its seed),
 ADR-0075 (machine trust), ADR-0084 (the release tree), ADR-0155 (the delegation extension in the base image and the
-two `[agent]` deadlines it reads).
+two `[agent]` deadlines it reads), ADR-0157 (`[linear] mcp` as the MCP proxy's join, and the `linear` finding that says
+when a configured machine has no key to spend).

@@ -1132,22 +1132,23 @@ fn a_stored_tool_key_is_one_unknown_line_per_row_and_quick_asks_nothing() {
     let tools = tools_with_real_git(&dir);
 
     // `--quick` is the unit's `ExecStartPre`, so the check is not in its list at all — a line there is a boot a
-    // refused key could refuse (ADR-0101's D2).
+    // refused key could refuse (ADR-0101's D2). The `linear` line is the same depth's for the same reason: a
+    // configured mode with no key still serves (ADR-0157).
     let quick = doctor::run(&config, Depth::Quick, &tools, &FakeMachine::healthy());
     assert!(
         quick
             .findings
             .iter()
-            .all(|finding| finding.check != Check::ToolKey),
-        "--quick asked about a tool key:\n{}",
+            .all(|finding| finding.check != Check::ToolKey && finding.check != Check::Linear),
+        "--quick asked about a stored key or a Linear configuration:\n{}",
         quick.render()
     );
     assert!(
         quick
             .render()
             .lines()
-            .all(|line| !line.starts_with("tool-key")),
-        "--quick printed a tool-key line:\n{}",
+            .all(|line| { !line.starts_with("tool-key") && !line.starts_with("linear") }),
+        "--quick printed a tool-key or linear line:\n{}",
         quick.render()
     );
 
@@ -1170,6 +1171,24 @@ fn a_stored_tool_key_is_one_unknown_line_per_row_and_quick_asks_nothing() {
         "one line per tool row:\n{}",
         full.render()
     );
+    // …and once about the machine's own Linear configuration, which this fixture keeps at the default `off`: nothing is
+    // configured, so there is no verdict and the line says which word would configure one.
+    let linear = finding(&full, Check::Linear);
+    assert_eq!(linear.outcome, Outcome::Unknown, "{}", says(linear));
+    assert!(
+        says(linear).contains("[linear] mcp is off") && says(linear).contains("readonly or write"),
+        "the off line does not say what configures one: {}",
+        says(linear)
+    );
+    assert_eq!(
+        full.findings
+            .iter()
+            .filter(|finding| finding.check == Check::Linear)
+            .count(),
+        1,
+        "one linear line, not one per tool row:\n{}",
+        full.render()
+    );
     for (finding, tool) in rows.iter().zip(key::TOOLS) {
         assert_eq!(finding.outcome, Outcome::Unknown, "{}", says(finding));
         assert_eq!(
@@ -1183,8 +1202,11 @@ fn a_stored_tool_key_is_one_unknown_line_per_row_and_quick_asks_nothing() {
         );
     }
 
-    // A store this build cannot read is the failure arm, and it carries the path and the command that rewrites it.
+    // A store this build cannot read is the failure arm, and it carries the path and the command that rewrites it. The
+    // mode is set before the store is broken, because `off` answers before the store is read and this is the arm where
+    // the two lines have to defer to each other.
     let secrets = config.data_root.join("secrets");
+    config.linear.mcp = holosmith::config::LinearMcp::Write;
     std::fs::create_dir_all(&secrets).expect("the store's directory is creatable");
     std::fs::write(secrets.join("keys.toml"), "[not-a-table]\n").expect("the store is writable");
     let full = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
@@ -1198,6 +1220,15 @@ fn a_stored_tool_key_is_one_unknown_line_per_row_and_quick_asks_nothing() {
             says(finding)
         );
     }
+    // One cause, one failure: the `linear` line is an unknown naming the same file, so the report has one thing to fix
+    // rather than two sentences over one unreadable store.
+    let linear = finding(&full, Check::Linear);
+    assert_eq!(linear.outcome, Outcome::Unknown, "{}", says(linear));
+    assert!(
+        says(linear).contains("could not be read") && says(linear).contains("tool-key"),
+        "the unmeasured linear line does not name the store or the line that reports it: {}",
+        says(linear)
+    );
 }
 
 /// The `org.holosmith.*` labels an image built by this binary carries, as `docker image inspect` answers them.
