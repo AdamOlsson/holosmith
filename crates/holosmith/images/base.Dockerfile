@@ -1,16 +1,29 @@
 # holosmith: embedded base image
 #
-# The **generic** session image: pi at the pinned version, node under it, git, CA certificates, `openssl` and `procps`
-# — and nothing else. It is what a project that is not this repository runs a session in, and it is what the config's
-# `base_image` defaults to, so a machine that never touched the key runs its sessions in this image. A project that
-# needs a package or a toolchain of its own gives itself a recipe `FROM` this one — `<project root>/docker/Dockerfile`,
-# which is the file this repository keeps for itself (ADR-0123, ADR-0126) — rather than configuring a list.
+# The **generic** session image: pi at the pinned version, the `pi-subagents` delegation extension under it, node, git,
+# CA certificates, `openssl` and `procps` — and nothing else. It is what a project that is not this repository runs a
+# session in, and it is what the config's `base_image` defaults to, so a machine that never touched the key runs its
+# sessions in this image. A project that needs a package or a toolchain of its own gives itself a recipe `FROM` this
+# one — `<project root>/docker/Dockerfile`, which is the file this repository keeps for itself (ADR-0123, ADR-0126) —
+# rather than configuring a list.
 #
 # Every entry below is a fact some code already relies on:
 #
 # - **pi**, because `agent::version_of` runs `docker run --rm --network none --entrypoint pi <image> --version` and
 #   `version_check` requires that answer to equal the pin exactly. The version arrives as `HOLOSMITH_PI_VERSION`
 #   rather than as a literal, so `pins/pi.txt` stays the one copy of it.
+# - **pi-subagents**, the delegation extension, because a session that orchestrates hands parts of a ticket to child
+#   agents and the tool that does it has to be in the image the session runs: a session has no network and no package
+#   manager, so a package installed at session time is a package that never arrives. `agent::SUBAGENTS` names this
+#   directory, and `agent::command` passes it with `-e` after `--approve` when the image is one whose probe answered
+#   that it holds the package — so the two words are on the launch line of an image that carries it and on no other,
+#   and `agent::version_of`'s sibling question — does the image hold this — is `tests/images.rs`'s assertion over this
+#   file. The version arrives as `HOLOSMITH_SUBAGENTS_VERSION`, so
+#   `pins/subagents.txt` stays the one copy of it. It is installed with `--omit=dev` and no `--legacy-peer-deps`: the
+#   package's five runtime dependencies come with it, and its five `peerDependencies` are all optional, naming pi's own
+#   packages and `typebox` — so npm installs none of them and this image keeps **one** pi tree. That was measured:
+#   `ls /usr/local/lib/node_modules` after the install answers `@earendil-works`, `corepack`, `npm` and `pi-subagents`,
+#   and the package's own `node_modules` holds its five dependencies and nothing else.
 # - **node**, because pi is a node CLI, and because the boot's isolation probe is `node -e <script>` run inside this
 #   image at every start (ADR-0044). That is why the base is node's rather than a bare Debian.
 # - **git**, because a session commits: `<data>/sessions/<id>/pi-home/gitconfig` is written on every start and named by
@@ -51,16 +64,18 @@
 # that reason, and it is the only writable place this recipe names.
 FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9
 
-# The one fact a step below spends, declared above it because an `ARG` is in scope of every instruction after it:
-# `HOLOSMITH_PI_VERSION` is the pi version the install step pins, and it is the only argument here whose value changes
-# what this image holds.
+# The facts the `RUN`s below spend, declared above them because an `ARG` is in scope of every instruction after it.
+# `HOLOSMITH_PI_VERSION` is the pi version the first install pins, and `HOLOSMITH_SUBAGENTS_VERSION` the delegation
+# extension's; both change what this image holds, so both are spent arguments rather than labels.
 #
 # **A build argument's scope is a cache boundary.** A `RUN` is in scope of every argument declared above it, and
 # BuildKit puts that scope in the instruction's cache key whether or not the instruction names the value. So an
 # argument that only the `LABEL` block at the bottom reads is declared there, below every `RUN`; a spent argument is
 # declared above the step that spends it, and the layers between the two pay for a change to it as well — a pi bump
 # rebuilds the apt line between here and the install. A new git tag and a rebuilt binary are what every release hands
-# this recipe, and neither may cost those two layers (ADR-0115).
+# this recipe, and neither may cost those two layers (ADR-0115). The subagents argument is the second half of the same
+# rule and the first argument here that no `LABEL` writes: it is declared immediately above the install that spends it,
+# so a bumped extension costs the install and the labelling below it and not the apt line or pi's own install.
 ARG HOLOSMITH_PI_VERSION
 
 # The five programs the header names and the trust store they need. `--no-install-recommends` because a
@@ -75,6 +90,19 @@ RUN apt-get update \
 # because a global package lives in `/usr/local/lib/node_modules` — `/usr/local/bin/pi` is the symlink into it that
 # `agent::version_of` runs.
 RUN npm install -g --omit=dev "@earendil-works/pi-coding-agent@${HOLOSMITH_PI_VERSION}" \
+ && npm cache clean --force
+
+# The delegation extension, at the pinned version and by the same two moves: a global package into
+# `/usr/local/lib/node_modules`, which is the directory `agent::SUBAGENTS` names, and the cache cleaned
+# away for pi's reason. `--omit=dev` and nothing else: the package's five `peerDependencies` are all optional (pi's four
+# packages and `typebox`), so npm installs none of them and no second pi tree lands beside this one. A peer is what a
+# child process shares with its parent, and a session's pi is already the image's.
+#
+# The argument is declared here, between pi's install and this one, for the reason the block above gives: it is spent
+# below this line and by nothing above it.
+ARG HOLOSMITH_SUBAGENTS_VERSION
+
+RUN npm install -g --omit=dev "pi-subagents@${HOLOSMITH_SUBAGENTS_VERSION}" \
  && npm cache clean --force
 
 # The facts this binary knows about itself, passed in as build arguments and written as labels. `server deploy`'s

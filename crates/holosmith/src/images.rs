@@ -78,11 +78,21 @@ pub type Context = [(&'static str, &'static str)];
 /// in-container entry point left, `holosmith container snapshot`, has no caller in the product path.
 pub const BINARY_IN_IMAGE: &str = "/usr/local/bin/holosmith";
 
-/// The build argument a recipe with a rust stage reads its base's reference from, and the only argument that is
-/// not a label: its value is [`crate::pins::rust_image`]'s, so a recipe holds no digest and a bump is one edit
-/// (ADR-0118). It is a **project's** argument now: the recipe that declares it is `docker/Dockerfile`, handed it by
-/// [`crate::projectimage::Build::arguments`].
+/// The build argument a recipe with a rust stage reads its base's reference from. Its value is
+/// [`crate::pins::rust_image`]'s, so a recipe holds no digest and a bump is one edit (ADR-0118). It is a **project's**
+/// argument: the recipe that declares it is `docker/Dockerfile`, handed it by
+/// [`crate::projectimage::Build::arguments`]. The product recipes declare no such argument; the one argument a
+/// **product** build carries that no label writes is [`SUBAGENTS_ARG`].
 pub const RUST_IMAGE_ARG: &str = "HOLOSMITH_RUST_IMAGE";
+
+/// The delegation extension's version, as the base recipe's install step reads it.
+///
+/// It is the one argument a product build carries that no `LABEL` writes and the skip rule never reads: the extension
+/// changes what the image **holds**, so its value belongs above the `RUN` that spends it rather than at the bottom
+/// beside the labels (ADR-0115). A version is not a fact this binary knows about itself — nothing in `version --json`
+/// or `doctor` reports it — so there is no label key for it, and an image whose extension is another version is
+/// current until its recipe changes, which is what the recipe's bytes going into `HOLOSMITH_BINARY_SHA256` measures.
+pub const SUBAGENTS_ARG: &str = "HOLOSMITH_SUBAGENTS_VERSION";
 
 /// The labels an image carries: the four facts this binary knows about itself, all under this build's own namespace.
 ///
@@ -310,15 +320,34 @@ impl Expectation {
 
     /// `(key, value)` pairs as the Dockerfile receives them: `--build-arg KEY=value`, once per pair.
     ///
-    /// The four are the labels' and nothing else: every value here is written by a `LABEL` line and read back by
-    /// the skip rule, and one spelling on both sides is what makes the read and the build agree.
+    /// Four of them are the labels' and nothing else: every one of those values is written by a `LABEL` line and read
+    /// back by the skip rule, and one spelling on both sides is what makes the read and the build agree. The fifth is
+    /// [`SUBAGENTS_ARG`]'s, and it is the exception the rule has: the **base** recipe spends it in a `RUN`, no label
+    /// writes it, and the value is [`crate::pins::subagents_version`]'s — a pin rather than a fact of this binary,
+    /// which is why it is read from the pin file here instead of carried in an [`Expectation`] field.
+    ///
+    /// **Only [`Kind::Base`]'s build carries it**, because only [`BASE_DOCKERFILE`] declares it. The proxy recipe
+    /// installs no npm package and labels the same four facts, so handing it a fifth argument would be a value no
+    /// instruction there reads: [`build_arguments`]' rule is that a `--build-arg` a recipe does not declare is a
+    /// BuildKit warning over nothing.
     pub fn build_args(&self) -> Vec<(String, String)> {
-        vec![
+        let mut arguments: Vec<(String, String)> = vec![
             ("HOLOSMITH_VERSION".to_string(), self.version.clone()),
             ("HOLOSMITH_GIT_TAG".to_string(), self.git_tag.clone()),
             ("HOLOSMITH_PI_VERSION".to_string(), self.pi_version.clone()),
             ("HOLOSMITH_BINARY_SHA256".to_string(), self.binary.clone()),
-        ]
+        ];
+        if self.kind == Kind::Base {
+            // Beside pi's, because it is the other version a `RUN` beneath it spends.
+            arguments.insert(
+                3,
+                (
+                    SUBAGENTS_ARG.to_string(),
+                    crate::pins::subagents_version().to_string(),
+                ),
+            );
+        }
+        arguments
     }
 }
 
@@ -702,10 +731,11 @@ fn write_octal(field: &mut [u8], value: u64) {
 /// `--build-arg` for every fact the Dockerfile labels with, in [`Expectation::build_args`]'s order, so the
 /// image's labels are this binary's values and not a constant in a file.
 ///
-/// **No other argument is passed, and that is a rule rather than an omission.** The one argument that is not a label is
-/// a recipe's rust base, and only a *project's* recipe has a rust stage: it declares `HOLOSMITH_RUST_IMAGE` and
-/// [`crate::projectimage::Build::arguments`] fills it, so a product recipe is handed the label arguments and nothing
-/// else. A `--build-arg` a recipe does not declare is a BuildKit warning over nothing.
+/// **No other argument is passed, and that is a rule rather than an omission.** The arguments that are not labels are a
+/// recipe's rust base and the base recipe's delegation extension: a *project's* recipe with a rust stage declares
+/// `HOLOSMITH_RUST_IMAGE` and [`crate::projectimage::Build::arguments`] fills it, and [`Expectation::build_args`] fills
+/// [`SUBAGENTS_ARG`] for [`Kind::Base`] alone. So a recipe is handed the arguments it declares and nothing else — a
+/// `--build-arg` a recipe does not declare is a BuildKit warning over nothing.
 ///
 /// **`no_cache` is `--force`'s, and it is a parameter rather than a decision here** because this function builds a
 /// command line and not a policy: a deploy and a promotion always pass `false` — their question is "are the labels

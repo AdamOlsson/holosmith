@@ -84,7 +84,7 @@ proxy, which prepares the file it mounts — moves it into `[tools]`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `base_image` | string | `holosmith-base:<version>` | The image Holosmith owns and projects extend: what a session runs **when its project carries no recipe of its own**, the base a project's own recipe builds on, and what a deploy's images phase builds (`holosmith image build --product`, one call). Non-empty. **A session has no network, so what it can run is exactly what its image installed and cached at build time** — an image build has internet and a session does not — which is why a toolchain a project needs goes in that project's image rather than in a key. A project with `<project root>/docker/Dockerfile` runs `hs-<project>:<digest>` instead, where the digest covers the recipe's bytes and this key's tag; Holosmith reads that recipe, names that tag, says in `doctor --quick` whether the image is built, and **builds it on the first session that needs it** — the base first, the project's tag after, one build at a time per machine, with the whole log under `<data>/images` and the failure's tail on the row (ADR-0123, ADR-0124). `holosmith image build <project>` is that build on its own, and `holosmith image build --base` pre-warms this image so a fresh machine does not pay for it inside somebody's first turn. The default is the generic image at this binary's version, which is what a deployed machine already has and which carries pi, git, node and certificates and **no compiler**. Point it at an image built by hand — `pi-agent:local`, or one you built and tagged yourself — and the images phase and `doctor --quick` both say the image this binary built is not the one a session will use. |
+| `base_image` | string | `holosmith-base:<version>` | The image Holosmith owns and projects extend: what a session runs **when its project carries no recipe of its own**, the base a project's own recipe builds on, and what a deploy's images phase builds (`holosmith image build --product`, one call). Non-empty. **A session has no network, so what it can run is exactly what its image installed and cached at build time** — an image build has internet and a session does not — which is why a toolchain a project needs goes in that project's image rather than in a key. A project with `<project root>/docker/Dockerfile` runs `hs-<project>:<digest>` instead, where the digest covers the recipe's bytes and this key's tag; Holosmith reads that recipe, names that tag, says in `doctor --quick` whether the image is built, and **builds it on the first session that needs it** — the base first, the project's tag after, one build at a time per machine, with the whole log under `<data>/images` and the failure's tail on the row (ADR-0123, ADR-0124). `holosmith image build <project>` is that build on its own, and `holosmith image build --base` pre-warms this image so a fresh machine does not pay for it inside somebody's first turn. The default is the generic image at this binary's version, which is what a deployed machine already has and which carries pi, the delegation extension (`pi-subagents`, at `pins/subagents.txt`'s version), git, node and certificates and **no compiler**. Point it at an image built by hand — `pi-agent:local`, or one you built and tagged yourself — and the images phase and `doctor --quick` both say the image this binary built is not the one a session will use. |
 | `container_cpus` | integer | `2` | Whole CPUs per session container. Docker reads `0` as unlimited, so the floor is 1. |
 | `container_memory_mb` | integer | `4096` | MiB of memory per session container. At least 1. |
 | `container_pids` | integer | `512` | Process count per session container. At least 1. |
@@ -113,6 +113,31 @@ docker run -i --rm --init --cap-drop ALL --security-opt no-new-privileges --work
 image's own user passes, and the invoking uid — the one a session uses, which may have no passwd entry inside the
 image — is the one that shows whether the image can write the tree it is given.
 
+### What the agent is configured with
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[agent] subagent_checkpoint_ms` | integer | `600000` | How long before `subagent_timeout_ms`'s deadline a delegated run is asked to checkpoint and stop: finish the current tool call, report what changed and what is unrun, and start no new work. Milliseconds, and the unit is in the key's name. |
+| `[agent] subagent_timeout_ms` | integer | `3600000` | The run-level deadline a delegated piece of work defaults to when the launch names none. Milliseconds, and the unit is in the key's name. |
+
+The delegation extension (`pi-subagents`) is in the **base image**, so a project that extends the base has it, and a
+session's launch line loads it with `-e` from the image's own global package directory: nothing is read from the pi
+directory of the account running `serve`, and there is no per-session choice about it. **Whether an image carries it is
+asked of the image**, once per image per process, before the launch (`docker run --rm --network none --entrypoint test
+<image> -d /usr/local/lib/node_modules/pi-subagents`): a project's own recipe may be built from something else, and pi
+given an `-e` for a path that is not there prints one error and exits instead of starting, so the two words are passed
+only to an image that answers yes. The launch line records the answer — `(pi <version>, subagents present|absent)` —
+and a probe that cannot run counts as absent, because a session without the tool beats a session that will not start.
+What the agent directory holds instead is a rendering: these two values are written to
+`<data>/sessions/<id>/pi-home/extensions/subagent/config.json` on **every** start, beside `models.json`, `mcp.json` and
+`gitconfig`, in pi-subagents' own shape — `timeoutMs` and `checkpointBeforeDeadlineMs`, bare integers. The file is
+written even on an image that carries no extension, where it is inert: it is this machine's two values and not a
+statement about the image, and the file's presence is what keeps the rendering out of a per-session question.
+
+The extension validates the file when it loads, and neither value is a switch: `checkpointBeforeDeadlineMs` must be a
+positive integer no larger than 2147483647, and one that breaks a key it refuses fails the **extension's** load rather
+than the session — pi prints the sentence and starts anyway, so what a bad value costs is the delegation tool for that
+session. A `timeoutMs` the extension cannot use is ignored and the launch's own deadline applies.
 ## What a session may reach
 
 | Key | Type | Default | Meaning |
@@ -283,4 +308,5 @@ still carries finds the answer.
 
 The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed config, defaults < file < CLI), ADR-0010
 (the four browser-facing checks), ADR-0044 and ADR-0054 (the preflight), ADR-0073 (the registry and its seed),
-ADR-0075 (machine trust), ADR-0084 (the release tree).
+ADR-0075 (machine trust), ADR-0084 (the release tree), ADR-0155 (the delegation extension in the base image and the
+two `[agent]` deadlines it reads).

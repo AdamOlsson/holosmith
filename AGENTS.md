@@ -44,7 +44,9 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `docs/gate.md` | What a full verification measures, phase by phase and case by case, and what each piece costs |
 | `docs/adr/` | Architecture decisions, one decision per file |
 | `docs/schema/previous.sql` | The previous release's schema; `tests/schema_previous.rs` compares it |
+| `prompts/` | The texts Holosmith gives pi: `session.md`, written to a session's `<pi-home>/AGENTS.md` on every start, and `orchestrate.md`, this repository's `/orchestrate` ticket flow |
 | `pins/pi.txt` | The single pinned pi version |
+| `pins/subagents.txt` | The single pinned `pi-subagents` version — the delegation extension the base image installs |
 | `pins/rust.txt` | The rust base's whole reference — tag and digest — the recipe takes as `HOLOSMITH_RUST_IMAGE` |
 | `GLOSSARY.md` | The project vocabulary — read it before naming anything |
 
@@ -94,6 +96,13 @@ a worker's turn goes when it re-runs `cargo test` two or three times. `cargo tes
 belong to the parent: its run is the proof, and a green quick gate says on its last line that the tree
 is not proven. The two tiers are therefore recorded here and not in an ADR — ADR-0003 still reads as if
 there is one gate, which is the cost of keeping the rule where an agent will read it.
+
+**Which half a run can do is the daemon's.** A session's container carries no Docker daemon (ADR-0105 D6, ADR-0106), so
+the container cases, the product image builds and the artifact boot are a host's measurements — `scripts/verify.sh` in
+full, on the machine that holds the daemon, and the merge that follows it. What a run inside a session can prove is
+`scripts/gate-quick.sh` over the binaries its change touched, and that gate's own last line says the tree is not
+proven. The same split is what `prompts/orchestrate.md` states at its gate step and again where it closes, and those
+two sentences are the only place that flow branches: one flow, one invocation, and the branch is about where it stops.
 Both gates also exit 3 when this project's image vendors a crate set from another `Cargo.lock` or an npm cache from
 another `web/package-lock.json` (`scripts/check-crate-set.sh`, which both run as a precondition before their first
 phase): a stale project image, and an image rebuild rather than a code fix. **That check is this repository's own, not a
@@ -214,10 +223,12 @@ still answering, and holding one `bash` call open for the whole run is the mista
 exists to prevent: the call outlives the worker, and the run ends with nothing said. If the work is cut
 short, report the changed files, the gate state you last saw and what remains, rather than begin again.
 
-Run deadlines are not repository config: `timeoutMs` and `checkpointBeforeDeadlineMs` live only in
-`~/.pi/agent/extensions/subagent/config.json` — the tracked copy is `.pi/subagents-config.json`, copied
-there by hand — and they are **user-scoped**, so they apply to every project on the machine and to the
-end-of-turn drain of a `pi -p` run. A new value takes effect in a new Pi session.
+Run deadlines are not repository config **for the machine's own agents**: `timeoutMs` and
+`checkpointBeforeDeadlineMs` live only in `~/.pi/agent/extensions/subagent/config.json` — the tracked copy is
+`.pi/subagents-config.json`, copied there by hand — and they are **user-scoped**, so they apply to every project
+on the machine and to the end-of-turn drain of a `pi -p` run. A new value takes effect in a new Pi session. A
+**session's** deadlines are repository config and a different file: `[agent]`'s `subagent_timeout_ms` and
+`subagent_checkpoint_ms`, rendered into that session's agent directory on every start.
 
 One thing this gate teaches the hard way: `doctor`'s `perms` check reads the file `--config` names and
 compares it against the **0644** `scripts/deploy.sh`'s tree phase installs, so a fixture that writes a config with a
@@ -307,8 +318,8 @@ Optional, and each one is a `SKIP` with a reason rather than a failure — a mac
 internet and a session does not.** What a session can run is therefore what the image its container was started from put
 there, and that image is the **project's own**: a project with `<project root>/docker/Dockerfile` runs
 `hs-<project>:<digest>` — the digest over the recipe's bytes and the base image's tag — and one without runs
-`base_image`, the generic `holosmith-base:<version>` by default, which carries pi, git, node and certificates and no
-compiler (ADR-0123). Nothing inside a session adds a toolchain to that list: an allow-list entry names a host, which is
+`base_image`, the generic `holosmith-base:<version>` by default, which carries pi, the delegation extension
+(`pi-subagents`), git, node and certificates and no compiler (ADR-0123). Nothing inside a session adds a toolchain to that list: an allow-list entry names a host, which is
 `docs/egress.md`'s subject, and no entry supplies a compiler or a package manager the image lacks.
 
 **Nothing builds that image ahead of time, so the container step builds what `docker run` needs** — the base first, the
@@ -413,11 +424,16 @@ the two. Facts that cost an hour when you learn them the hard way:
   `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`) and `TERM=xterm-256color`, without which a container
   started without a local terminal has no terminal type for pi's screen. Its main process is `holosmith pty --protocol
   1 -- pi …` — the helper, with pi on the pty it owns (ADR-0137) — so the container lives as long as the helper and the
-  helper exits with pi's code. "Ready" is the **first bytes** off the helper, under a 30 s bound, and the pi version is
-  asserted against `pins/pi.txt` once per image per process, before the launch. Every start is `docker rm -f` then
-  `docker run`, serialised per session (ADR-0037). **Typing reaches the terminal through one WebSocket per pane**
-  (`GET /api/sessions/{id}/terminal`, ADR-0138), which attaches to the pty the launch made and never spawns one. There is
-  no prompt route: typing is the pane's, and the turn the server used to run retired with the transcript (ADR-0147).
+  helper exits with pi's code. **Two questions are asked of the image before that launch, once per image per process**:
+  the pi version, asserted against `pins/pi.txt`, and whether it carries the delegation extension, which decides
+  whether `pi --approve` is followed by `-e /usr/local/lib/node_modules/pi-subagents`. The second is a fact about the
+  image and not about a session — a host cannot read a container's filesystem — and the launch line names the answer
+  (`(pi <version>, subagents present|absent)`), because pi fed an `-e` for a path that is not there prints one error
+  and exits instead of starting (ADR-0155). "Ready" is the **first bytes** off the helper, under a 30 s bound. Every
+  start is `docker rm -f` then `docker run`, serialised per session (ADR-0037). **Typing reaches the terminal through
+  one WebSocket per pane** (`GET /api/sessions/{id}/terminal`, ADR-0138), which attaches to the pty the launch made and
+  never spawns one. There is no prompt route: typing is the pane's, and the turn the server used to run retired with the
+  transcript (ADR-0147).
 - **The isolation is measured at every boot** (ADR-0044): a probe from `base_image` on a temporary internal
   network. `Passed` is a debug line, `Unknown` (no image, no daemon, a probe that did not finish) one warn, and
   `Failed` refuses the boot with the sentence naming what was reached. `hub` and `stub` run neither, and
@@ -604,6 +620,11 @@ next boot resumes them.
   `scripts/build.sh` guarantees a fresh tag.
 - **`pins/pi.txt` is the only copy of the pi version.** Do not repeat the number in code, comments, docs or
   tests — `tests/pin_single_source.rs` fails if it appears in a second tracked file.
+- **`pins/subagents.txt` is the only copy of the delegation extension's version**, and it is the one build argument
+  a product image takes that no label writes: `HOLOSMITH_SUBAGENTS_VERSION` is declared above the base recipe's second
+  install and below pi's, so a bumped extension costs that install rather than the layers above it (ADR-0115). It is
+  not a `VersionInfo` field, not a `version --json` key and not a label — nothing reads it back, because the recipe's
+  own bytes are already in `org.holosmith.binary-sha256`.
 - **The rust base's reference is `pins/rust.txt`'s**, and it is handed to the recipes as `ARG HOLOSMITH_RUST_IMAGE`, so
   no recipe holds the digest and a bump is one edit — `tests/pin_single_source.rs` fails if the digest appears in a
   second tracked file (ADR-0118).
@@ -634,4 +655,10 @@ next boot resumes them.
 - Prefer one spelling for one idea. The glossary records the chosen word and the words to avoid.
 - Add a test at the layer that can actually fail: a unit test for a rule, an integration test for a wire shape, a `scripts/verify.sh` case for a shipped artifact or a real daemon.
 - When a change alters a decision, add or update an ADR in `docs/adr/`. Decisions are the durable record now that the old story/spec files are gone.
+- **A run that holds the machine closes its own ticket; a run inside a session stops at a comment.** The merge is a
+  host's act because a merge is a write to the checkout the host has on disk: a session that moved `master` with a
+  ref-only update would leave that checkout's index and working tree describing the commit before it, and the
+  one-writer rule — one process owns a repository's refs and the checkout they belong to — is what the split keeps. So
+  a session's handoff is a Linear comment naming the branch, the worktree, what the quick gate covered and what is
+  still unrun: the ticket stays In Progress, and the merge and the Done are the host's.
 - Keep the CLI help and user-facing sentences free of internal references.

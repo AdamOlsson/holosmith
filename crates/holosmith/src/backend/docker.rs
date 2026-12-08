@@ -93,6 +93,13 @@ pub struct DockerBackend {
     /// about the other's. A `tokio` mutex because the answer arrives through `spawn_blocking` and the wait is an
     /// `await`.
     version: Arc<tokio::sync::Mutex<HashMap<String, Result<String, String>>>>,
+    /// Whether each image carries the delegation extension, asked once per image per process.
+    ///
+    /// [`Self::version`]'s shape for [`Self::version`]'s reason, and the same map-of-answers granularity: an image is
+    /// the question's unit, and a project's image is its project's ([`crate::projectimage::resolve`]), so one answer
+    /// cannot be another image's. There is no remembered failure — a probe that cannot run is "absent", which is an
+    /// answer rather than a sentence — so the value is the boolean and nothing else.
+    subagents: Arc<tokio::sync::Mutex<HashMap<String, bool>>>,
     /// `<data>/sessions/<id>/session.log`: the launch line and the terminal's bytes (spec item 15).
     log: SessionLog,
     /// How many names this process has made unique: a snapshot's index file, which two turns of one session must not
@@ -157,6 +164,7 @@ impl DockerBackend {
             starts: Arc::new(Mutex::new(HashMap::new())),
             agents: Arc::new(Mutex::new(HashMap::new())),
             version: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            subagents: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             commands: Arc::new(AtomicU64::new(1)),
             recording,
             helper: None,
@@ -248,6 +256,31 @@ impl DockerBackend {
         };
         cache.insert(image.to_string(), answer.clone());
         answer.map_err(BackendError::failed)
+    }
+
+    /// Whether one image carries the delegation extension, asked of the image once per image per process.
+    ///
+    /// [`Self::image_version`]'s shape beside [`Self::image_version`]'s question, because it is the other fact the
+    /// launch needs from an image: the same cache granularity (an image, not a machine), the same cost (one `docker
+    /// run`), and the same reason the answer cannot change while this process lives. A `pi-agent:local` that carries
+    /// pi and no extension is a project's image that launches without the tool, and every session in it launches the
+    /// same way.
+    ///
+    /// **A probe that cannot run answers "absent" and the launch goes ahead.** The alternative is a launch that
+    /// refuses because a `docker run` failed for a reason `image_version` would also have reported, and a session
+    /// without the delegation tool is a smaller loss than a session that never starts (ADR-0155).
+    async fn image_subagents(&self, image: &str) -> bool {
+        let mut cache = self.subagents.lock().await;
+        if let Some(known) = cache.get(image) {
+            return *known;
+        }
+        let docker = self.settings.docker();
+        let wanted = image.to_string();
+        let answer = tokio::task::spawn_blocking(move || agent::subagents_in(&docker, &wanted))
+            .await
+            .unwrap_or(false);
+        cache.insert(image.to_string(), answer);
+        answer
     }
 
     /// The session's start lock, taken for the whole of `start`/`resume`.
@@ -530,7 +563,8 @@ impl DockerBackend {
     /// 2. **The mounts are checked** for the same reason, over all five now.
     /// 3. **The image's pi is asserted** against `pins/pi.txt`, once per process — before a process is
     ///    started rather than after, so a mismatch costs no container and the row's reason is the version
-    ///    sentence rather than a mysterious readiness timeout.
+    ///    sentence rather than a mysterious readiness timeout — and the same image is asked whether it carries the
+    ///    delegation extension ([`Self::image_subagents`]), because that is the one thing the argv varies on.
     /// 4. **Any leftover container is removed and one attached `docker run` is spawned** (spec item 6).
     ///    Attached is what makes the container the agent: its stdin and stdout are pi's RPC channel and its
     ///    exit code is what [`crate::exit`] classifies.
@@ -652,6 +686,30 @@ impl DockerBackend {
                 author.display()
             ))
         })?;
+        // The delegation extension's own configuration. Written on every start for the gitconfig's reason, and
+        // **unconditionally**: it is this machine's two values and not a statement about the image, so on an image
+        // that carries no `pi-subagents` it is inert rather than absent. The one question about the image is asked of
+        // the image, once, below — it decides the argv — and not again here. The directory holds this file and
+        // nothing else, so pi's own extension discovery matches none of it.
+        let subagent_config = home.join(agent::SUBAGENT_CONFIG);
+        write_subagent_config(&subagent_config, &self.settings.agent_config).map_err(|error| {
+            BackendError::failed(format!(
+                "the container step: the agent's subagent config {} could not be written ({error})",
+                subagent_config.display()
+            ))
+        })?;
+        // What the agent is told about the container it is in. pi reads `<agent dir>/AGENTS.md` as the user-level
+        // instructions it applies in every working directory, so this one file is the environment a session carries
+        // rather than a workflow some prompt has to state. This build's text, rewritten on every start so a resume
+        // carries this build's rendering and not whatever the container before it left — `agent::ensure_home` seeds
+        // only what is not there, which is the rule that would keep a stale one.
+        let instructions = home.join(agent::INSTRUCTIONS_FILE);
+        write_instructions(&instructions).map_err(|error| {
+            BackendError::failed(format!(
+                "the container step: the agent's instructions {} could not be written ({error})",
+                instructions.display()
+            ))
+        })?;
         container
             .mounts
             .check()
@@ -659,7 +717,12 @@ impl DockerBackend {
         // Asked before the launch, and cached for the process per image: a stale image is a machine problem, not a
         // session's, and the sentence says which image and which two versions.
         let version = self.image_version(&container.image).await?;
-        let arguments = container.run_args();
+        // The other question about the same image, and the one the argv depends on: whether it carries the delegation
+        // extension. A refusal here would be a broken image reported as one, but `image_version` is already that
+        // refusal, so a probe that cannot run answers "absent" and the session launches without the tool — a session
+        // that runs beats one that will not start, and the launch line records which it got.
+        let subagents = self.image_subagents(&container.image).await;
+        let arguments = container.run_args(subagents);
         let name = container.name.clone();
         // The previous container goes through the backend's own removal rather than through `Docker` directly, so
         // that the one place which supersedes the launch before removing anything (spec item 6's `rm -f`, and see
@@ -674,6 +737,7 @@ impl DockerBackend {
             &agent::launch_line(
                 &container.image,
                 &version,
+                subagents,
                 session,
                 &container.home,
                 &container.mounts.helper.at,
@@ -1206,6 +1270,26 @@ fn write_git_config(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, crate::container::git_config())
 }
 
+/// Write the delegation extension's configuration at `path`: [`crate::agent::subagent_config`]'s text.
+///
+/// The parent directory is made here because it is this build's rather than pi's: nothing else in the agent
+/// directory creates `extensions/subagent/`, and a write into a directory that is not there is the one way this file
+/// can fail. What it leaves is `config.json` and nothing else.
+fn write_subagent_config(path: &Path, agent: &crate::config::Agent) -> std::io::Result<()> {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    std::fs::write(path, crate::agent::subagent_config(agent))
+}
+
+/// Write what a session's agent is told about its container, at `path`: [`crate::agent::INSTRUCTIONS`]' text.
+///
+/// One file and no rendering: the text is the product's, embedded from `prompts/session.md`, and every session in
+/// every project is told the same facts about what it is running in.
+fn write_instructions(path: &Path) -> std::io::Result<()> {
+    std::fs::write(path, crate::agent::INSTRUCTIONS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1316,6 +1400,69 @@ mod tests {
             std::fs::read_to_string(&path).expect("the file was rewritten"),
             crate::container::git_config(),
             "a start keeps what an earlier one wrote instead of writing this build's author"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start writes the delegation extension's config under `extensions/subagent/`, which nothing else makes, and a
+    /// second start replaces what an earlier one left: the same pair of facts the gitconfig's test asserts, because
+    /// this file is the same kind — the build's, not pi's.
+    #[test]
+    fn the_subagent_config_is_the_machines_two_deadlines_and_a_second_start_rewrites_it() {
+        let dir = scratch("subagent-config");
+        let path = dir.join(crate::agent::SUBAGENT_CONFIG);
+        let agent = crate::config::Agent::default();
+        write_subagent_config(&path, &agent).expect("the file is writable, directory and all");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file was written"),
+            crate::agent::subagent_config(&agent),
+            "the file a start writes is the two deadlines and nothing else"
+        );
+        assert_eq!(
+            std::fs::read_dir(path.parent().expect("the file has a directory"))
+                .expect("the directory is readable")
+                .count(),
+            1,
+            "the directory holds one file, so pi's own extension discovery matches nothing in it"
+        );
+        std::fs::write(&path, "{\n  \"timeoutMs\": 1\n}\n").expect("the decoy is writable");
+        write_subagent_config(&path, &agent).expect("a second start rewrites it");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file was rewritten"),
+            crate::agent::subagent_config(&agent),
+            "a start keeps what an earlier one wrote instead of writing this build's deadlines"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start writes the environment facts into the agent directory's `AGENTS.md` — pi's user-level instructions —
+    /// and a second start replaces them, which is what makes a resume carry this build's text.
+    #[test]
+    fn the_agents_file_is_the_products_instructions_and_a_second_start_rewrites_it() {
+        let dir = scratch("agents-md");
+        let path = dir.join(crate::agent::INSTRUCTIONS_FILE);
+        write_instructions(&path).expect("the file is writable");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file was written"),
+            crate::agent::INSTRUCTIONS,
+            "the file a start writes is the product's instructions and nothing else"
+        );
+        // The four facts the file exists to carry, asserted once where the text is written: the session's name, its
+        // worktree, the missing daemon, and the writable paths. A rewrite that dropped one would leave a session
+        // guessing about the container it is in.
+        let written = std::fs::read_to_string(&path).expect("the file was written");
+        for fact in ["HS_SESSION_ID", "/work", "Docker daemon", "/tmp"] {
+            assert!(
+                written.contains(fact),
+                "the instructions do not tell the agent about {fact}: {written}"
+            );
+        }
+        std::fs::write(&path, "an earlier start's notes\n").expect("the decoy is writable");
+        write_instructions(&path).expect("a second start rewrites it");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the file was rewritten"),
+            crate::agent::INSTRUCTIONS,
+            "a start keeps what an earlier one wrote instead of writing this build's instructions"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

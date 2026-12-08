@@ -796,8 +796,14 @@ case_container_mounts() {
 #
 # The container's flags are `tests/container.rs`'s (the API cannot show them, and `docker inspect` is the only
 # place a running container's real configuration is visible). What this case adds is the *artifact's* half:
-# the four provisioning steps end in `idle`, the launch line and the seed are on disk where the data root
-# says, and the delete takes all of it away.
+# the four provisioning steps end in `idle`, the launch line and everything a start writes into the agent directory
+# are on disk where the data root says, and the delete takes all of it away.
+#
+# **The argv's delegation words are the image's answer, so the expected vector is derived from the image**: the case
+# asks `$image` the same one-question `docker run` the backend asks (`image_has_subagents`) and asserts the whole
+# vector in the shape it found. `pi-agent:local` carries pi and no `pi-subagents`, and pi fed an `-e` naming a path
+# that is not there prints one error and exits instead of starting the TUI — so an image without the package must get
+# the two fixed words, and the launch line must say `subagents absent` (ADR-0155).
 #
 # Its projects root **and its data root** live under `target/` because the daemon resolves bind-mount
 # sources in the host's namespace and `$WORK` is on `/tmp` (ADR-0035): a data root the daemon
@@ -807,7 +813,8 @@ case_agent_launch() {
   local root="$repo_root/target/verify-agent-$$" projects="$repo_root/target/verify-agent-$$/projects"
   local repo="$repo_root/target/verify-agent-$$/projects/holosmith"
   local data="$repo_root/target/verify-agent-$$/data"
-  local home log
+  local home log extension words delegation
+  local golden subagent_timeout subagent_checkpoint
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     printf 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
     return 0
@@ -872,6 +879,34 @@ case_agent_launch() {
   grep -qF 'high' "$home/settings.json" ||
     fail "${name}/seed_thinking" "the seed does not carry the row's thinking level"
   assertions=$((assertions + 1))
+  # What a start writes beside the seed, and what nothing else measures being rendered in a real start: the environment
+  # the agent is told (pi reads `<agent dir>/AGENTS.md` in every working directory) and the delegation extension's own
+  # two deadlines, rendered from this machine's `[agent]` section. The config above names no `[agent]` section, so the
+  # values are the defaults — and they are read out of the golden fixture rather than repeated here, so a key whose
+  # default moved fails in the case that renders it (ADR-0155).
+  [ -f "$home/AGENTS.md" ] ||
+    fail "${name}/instructions" "the agent directory carries no AGENTS.md at $home"
+  assertions=$((assertions + 1))
+  grep -qF 'HS_SESSION_ID' "$home/AGENTS.md" ||
+    fail "${name}/instructions_session" "AGENTS.md does not name the variable a session is identified by: $(cat "$home/AGENTS.md")"
+  assertions=$((assertions + 1))
+  grep -qF '/work' "$home/AGENTS.md" ||
+    fail "${name}/instructions_worktree" "AGENTS.md does not say /work is this session's own worktree: $(cat "$home/AGENTS.md")"
+  assertions=$((assertions + 1))
+  golden="$repo_root/crates/holosmith/tests/golden/config-default.toml"
+  subagent_timeout="$(sed -n 's/^subagent_timeout_ms = //p' "$golden")"
+  subagent_checkpoint="$(sed -n 's/^subagent_checkpoint_ms = //p' "$golden")"
+  [ -n "$subagent_timeout" ] && [ -n "$subagent_checkpoint" ] ||
+    fail "${name}/subagent_golden" "the golden config names no [agent] deadlines: $golden"
+  [ -f "$home/extensions/subagent/config.json" ] ||
+    fail "${name}/subagent_config" "the delegation extension's config was not written at $home/extensions/subagent/config.json"
+  assertions=$((assertions + 1))
+  grep -qF "\"timeoutMs\": $subagent_timeout" "$home/extensions/subagent/config.json" ||
+    fail "${name}/subagent_timeout" "the extension's config does not carry this machine's timeoutMs ($subagent_timeout): $(cat "$home/extensions/subagent/config.json")"
+  assertions=$((assertions + 1))
+  grep -qF "\"checkpointBeforeDeadlineMs\": $subagent_checkpoint" "$home/extensions/subagent/config.json" ||
+    fail "${name}/subagent_checkpoint" "the extension's config does not carry this machine's checkpointBeforeDeadlineMs ($subagent_checkpoint): $(cat "$home/extensions/subagent/config.json")"
+  assertions=$((assertions + 1))
   # The launch line, so a failed launch is diagnosable from the data root.
   [ -f "$log" ] || fail "${name}/log" "there is no session.log at $log"
   grep -qF "launched $image" "$log" ||
@@ -879,6 +914,22 @@ case_agent_launch() {
   assertions=$((assertions + 1))
   grep -qF 'project trust approved' "$log" ||
     fail "${name}/trust" "the launch line does not record the trust decision: $(cat "$log")"
+  assertions=$((assertions + 1))
+  # The argv's delegation words are the image's answer, so this asks the image the same question the backend asks and
+  # asserts the shape it found: an image carrying `pi-subagents` gets `-e <path>`, an image without it gets neither word
+  # (`pi-agent:local` is the second kind, and pi *refuses to start* on an `-e` naming a path that is not there). The
+  # launch line says which of the two it was, which is the fact an operator has when a session has no delegation tool.
+  if image_has_subagents "$image"; then
+    extension=",\"-e\",\"$subagents_in_image\""
+    words="-e $subagents_in_image "
+    delegation="subagents present"
+  else
+    extension=""
+    words=""
+    delegation="subagents absent"
+  fi
+  grep -qF "pi $(tr -d '[:space:]' <"$repo_root/pins/pi.txt"), $delegation" "$log" ||
+    fail "${name}/delegation" "the launch line does not record whether the image carries the delegation extension ($delegation): $(cat "$log")"
   assertions=$((assertions + 1))
 
   # The container really is this build's helper on a terminal, attached, with the session's agent directory in its
@@ -897,7 +948,7 @@ case_agent_launch() {
   assertions=$((assertions + 1))
   launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "s_$id" 2>/dev/null || true)"
   check "${name}/cmd_vector" \
-    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
+    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
     "$launch_json"
   # `docker inspect --format` ends its template's output with a newline of its own and `{{println .}}` has already ended
   # each element, so the capture carries one **empty last line**; `paste` joins what is left with one space and adds no
@@ -905,7 +956,7 @@ case_agent_launch() {
   # was empty would be dropped by `sed` here — which is why the vector above is asserted too.)
   launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "s_$id" 2>/dev/null |
     tail -n +2 | sed '/^$/d' | paste -sd ' ' -)"
-  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high" "$launch_words"
+  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve ${words}--model claude-sonnet-4.5 --thinking high" "$launch_words"
   docker inspect --format '{{json .Config.Env}}' "s_$id" 2>/dev/null |
     grep -qF "PI_CODING_AGENT_DIR=$home" ||
     fail "${name}/env" "the agent directory is not in the container's environment"
@@ -6891,6 +6942,18 @@ s.close()
 PY
 }
 
+# The directory the delegation extension is installed into inside the image, and the argument that loads it:
+# `agent::SUBAGENTS`. It is a fact about an image, so this gate names it once, for the two cases that ask an image.
+subagents_in_image="/usr/local/lib/node_modules/pi-subagents"
+
+# image_has_subagents <image>: whether an image carries the delegation extension — the one question
+# `agent::subagents_in` asks before it launches, spelled here so the two cases that need the answer ask it the same way.
+# Exit 0 is yes, and every other answer (a false `test`, a missing program, a daemon that would not start one) is no:
+# the product degrades the same way, because a session without the tool beats a session that will not start (ADR-0155).
+image_has_subagents() {
+  timeout 120 docker run --rm --network none --entrypoint test "$1" -d "$subagents_in_image" >/dev/null 2>&1
+}
+
 # fake_product_images <bin dir> <argv log> <state dir>: the `docker` a promotion's **product images** are read and
 # built through, and nothing else. Every other question — the smoke run's own image, that session's container and
 # network — is `exec`'d to the real daemon, so a promotion under this stand-in still runs the real smoke test. The
@@ -9944,6 +10007,14 @@ case_server_images() {
     >/dev/null 2>&1 ||
     fail "$name/base/git" "git does not run in the base image as uid $probe_uid"
   assertions=$((assertions + 1))
+  # **The delegation extension is in the image a session runs**, not only in the tree's static read of the recipe
+  # (`tests/images.rs`): the launch asks the image this one question before it decides the session's argv, so a base
+  # built without the package is a session whose pi has no delegation tool — or, worse, an argv with an `-e` pi refuses
+  # to start on. One `docker run`, the same question the backend asks (`image_has_subagents`), and it is asked of the
+  # *built* image rather than of the recipe's text.
+  image_has_subagents "$base" ||
+    fail "$name/base/subagents" "the built base image does not carry the delegation extension at $subagents_in_image"
+  assertions=$((assertions + 1))
   # The isolation probe is `node -e <script>` inside this image at every boot (ADR-0044), so node has to be there and
   # the tree's own probe has to run: on `--network none` nothing is reachable, which is the probe's exit 0. The
   # target is the real probe's first one, an address no network can route to from in here.
@@ -11105,7 +11176,11 @@ SHIM
   # its reason, the launch line's two halves, and the bytes after it.
   judge_root="$root/judge"
   mkdir -p "$judge_root"
-  launch='launched holosmith-smoke:0 (pi 1) for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high in /srv/sessions/0123456789abcdef/pi-home'
+  # The pass arm's line is the shape a launch writes, parenthetical and all: the smoke image is `FROM` the base, so the
+  # session it starts loads the delegation extension and the line says so (ADR-0155). `judge` reads neither the version
+  # nor the delegation word — it reads the prefix, the helper and pi after the `--` — but a fixture that showed the old
+  # parenthetical would be the one place a reader could learn the wrong shape.
+  launch='launched holosmith-smoke:0 (pi 1, subagents present) for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- pi --approve -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high in /srv/sessions/0123456789abcdef/pi-home'
   drawn='holosmith smoke: the fake pi drew this on its terminal'
   printf '%s\n%s\n' "$launch" "$drawn" >"$judge_root/passed.log"
   printf '%s\n' "$drawn" >"$judge_root/no-launch.log"
