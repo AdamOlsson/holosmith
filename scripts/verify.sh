@@ -603,6 +603,7 @@ serve_cases=(
   case_drain_restart
   case_delete_unknown_session
   case_create_at_cap_evicts
+  case_resume_at_cap_evicts
   case_exit_classification
   case_create_at_cap_refused
   case_backup
@@ -1516,7 +1517,8 @@ PY
   check "$name/stopped/close" "1000 the session's terminal has ended" \
     "$(sed -n 's/^close //p' "$WORK/pane-stopped.txt")"
 
-  # The slot the second session took is the resume's first need (the cap is checked before the transition), and then
+  # The slot the second session took (the cap is one) is given back before the resume, so the resume provisions into a
+  # free slot rather than evicting the session it would otherwise have to stop — and then
   # the pane is back: a new container, a new pty, and the same two facts about it.
   remove_session "${name}_second_removed" "$second"
   docker_second_session_id=""
@@ -6417,7 +6419,7 @@ case_delete_without_the_client_header() {
 
 # at the cap, a create stops the least recently active idle session and takes its slot. The
 # case makes its own pair — by the time it runs, the session the earlier cases used has been deleted,
-# so the slot is free — and it is the last case, so nothing after it depends on what it leaves.
+# so the slot is free — and it settles the session it made, because the next two cases evict it.
 #
 # "Nothing is deleted by the cap" is asserted twice: the row is still there and `stopped`, and its
 # stream still replays the log, whose last event is the eviction itself.
@@ -6484,10 +6486,119 @@ case_create_at_cap_evicts() {
   esac
 
   # Settle the session that took the victim's slot: the cap is one, so whatever runs next finds a live
-  # `idle` session it may evict rather than a `starting` one it may not (`case_exit_classification` takes
-  # that slot and gives it back, which is what leaves `case_create_at_cap_refused` free to make its own
-  # `starting` holder).
+  # `idle` session it may evict rather than a `starting` one it may not (`case_resume_at_cap_evicts` takes
+  # that slot and settles it again, and `case_exit_classification` then takes it and gives it back, which is
+  # what leaves `case_create_at_cap_refused` free to make its own `starting` holder).
   wait_for_idle_id "${name}_fresh" "$fresh"
+}
+
+# a resume on a full machine stops the idle session holding the slot and brings the stopped one back: the
+# create's policy, one request over (ADR-0154). It makes its own pair and leaves the slot holding a settled
+# `idle` session, which is the shape `case_exit_classification` expects to evict.
+#
+# Nothing in the API stops a session on its own account any more except the eviction, and there is no stop
+# route — so this case stops one by making room the way a create does: A is created, B's create evicts A, and A
+# is the `stopped · evicted` row the resume asks for. What the resume answers is the other half of the same
+# policy: B goes `stopped · evicted` and A holds the slot again.
+case_resume_at_cap_evicts() {
+  local name=case_resume_at_cap_evicts response body stopped fresh
+  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
+
+  fetch_body "${name}_stopped" POST /api/sessions "$create_body" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-resume-evict-1" ||
+    fail "${name}_stopped/no_answer" "POST /api/sessions did not answer"
+  response="$(answer "${name}_stopped")"
+  expect_status "${name}_stopped" "$response" 202
+  body="$(cat "$WORK/responses/${name}_stopped.body")"
+  stopped="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$stopped" ] || fail "${name}_stopped/id" "the response names no id: $body"
+  wait_for_idle_id "${name}_stopped" "$stopped"
+
+  # The cap is one, so this create finds the machine full and evicts the session above: that eviction is this
+  # case's producer of a `stopped` row, and the reason on it is what the resume below has to accept.
+  fetch_body "${name}_fresh" POST /api/sessions "$create_body" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-resume-evict-2" ||
+    fail "${name}_fresh/no_answer" "POST /api/sessions did not answer"
+  response="$(answer "${name}_fresh")"
+  expect_status "${name}_fresh" "$response" 202
+  body="$(cat "$WORK/responses/${name}_fresh.body")"
+  fresh="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$fresh" ] || fail "${name}_fresh/id" "the response names no id: $body"
+  [ "$fresh" != "$stopped" ] ||
+    fail "${name}_fresh/id" "the create answered the session it had to replace: $body"
+  wait_for_idle_id "${name}_fresh" "$fresh"
+
+  fetch "${name}_stopped_row" GET "/api/sessions/$stopped" "Host: 127.0.0.1" ||
+    fail "${name}_stopped_row/no_answer" "GET /api/sessions/$stopped did not answer"
+  response="$(answer "${name}_stopped_row")"
+  expect_status "${name}_stopped_row" "$response" 200
+  body="$(cat "$WORK/responses/${name}_stopped_row.body")"
+  case "$body" in
+    *'"status":"stopped"'*'"status_reason":"evicted"'*)
+      assertions=$((assertions + 1))
+      ;;
+    *)
+      fail "${name}_stopped_row/status" \
+        "the row the resume is about is not the one the create evicted: $body"
+      ;;
+  esac
+
+  # The resume itself: the machine is full, so it stops the idle session holding the slot rather than refusing.
+  fetch "${name}_resume" POST "/api/sessions/$stopped/resume" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_resume/no_answer" "POST /api/sessions/$stopped/resume did not answer"
+  response="$(answer "${name}_resume")"
+  expect_status "${name}_resume" "$response" 202
+  body="$(cat "$WORK/responses/${name}_resume.body")"
+  case "$body" in
+    *'"status":"starting"'*)
+      assertions=$((assertions + 1))
+      ;;
+    *)
+      fail "${name}_resume/status" "the resume did not answer a `starting` row: $body"
+      ;;
+  esac
+
+  # And the price of the slot, on the session that held it: `stopped` with the eviction's own reason.
+  fetch "${name}_victim_row" GET "/api/sessions/$fresh" "Host: 127.0.0.1" ||
+    fail "${name}_victim_row/no_answer" "GET /api/sessions/$fresh did not answer"
+  response="$(answer "${name}_victim_row")"
+  expect_status "${name}_victim_row" "$response" 200
+  body="$(cat "$WORK/responses/${name}_victim_row.body")"
+  case "$body" in
+    *'"status":"stopped"'*'"status_reason":"evicted"'*)
+      assertions=$((assertions + 1))
+      ;;
+    *)
+      fail "${name}_victim_row/status" \
+        "the resume did not stop the session holding the slot: $body"
+      ;;
+  esac
+
+  # The victim's own stream carries the transition, which is how a client watching that session learns that
+  # somebody else's entry stopped it.
+  fetch_sse_until "${name}_victim_stream" "/api/sessions/$fresh/events" '"reason":"evicted"' \
+    "Host: 127.0.0.1" ||
+    fail "${name}_victim_stream/no_answer" "GET /api/sessions/$fresh/events did not answer"
+  response="$(answer "${name}_victim_stream")"
+  expect_status "${name}_victim_stream" "$response" 200
+  expect_header "${name}_victim_stream" "$response" content-type "text/event-stream"
+  body="$(cat "$WORK/responses/${name}_victim_stream.body")"
+  case "$body" in
+    *'"from":"idle","to":"stopped","step":null,"reason":"evicted"'*)
+      assertions=$((assertions + 1))
+      ;;
+    *)
+      fail "${name}_victim_stream/transition" \
+        "the resume's eviction is not in the victim's stream: $body"
+      ;;
+  esac
+
+  # The slot is the resumed session's now, settled `idle`: the shape the next case expects to find it in.
+  wait_for_idle_id "${name}_resumed" "$stopped"
 }
 
 # the proof from the shipped artifact: the stop the server performs records that it was its own, and
@@ -6502,7 +6613,7 @@ case_create_at_cap_evicts() {
 # It makes its own victim and its own replacement and removes both, and it runs *before*
 # `case_create_at_cap_refused` on purpose: that case holds the slot with a session the slow stub leaves
 # `starting`, which is live and not evictable, so a create after it answers `409 cap_reached`. Here the
-# slot holds `case_create_at_cap_evicts`' settled session, which a create may evict — and this case leaves
+# slot holds `case_resume_at_cap_evicts`' settled session, which a create may evict — and this case leaves
 # the cap free for the refusal's own holder.
 case_exit_classification() {
   local name=case_exit_classification response body victim fresh flag file found

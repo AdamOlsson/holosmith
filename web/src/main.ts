@@ -11,6 +11,7 @@
 
 import {
   CANCEL_LABEL,
+  CLOSE_LABEL,
   COMPUTERS_INTRO,
   COUNTS_UNKNOWN,
   DELETE_LABEL,
@@ -28,6 +29,7 @@ import {
   STRATEGIES,
   UNSAVED_WORK_NOTICE,
   AWAY_DETAIL,
+  autoResumeOnEnter,
   awaySentence,
   isAwayCode,
   apiPath,
@@ -61,7 +63,10 @@ import {
   publishedNotice,
   reachText,
   relativeTime,
+  resumeAfterWait,
+  resumeFailure,
   resumeOffered,
+  resumeRetry,
   resumeSessionLabel,
   sessionActionPath,
   sessionCounts,
@@ -85,6 +90,7 @@ import {
   type KeyFacts,
   type Merged,
   type Published,
+  type ResumeFailure,
   type SessionState,
 } from "./copy";
 import {
@@ -2012,6 +2018,11 @@ function changesSection(host: string, id: string, initial: SessionState): Change
 // are never the default focus — *Cancel* is, because a destructive default is the wrong thing under a thumb.
 const DELETE_DIALOG_ID = "delete-dialog";
 
+// The entry's failure dialog, and the one word that finds it again. Its id is its own rather than the delete's: the two
+// are different questions about the same session — one removes it, the other says that coming back to it did not work —
+// and a screen may have both elements in the document at once.
+const RESUME_DIALOG_ID = "resume-dialog";
+
 // The button's tooltip. Its accessible name is `deleteSessionLabel(id)`, one id per row; this is the mouse's
 // shorter one, and the glyph itself is `aria-hidden`, so it contributes nothing to either.
 const DELETE_TITLE = "Delete session";
@@ -2071,7 +2082,7 @@ function deleteDialog(): HTMLDialogElement {
   }
   const dialog = document.createElement("dialog");
   dialog.id = DELETE_DIALOG_ID;
-  dialog.className = "delete-dialog";
+  dialog.className = "sheet-dialog";
 
   const confirm = make("div", "confirm");
   const question = make("p", "question", DELETE_QUESTION);
@@ -2136,6 +2147,73 @@ function openDeleteDialog(row: HTMLLIElement): void {
   parts.cancel.focus();
 }
 
+// The failure a session's entry answers with when the session did not come back (ADR-0154).
+//
+// A `<dialog>` and not the box's `boxNotice`: that sentence is the answer to a press the operator just made, and this
+// one is the answer to having opened the screen — the session is not back, and the whole of what this entry produced is
+// the reason. `showModal` puts it in the top layer over a box that still says `stopped`, so the operator dismisses it
+// before reading a screen that has no terminal, and Escape closes it natively.
+type ResumeDialogParts = {
+  sentence: HTMLElement;
+  detail: HTMLElement;
+  close: HTMLButtonElement;
+};
+
+// The parts looked up rather than captured, for the delete dialog's reason: the element outlives every open.
+function resumeDialogParts(dialog: HTMLDialogElement): ResumeDialogParts | null {
+  const sentence = dialog.querySelector<HTMLElement>(".question");
+  const detail = dialog.querySelector<HTMLElement>(".resume-detail");
+  const close = dialog.querySelector<HTMLButtonElement>(".resume-close");
+  if (sentence === null || detail === null || close === null) {
+    return null;
+  }
+  return { sentence, detail, close };
+}
+
+// The element once, then the same one every time: a session's screen is drawn once per address, but the dialog lives in
+// the document and a second entry — a reload, or another session — resets its words rather than appending a second box.
+function resumeFailureDialog(): HTMLDialogElement {
+  const existing = document.getElementById(RESUME_DIALOG_ID);
+  if (existing !== null) {
+    return existing as HTMLDialogElement;
+  }
+  const dialog = document.createElement("dialog");
+  dialog.id = RESUME_DIALOG_ID;
+  dialog.className = "sheet-dialog";
+
+  const sentence = make("p", "question");
+  // The machine's own words — a refusal's `code: message`, and the row's whole `status_reason` — in the box's own
+  // `pre-wrap` block, because an exit classifier's tail is several lines and a paragraph would fold them into one.
+  const detail = make("pre", "box-detail resume-detail");
+  const close = make("button", "secondary resume-close", CLOSE_LABEL);
+  close.type = "button";
+  dialog.append(sentence, detail, close);
+
+  close.addEventListener("click", () => {
+    dialog.close();
+  });
+  document.body.append(dialog);
+  return dialog;
+}
+
+// One failure, in the one dialog. Every open writes both halves, so nothing the previous entry said survives into this
+// one: `detail` is hidden when the machine gave no words at all, which is a row that came back to neither state and said
+// nothing about it.
+function showResumeFailure(text: ResumeFailure): void {
+  const dialog = resumeFailureDialog();
+  const parts = resumeDialogParts(dialog);
+  if (parts === null) {
+    return;
+  }
+  parts.sentence.textContent = text.sentence;
+  parts.detail.textContent = text.detail ?? "";
+  parts.detail.hidden = text.detail === null;
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  parts.close.focus();
+}
+
 // The row a dialog's `dataset` names, found again rather than held: the list is one read's answer and a later
 // read can replace its rows, so a held element could be a node no longer on the page.
 function rowFor(host: string, id: string): HTMLLIElement | null {
@@ -2144,8 +2222,8 @@ function rowFor(host: string, id: string): HTMLLIElement | null {
   );
 }
 
-// A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal read
-// through nothing, because the API's own sentence is the one an operator acts on. The row is the sentence's home
+// A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal through
+// `sheetFailure`, because the API's own sentence is the one an operator acts on. The row is the sentence's home
 // because the row is what stays until the next read (ADR-0133 D4) — a delete has only been accepted, and a row removed
 // on the 202 would tell the operator it had finished.
 function showRowNotice(row: HTMLLIElement, text: string): void {
@@ -2166,14 +2244,18 @@ function showRowNotice(row: HTMLLIElement, text: string): void {
 // One resume, and the page's only spelling of it: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes,
 // with the two headers every mutating request carries (the guard reads the content type as well).
 //
-// Two things ask for it — the button on a stopped or failed row, and the box a session with no terminal draws
-// (ADR-0145) — so the request is here once and the two callers keep what differs, which is what each does with the
-// answer: a row is patched from the 202 and its stream opened (a stopped row has none), while the session screen already
-// holds a stream for every state, so it takes the row from the same answer and lets the stream's own `session.status`
-// frame say the same a moment later.
+// Three things ask for it — the button on a stopped or failed row, the box a session with no terminal draws (ADR-0145),
+// and entering the session's screen (ADR-0154) — so the request is here once and the callers keep what differs, which is
+// what each does with the answer: a row is patched from the 202 and its stream opened (a stopped row has none), the
+// session screen takes the row from the same answer and lets the stream's own `session.status` frame say the same a
+// moment later, and an entry reads the refusal's `code` and `status` to decide whether a retry is worth it.
+//
+// A refusal carries the machine's words rather than one composed sentence: a row prints them through `sheetFailure`, the
+// entry's dialog prints them beside the reason, and a retry needs the status the sentence does not carry. No answer at
+// all is `code`/`status` `null` with the transport's own sentence, which is the one failure a retry can fix.
 type ResumeAnswer =
   | { ok: true; session: Partial<Session> }
-  | { ok: false; sentence: string };
+  | { ok: false; code: string | null; message: string; status: number | null };
 
 async function postResume(host: string, id: string): Promise<ResumeAnswer> {
   try {
@@ -2187,12 +2269,19 @@ async function postResume(host: string, id: string): Promise<ResumeAnswer> {
       // names what is wrong, and a code in front of it is the pair the API's own answers use.
       return {
         ok: false,
-        sentence: `${body.code ?? response.status}: ${body.message ?? "the resume did not answer"}`,
+        code: body.code ?? null,
+        message: body.message ?? "the resume did not answer",
+        status: response.status,
       };
     }
     return { ok: true, session: body };
   } catch (failure) {
-    return { ok: false, sentence: `unreachable: ${String(failure)}` };
+    return {
+      ok: false,
+      code: null,
+      message: `unreachable: ${String(failure)}`,
+      status: null,
+    };
   }
 }
 
@@ -2213,7 +2302,7 @@ async function sendResume(row: HTMLLIElement): Promise<void> {
   const answer = await postResume(host, id);
   resume.disabled = false;
   if (!answer.ok) {
-    showRowNotice(row, answer.sentence);
+    showRowNotice(row, sheetFailure(answer.code, answer.message));
     return;
   }
   if (answer.session.status !== undefined) {
@@ -2371,8 +2460,9 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   boxResume.setAttribute("aria-label", resumeSessionLabel(session.id));
   boxResume.addEventListener("click", () => void resumeFromBox(boxResume));
   boxActions.append(boxResume);
-  // A refusal is the API's own sentence, where the operator pressed: a resume at the cap names the slot it could not
-  // take, and nothing about the screen's state changed, so the box is still the box it was.
+  // A refusal is the API's own sentence, where the operator pressed: a resume at a machine whose sessions are all busy
+  // names the slot it could not take, and nothing about the screen's state changed, so the box is still the box it was.
+  // The entry's own failures are the dialog's rather than this notice's (ADR-0154): this one answers a press.
   const boxNotice = make("p", "error box-notice");
   boxNotice.hidden = true;
   boxHead.append(boxSentence, boxDetail, boxActions, boxNotice);
@@ -2549,7 +2639,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     const answer = await postResume(host, session.id);
     button.disabled = false;
     if (!answer.ok) {
-      boxNotice.textContent = answer.sentence;
+      boxNotice.textContent = sheetFailure(answer.code, answer.message);
       boxNotice.hidden = false;
       return;
     }
@@ -2571,6 +2661,119 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     drawBox(state, reason);
   }
 
+  // ---- entering the session resumes it (ADR-0154) --------------------------------------------
+  //
+  // The screen was opened on a session whose container is gone, so the session is resumed without a press — one guarded
+  // attempt per entry, retried only for the failures `resumeRetry` says a retry can fix, and said out loud in the failure
+  // dialog when it cannot come back. A **reload is a new entry and resumes again**: the page keeps no memory of a
+  // previous entry's refusal, because a reload is the operator asking the same question again and a screen that
+  // remembered one would need state the app does not keep (ADR-0017).
+  //
+  // The **outcome is the stream's, not the POST's**: a `202` promises `starting`, and what an operator needs told is the
+  // row's own next state — `idle` is the session back and `error` is provisioning that failed. Nothing here sends a
+  // second POST while the row is `starting`; that request is refused `not_resumable`, which is right and is not news.
+
+  /**
+   * One attempt's trouble. `accepted` is where it came from: `false` is the request (a refusal, or no answer at all,
+   * whose `code` and `status` are `null` together), and `true` is the row of a POST the machine took, whose failure is
+   * the 202 that settled in `error` or `stopped`.
+   */
+  type ResumeTrouble = {
+    accepted: boolean;
+    code: string | null;
+    message: string | null;
+    status: number | null;
+    reason: string | null;
+  };
+
+  // An accepted POST's pending ending, while the screen is watching the row for it.
+  let settleResume: ((trouble: ResumeTrouble | null) => void) | null = null;
+
+  // The stream's half of the watch, called for every `session.status` frame: `idle` is the session back with a terminal,
+  // and `error` or `stopped` is the attempt over — including `stopped`, because the exit classifier calls a clean exit
+  // that, and a session whose agent quits at once is a session the entry did not get back.
+  function watchResume(state: SessionState, reason: string | null): void {
+    if (settleResume === null || state === "starting" || state === "running" || state === "deleting") {
+      return;
+    }
+    const settle = settleResume;
+    settleResume = null;
+    settle(state === "idle" ? null : { accepted: true, code: null, message: null, status: null, reason });
+  }
+
+  // How long an answer waits for the row: no bound, because the machine's own transition is the signal and a provisioning
+  // that takes a minute (a project's first image build is one) is not a failure. A machine that stops answering leaves
+  // it waiting and says `STREAM_LOST` above the box, which is honest: nothing has been decided.
+  function resumeSettled(): Promise<ResumeTrouble | null> {
+    return new Promise((resolve) => {
+      settleResume = resolve;
+    });
+  }
+
+  // One POST and, when it was accepted, the row's own ending. A refusal keeps the machine's own words and the status the
+  // retry rule reads; a lost answer has neither.
+  async function resumeOnce(): Promise<ResumeTrouble | null> {
+    const answer = await postResume(host, session.id);
+    if (!answer.ok) {
+      return { accepted: false, code: answer.code, message: answer.message, status: answer.status, reason: null };
+    }
+    if (answer.session.status !== undefined) {
+      showState(answer.session.status, answer.session.status_reason ?? null);
+    }
+    return await resumeSettled();
+  }
+
+  // The attempt: a POST, then the retry rule's wait, then either another POST or the watch above.
+  async function resumeOnEntry(): Promise<void> {
+    if (!autoResumeOnEnter({ status: shown.status, local: ownsPane, draining: health.draining })) {
+      return;
+    }
+    // How many POSTs this entry has made, which is what `resumeRetry` bounds. The outer loop's next turn is a POST; the
+    // inner one spends the ladder on an answer that is already in hand.
+    let posted = 0;
+    for (;;) {
+      posted += 1;
+      const first = await resumeOnce();
+      if (first === null) {
+        return;
+      }
+      let trouble = first;
+      for (;;) {
+        const wait = resumeRetry({
+          attempt: posted,
+          accepted: trouble.accepted,
+          code: trouble.code,
+          status: trouble.status,
+        });
+        if (wait === null) {
+          showResumeFailure(
+            resumeFailure({
+              attempts: posted,
+              code: trouble.code,
+              message: trouble.message,
+              reason: trouble.reason,
+            }),
+          );
+          return;
+        }
+        await new Promise((done) => setTimeout(done, wait));
+        // The row, not the POST, decides what is left to do: `resumeAfterWait` is that rule and its three arms.
+        const next = resumeAfterWait(shown.status);
+        if (next === "done") {
+          return;
+        }
+        if (next === "post") {
+          break;
+        }
+        const watched = await resumeSettled();
+        if (watched === null) {
+          return;
+        }
+        trouble = watched;
+      }
+    }
+  }
+
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
@@ -2588,7 +2791,16 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
   // says, so a reload and a transition go through one writer.
   drawBox(session.status, session.status_reason);
-  openSessionStream(host, session.id, { showState, lost });
+  openSessionStream(host, session.id, {
+    showState: (state, reason) => {
+      showState(state, reason);
+      watchResume(state, reason);
+    },
+    lost,
+  });
+  // The entry is the last thing this function does, so the box and the stream are in place before an answer arrives: the
+  // 202 patches the box through `showState`, and the outcome comes back on the stream this line has just opened.
+  void resumeOnEntry();
 }
 
 // The sessions list: one group per machine, and the create form only where this machine can create.

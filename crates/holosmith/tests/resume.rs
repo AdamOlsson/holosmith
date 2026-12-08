@@ -2,9 +2,10 @@
 //! provisioner walks it back to `idle`, and nothing else about the session changes — the id, the events
 //! and the worktree path are what a stop leaves alone.
 //!
-//! **The stop is the table's.** Nothing in the API produces `stopped` yet: the spec makes it reachable
-//! from `idle` by `evict`, `idle_stop` and `drain`, and the API table lists no stop endpoint. So a test drives
-//! the one state function and this file owns the way back.
+//! **The stop is the table's.** Nothing in the API stops a session on its own account: the spec makes `stopped`
+//! reachable from `idle` by `evict`, `idle_stop` and `drain`, and the API table lists no stop endpoint. The one path
+//! that does stop one is the **eviction** — a create's, and since ADR-0154 a resume's — so the case at the cap uses it
+//! as its victim's producer and drives the one state function everywhere else. This file owns the way back.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -309,7 +310,7 @@ async fn a_resume_is_refused_with_the_states_own_code() {
 }
 
 #[tokio::test]
-async fn a_resume_at_the_cap_is_refused_and_leaves_the_session_stopped() {
+async fn a_resume_at_the_cap_stops_an_idle_session_and_answers_202() {
     let dir = TempDir::new("resume-at-cap");
     let config = Config {
         max_live_sessions: 1,
@@ -321,22 +322,98 @@ async fn a_resume_at_the_cap_is_refused_and_leaves_the_session_stopped() {
     // One session, stopped: a stopped session is not live, so it does not count against the cap.
     let stopped_id = created_id(&post_create(served.addr, "resume-at-cap-stopped").await);
     wait_status(&state, &stopped_id, Status::Idle).await;
-    drive(&state, &stopped_id, Trigger::IdleStop, None).await;
+    drive(&state, &stopped_id, Trigger::IdleStop, Some("idle_stop")).await;
 
     // A second session takes the only slot.
     let live_id = created_id(&post_create(served.addr, "resume-at-cap-live").await);
     assert_ne!(live_id, stopped_id);
     wait_status(&state, &live_id, Status::Idle).await;
 
-    // Resuming the stopped one would make two live sessions, so the answer is the create's own code and
-    // the row is not moved: a session refused at the cap must not be left `starting`.
-    assert_envelope(
-        &post_resume(served.addr, &stopped_id).await,
-        409,
-        CAP_REACHED,
+    // Resuming the stopped one asks for a slot the machine does not have, so the machine stops the idle session
+    // holding it — the create's policy, one request over (ADR-0154) — and answers the resume it was asked for.
+    let accepted = post_resume(served.addr, &stopped_id).await;
+    assert_eq!(accepted.status, 202, "{}", accepted.body);
+    let body: Value = serde_json::from_str(&accepted.body).expect("the answer is JSON");
+    assert_eq!(body["status"], "starting", "{}", accepted.body);
+    assert_eq!(body["id"], stopped_id.as_str());
+
+    // The victim is `stopped` with the eviction's own reason by the time the 202 arrives: the row moves before the
+    // container, so the slot is free without waiting for a stop (ADR-0020, ADR-0024).
+    let victim = row(&state, &live_id);
+    assert_eq!(victim.status, Status::Stopped);
+    assert_eq!(victim.status_reason.as_deref(), Some("evicted"));
+    assert!(
+        victim.stopped_at.is_some(),
+        "`stopped_at` moves with the state"
+    );
+    // The victim's own stream carries the transition, which is how an operator watching it learns what happened.
+    wait_until("the eviction's event is committed", || {
+        events(&state, &live_id).iter().any(|(_, kind, payload)| {
+            kind == "session.status"
+                && payload["from"] == "idle"
+                && payload["to"] == "stopped"
+                && payload["reason"] == "evicted"
+        })
+    })
+    .await;
+
+    // And the session the operator asked for is back, with the machine one live session — which is the cap.
+    wait_status(&state, &stopped_id, Status::Idle).await;
+    let resumed = row(&state, &stopped_id);
+    assert_eq!(
+        resumed.status_reason, None,
+        "the resume cleared the stop's reason"
+    );
+    assert_eq!(
+        row(&state, &live_id).status,
+        Status::Stopped,
+        "the victim came back as the resume's slot was taken"
+    );
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_resume_at_the_cap_with_nothing_idle_is_refused_and_leaves_the_session_stopped() {
+    let dir = TempDir::new("resume-at-cap-nothing-idle");
+    let config = Config {
+        max_live_sessions: 1,
+        ..Config::default()
+    };
+    let state = with_stub(state_in(&dir, config), fast_stub());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let stopped_id = created_id(&post_create(served.addr, "resume-at-cap-stopped").await);
+    wait_status(&state, &stopped_id, Status::Idle).await;
+    drive(&state, &stopped_id, Trigger::IdleStop, Some("idle_stop")).await;
+
+    // A session holding the only slot, mid-turn: live, and not evictable.
+    let busy_id = created_id(&post_create(served.addr, "resume-at-cap-busy").await);
+    wait_status(&state, &busy_id, Status::Idle).await;
+    drive(&state, &busy_id, Trigger::Prompt, None).await;
+
+    // So the resume is refused with the cap's own code and the sentence that says why nothing could be stopped — and
+    // the row it was asked about is untouched, which is what "before the transition" buys (ADR-0022, ADR-0154).
+    let refused = post_resume(served.addr, &stopped_id).await;
+    assert_envelope(&refused, 409, CAP_REACHED);
+    let body: Value = serde_json::from_str(&refused.body).expect("an envelope is JSON");
+    assert!(
+        body["message"]
+            .as_str()
+            .expect("the envelope has a sentence")
+            .contains("idle"),
+        "the refusal does not say why nothing could be evicted: {}",
+        refused.body
     );
     assert_eq!(row(&state, &stopped_id).status, Status::Stopped);
-    assert!(row(&state, &stopped_id).stopped_at.is_some());
+    assert!(
+        row(&state, &stopped_id).stopped_at.is_some(),
+        "the refused resume cleared `stopped_at`, so the row moved"
+    );
+    assert_eq!(
+        row(&state, &busy_id).status,
+        Status::Running,
+        "the refusal stopped a turn it could not take the slot of"
+    );
     served.finish().await.expect("a clean shutdown");
 }
 

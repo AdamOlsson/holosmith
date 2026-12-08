@@ -196,9 +196,8 @@ pub const NO_CANDIDATE: &str = "no_candidate";
 
 /// This machine will not start a promotion at all: the config's `[update] enabled` is false, or its role is `hub`.
 ///
-/// Two facts share it for `cap_reached`'s reason: the client's move is one (stop offering the button), while whether a
-/// config key or the role is the reason is the sentence's — one is the operator's edit, the other their choice of
-/// machine.
+/// Two facts share it — a config key, and the role's choice of machine: the client's move is one (stop offering the
+/// button), while which of the two is the reason is the sentence's.
 pub const UPDATE_DISABLED: &str = "update_disabled";
 
 /// A promotion was asked of a machine whose systemd is older than the floor a promotion's job needs.
@@ -219,8 +218,8 @@ pub const NO_WORKTREE: &str = "no_worktree";
 /// A merge named a target that is not one this machine will merge into (spec item 12's rule 6).
 ///
 /// Two facts share it — a name the `merge.targets` config does not list, and a listed name the repository has no
-/// branch for — for the reason `cap_reached` has two sentences: the client's move is one (send a target this
-/// whole machine and project agree on) while the operator's next step is the sentence's.
+/// branch for — because the client's move is one (send a target this whole machine and project agree on) while the
+/// operator's next step is the sentence's.
 pub const BAD_TARGET: &str = "bad_target";
 
 /// A merge named a `strategy` that is not one of spec item 12's three words.
@@ -344,9 +343,8 @@ pub const PUSH_REJECTED: &str = "push_rejected";
 /// sentence names two numbers a client that only wants to show the sentence need not parse.
 ///
 /// One code for both requests: a create and a resume are the two things that *start* work, the operator's next
-/// step is the same for both (free some space, or lower `min_free_gb`), and item 14 gives them one sentence.
-/// That is why this is not two codes the way `cap_reached` is two sentences — there the two requests' fixes
-/// differ.
+/// step is the same for both (free some space, or lower `min_free_gb`), and item 14 gives them one sentence. The
+/// code is therefore one word on one status rather than two codes whose sentences would describe one fix twice.
 pub const DISK_FLOOR: &str = "disk_floor";
 
 /// The body of every error response.
@@ -836,8 +834,8 @@ impl ApiError {
 
     /// What a promotion request answers on a `hub`.
     ///
-    /// The same code with the role's own sentence, for the reason [`Self::cap_reached`] and [`Self::cap_without_idle`]
-    /// share one: the client's move is one (press it elsewhere) while the machine's reason is the sentence's. A `hub`
+    /// The same code with the role's own sentence, for the reason [`Self::cap_without_idle`] has one: the client's
+    /// move is one (press it elsewhere) while the machine's reason is the sentence's. A `hub`
     /// promotes nothing for itself — no release tree, no Docker for the gate's container — and the next step is a
     /// server, reached through this machine's forward route.
     pub fn hub_cannot_promote() -> Self {
@@ -1042,9 +1040,7 @@ impl ApiError {
     ///
     /// It is **shared by both requests**, which is why it says "this machine starts nothing" rather than "no new
     /// session": a create would make another one and a resume would bring back an existing one, so anything
-    /// naming a *new* session would be describing only half the callers. `cap_reached` has two sentences because
-    /// its two requests have two different fixes; item 14 gives a create and a resume one fix, so it gets one
-    /// sentence (ADR-0068 D5).
+    /// naming a *new* session would be describing only half the callers.
     ///
     /// `507` rather than `503`: the machine is able to serve everything else, and the thing that is missing is
     /// storage — the status item 14 names.
@@ -1064,26 +1060,12 @@ impl ApiError {
         }
     }
 
-    /// What a resume at the cap answers (spec item 8's "or returns 409").
+    /// What a request at the cap answers when there is nothing to evict.
     ///
-    /// The create no longer uses this: it evicts an idle session instead, and answers
-    /// [`Self::cap_without_idle`] only when there is nothing to evict (ADR-0024). Two requests, two
-    /// next steps, so two sentences on one code.
-    pub fn cap_reached() -> Self {
-        Self::new(
-            StatusCode::CONFLICT,
-            CAP_REACHED,
-            "this machine already runs the maximum number of live sessions",
-        )
-    }
-
-    /// What a create at the cap answers when there is nothing to evict.
-    ///
-    /// The same code and the create's own sentence: since the machine evicts an idle session instead
-    /// of refusing, a caller that got the refusal is owed the reason it could not — a `running` or
-    /// `starting` session is live and not evictable, so the operator's next move is to wait for the
-    /// turn rather than to tap again. A resume keeps [`Self::cap_reached`]'s shorter sentence, because
-    /// it is a different request with a different next step (ADR-0022, ADR-0024).
+    /// The same code and one sentence for both requests, because since ADR-0154 both of them evict: a create and a
+    /// resume each stop the least recently active idle session and take its slot, and a caller that got this refusal
+    /// is owed the reason it could not — a `running` or `starting` session is live and not evictable, so the
+    /// operator's next move is to wait for the turn rather than to tap again (ADR-0022, ADR-0024).
     pub fn cap_without_idle() -> Self {
         Self::new(
             StatusCode::CONFLICT,
@@ -1456,8 +1438,12 @@ mod tests {
     }
 
     #[test]
-    fn cap_reached_is_a_409_with_its_code() {
-        assert_answer(ApiError::cap_reached(), StatusCode::CONFLICT, CAP_REACHED);
+    fn cap_without_idle_is_a_409_with_its_code() {
+        assert_answer(
+            ApiError::cap_without_idle(),
+            StatusCode::CONFLICT,
+            CAP_REACHED,
+        );
     }
 
     #[test]

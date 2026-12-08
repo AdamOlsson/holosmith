@@ -433,10 +433,12 @@ button:disabled {
   margin: 0.5rem 0 0;
 }
 
-/* The delete confirmation (ADR-0133). A native `<dialog>`: `showModal()` brings the backdrop and the top layer,
-   so this rule is the box and nothing else. `background: var(--screen-paper)` and `color: inherit` are what keep it a
-   sheet of the page's own theme rather than the UA's white box on a dark screen; its buttons are `.confirm`'s block. */
-.delete-dialog {
+/* The two native `<dialog>`s — the delete confirmation (ADR-0133) and the resume failure an entry answers with
+   (ADR-0154). A native `<dialog>`: `showModal()` brings the backdrop and the top layer, so this rule is the box and
+   nothing else. `background: var(--screen-paper)` and `color: inherit` are what keep it a sheet of the page's own theme
+   rather than the UA's white box on a dark screen; the delete dialog's buttons are `.confirm`'s block, and the resume
+   failure's detail is the box's own `.box-detail`. */
+.sheet-dialog {
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   border-radius: 0.5rem;
   padding: 1rem;
@@ -445,7 +447,7 @@ button:disabled {
   background: var(--screen-paper);
 }
 
-.delete-dialog::backdrop {
+.sheet-dialog::backdrop {
   background: rgb(0 0 0 / 0.5);
 }
 

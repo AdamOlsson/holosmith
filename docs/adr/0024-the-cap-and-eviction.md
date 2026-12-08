@@ -76,6 +76,10 @@ resume from stranding a row in `starting`. That is still true, and giving the re
 be a second policy change with no bullet behind it — so a resume on a full machine still refuses, and a
 create now evicts. The asymmetry is deliberate and recorded rather than accidental.
 
+**Amended by ADR-0154:** the asymmetry is gone. A resume at the cap evicts through this story's own `evict_one` loop, so
+both requests that take a slot answer the same way and `ApiError::cap_reached`'s shorter sentence retired; that the
+eviction and the refusal both precede the transition is what still keeps a row from being stranded in `starting`.
+
 **Nothing evicts on a timer.** An idle session is only stopped when a create needs its slot; that story's
 idle stop is the policy that stops one because it has been quiet, and the drain the policy that
 stops them all.
