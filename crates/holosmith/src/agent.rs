@@ -13,7 +13,9 @@
 //! **"Ready" is the first bytes off the helper, not a handshake.** There is no command to send and no record to read
 //! back: a program that has drawn something is running, so [`Agent::first_bytes`] waits for that, and a process that
 //! draws nothing inside [`READY_TIMEOUT`] is a failed launch with a sentence. What the old handshake also proved — that
-//! pi *is* pi — is asked of the image before the launch instead ([`version_of`]), once per image per process.
+//! pi *is* pi — is asked of the image before the launch instead ([`version_of`]), once per image per process, and the
+//! other question the argv depends on is asked the same way: whether the image carries the delegation extension
+//! ([`subagents_in`]).
 //!
 //! **Two streams, and only one of them is the terminal.** The helper's stdout is the terminal's bytes and nothing
 //! else — no header, no tag — because that is the stream `session.log` records. The pipe `docker run` still owns is
@@ -60,6 +62,46 @@ pub const HOME: &str = "pi-home";
 
 /// The file the seed is written to, and the only file this module writes into the agent directory.
 pub const SETTINGS: &str = "settings.json";
+
+/// Where the base image's npm global tree holds the delegation extension, and the path `-e` names to load it.
+///
+/// One value spent three times: [`crate::images::BASE_DOCKERFILE`] installs the package into this directory with `npm
+/// install -g`, [`subagents_in`] asks an image whether the directory is there, and [`command`] names it after
+/// `--approve` when the answer is yes. It is a constant rather than a config key because it is a fact about the image,
+/// not about a machine, and the question of whether an image holds it is the image's alone: the host cannot read a
+/// container's filesystem, so there is no per-session fact here — every session in one image gets one identical argv,
+/// which is what lets the launch line be an allow-list ([`launch_line`]) instead of a rendering.
+///
+/// **A local path is loaded where it is, not copied.** pi caches the packages `-e` names from npm or git under its own
+/// `tmp/extensions/`, and reads a resolved local path as it stands (measured: an `-e` naming this directory created
+/// nothing under `$PI_CODING_AGENT_DIR/tmp/extensions/`, and `get_commands` answered with the package's own skills and
+/// prompts, `origin: package`). So `-e` gives a session the whole package per its `package.json` manifest — the tool,
+/// its skills and its prompt templates — rather than the tool alone.
+pub const SUBAGENTS: &str = "/usr/local/lib/node_modules/pi-subagents";
+
+/// The directory under the agent directory the delegation extension reads its own configuration from.
+///
+/// pi-subagents' path, not pi's: it resolves `$PI_CODING_AGENT_DIR/extensions/subagent/config.json` itself, so loading
+/// the package from [`SUBAGENTS`] does not move it. The directory holds [`subagent_config`]'s rendering and nothing
+/// else, so pi's own extension discovery — one level down, `*.ts`, `*.js`, `*/index.ts`, `*/package.json` — matches
+/// none of it.
+pub const SUBAGENT_CONFIG: &str = "extensions/subagent/config.json";
+
+/// What a session's agent is told about the container it is in, written to `<pi-home>/AGENTS.md` on every start.
+///
+/// The product's own text, embedded for [`TEMPLATE`]'s reason: a deployment has no `prompts/` beside the executable.
+/// The file is `prompts/session.md` — the repository's one copy, so the prose is a markdown file a reader can find and
+/// pi's user-level instructions at once — and it carries the **environment** rather than a workflow: a paragraph, on
+/// every turn of every session in every project.
+pub const INSTRUCTIONS: &str = include_str!("../../../prompts/session.md");
+
+/// The file [`INSTRUCTIONS`] is written to, inside the agent directory.
+///
+/// pi's own name for user-level instructions: `<agent dir>/AGENTS.md` is applied across working directories
+/// (`docs/configuration.md` in the pinned install), which is why this is the one place a session is told what its
+/// container is. It is not `--append-system-prompt` and not this repository's `AGENTS.md`: the first is a launch-line
+/// value that would be a per-session rendering, and the second is the project's file and belongs to the worktree.
+pub const INSTRUCTIONS_FILE: &str = "AGENTS.md";
 
 /// The seed: a template with model preferences and **no secrets** (the story's first acceptance line).
 ///
@@ -140,12 +182,21 @@ pub const ERRORS_TAIL: usize = 64 * 1024;
 /// The `--version` argument pi answers with the release it is (`pins/pi.txt` is the other side).
 pub const VERSION_ARGUMENT: &str = "--version";
 
-/// The program the terminal runs: pi, with the project's trust decision.
+/// The program the terminal runs, before the delegation extension: pi, with the project's trust decision.
 ///
 /// `--approve` is open question 9's answer: per process, visible in the launch line, and never a setting in the seed
 /// — ADR-0039's "Project trust is `--approve`" says why. `--mode rpc` and `--no-session` are gone (ADR-0135 D1): pi
 /// is interactive on a terminal, and the session file it writes under the seeded pi-home is what makes its own
 /// `/resume` work. Nothing in this build reads that file.
+///
+/// `-e` loads the image's delegation extension ([`SUBAGENTS`]), which is what lets a session hand part of a ticket to a
+/// child agent. It is **not** discovered ambiently and it is not inherited: a child is a fresh pi process, and
+/// pi-subagents has a declared way to give one an extension (`subagents.defaultSubagentOnlyExtensions`), which this
+/// build does not use. The words are not here because they are conditional: an image without the package must not be
+/// given them at all — measured in `pi-agent:local`, which carries pi and no extension, `pi --approve -e <that path>`
+/// prints `Error: Failed to load extension "…": Extension path does not exist: …` and **exits without starting the
+/// TUI**, so an image with no extension would never reach a session. [`command`] inserts them after `--approve` when
+/// [`subagents_in`] says the image carries the directory, which is one answer per image rather than one per session.
 pub const PROGRAM: [&str; 2] = ["pi", "--approve"];
 
 /// The command a session's container runs, after the image: the helper, its protocol, and pi on the terminal it
@@ -164,7 +215,12 @@ pub const PROGRAM: [&str; 2] = ["pi", "--approve"];
 /// `-i` without `-t` stays the container's lifecycle ([`crate::container::SessionShape::lifecycle`]), and the
 /// terminal is the helper's: Docker refuses to attach a terminal to a caller that has none, and the grid is inside the
 /// container where the CLI cannot reach it (ADR-0135 D4, ADR-0136).
-pub fn command(helper: &Path, model: &str, thinking: &str) -> Vec<String> {
+///
+/// `subagents` is [`subagents_in`]'s answer for the image this container runs, and it is an argument rather than a
+/// question asked here because the answer is the *image's*: the two words go after `--approve`, which is where pi's own
+/// options begin and before the row's `--model` and `--thinking`, so the vector is one shape per image and a session's
+/// own choices never move them.
+pub fn command(helper: &Path, model: &str, thinking: &str, subagents: bool) -> Vec<String> {
     let mut command = vec![
         helper.display().to_string(),
         "pty".to_string(),
@@ -173,6 +229,10 @@ pub fn command(helper: &Path, model: &str, thinking: &str) -> Vec<String> {
         "--".to_string(),
     ];
     command.extend(PROGRAM.map(str::to_string));
+    if subagents {
+        command.push("-e".to_string());
+        command.push(SUBAGENTS.to_string());
+    }
     command.push("--model".to_string());
     command.push(model.to_string());
     command.push("--thinking".to_string());
@@ -215,6 +275,22 @@ pub enum Created {
     AlreadyThere,
     /// The directory and its seed were written.
     Seeded,
+}
+
+/// The text a start writes to [`SUBAGENT_CONFIG`]: pi-subagents' own two keys, from the machine's `[agent]` section.
+///
+/// The shape is pi-subagents' rather than this build's, and it is an object of two numbers and nothing else:
+/// `timeoutMs` is the run-level deadline a subagent launch defaults to, and `checkpointBeforeDeadlineMs` is how long
+/// before that deadline the child is asked to checkpoint and stop. Both are millisecond integers with a unit in the
+/// config key's **name** and a bare number here, which is the house rule for a value with a unit (`idle_stop_min`).
+///
+/// The file names no path the package loads from, so `-e` does not move it: pi-subagents resolves this path under
+/// `PI_CODING_AGENT_DIR` itself.
+pub fn subagent_config(agent: &crate::config::Agent) -> String {
+    format!(
+        "{{\n  \"timeoutMs\": {},\n  \"checkpointBeforeDeadlineMs\": {}\n}}\n",
+        agent.subagent_timeout_ms, agent.subagent_checkpoint_ms
+    )
 }
 
 /// The seed for `session`: the template, with the row's model, thinking level and — when the row's model names a
@@ -261,17 +337,25 @@ pub fn seed(session: &Session) -> String {
 ///
 /// It answers "which command did we run, as whom, with which versions" — the first question a failed
 /// launch asks — and it is written *before* the process starts, so a launch that fails has one too.
+/// `subagents` is there for that reason: the argv depends on the image, so the line names the answer
+/// [`subagents_in`] gave, and a session running without the delegation tool says so where an operator reads it.
 pub fn launch_line(
     image: &str,
     version: &str,
+    subagents: bool,
     session: &Session,
     home: &Path,
     helper: &Path,
 ) -> String {
+    let delegation = if subagents {
+        "subagents present"
+    } else {
+        "subagents absent"
+    };
     format!(
-        "launched {image} (pi {version}) for session {id}: {} in {} — model {model}, thinking {thinking}, \
-         project trust approved",
-        command(helper, &session.model, &session.thinking).join(" "),
+        "launched {image} (pi {version}, {delegation}) for session {id}: {} in {} — model {model}, thinking \
+         {thinking}, project trust approved",
+        command(helper, &session.model, &session.thinking, subagents).join(" "),
         home.display(),
         id = session.id,
         model = session.model,
@@ -947,6 +1031,33 @@ pub fn version_of(docker: &Docker, image: &str) -> Result<String, String> {
     }
 }
 
+/// Whether one image carries the delegation extension, asked of the image: `docker run --rm --network none
+/// --entrypoint test <image> -d <path>`, whose exit 0 is yes.
+///
+/// **This is the question the argv depends on, and it is the image's, not a session's.** The host cannot read a
+/// container's filesystem, so no fact about the machine answers it; and an image either has the global package
+/// [`crate::images::BASE_DOCKERFILE`] installs or it does not, for every session that runs it. Asked once per image per
+/// process, by [`crate::backend::docker::DockerBackend`]'s cache, so two projects on two images get two answers and two
+/// sessions on one image get one.
+///
+/// `test` rather than `sh -c`: the argv is the question itself, with nothing to quote, and the image is a Debian whose
+/// coreutils carries it (measured in `pi-agent:local` — exit 1 for the absent path — and in an image built from this
+/// tree's recipe, which answers 0). A program the image does not have is exit 127, which reads as "absent" here like
+/// every other way the probe can fail: "absent" is the safe answer, never a refusal.
+pub fn subagents_in(docker: &Docker, image: &str) -> bool {
+    docker.succeeds(&[
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "test",
+        image,
+        "-d",
+        SUBAGENTS,
+    ])
+}
+
 /// Whether the pi an image runs is the one this binary is built for, and the sentence when it is not.
 ///
 /// One function so both arms are testable without a second image: `Ok` carries the version (what the launch
@@ -1133,11 +1244,13 @@ mod tests {
 
     #[test]
     fn the_launch_line_is_built_from_an_allow_list() {
-        // Nothing is scrubbed because nothing can be a secret: the line names the image, the version, the session,
-        // the directory, the command, the model and the thinking level, and no environment.
+        // Nothing is scrubbed because nothing can be a secret: the line names the image, the version, whether the
+        // image carries the delegation extension, the session, the directory, the command, the model and the thinking
+        // level, and no environment.
         let line = launch_line(
             "agent-image:0.1.0",
             "1.2.3",
+            true,
             &session(),
             Path::new("/var/lib/holosmith/sessions/0123456789abcdef/pi-home"),
             Path::new("/opt/holosmith/holosmith"),
@@ -1150,10 +1263,29 @@ mod tests {
             "claude-sonnet-4.5",
             "high",
             "project trust approved",
-            "/opt/holosmith/holosmith pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high",
+            "pi 1.2.3, subagents present",
+            "/opt/holosmith/holosmith pty --protocol 1 -- pi --approve -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high",
         ] {
             assert!(line.contains(expected), "{expected} is not in {line}");
         }
+        // The answer the probe gave is on the line, so an image without the package is a launch that says so rather
+        // than one whose argv is quietly shorter.
+        let absent = launch_line(
+            "agent-image:0.1.0",
+            "1.2.3",
+            false,
+            &session(),
+            Path::new("/var/lib/holosmith/sessions/0123456789abcdef/pi-home"),
+            Path::new("/opt/holosmith/holosmith"),
+        );
+        assert!(
+            absent.contains("pi 1.2.3, subagents absent"),
+            "a launch without the extension does not say so: {absent}"
+        );
+        assert!(
+            absent.contains("-- pi --approve --model claude-sonnet-4.5"),
+            "a launch without the extension still passes `-e`: {absent}"
+        );
         // The environment is a list of names, not of values: none of the four appears with a value.
         for (name, value) in ENVIRONMENT {
             assert!(
@@ -1462,12 +1594,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The rendered delegation config is pi-subagents' own object: its two keys, bare integers, and nothing else.
+    ///
+    /// The keys are the extension's spelling (`timeoutMs`, `checkpointBeforeDeadlineMs`) rather than this build's, so
+    /// the assertion is over the parsed document and the exact text both — a renamed key is a file the extension
+    /// reads as empty, and the text is what an operator finds when they look in the agent directory.
+    #[test]
+    fn the_subagent_config_is_the_extensions_two_keys_from_the_machines_values() {
+        assert_eq!(
+            subagent_config(&crate::config::Agent::default()),
+            "{\n  \"timeoutMs\": 3600000,\n  \"checkpointBeforeDeadlineMs\": 600000\n}\n",
+            "the defaults are the hour and the ten-minute warning"
+        );
+        let written = crate::config::Agent {
+            subagent_timeout_ms: 90_000,
+            subagent_checkpoint_ms: 5_000,
+        };
+        let text = subagent_config(&written);
+        let document: Value = serde_json::from_str(&text).expect("the rendered file is JSON");
+        assert_eq!(
+            document,
+            json!({"timeoutMs": 90_000, "checkpointBeforeDeadlineMs": 5_000}),
+            "the file a start writes is the two deadlines and nothing else: {text}"
+        );
+        // The path is pi-subagents' own, resolved under the agent directory: loading the package from `SUBAGENTS`
+        // does not move it, which is why a config key can reach it.
+        assert_eq!(SUBAGENT_CONFIG, "extensions/subagent/config.json");
+    }
+
     #[test]
     fn the_container_runs_the_helper_and_pi_after_the_terminals_dash_dash() {
         // The launch line's three facts in one value: the helper at the path its mount binds, the frame protocol
         // both ends ship with, and pi's own arguments after the `--` that ends the helper's.
         assert_eq!(
-            command(Path::new("/opt/holosmith/holosmith"), "openai/gpt-5", "low"),
+            command(
+                Path::new("/opt/holosmith/holosmith"),
+                "openai/gpt-5",
+                "low",
+                true
+            ),
+            vec![
+                "/opt/holosmith/holosmith",
+                "pty",
+                "--protocol",
+                "1",
+                "--",
+                "pi",
+                "--approve",
+                "-e",
+                SUBAGENTS,
+                "--model",
+                "openai/gpt-5",
+                "--thinking",
+                "low",
+            ]
+        );
+        // An image without the package gets the two fixed words and nothing else: measured in `pi-agent:local`, an
+        // `-e` naming a path that is not there is pi **refusing to start**, not a warning, so the words may only be
+        // passed to an image that answered yes to `subagents_in`.
+        assert_eq!(
+            command(
+                Path::new("/opt/holosmith/holosmith"),
+                "openai/gpt-5",
+                "low",
+                false
+            ),
             vec![
                 "/opt/holosmith/holosmith",
                 "pty",

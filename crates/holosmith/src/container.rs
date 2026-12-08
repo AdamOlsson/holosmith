@@ -451,6 +451,14 @@ pub struct ContainerSettings {
     /// ([`crate::mcpproxy::client_config`]), which is why the mode is a setting a container's start reads rather
     /// than a value the file's writer asks for again (ADR-0100).
     pub mcp: LinearMcp,
+    /// The agent's own deadlines, from the config's `[agent]` section.
+    ///
+    /// The backend renders them into `pi-home/extensions/subagent/config.json` on every start where the delegation
+    /// extension reads them ([`crate::agent::subagent_config`]). A setting rather than a constant because a
+    /// delegated piece of work may reasonably take longer than an hour on one machine and not on another, and every
+    /// session on a machine is configured the same way. It is `agent_config` rather than `agent` because
+    /// [`Mounts::agent`] is already named for the agent **directory** a session's container mounts.
+    pub agent_config: crate::config::Agent,
 }
 
 impl ContainerSettings {
@@ -489,6 +497,7 @@ impl ContainerSettings {
             container_prefix: config.container_prefix.clone(),
             network_prefix: config.network_prefix.clone(),
             mcp: config.linear.mcp,
+            agent_config: config.agent.clone(),
         }
     }
 
@@ -694,7 +703,12 @@ impl SessionContainer {
     /// machine was 1000, and the install now runs `serve` as a system account. The property that matters is
     /// unchanged — a worktree the host can commit to — and it is a measurement of the tree rather than a guess about
     /// the base image. The non-root requirement is still asserted separately: `id -u` in the container is not `0`.
-    pub fn run_args(&self) -> Vec<String> {
+    ///
+    /// `subagents` is [`crate::agent::subagents_in`]'s answer for `self.image`, and it is a parameter rather than a
+    /// field for the reason the answer is not this value's: it is a `docker run` away, the backend asks it once per
+    /// image per process, and a caller that had to remember to set a field is a caller that could silently launch
+    /// without the delegation extension.
+    pub fn run_args(&self, subagents: bool) -> Vec<String> {
         let mut arguments = vec!["run".to_string()];
         arguments.extend(self.shape.lifecycle());
         arguments.push("--name".to_string());
@@ -748,6 +762,7 @@ impl SessionContainer {
             &self.mounts.helper.at,
             &self.model,
             &self.thinking,
+            subagents,
         ));
         arguments
     }
@@ -1091,6 +1106,7 @@ mod tests {
             container_prefix: String::new(),
             network_prefix: String::new(),
             mcp: LinearMcp::Off,
+            agent_config: crate::config::Agent::default(),
         }
     }
 
@@ -1149,7 +1165,7 @@ mod tests {
             container.network,
             "smoke_agents_0123456789abcdef".to_string()
         );
-        let run = container.run_args();
+        let run = container.run_args(false);
         assert!(
             run.windows(2)
                 .any(|pair| pair == ["--name", "smoke_s_0123456789abcdef"]),
@@ -1225,7 +1241,7 @@ mod tests {
     fn two_sessions_share_nothing_but_the_projects_git_tree() {
         /// Every `-v host:at[:ro]` of a `docker run` vector, as `(host, read_only)`, in the vector's order.
         fn volumes(container: &SessionContainer) -> Vec<(PathBuf, bool)> {
-            let arguments = container.run_args();
+            let arguments = container.run_args(false);
             let mut volumes = Vec::new();
             let mut rest = arguments.iter();
             while let Some(argument) = rest.next() {
@@ -1446,7 +1462,7 @@ mod tests {
         };
         let mut one = container();
         one.shape = shape;
-        let session = one.run_args();
+        let session = one.run_args(false);
         let run = ImageRun {
             image: "hs-holosmith:0123456789abcdef".to_string(),
             work: PathBuf::from("/srv/holosmith/projects/holosmith"),
@@ -1515,7 +1531,7 @@ mod tests {
     #[test]
     fn the_run_arguments_pin_the_name_the_hardening_and_the_session_id() {
         let container = container();
-        let arguments = container.run_args();
+        let arguments = container.run_args(false);
         assert_eq!(arguments[0], "run");
         for (flag, value) in [
             ("--name", "s_0123456789abcdef"),
@@ -1561,7 +1577,7 @@ mod tests {
             .expect("a project with no recipe runs the base image");
         let owner = owner_of(&dir).expect("the data root this test just made has an owner");
         assert_eq!(container.shape.user, Some(owner));
-        let arguments = container.run_args();
+        let arguments = container.run_args(false);
         let at = arguments
             .iter()
             .position(|argument| argument == "--user")
@@ -1599,7 +1615,7 @@ mod tests {
         assert!(built.image.starts_with("hs-built:"), "{}", built.image);
         assert_ne!(built.image, plain.image);
         // The image is the first non-flag argument, so the run vector carries it and the command follows.
-        let arguments = built.run_args();
+        let arguments = built.run_args(false);
         let at = arguments
             .iter()
             .position(|argument| *argument == built.image)
@@ -1627,11 +1643,12 @@ mod tests {
     /// `-i` without `--detach` is what keeps the server holding this process's stdio and its exit code, and `-t` is
     /// absent on purpose: Docker refuses to attach a terminal to a caller without one, and the terminal is the
     /// helper's, inside the container (ADR-0135 D4, ADR-0136). The words after the image are `crate::agent::command`'s
-    /// and nothing here spells them a second time.
+    /// and nothing here spells them a second time — including the delegation extension's two, which is why this asks
+    /// for the image that carries it: the shape without them is `agent`'s own test.
     #[test]
     fn the_container_is_attached_and_its_main_process_is_the_helper_running_pi() {
         let container = container();
-        let arguments = container.run_args();
+        let arguments = container.run_args(true);
         assert!(
             arguments.contains(&"-i".to_string()),
             "the helper's stdin and stdout are this process's: {arguments:?}"
@@ -1658,6 +1675,8 @@ mod tests {
                 "--",
                 "pi",
                 "--approve",
+                "-e",
+                crate::agent::SUBAGENTS,
                 "--model",
                 "claude-sonnet-4.5",
                 "--thinking",
@@ -1678,7 +1697,7 @@ mod tests {
     #[test]
     fn the_launch_environment_is_the_agent_directory_the_gitconfig_and_the_switches() {
         let container = container();
-        let arguments = container.run_args();
+        let arguments = container.run_args(false);
         let mut environment: Vec<String> = Vec::new();
         for (index, argument) in arguments.iter().enumerate() {
             if argument == "--env" {

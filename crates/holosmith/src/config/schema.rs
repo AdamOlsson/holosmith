@@ -236,6 +236,18 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_egress_allow,
     },
     KeySpec {
+        path: "agent.subagent_timeout_ms",
+        section: Some("agent"),
+        kind: Kind::Integer,
+        set: set_subagent_timeout_ms,
+    },
+    KeySpec {
+        path: "agent.subagent_checkpoint_ms",
+        section: Some("agent"),
+        kind: Kind::Integer,
+        set: set_subagent_checkpoint_ms,
+    },
+    KeySpec {
         path: "linear.mcp",
         section: Some("linear"),
         kind: Kind::String,
@@ -707,6 +719,16 @@ fn set_egress_allow(config: &mut Config, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn set_subagent_timeout_ms(config: &mut Config, value: &Value) -> Result<(), String> {
+    config.agent.subagent_timeout_ms = u64_setting(value)?;
+    Ok(())
+}
+
+fn set_subagent_checkpoint_ms(config: &mut Config, value: &Value) -> Result<(), String> {
+    config.agent.subagent_checkpoint_ms = u64_setting(value)?;
+    Ok(())
+}
+
 fn set_linear_mcp(config: &mut Config, value: &Value) -> Result<(), String> {
     let text = string(value)?;
     let Some(mcp) = LinearMcp::parse(text) else {
@@ -843,7 +865,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 32);
+        assert_eq!(KNOWN_KEYS.len(), 34);
     }
 
     #[test]

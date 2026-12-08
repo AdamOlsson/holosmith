@@ -320,6 +320,38 @@ pub struct Egress {
     pub allow: Vec<String>,
 }
 
+/// `[agent]`: how the agent process a session runs is configured.
+///
+/// Two deadlines for the delegation extension the base image carries, rendered into the session's agent directory on
+/// every start (`agent::subagent_config`). They are Holosmith's rather than the machine's pi directory's: a session's
+/// container has its own agent directory and no user-level pi configuration at all, so a value that lived on the host
+/// would be a value no session has. Both are milliseconds with the unit in the key's **name** and a bare number in the
+/// rendered file, which is pi-subagents' own shape.
+///
+/// `subagent_timeout_ms` is the run-level deadline a launch defaults to when the launch names none, and
+/// `subagent_checkpoint_ms` is how long before that deadline the child is asked to checkpoint and stop. Nothing here
+/// validates either, and neither is a switch: the extension enforces its own bound — a `checkpointBeforeDeadlineMs`
+/// that is not a positive integer no larger than 2147483647 is refused — and a refused key fails the extension's own
+/// load, so what a session pays for a bad value is the delegation tool rather than a short deadline. The rendered file
+/// is inert on an image that holds no extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Agent {
+    pub subagent_timeout_ms: u64,
+    pub subagent_checkpoint_ms: u64,
+}
+
+impl Default for Agent {
+    /// An hour to finish a delegated piece of work, and ten minutes' warning before that deadline — the values
+    /// pi-subagents documents for a long run, and the pair a session's own orchestration is measured with.
+    fn default() -> Self {
+        Self {
+            subagent_timeout_ms: 3_600_000,
+            subagent_checkpoint_ms: 600_000,
+        }
+    }
+}
+
 /// `[linear]`: how much of Linear a session's agent is configured with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -497,6 +529,7 @@ pub struct Config {
     pub merge: Merge,
     pub publish: Publish,
     pub egress: Egress,
+    pub agent: Agent,
     pub linear: Linear,
     pub update: Update,
 }
@@ -536,6 +569,7 @@ impl Default for Config {
             merge: Merge::default(),
             publish: Publish::default(),
             egress: Egress::default(),
+            agent: Agent::default(),
             linear: Linear::default(),
             update: Update::default(),
         }
@@ -1239,6 +1273,10 @@ remotes = ["origin"]
 [egress]
 allow = ["crates.io"]
 
+[agent]
+subagent_timeout_ms = 1000
+subagent_checkpoint_ms = 500
+
 [linear]
 mcp = "readonly"
 
@@ -1396,6 +1434,8 @@ source = "/tmp"
         assert_eq!(config.merge.targets, ["develop"]);
         assert_eq!(config.publish.remotes, ["origin"]);
         assert_eq!(config.egress.allow, ["crates.io"]);
+        assert_eq!(config.agent.subagent_timeout_ms, 1000);
+        assert_eq!(config.agent.subagent_checkpoint_ms, 500);
         assert_eq!(config.linear.mcp, LinearMcp::ReadOnly);
         assert!(!config.update.enabled);
     }
@@ -1446,6 +1486,41 @@ source = "/tmp"
         let problem = problems_of("[linear]\nmcp = \"read\"\n");
         for expected in ["linear.mcp", "off", "readonly", "write"] {
             assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    /// `[agent]`'s two deadlines are an hour and ten minutes unless the file says otherwise, and a negative one is
+    /// refused at its own key like every other integer.
+    ///
+    /// The defaults are asserted by name rather than left to the golden file: a rendered subagent config that changed
+    /// would change how long every session's delegated work may run. `EVERY_KEY` names values that are not the
+    /// defaults, so `settings()` exercises the two setters as well.
+    #[test]
+    fn the_agent_deadlines_are_an_hour_and_ten_minutes_by_default() {
+        let defaults = Config::default();
+        assert_eq!(defaults.agent.subagent_timeout_ms, 3_600_000);
+        assert_eq!(defaults.agent.subagent_checkpoint_ms, 600_000);
+        let settings = settings();
+        assert_eq!(settings.agent.subagent_timeout_ms, 1000);
+        assert_eq!(settings.agent.subagent_checkpoint_ms, 500);
+        // A file that names one of the two keeps the other's default: the section is `default` in serde's sense.
+        let partial = parse("[agent]\nsubagent_timeout_ms = 120000\n")
+            .expect("one key of a section is a valid file");
+        assert_eq!(partial.agent.subagent_timeout_ms, 120_000);
+        assert_eq!(partial.agent.subagent_checkpoint_ms, 600_000);
+        for (text, key) in [
+            (
+                "[agent]\nsubagent_timeout_ms = -1\n",
+                "agent.subagent_timeout_ms",
+            ),
+            (
+                "[agent]\nsubagent_checkpoint_ms = -1\n",
+                "agent.subagent_checkpoint_ms",
+            ),
+        ] {
+            let problem = problems_of(text);
+            assert!(problem.contains(key), "{text:?} answered {problem:?}");
+            assert!(problem.contains("must not be negative"), "{problem}");
         }
     }
 

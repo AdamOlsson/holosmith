@@ -1,5 +1,7 @@
-//! The pinned pi version lives in `pins/pi.txt` and nowhere else, and so does the rust base's reference:
-//! `pins/rust.txt` holds it, the recipes take it as `HOLOSMITH_RUST_IMAGE`, and no recipe holds a digest.
+//! The pinned pi version lives in `pins/pi.txt` and nowhere else, and so do the rust base's reference and the
+//! delegation extension's version: `pins/rust.txt` holds the first's whole reference, the recipes take it as
+//! `HOLOSMITH_RUST_IMAGE`, and no recipe holds a digest; `pins/subagents.txt` holds the second's, and the base recipe
+//! takes it as `HOLOSMITH_SUBAGENTS_VERSION`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,6 +58,68 @@ fn no_other_tracked_file_contains_the_pin() {
         offenders.is_empty(),
         "the pinned pi version {} also appears in {offenders:?}; it belongs in pins/pi.txt only",
         pin()
+    );
+}
+
+/// The delegation extension's version, read from `pins/subagents.txt`.
+fn subagents_pin() -> &'static str {
+    holosmith::pins::subagents_version()
+}
+
+#[test]
+fn the_embedded_subagents_pin_is_the_content_of_pins_subagents_txt() {
+    let contents = std::fs::read_to_string(repo_root().join("pins/subagents.txt"))
+        .expect("pins/subagents.txt is readable");
+    assert_eq!(subagents_pin(), contents.trim());
+    assert_eq!(
+        contents.lines().count(),
+        1,
+        "pins/subagents.txt must hold one version on one line, got {contents:?}"
+    );
+    // A version, and not a range: a caret range would let the image hold one version today and another after a
+    // rebuild, which is the drift the pin exists to prevent.
+    let fields: Vec<&str> = subagents_pin().split('.').collect();
+    assert_eq!(
+        fields.len(),
+        3,
+        "the pinned version is not major.minor.patch: {contents:?}"
+    );
+    assert!(
+        fields
+            .iter()
+            .all(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit())),
+        "the pinned version is not numeric: {contents:?}"
+    );
+}
+
+#[test]
+fn no_other_tracked_file_contains_the_subagents_pin() {
+    // The base recipe takes the version as `HOLOSMITH_SUBAGENTS_ARG`, and the launch line names the directory the
+    // install produces rather than a version — so a literal in a recipe, a doc or a test is the copy nobody edits.
+    // `Cargo.lock` is out for the reason the pi rule gives it: a crate's own version is not this pin.
+    assert!(
+        !subagents_pin().is_empty(),
+        "pins/subagents.txt is empty: there is no pin to search for"
+    );
+    let root = repo_root();
+    let files = match tracked_files(&root) {
+        Some(files) => files,
+        None => walk_files(&root),
+    };
+    assert!(!files.is_empty(), "no files to search under {root:?}");
+
+    let needle = subagents_pin().as_bytes();
+    let mut offenders: Vec<&str> = files
+        .iter()
+        .filter(|file| *file != "pins/subagents.txt" && *file != "Cargo.lock")
+        .filter(|file| std::fs::read(root.join(file)).is_ok_and(|bytes| contains(&bytes, needle)))
+        .map(String::as_str)
+        .collect();
+    offenders.sort_unstable();
+    assert!(
+        offenders.is_empty(),
+        "the pinned subagents version {} also appears in {offenders:?}; it belongs in pins/subagents.txt only",
+        subagents_pin()
     );
 }
 

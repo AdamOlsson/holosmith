@@ -810,7 +810,10 @@ fn a_session_container_carries_no_git_credential() {
         ContainerSettings::at(fixture.projects.clone(), fixture._dir.path().to_path_buf());
     let container = SessionContainer::of(&settings, &session)
         .expect("a project with no recipe runs the base image");
-    let arguments = container.run_args();
+    // No image is asked here: this test asserts what may reach a container, and the delegation extension's two
+    // words are the one part of the vector that depends on the image (ADR-0155). `false` is the shape a bare image
+    // has, and the mounts and environment asserted below are the same in both.
+    let arguments = container.run_args(false);
 
     // 1. The mounts: `-v host:at[:ro]`, six of them (spec item 1's four, pi's own directory, and the helper's own
     //    binary).

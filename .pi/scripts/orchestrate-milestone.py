@@ -368,7 +368,7 @@ def repo_root() -> Path:
     except (OSError, subprocess.CalledProcessError) as error:
         raise SetupError(f"not inside a git repository ({error})") from None
     root = Path(out)
-    prompt = root / ".pi" / "prompts" / "orchestrate.md"
+    prompt = root / "prompts" / "orchestrate.md"
     if not prompt.is_file():
         raise SetupError(f"no orchestrate prompt at {prompt}: run this from the Holosmith repository")
     return root
@@ -412,7 +412,7 @@ class Runner:
             self.pi_bin,
             "-p",
             # Trust this repository's project files for the run: it is how
-            # .pi/prompts/orchestrate.md loads at all.
+            # prompts/orchestrate.md loads at all.
             "--approve",
             "-n",
             f"orchestrate {identifier}",
@@ -486,7 +486,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "(`pi mcp login linear`). A ticket counts as done when Linear says `Done`; a run "
             "that leaves its ticket open stops the loop with work left unless --keep-going, "
             "and no ticket is attempted twice in one run. Every pi run is `pi -p --approve`, "
-            "since that is what loads .pi/prompts/orchestrate.md."
+            "since that is what loads prompts/orchestrate.md."
         ),
     )
     parser.add_argument("milestone", nargs="?", help=f"a milestone name (or part of one) of the {PROJECT} project")

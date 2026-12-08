@@ -572,9 +572,25 @@ _Avoid_: Container (the container is what runs it, and a stopped session has nei
 
 **Agent directory**:
 `<data>/sessions/<id>/pi-home`: the directory the agent process reads its configuration from, as
-`PI_CODING_AGENT_DIR` names it. It is a **mount** of the session's container, at its own host path, and it
-is seeded once from a template with the session's model and thinking level and no secrets.
+`PI_CODING_AGENT_DIR` names it. It is a **mount** of the session's container, at its own host path. pi's own part is
+seeded once and only where it is missing — `settings.json`, the session's model and thinking level and no secrets — and
+this build writes five paths on every start: `models.json` (the session's **Dummy key**), `mcp.json` (the **MCP
+server (the session's)**, taken away when `[linear] mcp` is `off`), `gitconfig`, `AGENTS.md`, and the **Delegation
+extension**'s `extensions/subagent/config.json`. A resume therefore carries this build's rendering and not what the
+previous container left.
 _Avoid_: Pi home, config dir, profile
+
+**Delegation extension**:
+`pi-subagents`, the package that lets a session's agent hand part of a ticket to child agents. It is the **base
+image**'s, at the version `pins/subagents.txt` holds, and a session gets it from the image and from nowhere else:
+`agent::SUBAGENTS` is the global tree it is installed into, the image is asked once whether it holds that directory
+(`(pi <version>, subagents present|absent)` on the launch line), and only a yes puts the two words after `--approve` —
+because pi given `-e` for a path that is not there prints one error and exits instead of starting. Nothing is read from
+the pi directory of the account running `serve`, and there is no per-session choice about it. Its own configuration is
+the one file in the **Agent directory** that is not pi's: `extensions/subagent/config.json`, `[agent]`'s two deadlines
+rendered on every start and inert on an image that carries no extension. Its machine names are `agent::SUBAGENTS`,
+`agent::SUBAGENT_CONFIG` and `images::SUBAGENTS_ARG`.
+_Avoid_: Subagent extension, plugin, delegation package
 
 **Box**:
 The rectangle a **session screen** draws for a session's terminal, `div.terminal-pane`: the head a state's sentence and
@@ -1311,8 +1327,9 @@ _Avoid_: Deploy step (the numbered six-step report is gone), stage, deployment, 
 One `docker build` this program runs, of which there are two shapes. The two **product** images, which
 `scripts/deploy.sh`'s images phase builds — through `holosmith image build --product` — from the Dockerfiles embedded
 in the binary: `holosmith-proxy:<version>`, the artifact on
-`alpine` plus openssl, which the three proxies run; and `holosmith-base:<version>`, pi at the pinned version, node, git,
-CA certificates, openssl and `procps` and nothing else, which is the session image for a project that carries no recipe
+`alpine` plus openssl, which the three proxies run; and `holosmith-base:<version>`, pi at the pinned version, the
+delegation extension at its own pin, node, git, CA certificates, openssl and `procps` and nothing else, which is the
+session image for a project that carries no recipe
 of its own, the base a project's recipe extends, and the value `base_image` defaults to (ADR-0114, ADR-0117,
 ADR-0123). Their context is an archive holding the Dockerfile and the running binary, and it is a **build**, not a pull.
 The second shape is a **project image**'s — `hs-<project>:<digest>`, which for this repository is `hs-holosmith` over

@@ -252,6 +252,7 @@ fn settings(projects_root: &Path) -> ContainerSettings {
         container_prefix: String::new(),
         network_prefix: String::new(),
         mcp: LinearMcp::Off,
+        agent_config: holosmith::config::Agent::default(),
     }
 }
 
@@ -356,7 +357,7 @@ fn v1_holds_the_hardened_git_mounts_answer_the_way_spec_item_one_says() {
     // The production vector is detached (the container step does not hold a process open until);
     // V1 needs the container's stdout, so the same vector runs attached.
     let mut arguments: Vec<String> = container
-        .run_args()
+        .run_args(false)
         .into_iter()
         // V1 needs the container's own stdout, so the same vector runs attached.
         .filter(|argument| argument != "--detach")
@@ -578,6 +579,7 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
         container_prefix: String::new(),
         network_prefix: String::new(),
         mcp: LinearMcp::Off,
+        agent_config: holosmith::config::Agent::default(),
     };
     let helper = stand_in_helper(&scratch.path);
     let backend = DockerBackend::for_test(settings.clone()).with_helper(&helper);
@@ -924,7 +926,7 @@ fn a_second_start_never_fails_on_a_leftover_name() {
     );
     // A container this process cannot stop, because it does not know it is there: the run vector with
     // `--detach` and a command that stays alive, which is what a leftover from a crashed server looks like.
-    let mut planted = container.run_args();
+    let mut planted = container.run_args(false);
     planted.remove(
         planted
             .iter()
@@ -1329,7 +1331,10 @@ fn the_helper_is_the_main_process_and_pi_quits_or_is_killed_inside_it() {
 
         // The production vector, with one more read-only bind just before the image — which is where a `-v` belongs
         // — and the command exactly as a session runs it.
-        let mut arguments: Vec<String> = container.run_args();
+        // The image's own answer, the one the backend asks before it launches: this test image may or may not carry
+        // the delegation extension, and the vector follows the answer rather than a copy of it (ADR-0155).
+        let subagents = holosmith::agent::subagents_in(&docker, &container.image);
+        let mut arguments: Vec<String> = container.run_args(subagents);
         let image = arguments
             .iter()
             .position(|argument| argument == &container.image)
@@ -1349,21 +1354,23 @@ fn the_helper_is_the_main_process_and_pi_quits_or_is_killed_inside_it() {
             .expect("the vector still names its image");
         let launch = &arguments[image + 1..];
         let helper_path = helper.display().to_string();
+        let mut expected = vec![
+            helper_path.as_str(),
+            "pty",
+            "--protocol",
+            "1",
+            "--",
+            "pi",
+            "--approve",
+        ];
+        // The extension's two words are the image's, so the expectation is composed from the same answer the vector
+        // was: a test image without the package must keep this assertion, not fail it.
+        if subagents {
+            expected.extend(["-e", holosmith::agent::SUBAGENTS]);
+        }
+        expected.extend(["--model", "claude-sonnet-4.5", "--thinking", "high"]);
         assert_eq!(
-            launch,
-            [
-                helper_path.as_str(),
-                "pty",
-                "--protocol",
-                "1",
-                "--",
-                "pi",
-                "--approve",
-                "--model",
-                "claude-sonnet-4.5",
-                "--thinking",
-                "high",
-            ],
+            launch, expected,
             "the container's command is the helper and pi after it"
         );
 

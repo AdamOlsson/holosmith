@@ -128,6 +128,7 @@ impl Scratch {
             container_prefix: String::new(),
             network_prefix: String::new(),
             mcp: LinearMcp::Off,
+            agent_config: holosmith::config::Agent::default(),
         }
     }
 }
@@ -256,10 +257,30 @@ fn a_real_session_runs_the_helper_and_pi_draws_in_the_session_log() {
         launch.starts_with("launched ") && launch.contains(&image),
         "the log's first line is not the launch line: {launch}"
     );
+    // The extension's two words are the image's answer, so this asks the same question the backend asked and holds the
+    // line to it: a test image without the package (`pi-agent:local` is one) gets the fixed words and the line says so,
+    // and an image that carries it gets `-e` and the line says that. What may not happen is a line that disagrees with
+    // the argv, because the launch line is the one place an operator reads which of the two a session got (ADR-0155).
+    let subagents = holosmith::agent::subagents_in(&holosmith::docker::Docker::new(None), &image);
+    let mut wanted = vec!["pty", "--protocol", "1", "--", "pi", "--approve"];
+    if subagents {
+        wanted.extend(["-e", holosmith::agent::SUBAGENTS]);
+    }
+    wanted.extend(["--model", "claude-sonnet-4.5", "--thinking", "high"]);
+    let wanted = wanted.join(" ");
     assert!(
-        launch
-            .contains("pty --protocol 1 -- pi --approve --model claude-sonnet-4.5 --thinking high"),
-        "the launch line does not name the helper's protocol and pi's own flags: {launch}"
+        launch.contains(&wanted),
+        "the launch line does not name the helper's protocol, pi's own flags and the image's delegation extension: \
+         {launch}"
+    );
+    let delegation = if subagents {
+        "subagents present"
+    } else {
+        "subagents absent"
+    };
+    assert!(
+        launch.contains(delegation),
+        "the launch line does not say whether the image carries the delegation extension: {launch}"
     );
 
     // …and pi's own bytes are on the stream. The reader keeps the terminal's tail from the moment the helper starts,

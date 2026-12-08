@@ -297,6 +297,86 @@ fn the_base_recipe_carries_no_toolchain_and_no_program_of_ours() {
     );
 }
 
+/// The delegation tooling is in the image a session **runs**: the base recipe installs it, at the pin, as a global
+/// package — not in a host's own pi directory, which no session has.
+///
+/// Three facts, and each is one a session's behaviour depends on. The install is the package at
+/// [`images::SUBAGENTS_ARG`]'s version, which is what keeps `pins/subagents.txt` the one copy. It is declared between
+/// pi's install and this one, because it is spent by this step and by nothing above it, so a bumped extension costs
+/// the two layers below the declaration and not the apt line or pi's own install (ADR-0115). And it happens as root,
+/// because a global package lives in `/usr/local/lib/node_modules` — the directory [`holosmith::agent::SUBAGENTS`] names
+/// on a launch line whose image has it — while `USER node` comes after it.
+#[test]
+fn the_base_recipe_installs_the_delegation_extension_at_the_pinned_version() {
+    let blocks = instructions(images::BASE_DOCKERFILE);
+    let (at_install, install) = instruction(&blocks, "pi-subagents@");
+    let wanted = format!(
+        "npm install -g --omit=dev \"pi-subagents@${{{}}}\"",
+        images::SUBAGENTS_ARG
+    );
+    assert!(
+        install.contains(&wanted),
+        "the base recipe does not install the delegation extension at the version it is handed: {install}"
+    );
+    // `--omit=dev` and no `--legacy-peer-deps`: the package's five peer dependencies are all optional, so npm installs
+    // none of them and this image keeps one pi tree. Its `bin` entry is a global link, which is a second name in
+    // `/usr/local/bin` and no second package.
+    let (at_argument, argument) = instruction(&blocks, &format!("ARG {}", images::SUBAGENTS_ARG));
+    assert_eq!(
+        argument.trim(),
+        format!("ARG {}", images::SUBAGENTS_ARG),
+        "the argument is declared with something a build cannot read"
+    );
+    let (at_pi, _) = instruction(&blocks, "@earendil-works/pi-coding-agent@");
+    assert!(
+        at_pi < at_argument,
+        "the subagents argument is declared above pi's install, so it is in that `RUN`'s cache key for a value pi's \
+         install does not read"
+    );
+    assert!(
+        at_argument < at_install,
+        "the subagents argument is declared below the step that spends it"
+    );
+    let (at_user, _) = instruction(&blocks, "USER node");
+    assert!(
+        at_install < at_user,
+        "the extension is installed after `USER node`, and a global package is written by root"
+    );
+    // The pin is not spelled here. A literal would be the second source `tests/pin_single_source.rs` refuses, and a
+    // recipe cannot read a file to avoid it — which is why the value arrives as an argument.
+    assert!(
+        !images::BASE_DOCKERFILE.contains(holosmith::pins::subagents_version()),
+        "the base recipe spells the pinned subagents version instead of taking it as an argument"
+    );
+}
+
+/// The Rust constant and this recipe name one directory, which is the fact that makes the `-e` path real.
+///
+/// `agent::SUBAGENTS` is where the image is asked whether the extension is there and where `agent::command` points
+/// `-e`; the recipe's `npm install -g` is what writes that directory. Nothing else ties the two spellings together, and
+/// a constant naming another directory fails silently: every probe would answer "absent" — the value the launch treats
+/// as "start without the tool" — so the gate would stay green while every session launched without it.
+#[test]
+fn the_base_recipe_installs_into_the_tree_the_agent_constant_names() {
+    let blocks = instructions(images::BASE_DOCKERFILE);
+    let (_, install) = instruction(&blocks, "pi-subagents@");
+    // A global package lands in npm's global tree, which is where the constant has to point: the prefix and the
+    // package's own segment are both asserted, so a constant outside that tree — or one naming another package — is
+    // red here rather than invisible.
+    let directory = holosmith::agent::SUBAGENTS;
+    assert!(
+        directory.starts_with("/usr/local/lib/node_modules/"),
+        "`agent::SUBAGENTS` is outside the global tree `npm install -g` writes, so the probe asks about a directory \
+         this image never makes: {directory}"
+    );
+    let package = directory.rsplit('/').next().unwrap_or_default();
+    assert!(
+        install.contains("install -g") && install.contains(&format!("\"{package}@")),
+        "the base recipe does not install `{package}` globally, which is how it lands in the directory \
+         `agent::SUBAGENTS` names: {install}"
+    );
+}
+
 // ---- the agent recipe's shape, asserted without a daemon --------------------------------------
 
 /// The Dockerfile's instructions, each as one line with its continuation and argument lines joined by single spaces.
@@ -999,8 +1079,8 @@ fn expectation(kind: Kind) -> Expectation {
 #[test]
 fn a_mismatch_names_the_key_and_both_values() {
     let agent = expectation(Kind::Base);
-    // The build arguments are the facts the Dockerfile labels with, and them alone: every one of them is written by
-    // a `LABEL` line and read back by the skip rule.
+    // The build arguments are the facts a `LABEL` line writes and the skip rule reads back — with one exception, the
+    // delegation extension's version, which the base recipe's install `RUN` reads and no label carries.
     assert_eq!(
         agent.build_args(),
         [
@@ -1015,6 +1095,10 @@ fn a_mismatch_names_the_key_and_both_values() {
             (
                 "HOLOSMITH_PI_VERSION".to_string(),
                 holosmith::pins::pi_version().to_string()
+            ),
+            (
+                images::SUBAGENTS_ARG.to_string(),
+                holosmith::pins::subagents_version().to_string()
             ),
             ("HOLOSMITH_BINARY_SHA256".to_string(), agent.binary.clone()),
         ]
@@ -1112,14 +1196,26 @@ fn a_product_build_carries_the_labels_argument_and_nothing_a_recipe_does_not_dec
             declared.is_empty(),
             "the {kind:?} recipe declares no such argument, and its build carries one nothing reads: {declared:?}"
         );
-        // What it does carry is the four label arguments, in `build_args`' order, and then the context on stdin.
+        // What it does carry is `build_args`' pairs, in its order, and then the context on stdin. The base image's is
+        // the one build that carries the delegation extension's version, because its recipe is the one that declares
+        // the argument: the proxy's recipe installs no package, and an argument nothing in it reads is the same
+        // BuildKit warning as the two above.
+        let expected = if kind == Kind::Base { 5 } else { 4 };
         assert_eq!(
             arguments
                 .iter()
                 .filter(|argument| *argument == "--build-arg")
                 .count(),
-            4,
-            "the {kind:?} build does not carry the four label arguments: {arguments:?}"
+            expected,
+            "the {kind:?} build does not carry the {expected} build arguments its recipe declares: {arguments:?}"
+        );
+        let subagents = arguments
+            .iter()
+            .any(|argument| argument.starts_with(images::SUBAGENTS_ARG));
+        assert_eq!(
+            subagents,
+            kind == Kind::Base,
+            "the {kind:?} build's subagents argument is not the one its recipe declares: {arguments:?}"
         );
         // And `--force`'s flag, which is one spelling for both build paths: a build whose inputs are unchanged is
         // answered from the layer cache, so a forced build without it re-exports the same config and leaves the tag
