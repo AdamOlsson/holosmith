@@ -280,10 +280,11 @@ test("the box's Resume is the row's rule, in all six states", () => {
   }
 });
 
-test("a draining machine says so on a session's screen, in the Service screen's words", () => {
+test("a draining machine says so on a session's screen, in the app's one drain sentence", () => {
   // The drain is the machine's fact and not the session's, so it is drawn above the box whatever the state is — a
-  // session that is still `idle` on a draining machine is about to stop under the operator. One sentence for both
-  // screens: the Service screen draws `drainText`'s, and this is the same function's answer.
+  // session that is still `idle` on a draining machine is about to stop under the operator. The Service screen stopped
+  // drawing the line and says the fact in its why-the-button-is-off sentence (ADR-0158); a session's screen still
+  // draws `drainText`'s, and this is the same function's answer.
   const draining = paneText({ status: "running", reason: null, draining: true });
   assert.equal(draining.drain, drainText(true));
   assert.ok((draining.drain as string).includes("draining"), "the drain line does not say the machine is draining");

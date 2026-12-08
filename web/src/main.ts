@@ -42,7 +42,6 @@ import {
   deletedNotice,
   deleteSessionLabel,
   diffPath,
-  drainText,
   fileLine,
   forwards,
   forwardingNote,
@@ -98,21 +97,19 @@ import {
   CANDIDATE_PATH,
   POLL_INTERVAL_MS,
   PROMOTE_LABEL,
-  PROMOTE_WAIT,
   SERVICE_CARD_SENTENCE,
   SERVICE_LINK_LABEL,
   UPDATE_PATH,
   candidateFacts,
   candidateText,
-  detailText,
-  endingText,
-  jobHead,
+  detailBlockText,
+  drawnReport,
   jobLines,
   jobRunning,
-  liveText,
   isThisRun,
   promoteBody,
   promoteOffered,
+  statusLine,
   type Candidate,
   type Report,
 } from "./service";
@@ -132,8 +129,8 @@ type Health = {
   // own. The create form's first option is labelled with it, so the string a forwarded call is built from is one the
   // operator can see.
   machine_name: string;
-  // Whether this machine is refusing new work while it waits for its turns and a restart. The Service screen draws it
-  // beside the version, and withholds the promotion button while it is set.
+  // Whether this machine is refusing new work while it waits for its turns and a restart. The Service screen withholds
+  // the promotion button while it is set; a session's screen draws it above the box.
   draining: boolean;
 };
 
@@ -1106,17 +1103,18 @@ function computersSection(health: Health, rows: HostRow[]): HTMLElement {
   return section;
 }
 
-// ---- the Service screen (ADR-0110) -----------------------------------------------------------
+// ---- the Service screen (ADR-0110, ADR-0158) -------------------------------------------------
 
-// This machine's own service: the version it is running, the commit a promotion would make live, the one button, and
-// the job's lines while it runs.
+// This machine's own service: the candidate a promotion would make live, one button, the status line beside it, and
+// the run's lines while it runs.
 //
 // Every sentence is `service.ts`'s and every branch that matters is a rule there, which is what lets `npm test` see
 // them without a browser. This function turns those answers into nodes; the only state it keeps is the page's own —
-// the machine's facts, the `202`'s `since` while it waits for a report of its own, and the poll's one timer. The
-// candidate is read once, at the load: it is five `git` children on the machine, and a promotion makes the commit a
-// press sent live rather than moving `master`. The machine's facts are the ones that move, so they are read again
-// when a job **stops** being under way and never on a poll that finds it running (`poll` says why).
+// the `202`'s `since` while it waits for a report of its own, and the poll's one timer. The two facts the button's
+// rule needs from the machine — its `role` and whether it is `draining` — are the load's answer and are not re-read:
+// the version the screen used to redraw is in the page header, and a reload is the honest way to see the machine the
+// promotion left behind. The candidate is read once, at the load, for the same reason: it is five `git` children, and
+// a promotion makes the commit a press sent live rather than moving `master`.
 function serviceSection(
   health: Health,
   candidate: Answer<Candidate>,
@@ -1125,46 +1123,43 @@ function serviceSection(
   const section = make("section", "service");
   section.id = "service";
   const facts = candidateFacts(candidate);
-  // What this machine answered about itself, and the two lines its version and its drain decide. Both are kept as
-  // nodes and redrawn from `machine` on every `draw()`: the load's answer is a fact about the process that served the
-  // page, and a promotion replaces that process — so a sentence appended once here would print the version the press
-  // was made against for the rest of the page's life, and would never say a machine was left draining.
-  let machine = health;
-  const live = make("p", "service-live");
-  const drain = make("p", "service-drain");
-  section.append(make("h2", "", "Service"), live, drain, make("p", "service-candidate", candidateText(facts)));
+  const role = health.role;
+  const draining = health.draining;
+  section.append(make("h2", "", "Service"), make("p", "service-candidate", candidateText(facts)));
 
-  // The press: the sentence that says what it will do and how long it takes, the button, and the sentence that says
-  // why it is off while it is.
+  // The press and the one status line beside it, in one row so a phone reads them as one thing: the button, the
+  // spinner that is the page's only motion, and the run's own word. `aria-busy` on the row is what keeps a screen
+  // reader quiet while the spinner turns and lets the ending be announced when it stops.
+  const pressRow = make("div", "service-press");
+  pressRow.setAttribute("aria-busy", "false");
   const press = make("button", "", PROMOTE_LABEL);
   press.type = "button";
   press.id = "service-promote";
-  const wait = make("p", "service-wait", PROMOTE_WAIT);
-  wait.id = "service-wait";
+  const spinner = make("span", "service-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  const status = make("p", "service-status");
+  status.id = "service-status";
+  status.setAttribute("aria-live", "polite");
+  pressRow.append(press, spinner, status);
   const why = make("p", "service-why");
   why.id = "service-why";
   const notice = make("p", "error");
   notice.id = "service-notice";
   notice.hidden = true;
-  section.append(press, wait, why, notice);
+  section.append(pressRow, why, notice);
 
-  // The job: its heading, its own last lines, and its ending. The lines are one text node in a `<pre>` — a build's
-  // output is text and never markup — and the detail keeps the refusal's own newlines, because it carries the gate's
-  // last lines inside its one sentence.
-  const job = make("div", "service-job");
-  job.id = "service-job";
-  const heading = make("p", "service-job-head");
-  const lines = make("pre", "service-lines");
-  lines.id = "service-lines";
-  const ending = make("p", "service-ending");
-  ending.id = "service-ending";
+  // The ending's own block and the run's log. The lines are one text node in a `<pre>` — a build's output is text and
+  // never markup — and the detail block keeps its own newlines: its first line is the run's composed sentence, and when
+  // the run failed its second is the path of the log that sentence sends the reader to.
   const detail = make("p", "service-detail");
   detail.id = "service-detail";
-  job.append(heading, lines, ending, detail);
-  section.append(job);
+  const lines = make("pre", "service-lines");
+  lines.id = "service-lines";
+  section.append(detail, lines);
 
   // The last answer to `GET /api/update` this page holds, and the `202`'s `since` while it waits for a report of its
-  // own. `accepted` is the whole of `http/update.rs`'s window: a report written before it is the **previous** run's.
+  // own. `accepted` is the whole of `http/update.rs`'s window: a report written before it is the **previous** run's,
+  // and while it is set nothing the previous report says is drawn.
   let last = report;
   let accepted: number | null = null;
   let timer: number | null = null;
@@ -1174,14 +1169,9 @@ function serviceSection(
   const underWay = (): boolean => waiting() || (last.ok && jobRunning(last.value));
 
   const draw = (): void => {
-    live.textContent = liveText(machine.version);
-    const draining = drainText(machine.draining);
-    drain.textContent = draining ?? "";
-    drain.hidden = draining === null;
-
     const offered = promoteOffered({
-      role: machine.role,
-      draining: machine.draining,
+      role,
+      draining,
       running: underWay(),
       candidate: facts,
     });
@@ -1189,17 +1179,20 @@ function serviceSection(
     why.textContent = offered.sentence ?? "";
     why.hidden = offered.sentence === null;
 
-    const shown = last.ok ? last.value : null;
-    heading.textContent = jobHead(waiting(), shown) ?? "";
-    heading.hidden = heading.textContent === "";
+    // What the page draws from the report is the report of **this** run (`drawnReport`): while the `202` has no
+    // report of its own, the previous run's ending, its lines and its sentence are all taken back.
+    const shown = drawnReport(waiting(), last.ok ? last.value : null);
+    const line = statusLine(waiting(), shown);
+    status.textContent = line?.text ?? "";
+    status.hidden = line === null;
+    spinner.hidden = line === null || !line.spinning;
+    pressRow.setAttribute("aria-busy", line !== null && line.spinning ? "true" : "false");
+
     const text = jobLines(shown);
     lines.textContent = text.join("\n");
     lines.hidden = text.length === 0;
-    ending.textContent = endingText(shown) ?? "";
-    ending.hidden = ending.textContent === "";
-    detail.textContent = detailText(shown) ?? "";
+    detail.textContent = detailBlockText(shown) ?? "";
     detail.hidden = detail.textContent === "";
-    job.hidden = heading.hidden && lines.hidden && ending.hidden && detail.hidden;
 
     // One timer, and the next read only while something is still coming: an ending stops the poll. A job that was
     // killed leaves `running` in the file (`http/update.rs` names that cost), so that page polls until it is closed.
@@ -1211,24 +1204,8 @@ function serviceSection(
     }
   };
 
-  // One re-read of this machine's own facts, asked when a job has stopped being under way. That ending is the one
-  // moment they can have moved: a promotion that ended `live` restarted the process, so the version is new, and a
-  // pass that refused *after* the drain (a backup or a release write that failed, so no restart ever happens) or a
-  // restart that failed leaves the process the page is talking to draining — a fact no other line on the screen can
-  // carry, and the one that withholds the button.
-  //
-  // A refused read keeps the facts the page already has rather than blanking the line or throwing: the version it
-  // drew is still the true one for the process that answered the load, and a machine in the middle of a restart is
-  // away for a moment rather than wrong.
-  const readMachine = async (): Promise<void> => {
-    const answer = await getJson<Health>(apiPath(LOCAL_HOST, "health"));
-    if (answer.ok) {
-      machine = answer.value;
-    }
-  };
-
-  // One re-read of the job, and of the machine's facts **only** once it has ended. A refused read — no promotion has
-  // run on this machine, or it went away — keeps the lines the page already has and the press it is waiting for.
+  // One re-read of the job. A refused read — no promotion has run on this machine, or it went away — keeps the lines
+  // the page already has and the press it is waiting for.
   const poll = async (): Promise<void> => {
     const answer = await getJson<Report>(UPDATE_PATH);
     if (answer.ok) {
@@ -1237,12 +1214,6 @@ function serviceSection(
         // This run's own report: the job's state is the truth from here, and the press's clock has done its work.
         accepted = null;
       }
-    }
-    // The ending, once: a poll is scheduled only while a job is under way (`draw`), so a poll that finds none is the
-    // first read after it stopped, and the last until the next press. Asking on every poll would be a read whose
-    // answer cannot have moved — the version changes across a restart and a drain across a stop or a failure.
-    if (!underWay()) {
-      await readMachine();
     }
     draw();
   };
@@ -1279,7 +1250,9 @@ function serviceSection(
           return;
         }
         // The `202`: the job exists, and the page waits for a report that is its own rather than rendering the last
-        // run's ending as this one.
+        // run's ending as this one. Only an accepted press takes the drawn report back — a refused one must not hide a
+        // live job's lines — and `accepted` is what clears them, because nothing the previous report says is this
+        // run's.
         const started = (await response.json()) as { job: string; since: number };
         accepted = started.since;
       } catch (failure) {
@@ -2491,7 +2464,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
 
   // The machine's own state, drawn from the health answer under the session's facts: a machine draining for a restart
   // is about to stop this session under the operator and bring it back afterwards, which is the one fact the row cannot
-  // say. The sentence is `drainText`'s — the same one the Service screen shows.
+  // say. The sentence is `drainText`'s.
   const drain = make("p", "notice");
   drain.id = "drain";
   drain.hidden = true;

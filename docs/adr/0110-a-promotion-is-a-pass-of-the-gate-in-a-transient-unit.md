@@ -32,8 +32,9 @@ then `promote`'s pipeline, with the free-space check in front of it and one JSON
 in `scripts/build.sh`, and the three routes — `POST /api/update`, `GET /api/update`, which answers the report file and
 the log after the restart the job performs, and `GET /api/update/candidate`, which says what a press would make live
 before there is a press — are in the tree, and so are the **page and the button**: the app's **Service** screen at
-`/service`, which draws the live version, whether the machine is draining, `master`'s commit and tag, one button with
-the wait it starts stated before the press, and the job's own lines while it runs and its ending when it stops.
+`/service` — whose shape since ADR-0158 is one button, one status line and one run's log — which shipped drawing the
+live version, whether the machine is draining, `master`'s commit and tag, one button with the wait it starts stated
+before the press, and the job's own lines while it runs and its ending when it stops.
 
 The screen is a screen of its own and not a card on the **Computers** screen, which owns "what is this machine
 running" for every machine and this one included: a promotion's job prints for three quarters of an hour and its lines

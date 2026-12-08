@@ -11593,11 +11593,12 @@ SHIM
   deploy_room_stand_in "$bin"
   # `systemd-run` is what a transient unit would be: it records its argv, reads the two `--property=` values it needs, and
   # starts the job **in a session of its own**, which is the whole point — a promotion outlives the restart it performs,
-  # and a child of the process being restarted would be killed with it (ADR-0110 D4). `>>` on the log is the `append:`
-  # the argv asked for, so the job's output is the file `GET /api/update` reads afterwards. The argv's
-  # `--property=UMask=0077` is **not** read here and must not be: this shell and not a manager creates the file, under the
-  # gate's own umask, so what this case measures is the property's presence in the argv — the tail match below — and the
-  # mode a real unit gives the file is Fact 2's by-hand measurement.
+  # and a child of the process being restarted would be killed with it (ADR-0110 D4). `>` on the log is the `truncate:`
+  # the argv asked for, so the file is this run's and no earlier run's, and the job's output is the file
+  # `GET /api/update` reads afterwards. The argv's `--property=UMask=0077` is **not** read here and must not be: this
+  # shell and not a manager creates the file, under the gate's own umask, so what this case measures is the property's
+  # presence in the argv — the tail match below — and the mode a real unit gives the file is Fact 2's by-hand
+  # measurement.
   cat >"$bin/systemd-run" <<SHIM
 #!/bin/sh
 {
@@ -11609,15 +11610,15 @@ log=""
 directory=""
 while [ "\$#" -gt 0 ]; do
   case "\$1" in
-    --property=StandardOutput=append:*) log="\${1#--property=StandardOutput=append:}" ;;
+    --property=StandardOutput=truncate:*) log="\${1#--property=StandardOutput=truncate:}" ;;
     --property=WorkingDirectory=*) directory="\${1#--property=WorkingDirectory=}" ;;
     --) shift; break ;;
   esac
   shift
 done
-[ -n "\$log" ] || { printf 'systemd-run: no StandardOutput=append: in the argv\n' >&2; exit 1; }
+[ -n "\$log" ] || { printf 'systemd-run: no StandardOutput=truncate: in the argv\n' >&2; exit 1; }
 cd "\$directory" || exit 1
-setsid "\$@" >>"\$log" 2>&1 </dev/null &
+setsid "\$@" >"\$log" 2>&1 </dev/null &
 exit 0
 SHIM
   # `systemctl` is what systemd would be for this manager: `--version` is the floor the route asks about before it starts
@@ -11814,20 +11815,20 @@ SHIM
   accepted="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_press_b.body")"
   [ -n "$accepted" ] || fail "$name/press_b/since" "the acceptance carries no `since`: $(cat "$WORK/responses/${name}_press_b.body")"
   # The launcher was asked for one transient unit, and for this job: the unit's name, the two properties that make the
-  # output a file, the `UMask=0077` that file is created under, `--collect`, and the words after `--`. **This arm's own
-  # record is the subject**, because the log is appended to and arm 1's press is already in it: that line names the
-  # artifact, since the first `serve` was started from it, while this press is served by the release the switch back's
-  # `restart` started — which is what makes "the *restarted* release starts the job" the fact measured here. So the count
-  # is exactly two, one per press, and the job's words are read off the **last** line rather than matched anywhere in the
-  # file.
-  [ "$(grep -c '^systemd-run --user --unit=holosmith-update --collect --property=StandardOutput=append:' "$runner_log")" -eq 2 ] ||
-    fail "$name/launch" "the launcher was not asked for a transient unit appending to the log once per press: $(cat "$runner_log")"
+  # output one run's file, the `UMask=0077` that file is created under, `--collect`, and the words after `--`. **This
+  # arm's own record is the subject**, because the recorded argv file is appended to and arm 1's press is already in
+  # it: that line names the artifact, since the first `serve` was started from it, while this press is served by the
+  # release the switch back's `restart` started — which is what makes "the *restarted* release starts the job" the fact
+  # measured here. So the count is exactly two, one per press, and the job's words are read off the **last** line
+  # rather than matched anywhere in the file.
+  [ "$(grep -c '^systemd-run --user --unit=holosmith-update --collect --property=StandardOutput=truncate:' "$runner_log")" -eq 2 ] ||
+    fail "$name/launch" "the launcher was not asked for a transient unit truncating the log once per press: $(cat "$runner_log")"
   # The program is the **candidate tree's** `scripts/deploy.sh` and the words after it are the route's four facts and no
   # verb (ADR-0134 D1): the gate the press exists for, the report this machine reads, its own root and config, and the
   # commit the press carried. Both resolved sides are the case's own strings, and the launcher's working directory is the
   # candidate tree, so a job started anywhere else would fail here.
   tail -n 1 "$runner_log" |
-    grep -qF -- "--property=StandardError=append:$data/update.log --property=WorkingDirectory=$source --property=UMask=0077 -- $source/scripts/deploy.sh --with-gate --report $data/update.json --root $machine --config $config --commit $commit" ||
+    grep -qF -- "--property=StandardError=truncate:$data/update.log --property=WorkingDirectory=$source --property=UMask=0077 -- $source/scripts/deploy.sh --with-gate --report $data/update.json --root $machine --config $config --commit $commit" ||
     fail "$name/launch/job" "the job the launcher was asked for is not the candidate tree's deploy of itself, started by the release the switch back restarted into: $(cat "$runner_log")"
   assertions=$((assertions + 2))
 

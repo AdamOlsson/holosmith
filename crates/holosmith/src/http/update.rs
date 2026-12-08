@@ -146,13 +146,13 @@ pub const REPORT: &str = "update.json";
 /// How many of the log's last lines the `GET` answers.
 ///
 /// The report's `detail` already carries the gate's last few lines for an ending; this is what a run **under way** has
-/// to show, and a month of appended runs is not something a phone should pull to find the line it wants.
+/// to show, and an hour of a gate's output is not something a phone should pull to find the line it wants.
 pub const LOG_LINES: usize = 100;
 
 /// How far before the end of the log the `GET` reads to find those lines.
 ///
-/// A window rather than the whole file: a promotion's gate prints for three quarters of an hour, so the log is
-/// megabytes, and `append:` keeps every earlier run in it too.
+/// A window rather than the whole file: a promotion's gate prints for three quarters of an hour, so one run's own log
+/// is megabytes by the time it ends.
 const LOG_BYTES: u64 = 64 * 1024;
 
 /// What both routes ask of the machine: its install tree, the data root it serves from, and the programs a start runs.
@@ -259,7 +259,7 @@ impl Promotion {
     /// The last job: the report file's own object, plus the log's last lines.
     ///
     /// The report is relayed as the JSON it is rather than parsed into a second type, and `log` is the one key added
-    /// because it is the one fact the report cannot hold: its lines go to a file the job's output is appended to.
+    /// because it is the one fact the report cannot hold: its lines go to a file the job's output is written to.
     fn last(&self) -> Result<Value, Reading> {
         let report = self.report();
         let text = match std::fs::read(&report) {
@@ -314,7 +314,7 @@ pub(crate) async fn start(state: &AppState, body: Result<Bytes, BytesRejection>)
     if let Some(refusal) = promotion.not_deployed() {
         return refusal.into_response();
     }
-    // The floor the job's two `append:` properties need, before the candidate's five `git` children: a machine under it
+    // The floor the job's two `truncate:` properties need, before the candidate's five `git` children: a machine under it
     // cannot promote whatever the tree says, and this is the refusal that names the version rather than letting
     // `systemd-run` refuse the properties later ([`update::FLOOR`]).
     if let Some(refusal) = promotion.below_floor().await {
@@ -484,10 +484,10 @@ fn commit_of(bytes: &[u8]) -> Result<String, ApiError> {
 
 /// The last [`LOG_LINES`] lines of `path`, read from at most [`LOG_BYTES`] before its end.
 ///
-/// A window read rather than the whole file, because the log is appended to across every run; the window's first
-/// line is dropped when the read began inside it, since half a line is not one of the log's. A file that is not there
-/// is no lines rather than a refusal: a job that was refused before it could write anything has an empty log, and a
-/// report without one is still an answer.
+/// A window read rather than the whole file, because a gate's output is megabytes by the end of its own run; the
+/// window's first line is dropped when the read began inside it, since half a line is not one of the log's. A file that
+/// is not there is no lines rather than a refusal: a job that was refused before it could write anything has an empty
+/// log, and a report without one is still an answer.
 fn tail(path: &Path) -> std::io::Result<Vec<String>> {
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(
             promotion.log(),
             crate::update::log_path(&promotion.data_root),
-            "the log the route reads is not the one the launcher appends to"
+            "the log the route reads is not the one the launcher writes"
         );
         assert_eq!(
             promotion.log().file_name().and_then(OsStr::to_str),

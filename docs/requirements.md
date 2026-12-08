@@ -10,7 +10,7 @@ and a fresh machine's default is `both` — so `--role hub` on one builds no ima
 
 | Dependency | Why |
 | --- | --- |
-| Linux with systemd (a promotion's job needs **240 or newer**) | `scripts/deploy.sh` enables `holosmith.service` in your user manager, and linger is what starts it at boot; a promotion's job asks for `StandardOutput=append:` and `StandardError=append:`, which is systemd 240's spelling — a 239 does everything else, sessions included, and a press on one is refused with the version it reports (ADR-0125) |
+| Linux with systemd (a promotion's job needs **240 or newer**) | `scripts/deploy.sh` enables `holosmith.service` in your user manager, and linger is what starts it at boot; a promotion's job asks for `StandardOutput=truncate:` and `StandardError=truncate:`, which is systemd 240's spelling — a 239 does everything else, sessions included, and a press on one is refused with the version it reports (ADR-0125) |
 | Docker Engine | every session is a container on its own `--internal` network, with three proxies beside it: `hs_egress`, `hs_key` and `hs_mcp` |
 | git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree` |
 | a provider key | `opencode-go` (the default), `anthropic`, `openai` and nine more — a name it does not know is refused with the full list |

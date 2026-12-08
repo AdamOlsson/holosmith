@@ -1,10 +1,11 @@
-// The Service screen's rules (ADR-0110), tested without a browser.
+// The Service screen's rules (ADR-0110, ADR-0158), tested without a browser.
 //
 // `npm test` is the only gate that can see a sentence, and no gate may need a browser, so everything the screen
-// decides is a pure function in `web/src/service.ts` and is asserted here: the four states the section can be in (a
-// machine that has promoted nothing, a job under way, a job that ended and left the machine draining, a job whose
-// gate refused), the five reasons the button is withheld, the wait the page says before the press, the rule that a
-// report written before the page's own `202` is the **previous** run, and the body a press sends.
+// decides is a pure function in `web/src/service.ts` and is asserted here: the four reasons the button is withheld,
+// the three states the one status line has, the rule that a **finished** run draws no lines at all (so a fresh visit
+// draws none), the rule that a failure's block names the log it sends the reader to, the rule that an accepted press
+// takes the previous run's ending back rather than rendering it as this one, the body a press sends, and the candidate
+// line the press is about.
 //
 // Run with `npm test` in `web/`: node 24's own runner, which strips the types. Like the other suites this file sits
 // outside `src`, so `tsc --noEmit` does not typecheck it — but the gate runs it, and the extension in the
@@ -16,33 +17,33 @@ import { test } from "node:test";
 import {
   CANDIDATE_PATH,
   JOB_LINES_SHOWN,
-  JOB_ACCEPTED,
-  JOB_RUNNING,
   POLL_INTERVAL_MS,
   PROMOTE_DRAINING,
   PROMOTE_HUB,
   PROMOTE_LABEL,
   PROMOTE_RUNNING,
-  PROMOTE_WAIT,
   SERVICE_CARD_SENTENCE,
+  SERVICE_PATH,
+  STATUS_FAILED,
+  STATUS_LIVE,
+  STATUS_RUNNING,
   UPDATE_PATH,
   candidateFacts,
   candidateText,
+  detailBlockText,
   detailText,
-  endingText,
-  gateText,
+  drawnReport,
+  failedEnding,
   isThisRun,
-  jobHead,
   jobLines,
   jobRunning,
-  liveText,
   promoteBody,
   promoteOffered,
   refusalSentence,
+  statusLine,
   type Candidate,
   type Report,
 } from "../src/service.ts";
-import { SERVICE_PATH } from "../src/service.ts";
 
 // The commit a promotion would make live, as the candidate route answers it.
 const CANDIDATE: Candidate = {
@@ -51,8 +52,7 @@ const CANDIDATE: Candidate = {
   tag: "v0.1.0",
 };
 
-// A job that never ran: what `GET /api/update` refuses with before a promotion, as the page holds it. Every state
-// below is a report, and this is the one that is not.
+// A job that never ran: what `GET /api/update` refuses with before a promotion, as the page holds it.
 const NOTHING: Report | null = null;
 
 // The report of a job under way, as the job's own seed writes it: `running`, dated, and nothing claimed.
@@ -60,21 +60,8 @@ function running(since = 1_700_000_000, lines: string[] = []): Report {
   return {
     state: "running",
     since,
-    gate: null,
     detail: null,
     log: { path: "/home/operator/.local/share/holosmith/update.log", lines },
-  };
-}
-
-// The gate's record: `ending` is the report's word, `skips` the cases that measured nothing.
-function gate(overrides: Partial<Report["gate"] & object> = {}) {
-  return {
-    command: "/home/operator/holosmith-src/scripts/verify-in-container.sh",
-    image: "holosmith-base:0.1.0",
-    exit_code: 1,
-    ending: "refused",
-    skips: 0,
-    ...overrides,
   };
 }
 
@@ -83,7 +70,6 @@ function ended(state: string, overrides: Partial<Report> = {}): Report {
   return {
     state,
     since: 1_700_000_000,
-    gate: null,
     detail: null,
     ...overrides,
   };
@@ -91,12 +77,11 @@ function ended(state: string, overrides: Partial<Report> = {}): Report {
 
 // ---- idle: no job, and the button ------------------------------------------------
 
-test("a machine that has promoted nothing says so and offers the button", () => {
+test("a machine that has promoted nothing draws no status line, no lines and no detail, and offers the button", () => {
   // The `404 not_found` before any run is a `null` report here (`no_promotion`, the route's own sentence). There is
-  // no job heading, no lines and no ending: the screen is the version, the candidate, the wait and the button.
-  assert.equal(jobHead(false, NOTHING), null);
+  // no status to announce, no lines and no ending: the screen is the candidate, the button and the way back.
+  assert.equal(statusLine(false, NOTHING), null);
   assert.deepEqual(jobLines(NOTHING), []);
-  assert.equal(endingText(NOTHING), null);
   assert.equal(detailText(NOTHING), null);
 
   const offered = promoteOffered({
@@ -106,26 +91,16 @@ test("a machine that has promoted nothing says so and offers the button", () => 
     candidate: candidateFacts({ ok: true, value: CANDIDATE }),
   });
   assert.deepEqual(offered, { allowed: true, sentence: null });
+  assert.equal(PROMOTE_LABEL, "Promote");
 });
 
-test("the screen names the live version and the candidate a press would send", () => {
-  assert.equal(liveText("0.1.0"), "the live version is 0.1.0");
+test("the candidate line names the commit and the tag a press would send", () => {
   const sentence = candidateText(candidateFacts({ ok: true, value: CANDIDATE }));
   // `master`'s commit **and** its tag, and the cleanliness a candidate's existence implies: a dirty tree is the
   // route's refusal, not a candidate with a flag.
   assert.ok(sentence.includes(CANDIDATE.commit), sentence);
   assert.ok(sentence.includes(CANDIDATE.tag), sentence);
   assert.ok(sentence.includes("clean"), sentence);
-});
-
-test("the wait is said before the press, and it names what the button does", () => {
-  // 45 minutes with no warning is the wrong surprise: the sentence is on the screen before the button is pressed, and
-  // it says both what runs and how long it takes.
-  assert.ok(PROMOTE_WAIT.includes("about 45 minutes"), PROMOTE_WAIT);
-  assert.ok(PROMOTE_WAIT.includes("gate"), PROMOTE_WAIT);
-  assert.ok(PROMOTE_WAIT.includes("live"), PROMOTE_WAIT);
-  assert.ok(!PROMOTE_WAIT.includes("\n"), "the sentence is one sentence");
-  assert.equal(PROMOTE_LABEL, "Promote");
 });
 
 // ---- the four reasons the button is withheld ---------------------------------------
@@ -141,6 +116,8 @@ test("a job under way withholds the button and says the job is the reason", () =
 });
 
 test("a draining machine withholds the button even with a candidate in hand", () => {
+  // The drain's sentence is the **whole** of how that fact reaches an operator: the screen draws no line of its own
+  // about it (ADR-0158).
   const offered = promoteOffered({
     role: "server",
     draining: true,
@@ -148,6 +125,7 @@ test("a draining machine withholds the button even with a candidate in hand", ()
     candidate: candidateFacts({ ok: true, value: CANDIDATE }),
   });
   assert.deepEqual(offered, { allowed: false, sentence: PROMOTE_DRAINING });
+  assert.ok(PROMOTE_DRAINING.includes("draining"), PROMOTE_DRAINING);
 });
 
 test("a hub is refused as a hub, whatever its candidate read answered", () => {
@@ -194,18 +172,41 @@ test("no candidate withholds the button with the route's own sentence", () => {
   assert.equal(refusalSentence({ code: "no_candidate", sentence: noCandidate }), noCandidate);
 });
 
+// ---- the one status line ------------------------------------------------------------
+
+test("a running job's status line is the running sentence, and it is the one that spins", () => {
+  assert.deepEqual(statusLine(false, running()), { text: STATUS_RUNNING, spinning: true });
+  assert.equal(STATUS_RUNNING, "Promotion ongoing...");
+});
+
+test("a live run says the promotion is complete and asks for the reload", () => {
+  assert.deepEqual(statusLine(false, ended("live")), { text: STATUS_LIVE, spinning: false });
+  assert.equal(STATUS_LIVE, "Promotion complete, reload the page.");
+});
+
+test("every ending that is not live is the failure sentence, and none of them spins", () => {
+  // The four words a report carries, and one this build does not know: a report is a file, so a state from a newer
+  // release is a reason to send the operator to the log rather than a throw.
+  for (const state of ["refused", "could-not-verify", "failed", "something_new"]) {
+    assert.deepEqual(
+      statusLine(false, ended(state)),
+      { text: STATUS_FAILED, spinning: false },
+      state,
+    );
+  }
+  assert.equal(STATUS_FAILED, "Promotion failed, see the log for more info.");
+});
+
 // ---- running: the job's lines -------------------------------------------------------
 
-test("a running job is its own heading and its own last lines", () => {
+test("a running job has its own last lines", () => {
   const report = running(1_700_000_000, ["update: candidate: 0f1e2d at v0.1.0", "update: gate: started"]);
   assert.equal(jobRunning(report), true);
-  assert.equal(jobHead(false, report), JOB_RUNNING);
   assert.deepEqual(jobLines(report), [
     "update: candidate: 0f1e2d at v0.1.0",
     "update: gate: started",
   ]);
-  // Nothing has ended, so the ending says nothing: a state that has not happened must not be announced.
-  assert.equal(endingText(report), null);
+  // Nothing has ended, so the ending's own block says nothing.
   assert.equal(detailText(report), null);
 });
 
@@ -217,58 +218,46 @@ test("the lines are the log's last few, and a job with none is no lines", () => 
   assert.deepEqual(jobLines(running()), []);
 });
 
-test("a press that no report answers yet is the accepted sentence, not the last run's ending", () => {
-  // The window `http/update.rs` names: the `202` carries the instant the page pressed, and the report still holds the
-  // previous promotion — so the page says the job was accepted and keeps waiting.
-  assert.equal(jobHead(true, ended("live")), JOB_ACCEPTED);
-  assert.equal(JOB_ACCEPTED.includes("accepted"), true);
-});
-
-// ---- ended, drained: a failure leaves the machine draining --------------------------
-
-test("a failed promotion says the previous release is running, names the gate's ending and the drain", () => {
+test("a fresh load of a finished run draws no lines, though the route still answers them", () => {
+  // `truncate:` gives one log per promotion, and the file still holds the run that just ended when the page reads it
+  // — so a tail is an answer, not a reason to draw it. The run is over, its lines are not the page's, and what says
+  // how it ended is the status line and the run's own `detail`.
   const report = ended("failed", {
-    gate: gate({ exit_code: 1, ending: "refused", skips: 0 }),
     detail: "the promotion ran and the new process did not answer `/api/health` within twenty seconds",
+    log: {
+      path: "/home/operator/.local/share/holosmith/update.log",
+      lines: ["update: gate: started", "FAIL case_x/assertion", "update: failed"],
+    },
   });
   assert.equal(jobRunning(report), false);
-  assert.equal(jobHead(false, report), null, "an ending is its own sentence");
-  const sentence = endingText(report);
-  assert.ok(sentence !== null, "a failed promotion has no ending sentence");
-  assert.ok(sentence.includes("previous release"), sentence);
-  // The gate's own record, with its status and how many of its cases measured nothing.
-  assert.ok(sentence.includes("the gate ended refused (exit 1)"), sentence);
-  assert.ok(sentence.includes("0 cases skipped"), sentence);
-  assert.equal(detailText(report), report.detail);
-
-  // After a failure the pipeline leaves the machine draining, and the sentence that withholds the button is that
-  // fact — not the job, which has ended.
-  assert.deepEqual(
-    promoteOffered({
-      role: "server",
-      draining: true,
-      running: false,
-      candidate: candidateFacts({ ok: true, value: CANDIDATE }),
-    }),
-    { allowed: false, sentence: PROMOTE_DRAINING },
-  );
+  assert.deepEqual(jobLines(report), []);
 });
 
-// ---- ended, refused: the gate said no, and the machine was asked nothing ------------
+// ---- the ending's own block ---------------------------------------------------------
 
-test("a refused gate is one sentence with its detail, and the button comes back", () => {
-  const detail =
-    "the gate ran and the tree failed it (exit 1), so nothing was promoted: Nothing was asked of the machine.";
-  const report = ended("refused", {
-    gate: gate({ exit_code: 1, ending: "refused", skips: 2 }),
-    detail,
-  });
-  const sentence = endingText(report);
-  assert.ok(sentence !== null);
-  assert.ok(sentence.includes("refused"), sentence);
-  assert.ok(sentence.includes("2 cases skipped"), sentence);
+test("a failed promotion's ending is the run's own sentence, kept whole", () => {
+  const detail = "the promotion ran and the new process did not answer `/api/health` within twenty seconds";
+  const report = ended("failed", { detail });
+  assert.deepEqual(statusLine(false, report), { text: STATUS_FAILED, spinning: false });
   assert.equal(detailText(report), detail);
+});
 
+// The sentence `scripts/deploy.sh` composes for a gate that did not verify — this run's own facts, with the gate's own
+// output left in the log. `detail` is that composed sentence and never a tail: the script's header says so twice, and
+// the `refused` ending sends the reader to the log rather than quoting it.
+const GATE_REFUSED =
+  "the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke " +
+  "run, no drain, nothing switched. Its `FAIL` line and the rest of what it printed are this run's log";
+
+const LOG_PATH = "/home/operator/.local/share/holosmith/update.log";
+
+test("a refused gate's detail is drawn as its own block, with the log's path under it", () => {
+  // The status line says "see the log", and the block is what makes that sentence point somewhere: the gate's `FAIL`
+  // is the log's, and a finished run draws no lines (`jobLines`), so the path is the one fact about the log the page
+  // can still give. The block is `pre-wrap`, so the two are two lines and nothing is collapsed into one sentence.
+  const report = ended("refused", { detail: GATE_REFUSED, log: { path: LOG_PATH, lines: [] } });
+  assert.equal(detailText(report), GATE_REFUSED);
+  assert.equal(detailBlockText(report), `${GATE_REFUSED}\nThe run's log is ${LOG_PATH}`);
   // A refused gate left the machine as it found it, so nothing withholds a second press: the candidate is still
   // there and the operator may press again once the tree is fixed.
   assert.deepEqual(
@@ -282,31 +271,36 @@ test("a refused gate is one sentence with its detail, and the button comes back"
   );
 });
 
-test("a tree the gate could not verify says so in its own words", () => {
-  const report = ended("could-not-verify", {
-    gate: gate({ exit_code: 3, ending: "stale crate set", skips: 0 }),
-    detail: "the gate answered 3: the candidate's `Cargo.lock` names a crate set the running release does not vendor",
-  });
-  const sentence = endingText(report);
-  assert.ok(sentence !== null);
-  assert.ok(sentence.includes("could not verify"), sentence);
-  assert.ok(sentence.includes("stale crate set"), sentence);
-  // A signal has no exit status, and a state this build does not know is a word to print rather than a throw.
-  assert.ok(gateText(gate({ exit_code: null, ending: "could not verify" }))?.includes("killed by a signal"));
-  assert.equal(endingText(ended("something_new")), "the job ended as something_new");
+test("a failure names the log's path, and a state that is not a failure names none", () => {
+  const log = { path: LOG_PATH, lines: [] };
+  // A run that wrote no sentence still names the log it wrote, because that is where the run's output is.
+  assert.equal(detailBlockText(ended("failed", { log })), `The run's log is ${LOG_PATH}`);
+  assert.equal(
+    detailBlockText(ended("could-not-verify", { detail: "the wrapper refused to start", log })),
+    `the wrapper refused to start\nThe run's log is ${LOG_PATH}`,
+  );
+  // A report that names no log is its sentence alone, and one with neither draws no block at all.
+  assert.equal(detailBlockText(ended("refused", { detail: "the gate answered 2" })), "the gate answered 2");
+  assert.equal(detailBlockText(ended("refused")), null);
+  // The two states that are not failures name no path even when the report carries one: a `live` machine has nothing
+  // to look up, and a `running` job has not ended.
+  assert.equal(detailBlockText(ended("live", { log })), null);
+  assert.equal(detailBlockText(running(1_700_000_000, ["update: gate: started"])), null);
+  // A word this build does not know is a newer release's failure, so it is a failure ending like the other three.
+  assert.equal(failedEnding(ended("something_new")), true);
+  assert.equal(failedEnding(ended("live")), false);
+  assert.equal(failedEnding(running(1_700_000_000)), false);
+  assert.equal(failedEnding(NOTHING), false);
 });
 
-test("a live candidate's ending says so, and carries no detail", () => {
-  const report = ended("live", { gate: gate({ exit_code: 0, ending: "verified", skips: 0 }) });
-  const sentence = endingText(report);
-  assert.ok(sentence !== null);
-  assert.ok(sentence.includes("live"), sentence);
-  assert.ok(sentence.includes("the gate ended verified (exit 0)"), sentence);
-  assert.equal(detailText(report), null, "a live candidate has no refusal to explain");
+test("a live candidate has no detail block, and whitespace is not a sentence", () => {
+  assert.equal(detailText(ended("live")), null, "a live candidate has no refusal to explain");
   assert.equal(detailText(ended("refused", { detail: "   " })), null, "whitespace is not a sentence");
+  assert.equal(detailBlockText(ended("live")), null);
+  assert.equal(detailBlockText(ended("refused", { detail: "   ", log: { path: " ", lines: [] } })), null);
 });
 
-// ---- the stale-report rule, and the body a press sends ------------------------------
+// ---- the stale-report rule, and the press's own window ------------------------------
 
 test("a report written before the press is the previous run, not this one", () => {
   const accepted = 1_700_000_100;
@@ -318,6 +312,32 @@ test("a report written before the press is the previous run, not this one", () =
   // run either.
   assert.equal(isThisRun(undefined, accepted), false);
   assert.equal(isThisRun(null, accepted), false);
+});
+
+test("an accepted press clears what was drawn: the previous run's ending is not this one's", () => {
+  // The window `http/update.rs` names: the `202` carries the instant the page pressed, and the report still holds the
+  // previous promotion. The status line says the job is ongoing, and the previous ending's detail and lines are not
+  // drawn — the page draws from the report of **this** run, and while it has none it draws nothing from the last one.
+  const previous = ended("failed", {
+    detail: "the previous attempt did not answer `/api/health`",
+    log: { path: "/home/operator/.local/share/holosmith/update.log", lines: ["update: dying"] },
+  });
+  assert.deepEqual(statusLine(true, previous), { text: STATUS_RUNNING, spinning: true });
+  assert.equal(drawnReport(true, previous), null, "the previous run's ending is not what this run draws");
+  assert.deepEqual(jobLines(drawnReport(true, previous)), [], "the previous run's lines are not drawn");
+  assert.equal(detailText(drawnReport(true, previous)), null, "the previous run's sentence is not drawn");
+  // With no press accepted there is nothing to clear: the report the page holds is the one it draws.
+  assert.equal(drawnReport(false, previous), previous);
+
+  // And a press that is refused is not this window at all: nothing was accepted, so the report the page already holds
+  // stays drawn — a refusal must not hide a live job's lines.
+  const underWay = running(1_700_000_000, ["update: gate: started"]);
+  assert.deepEqual(statusLine(false, underWay), { text: STATUS_RUNNING, spinning: true });
+  assert.deepEqual(jobLines(underWay), ["update: gate: started"]);
+  // Once this run's own report arrives, its lines are the page's.
+  assert.deepEqual(jobLines(running(1_700_000_000, ["update: candidate: 0f1e2d"])), [
+    "update: candidate: 0f1e2d",
+  ]);
 });
 
 test("a press sends the commit the page rendered", () => {

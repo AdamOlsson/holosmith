@@ -12,8 +12,8 @@
 //!
 //! ```text
 //! systemd-run --user --unit=holosmith-update --collect \
-//!   --property=StandardOutput=append:<data>/update.log \
-//!   --property=StandardError=append:<data>/update.log \
+//!   --property=StandardOutput=truncate:<data>/update.log \
+//!   --property=StandardError=truncate:<data>/update.log \
 //!   --property=WorkingDirectory=<source tree> \
 //!   --property=UMask=0077 \
 //!   -- <program> <argument>...
@@ -21,18 +21,19 @@
 //!
 //! and each part is a fact rather than a preference:
 //!
-//! - **The output is a file, appended to, under the data root** ([`LOG`]). A pipe would die with `serve`, and the log
-//!   is the whole feedback a run has (ADR-0110 D2). Both streams go to it, because everything the job writes down —
-//!   the gate's `FAIL` lines on stdout and the sentence a program that could not be run leaves on stderr — is what an
-//!   operator reads after the restart. `append:` is what lets a second run's output sit beside the first's rather
-//!   than replace it.
+//! - **The output is one run's file under the data root** ([`LOG`]). A pipe would die with `serve`, and the log is the
+//!   whole feedback a run has (ADR-0110 D2). Both streams go to it, because everything the job writes down — the
+//!   gate's `FAIL` lines on stdout and the sentence a program that could not be run leaves on stderr — is what an
+//!   operator reads after the restart. `truncate:` is what makes the file **this** run's: systemd cuts it when the unit
+//!   starts, so the lines a page polls are never a previous promotion's, and a press that loses to a running job
+//!   ([`Answer::AlreadyRunning`]) starts no unit and truncates nothing (ADR-0158).
 //! - **The log's mode is the machine's, not the manager's.** `UMask=0077` is the property the service unit
 //!   already renders for the service, so the job's file is created the way every other file the machine writes under the
 //!   data root is: `0666 & ~0077 = 0600`. Left to itself the job inherits the **user manager's** default umask — `0002`
 //!   on the machine this was measured on — and the file a promotion writes most of would be `-rw-rw-r--` while the rest
 //!   of the data root is its operator's alone (ADR-0110's Fact 2 measured both modes). The property is a service
-//!   property and not 240's spelling: [`FLOOR`] is the release that introduced `append:`'s spelling, and the job's
-//!   `UMask=` adds no floor of its own.
+//!   property and not 240's spelling: [`FLOOR`] is the release that introduced the output properties' spelling, and the
+//!   job's `UMask=` adds no floor of its own.
 //! - **`WorkingDirectory=` is the source tree**, so the job's own relative paths are that tree's and never depend on
 //!   the directory `serve` was started in.
 //! - **The unit's name is the lock.** systemd refuses a second unit under a live name, so two presses are one
@@ -56,11 +57,11 @@
 //! program, so there is nothing there for this to be reported beside.
 //!
 //! **One question is about the machine, and it is asked at the press.** The user manager is a version, and the two
-//! `append:` properties above are [`FLOOR`]'s spelling (ADR-0110), so [`below_floor`] asks `systemctl --version` and
-//! answers the one sentence a machine under it deserves. It is asked by the route and by both verbs **before** a press
-//! starts anything, and never at boot: a systemd below the floor installs, boots and serves sessions like any other,
-//! and only the job a promotion starts needs the two properties (ADR-0125). A version that could not be measured
-//! refuses nothing — see [`below_floor`].
+//! `truncate:` properties above are [`FLOOR`]'s spelling (ADR-0110, ADR-0125), so [`below_floor`] asks
+//! `systemctl --version` and answers the one sentence a machine under it deserves. It is asked by the route and by both
+//! verbs **before** a press starts anything, and never at boot: a systemd below the floor installs, boots and serves
+//! sessions like any other, and only the job a promotion starts needs the two properties (ADR-0125). A version that
+//! could not be measured refuses nothing — see [`below_floor`].
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -96,17 +97,23 @@ impl Default for Tools {
 /// about: one spelling for the unit, however it is addressed (ADR-0110 D4).
 pub const UNIT_NAME: &str = "holosmith-update";
 
-/// The file the job's output is appended to, under the data root: `<data>/update.log`.
+/// The file the job's output is written to, under the data root: `<data>/update.log`.
 ///
-/// A name of the machine's own, because the job is the machine's and not a session's. Nothing here rotates or prunes
-/// it: retention is the backups' question (ADR-0082 D9), and the reader a later change adds is `std::fs` on this one
-/// path ([`log_path`]).
+/// A name of the machine's own, because the job is the machine's and not a session's, and **one run's file**: the
+/// argv's `truncate:` has systemd cut it when the unit starts, so a page reading it is reading the promotion that is
+/// running rather than every promotion the machine has run. Nothing else rotates or prunes it: the next run's start is
+/// the only prune, and retention beyond that is the backups' question (ADR-0082 D9). The reader is `std::fs` on this
+/// one path ([`log_path`]).
 pub const LOG: &str = "update.log";
 
-/// The systemd release a promotion's job needs: `StandardOutput=append:` and `StandardError=append:` are 240's
-/// spelling, quoted from systemd's own `NEWS` under `CHANGES WITH 240` (ADR-0110). The job's `UMask=` is not part of
-/// this number: it is a service property the argv spells for the mode of the file those two streams name, so the floor
-/// is `append:`'s spelling and the job's `UMask=` adds no floor of its own.
+/// The systemd release a promotion's job needs: `StandardOutput=truncate:` and `StandardError=truncate:` are the
+/// file-connection spelling systemd's documentation gives from 240 on, the release ADR-0110's quoted `append:` came
+/// from, and the job's argv asks for `truncate:` (ADR-0158). That the two spellings arrived together is the
+/// documentation's claim and not a measurement of this tree's — ADR-0110's quoted `NEWS` names the `append:`
+/// parameters, and a 239 is not a machine this one can ask — and it is why the number does not move with the spelling.
+/// The job's `UMask=` is not part of this number: it is a service property the argv spells for the mode of the file
+/// those two streams name, so the floor is the output properties' spelling and the job's `UMask=` adds no floor of its
+/// own.
 ///
 /// The floor is **the job's and not the machine's**, which is why it is a constant here beside the argv that needs it:
 /// a 239 installs, boots and serves sessions like any other, and only a promotion's transient unit asks for the two
@@ -129,7 +136,7 @@ pub struct Job<'a> {
 /// What became of one start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// The unit was started: it is running now, and appending its output to `log`.
+    /// The unit was started: it is running now, and writing its output to `log`.
     Started { unit: &'static str, log: PathBuf },
     /// A unit under this name is running, and systemd refused this start because of it.
     ///
@@ -201,10 +208,10 @@ pub fn below_floor(tools: &Tools) -> Option<String> {
     (found < FLOOR).then(|| {
         format!(
             "this machine's systemd is version {found}, and a promotion's job needs {FLOOR} or newer: the job's two \
-             output properties are `StandardOutput=append:` and `StandardError=append:`, which a {FLOOR} has and this \
-             {found} refuses, while everything else on this machine — the install, the boot and the sessions — works. \
-             Nothing in this tree can supply a newer systemd: take the one your distribution packages, {FLOOR} or \
-             above, and start the promotion again"
+             output properties are `StandardOutput=truncate:` and `StandardError=truncate:`, which a {FLOOR} has and \
+             this {found} refuses, while everything else on this machine — the install, the boot and the sessions — \
+             works. Nothing in this tree can supply a newer systemd: take the one your distribution packages, {FLOOR} \
+             or above, and start the promotion again"
         )
     })
 }
@@ -318,14 +325,14 @@ fn argv(log: &Path, job: &Job<'_>) -> Vec<OsString> {
         written.push(value);
         written
     };
-    let mut append: OsString = OsString::from("append:");
-    append.push(log.as_os_str());
+    let mut truncated: OsString = OsString::from("truncate:");
+    truncated.push(log.as_os_str());
     let mut argv = vec![
         OsString::from("--user"),
         OsString::from(format!("--unit={UNIT_NAME}")),
         OsString::from("--collect"),
-        property("StandardOutput", &append),
-        property("StandardError", &append),
+        property("StandardOutput", &truncated),
+        property("StandardError", &truncated),
         property("WorkingDirectory", job.source.as_os_str()),
         property("UMask", OsStr::new("0077")),
         OsString::from("--"),
@@ -420,9 +427,9 @@ mod tests {
         ]
     }
 
-    /// One start is one transient unit: the argv names the unit, both output properties append to the log under the
-    /// data root, `UMask=0077` is what the manager creates that file under, `WorkingDirectory=` is the source tree, and
-    /// the job's own words follow `--` untouched.
+    /// One start is one transient unit: the argv names the unit, both output properties truncate the log under the
+    /// data root (so the file is this run's and no earlier one's), `UMask=0077` is what the manager creates that file
+    /// under, `WorkingDirectory=` is the source tree, and the job's own words follow `--` untouched.
     #[test]
     fn one_start_is_a_transient_unit_writing_to_the_data_roots_log() {
         let dir = scratch("started");
@@ -468,8 +475,8 @@ mod tests {
                 "--user".to_string(),
                 format!("--unit={UNIT_NAME}"),
                 "--collect".to_string(),
-                format!("--property=StandardOutput=append:{}", log.display()),
-                format!("--property=StandardError=append:{}", log.display()),
+                format!("--property=StandardOutput=truncate:{}", log.display()),
+                format!("--property=StandardError=truncate:{}", log.display()),
                 format!("--property=WorkingDirectory={}", source.display()),
                 "--property=UMask=0077".to_string(),
                 "--".to_string(),
@@ -760,8 +767,8 @@ mod tests {
         );
     }
 
-    /// The floor is inclusive: a 240 has both `append:` properties, so it is met and not refused, and a later release
-    /// is met by the same reading.
+    /// The floor is inclusive: a 240 has both `truncate:` properties, so it is met and not refused, and a later
+    /// release is met by the same reading.
     #[test]
     fn a_manager_at_or_above_the_floor_is_refused_nothing() {
         let dir = scratch("version-floor");
@@ -796,7 +803,7 @@ mod tests {
             "the sentence does not name the floor: {said}"
         );
         assert!(
-            said.contains("append:"),
+            said.contains("truncate:"),
             "the sentence does not say what the floor is for: {said}"
         );
         assert!(

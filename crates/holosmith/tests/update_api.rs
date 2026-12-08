@@ -13,8 +13,9 @@
 //! `systemd-run` is a script that records its argv and exits 0: this crate denies `unsafe`, a test cannot `set_var` a
 //! `PATH`, and [`holosmith::update::Tools`] exists so that the program a start runs is a parameter ([`World::tools`]). So the
 //! launcher's argv is a file this test reads, word for word, and every property ADR-0110 D4 rests on — the unit's
-//! name, `--collect`, both `append:` streams under the data root, the `UMask=0077` the manager creates that file under,
-//! and `WorkingDirectory=` naming the candidate tree — is an assertion about bytes rather than about a sentence.
+//! name, `--collect`, both `truncate:` streams under the data root (one log per run), the `UMask=0077` the manager
+//! creates that file under, and `WorkingDirectory=` naming the candidate tree — is an assertion about bytes rather
+//! than about a sentence.
 //!
 //! **The report file is written by the test**, at the `--report` path the recorded argv names, in the shape
 //! `scripts/deploy.sh --report` writes. The job's program is the candidate tree's own `scripts/deploy.sh`, which this
@@ -379,7 +380,7 @@ async fn a_machine_whose_kill_switch_is_false_refuses_the_press_as_update_disabl
 
 /// A machine whose systemd is older than a promotion's job needs is `409 systemd_too_old`, and nothing is started: a
 /// machine under the floor cannot promote any tree, so it is told the version it reports rather than left to
-/// `systemd-run` refusing the job's two `append:` properties later.
+/// `systemd-run` refusing the job's two `truncate:` properties later.
 ///
 /// The refusal is the route's own, asked after the release tree and **before** the candidate's five `git` children:
 /// this arm is what fails if the route's call site is deleted, which the in-process test of
@@ -562,7 +563,7 @@ async fn the_guards_refuse_a_press_with_no_client_header_and_one_from_a_foreign_
 // ---- the press that starts a job -----------------------------------------------------------------
 
 /// A good press is `202 {job, since}`, and the launcher is asked for exactly the transient unit ADR-0110 D4 describes:
-/// the candidate tree's own deploy script behind `--with-gate`, both streams appended to the data root's log at the
+/// the candidate tree's own deploy script behind `--with-gate`, both streams truncated into the data root's log at the
 /// machine's `0600` rather than the user manager's umask, and the candidate tree as the job's directory.
 #[tokio::test]
 async fn a_press_is_accepted_and_the_launcher_is_asked_for_one_transient_unit() {
@@ -591,8 +592,8 @@ async fn a_press_is_accepted_and_the_launcher_is_asked_for_one_transient_unit() 
         "--user".to_string(),
         format!("--unit={}", holosmith::update::UNIT_NAME),
         "--collect".to_string(),
-        format!("--property=StandardOutput=append:{}", log.display()),
-        format!("--property=StandardError=append:{}", log.display()),
+        format!("--property=StandardOutput=truncate:{}", log.display()),
+        format!("--property=StandardError=truncate:{}", log.display()),
         format!("--property=WorkingDirectory={}", world.source.display()),
         "--property=UMask=0077".to_string(),
         "--".to_string(),
@@ -746,8 +747,8 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
     });
     std::fs::write(&report, format!("{job}\n")).expect("the job's report is writable");
 
-    // The log the launcher appends both its streams to, so the `GET`'s `log` is the file the argv named rather than one
-    // it invented.
+    // The log the launcher truncates both its streams into, so the `GET`'s `log` is the file the argv named rather than
+    // one it invented.
     let log = world.config.data_root.join(holosmith::update::LOG);
     std::fs::write(&log, "update: gate: stale crate set (exit 3)\n")
         .expect("the job's log is writable");
@@ -800,7 +801,7 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
     assert_eq!(
         body["log"]["lines"],
         json!(["update: gate: stale crate set (exit 3)"]),
-        "the route did not answer the lines of the log its own job appends to: {body}"
+        "the route did not answer the lines of the log its own job writes: {body}"
     );
     assert!(
         body["since"].as_i64().is_some_and(|since| since > 0),

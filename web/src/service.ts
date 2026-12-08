@@ -1,16 +1,16 @@
-// The Service screen's rules (ADR-0110): what this machine is running, the commit a promotion would make live, the
-// one button, and the job's lines while it runs.
+// The Service screen's rules (ADR-0110, ADR-0158): the commit a promotion would make live, the one button, the status
+// line beside it, and the run's lines while it runs.
 //
 // `main.ts` turns these answers into nodes and decides nothing, and `web/test/service.test.ts` is the only gate that
 // can see a sentence — `npm test`, with no browser, so every branch here is a pure function of plain values. The clock
 // is not read here either: a rule that needs "now" takes it as an argument (`copy.ts`'s `expiryText`), which is what
 // makes a report's dates testable.
 //
-// The screen exists for **one wait**: a press is not a request that answers, it is a job of about 45 minutes whose
-// progress is a log file, so the page's work is making that wait legible — the candidate the button would send, the
-// job's own last lines while it runs, and the ending when it stops. A screen rather than a card on the Computers
-// screen (which owns "what is this machine running" for every machine) because a job's lines do not fit in a card,
-// and this machine's card carries one sentence and a link here instead.
+// The screen exists for **one wait**: a press is not a request that answers, it is a job whose progress is a log file,
+// so the page's work is making that wait legible — the candidate the button would send, one status line, the run's own
+// last lines while it runs, and the run's `detail` when it ends. The log is **one run's** (`update.rs`'s `truncate:`):
+// a finished run's lines are not drawn at all — its `detail`, and the log's path when it failed, are — and a fresh
+// visit to a machine with no job under way shows none.
 //
 // Two things are **not** here: the checkout's own refusal sentences (`candidate::Refusal`'s, which the route answers
 // with and which a press would answer with — one spelling of "why there is no candidate", and its repair is a
@@ -45,27 +45,18 @@ export type CandidateFacts =
   | { found: true; candidate: Candidate }
   | { found: false; code: string; sentence: string };
 
-// The gate's own ending, as the report carries it (`gate` in `scripts/deploy.sh --report`'s object). `ending` is the
-// report's word —
-// `verified`, `refused`, `stale crate set`, `could not verify` — and `exit_code` is `null` when a signal killed it.
-export type Gate = {
-  command: string;
-  image: string;
-  exit_code: number | null;
-  ending: string;
-  skips: number;
-};
-
 // One job, as `GET /api/update` answers it: the report file's own object plus the log's last lines. Only the fields
-// this screen draws are declared — the report has more (`candidate`, `artifact`, `steps`), and a type that named them
-// would be a second spelling of a shape the file owns.
+// this screen draws are declared — the report has more (`candidate`, `gate`, `artifact`, `steps`), and a type that
+// named them would be a second spelling of a shape the file owns. The one that matters to this screen and is not
+// here is `gate`: `scripts/deploy.sh` composes `detail` from this run's own facts and never quotes a child's output
+// into it, so the gate's own lines — its `FAIL` and its `SKIP` count included — are the log's, and a record field
+// would be the second telling of them.
 //
 // `since` is `number | null` because a report the **previous** release's job wrote carries no `since` at all: that
 // run's start is unknown to this page, and a client that defaulted it would render the previous run as this one.
 export type Report = {
   state: string;
   since?: number | null;
-  gate: Gate | null;
   detail: string | null;
   log?: { path: string; lines: string[] };
 };
@@ -75,39 +66,24 @@ export type Report = {
 // The button's one word.
 export const PROMOTE_LABEL = "Promote";
 
-// What the button will do, said **before** the press: 45 minutes with no warning is the wrong surprise, and the
-// press is not a request that answers.
-export const PROMOTE_WAIT =
-  "pressing this sends `master`'s commit, runs the tree's own gate on it in a container, and makes it live if the gate passes — about 45 minutes, and this page shows the job's lines while it runs";
+// The status line beside the button, one sentence per ending (ADR-0158): what a phone needs is whether the run is
+// still going and how it ended. The wait is not stated before the press any more — that paragraph went with the rest
+// of the screen's prose — and the running sentence carries no duration, because no rule here knows one.
+export const STATUS_RUNNING = "Promotion ongoing...";
+export const STATUS_LIVE = "Promotion complete, reload the page.";
+export const STATUS_FAILED = "Promotion failed, see the log for more info.";
 
 // Why the button is off. Three of them are the page's own facts — a machine that refuses the route at all, one that is
-// draining, one with a job already under way — and the rest are the route's sentences, passed through below.
+// draining, one with a job already under way — and the rest are the route's sentences, passed through below. The drain
+// is one of them and only one: the screen draws no line of its own about it, so in the one arm that answers it — a
+// machine that is not a hub and has no job under way — this sentence is the whole of how the fact reaches an operator
+// (ADR-0158).
 export const PROMOTE_HUB =
   "this machine is a hub: it has no release tree and no Docker to run the gate in, so a promotion is asked of a server";
 export const PROMOTE_DRAINING =
   "this machine is draining for a restart, so it takes no new work and starts no promotion until it comes back";
 export const PROMOTE_RUNNING =
   "a promotion is already under way on this machine: the page shows its lines until it ends";
-
-// The job's block above its lines: a press that has been accepted and whose job has not written anything yet, and a
-// job under way. An ended job reads as its ending, so it has no heading of its own.
-export const JOB_ACCEPTED =
-  "the promotion was accepted; the job writes its first line when its unit starts";
-export const JOB_RUNNING = "a promotion is running on this machine: its last lines are below";
-
-// What each ending means for the machine, and one sentence per state (`crate::pass::State`). `running` has no
-// sentence here: it has not ended.
-const ENDINGS: Readonly<Record<string, string>> = {
-  live: "the commit is live: this machine now answers as the process the promotion started",
-  refused: "the promotion was refused, and nothing on this machine was asked to move",
-  "could-not-verify": "the gate could not verify the tree, so nothing was promoted",
-  failed:
-    "the promotion ran and the commit did not become live, so the previous release is the one running",
-};
-
-// The one sentence a state this build does not know earns: a report is a file, and a state from a newer release is a
-// word to print rather than a throw.
-const UNKNOWN_ENDING = "the job ended as";
 
 // The Computers screen's one sentence about this machine's own service, and the link that says more. On **this**
 // machine's card only: a peer's card is a peer's, and a promotion is asked of the machine it would restart.
@@ -125,11 +101,6 @@ export function refusalSentence(refusal: { code: string; sentence: string }): st
 }
 
 // ---- what the page says ------------------------------------------------------------------------
-
-// The version this machine is running: the health answer's own, which is the release `serve` is a process of.
-export function liveText(version: string): string {
-  return `the live version is ${version}`;
-}
 
 // The candidate: `master`'s commit and the tag it describes itself with, or the refusal's own sentence. A candidate
 // is only ever a **clean** checkout on `master` (`candidate::resolve` refuses anything else), so "the tree is clean"
@@ -194,51 +165,84 @@ export function jobRunning(report: Report | null): boolean {
   return report !== null && report.state === "running";
 }
 
-// What the job's block says above its lines, or `null` when it has nothing to add: an ending is its own sentence.
-export function jobHead(waiting: boolean, report: Report | null): string | null {
-  if (waiting) {
-    return JOB_ACCEPTED;
-  }
-  return jobRunning(report) ? JOB_RUNNING : null;
+// What the page draws from the report it holds: the report of **this** run, or `null` while an accepted press has no
+// report of its own yet. A press clears the previous run's lines, `detail` and ending from the page by making
+// `waiting` true — and a **refused** press leaves `accepted` null, so nothing is cleared and a job already under way
+// keeps its lines on the screen (`http/update.rs`'s window, seen from the page's side).
+export function drawnReport(waiting: boolean, report: Report | null): Report | null {
+  return waiting ? null : report;
 }
 
-// The job's lines, newest last, capped at what a screen holds. A run that has printed nothing yet, or a job whose log
-// this page could not read, is no lines rather than a sentence: the heading says what is happening.
-export function jobLines(report: Report | null): string[] {
+// The status line beside the button: the run's own word while it is going and how it ended, or `null` for a machine
+// this page has heard no job from. `waiting` is the `202` the page has not seen a report for yet: the job exists and
+// its first line has not been written, so the line says it is ongoing rather than rendering the previous run's ending
+// as this one (`http/update.rs`'s window). A state this build does not know is a report from a newer release, which is
+// a failure to read rather than a reason to throw: a phone is told to look at the log, which is where the new word
+// would be explained.
+export function statusLine(
+  waiting: boolean,
+  report: Report | null,
+): { text: string; spinning: boolean } | null {
+  if (waiting) {
+    return { text: STATUS_RUNNING, spinning: true };
+  }
   if (report === null) {
+    return null;
+  }
+  if (report.state === "running") {
+    return { text: STATUS_RUNNING, spinning: true };
+  }
+  if (report.state === "live") {
+    return { text: STATUS_LIVE, spinning: false };
+  }
+  return { text: STATUS_FAILED, spinning: false };
+}
+
+// The run's lines, newest last, capped at what a screen holds — and **only while the report says `running`**. A
+// finished run's log is still on the disk the route reads (the file holds that one run until the next unit start), so
+// this rule is what a fresh visit to a finished run draws no lines from; a job that has printed nothing yet, or one
+// whose log this page could not read, is no lines rather than a sentence.
+export function jobLines(report: Report | null): string[] {
+  if (report === null || !jobRunning(report)) {
     return [];
   }
   return (report.log?.lines ?? []).slice(-JOB_LINES_SHOWN);
 }
 
-// The gate's own ending, as one clause: how it ended, its status, and how many of its cases measured nothing — a
-// `SKIP` line is a case that measured nothing, which is why the count is part of the ending and not a footnote
-// (`crate::pass` says the same thing over the same number).
-export function gateText(gate: Gate | null): string | null {
-  if (gate === null) {
-    return null;
-  }
-  const status = gate.exit_code === null ? "killed by a signal" : `exit ${gate.exit_code}`;
-  const skipped = gate.skips === 1 ? "1 case skipped" : `${gate.skips} cases skipped`;
-  return `the gate ended ${gate.ending} (${status}), ${skipped}`;
-}
-
-// What the job's ending says: the state's own sentence, then the gate's record when one ran. `null` while a job is
-// under way — its lines are the answer then — and for a page that has never seen a job.
-export function endingText(report: Report | null): string | null {
-  if (report === null || report.state === "running") {
-    return null;
-  }
-  const state = ENDINGS[report.state] ?? `${UNKNOWN_ENDING} ${report.state}`;
-  const gate = gateText(report.gate);
-  return gate === null ? state : `${state} — ${gate}`;
-}
-
-// The report's `detail`: the sentence the run wrote for its own ending — the gate's refusal with its last lines in
-// it, or why the promotion failed. `null` when the report has none, which is every `live` ending.
+// The report's `detail`: the sentence the run wrote for its own ending — this run's own facts, composed by
+// `scripts/deploy.sh`, and never a tail of a child's output. It is the one place that says what to do next: a refused
+// gate's sentence names the exit status and the repair, and sends the reader to the log for the lines themselves.
+// `null` when the report has none, which is every `live` ending.
 export function detailText(report: Report | null): string | null {
   const detail = report?.detail ?? null;
   return detail === null || detail.trim() === "" ? null : detail;
+}
+
+// Whether a report is a failure ending: the states whose status line is the failure sentence. Asked of `statusLine`
+// rather than listing `refused`, `could-not-verify`, `failed` and a newer release's word a second time, so the two
+// answers — what the line says and whether the ending is worth a log's path — cannot disagree.
+export function failedEnding(report: Report | null): boolean {
+  return statusLine(false, report)?.text === STATUS_FAILED;
+}
+
+// What the detail block draws: the run's own sentence (`detailText`) and, for a failure, the path of the log the status
+// line sends the reader to. `detail` is composed and never a child's tail, so the gate's `FAIL` is the log's — and the
+// screen draws no lines for a finished run (`jobLines`), which makes the filename the one fact about the log the page
+// can still give. The block is `white-space: pre-wrap`, so the two facts are two lines, and the sentence's own breaks
+// are never collapsed.
+//
+// The empty shapes, each answered rather than dropped: a failure with no `detail` draws the path alone, because the log
+// is still where to look; a failure whose report names no path draws its `detail` alone; and a failure with neither
+// draws nothing, which is what the block is before any run. A `live` ending and a `running` one name no path either
+// way — one has nothing to look up and the other has not ended.
+export function detailBlockText(report: Report | null): string | null {
+  const detail = detailText(report);
+  const path = report?.log?.path ?? "";
+  if (!failedEnding(report) || path.trim() === "") {
+    return detail;
+  }
+  const log = `The run's log is ${path}`;
+  return detail === null ? log : `${detail}\n${log}`;
 }
 
 // What the page asks for the candidate, from the route's answer — the two halves of one value, so a refusal cannot be

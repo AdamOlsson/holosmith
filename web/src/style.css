@@ -667,25 +667,14 @@ button:disabled {
   gap: 0 0.375rem;
 }
 
-/* The Service screen. Its lines are the job's own output, so they keep the log's own breaks and stay monospace — and
-   they are text: a build's output is never parsed as markup. */
-.service-live,
+/* The Service screen: one button, the one status line beside it, the run's log, and the ending's own block. Its lines
+   are the job's own output, so they keep the log's own breaks and stay monospace — and they are text: a build's
+   output is never parsed as markup. */
 .service-candidate,
-.service-wait,
-.service-why,
-.service-job-head,
-.service-ending {
+.service-why {
   margin: 0.25rem 0;
 }
 
-.service-drain {
-  margin: 0.25rem 0;
-  padding: 0.375rem 0.5rem;
-  font-size: 0.875rem;
-  border-left: 3px solid currentColor;
-}
-
-.service-wait,
 .service-candidate {
   font-size: 0.875rem;
   opacity: 0.8;
@@ -693,6 +682,43 @@ button:disabled {
 
 .service-why {
   font-size: 0.875rem;
+}
+
+/* The press and its status line: one row, because "is it going" is the button's own question. */
+.service-press {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.25rem 0;
+}
+
+.service-status {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+/* The app's first animation: a press is a wait of about three quarters of an hour, and a line of text alone reads as a
+   page that stopped. It stops turning where the operator asked motion to stop, and the text stays. */
+.service-spinner {
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: service-spin 0.8s linear infinite;
+}
+
+@keyframes service-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .service-spinner {
+    animation: none;
+  }
 }
 
 .service-lines {
@@ -708,9 +734,13 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-/* The report's `detail` is one sentence with the gate's last lines inside it. */
+/* The report's `detail` is the run's own composed sentence for its ending — never a child's tail — and a failure's
+   block carries the log's path under it: its own block, because it is the one place that says what to do next and it
+   is drawn once the run's lines are gone. `pre-wrap` is what keeps its two lines two. */
 .service-detail {
   margin: 0.25rem 0;
+  padding: 0.375rem 0.5rem;
   font-size: 0.875rem;
+  border-left: 3px solid currentColor;
   white-space: pre-wrap;
 }

@@ -82,9 +82,9 @@ export function stoppedNotice(reason: string | null): string | null {
 }
 
 // The machine's drain, or `null` when it is taking work: a draining machine is stopping its sessions and coming back
-// when the restart does. It is here rather than in `service.ts` because two screens draw it — the Service screen beside
-// the version, and a session's screen above the box — and this file is where every sentence a screen shows is a pure
-// function with a test.
+// when the restart does. It is here rather than in `service.ts` because a session's screen draws it above the box, and
+// this file is where every sentence a screen shows is a pure function with a test. The Service screen has no line of
+// its own about the drain: that screen's fact is the why-the-button-is-off sentence (ADR-0158).
 export function drainText(draining: boolean): string | null {
   return draining
     ? "this machine is draining for a restart: its sessions are stopping, and it comes back when the restart does"
@@ -136,7 +136,7 @@ export type PaneText = {
   detail: string | null;
   /** Whether the box offers Resume: `resumeOffered`'s two states, and no others. */
   resume: boolean;
-  /** The machine's drain, or `null` when it is taking work. The same sentence the Service screen shows. */
+  /** The machine's drain, or `null` when it is taking work: `drainText`'s sentence, drawn above the box. */
   drain: string | null;
 };
 

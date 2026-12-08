@@ -759,15 +759,15 @@ impl ApiError {
     /// What a promotion request answers while another one is running (ADR-0110 D4).
     ///
     /// The message is the caller's, like [`Self::host_busy`]'s: it carries the unit systemd holds and the file the
-    /// job's output is appending to, which are the two facts a client shows and an operator reads.
+    /// job's output is being written to, which are the two facts a client shows and an operator reads.
     pub fn update_running(unit: &str, log: &std::path::Path) -> Self {
         Self::new(
             StatusCode::CONFLICT,
             UPDATE_RUNNING,
             format!(
                 "a promotion is already running on this machine: `{unit}` is the unit systemd is holding, and its \
-                 output is appending to {}. One runs at a time, so this request started nothing — wait for that unit \
-                 to end and read the log meanwhile",
+                 output is being written to {}. One runs at a time, so this request started nothing — wait for that \
+                 unit to end and read the log meanwhile",
                 log.display()
             ),
         )
