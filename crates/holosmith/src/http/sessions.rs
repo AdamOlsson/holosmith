@@ -444,6 +444,36 @@ async fn slot_for(
     Err(ApiError::cap_without_idle())
 }
 
+/// Make a slot for a resume: stop the least recently active idle session while the machine is at the cap.
+///
+/// [`slot_for`]'s loop with [`slot_for`]'s reasons (ADR-0024, ADR-0154): each eviction moves one `idle` row to
+/// `stopped`, so the live count strictly falls and the loop terminates, and the bound — `max_live_sessions + 1`
+/// attempts — is for a resume racing another request that takes each slot this call frees, where the honest
+/// answer is the cap's refusal rather than a wait with no end.
+///
+/// **One eviction is one slot, and the target is guarded by its state alone.** Nothing here skips the row being
+/// resumed: [`evict_one`] chooses from `idle` alone, and the handler resumes a row that is `stopped` or `error`, so
+/// it can be the victim only if a concurrent resume of it finished provisioning first. That same concurrent resume is
+/// the cost this loop accepts — this call can find the machine full again (`starting` is live) and have `oldest_idle`
+/// hand it a third, innocent idle session, which it stops before the transition is lost and the row's state code is
+/// answered. [`slot_for`]'s loop pays the same price for the same race.
+async fn room_for_resume(state: &AppState) -> Result<(), ApiError> {
+    let bound = usize::try_from(state.config.max_live_sessions)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    for _ in 0..bound {
+        if !live_at_cap(state)? {
+            return Ok(());
+        }
+        if !evict_one(state).await {
+            return Err(ApiError::cap_without_idle());
+        }
+    }
+    // Every attempt evicted and the machine was still full: only two requests racing each other can reach this,
+    // and the cap's refusal is the answer a client can act on.
+    Err(ApiError::cap_without_idle())
+}
+
 /// Stop the least recently active idle session to free a slot, and say whether one was stopped.
 ///
 /// The row moves before the container (ADR-0020) with the reason [`EVICTED`], and the backend's stop
@@ -708,15 +738,22 @@ fn one_locked(state: &AppState, id: &str) -> Result<Option<Session>, ApiError> {
 
 /// Answer `POST /api/sessions/{id}/resume`: 202 and the row, now `starting`, or ADR-0008's envelope.
 ///
-/// The decisions run in this order: the row (`not_found`), the state (the table's two `resume` rows are
-/// `stopped` and `error`; everything else is refused with its own code), the project's refusals (—
-/// the same three codes a create answers), the cap, then the transition.
+/// The decisions run in this order: the drain, the row (`not_found`), the state (the table's two `resume` rows
+/// are `stopped` and `error`; everything else is refused with its own code), the disk floor, the project's
+/// refusals (the same codes a create answers), the cap — which stops an idle session to make room — and then
+/// the transition.
 ///
-/// **The cap is checked before the transition**, unlike the create's lookup: a resume takes a slot, and
-/// refusing after the row moved would leave a session `starting` with nothing provisioning it. Spec
-/// item 8 allows either branch — "evicts the least recently active idle session first, **or** returns
-/// 409" — and gave the eviction to the **create**, which is the request that asks for a new
-/// slot; a resume keeps the refusal, so the two answers stay one policy each (ADR-0022, ADR-0024).
+/// **The cap evicts, exactly as it does for a create** (ADR-0154, amending ADR-0022 and ADR-0024). A resume used
+/// to keep the refusal, on the argument that the eviction belongs to the request that asks for a new slot. That
+/// argument no longer separates the two: an operator coming back to a session asks for its slot too, so leaving the
+/// resume as the one request a full machine answers with a `409` would refuse the operator's return for a slot
+/// another session is holding while idle. The two requests now share one policy — the machine makes room — and
+/// [`room_for_resume`] is the loop.
+///
+/// **Every refusal and the eviction itself happen before the transition**, which is the create's reason and one
+/// of the resume's own: refusing after the row moved would leave a session `starting` with nothing provisioning
+/// it, and evicting after it would stop somebody's session for a resume that then lost its own race and answered
+/// `409`. Nothing has moved at any refusal point, so the row is still resumable once the reason is gone.
 ///
 /// The provisioner does the work, as it does for a create: `stopped -> starting` is the table's, and
 /// the four steps are the way back (spec item 8's resume row, item 16's "the same session id reopens
@@ -749,10 +786,8 @@ pub async fn resume(state: &AppState, id: &str) -> Response {
     if let Some(refusal) = refuse_project(state, &current.project).await {
         return refusal.into_response();
     }
-    match live_at_cap(state) {
-        Ok(true) => return ApiError::cap_reached().into_response(),
-        Ok(false) => {}
-        Err(error) => return error.into_response(),
+    if let Err(error) = room_for_resume(state).await {
+        return error.into_response();
     }
     if let Err(error) = apply_trigger(state, id, Trigger::Resume, NOT_RESUMABLE, "resume").await {
         return error.into_response();
@@ -808,9 +843,10 @@ async fn apply_trigger(
 /// Whether the machine already runs the maximum number of live sessions.
 ///
 /// Read under the same `Arc<Mutex<Database>>` the create counts under, but not in the create's one
-/// scope: a resume's count and transition are two statements, and the window between them is a window
-/// two resumes can share. That is a cap that can be overrun by one, which the eviction makes
-/// uninteresting; refusing before the transition is what keeps a row from being stranded in `starting`.
+/// scope: a resume's count, eviction and transition are separate statements, and the window between
+/// them is a window two resumes can share. That is a cap that can be overrun by one, which the eviction
+/// makes uninteresting; making room before the transition is what keeps a row from being stranded in
+/// `starting`.
 fn live_at_cap(state: &AppState) -> Result<bool, ApiError> {
     let database = state
         .database

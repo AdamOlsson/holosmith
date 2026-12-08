@@ -174,6 +174,164 @@ function paneSentence(status: SessionState, reason: string | null): string | nul
   return null;
 }
 
+// ---- entering a session resumes it (ADR-0154) -------------------------------------------------
+//
+// The box above says why a session has no terminal and offers the press that gives it one. Entering the screen is the
+// same request made by arriving: the operator opened this session to use it, so a session whose container is gone comes
+// back without a press. Four rules, all pure and all here, because the gate has no browser (ADR-0018's rule, one screen
+// over): whether this entry resumes, how long to wait before the next POST, what the row says once that wait is over, and
+// what the two halves of the failure dialog say.
+
+/**
+ * Whether entering a session's screen resumes it without a press.
+ *
+ * The status half is `resumeOffered` — the table's two `resume` rows, `stopped` and `error`, and nothing else — and the
+ * two other facts are about the screen rather than the row:
+ *
+ * - **`local`**: a hub forwards a request but not a terminal (ADR-0076, ADR-0138), so resuming a peer's session here
+ *   would start a container on a machine whose screen this page cannot open. The peer's own screen, opened on the
+ *   peer, resumes it.
+ * - **`draining`**: the machine is stopping its sessions and coming back when the restart does, so every POST would be
+ *   refused `draining`. Waiting for the restart is the operator's, and a reload after it resumes.
+ *
+ * **The stop's reason does not narrow it**: `evicted`, `idle_stop`, `disk_quota`, `pi_exit` and a `server_restart` the
+ * boot's reconcile did not reach are all the same state, and every one of them is resumable. A rule that read the
+ * reason would be a second copy of the transition table in the app, which is what `resumeOffered` exists to prevent.
+ */
+export function autoResumeOnEnter(facts: {
+  status: SessionState;
+  local: boolean;
+  draining: boolean;
+}): boolean {
+  return facts.local && !facts.draining && resumeOffered(facts.status);
+}
+
+/**
+ * The ladder before a retry, in milliseconds, and the order it is spent in: the first entry is the wait before the
+ * second POST and the second is the wait before the third.
+ *
+ * The third rung is the ticket's and it is **never spent** — three POSTs are the whole of one entry's attempt, so
+ * nothing waits before a fourth that is not made. It stays written here because the ladder is one value with one
+ * meaning, and a rule that made a fourth attempt would need it.
+ */
+export const RESUME_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000];
+
+/** How many POSTs one entry makes. */
+export const RESUME_ATTEMPTS = 3;
+
+/**
+ * How long to wait before the next POST, or `null` when this entry's attempt is over.
+ *
+ * **Three kinds of failure, and what a second POST can change is the question.**
+ *
+ * - **A refusal** is the machine's answer about a state, a project or a request, and the same POST a second later
+ *   earns the same refusal: a `4xx` therefore ends the attempt at once, and so do the two `5xx` codes that are waits
+ *   rather than failures — `draining` (503) is a restart in progress and `disk_floor` (507) is free space, and each
+ *   sentence says how long it lasts. What is left of the refusals is the machine falling over (`internal`, and the two
+ *   a hub answers for a peer it could not reach).
+ * - **No answer at all** (`accepted: false`, `code` and `status` `null`) is the transport: the request either never
+ *   arrived or its answer was lost, and that is the one failure a second POST can fix.
+ * - **An accepted POST that settled** (`accepted: true`) is the 202 whose row went `error` or `stopped` afterwards — the
+ *   outcome `watchResume` reads off the stream, and not a refusal at all. It is retried, because the attempt is the
+ *   POSTs it makes and not only the ones whose answers were lost: a session that comes back `stopped` did not come
+ *   back, so this POST was spent on a failure, and its own `status_reason` says which one before the next one is sent.
+ *   Three POSTs are the whole attempt, so a settled failure spends a rung of the ladder as a lost answer does.
+ *
+ * `attempt` is how many POSTs have already been made, which is what bounds the loop: the third POST's trouble is the
+ * last answer this entry reads, whatever it says.
+ */
+export function resumeRetry(facts: {
+  attempt: number;
+  code: string | null;
+  status: number | null;
+  accepted: boolean;
+}): number | null {
+  if (facts.attempt >= RESUME_ATTEMPTS) {
+    return null;
+  }
+  if (!retryWorth(facts.code, facts.status, facts.accepted)) {
+    return null;
+  }
+  return RESUME_BACKOFF_MS[facts.attempt - 1] ?? null;
+}
+
+function retryWorth(code: string | null, status: number | null, accepted: boolean): boolean {
+  // The row, not the request: the POST was answered `202` and the row settled where a resume did not want it. A second
+  // POST is a second attempt at the same provisioning, which is what the three POSTs are for.
+  if (accepted) {
+    return true;
+  }
+  // No answer at all: the transport, which is the only thing here that a retry can be expected to change.
+  if (status === null) {
+    return true;
+  }
+  // The two `5xx` codes that name a wait the machine measured, rather than a failure it may have recovered from.
+  if (code === "draining" || code === "disk_floor") {
+    return false;
+  }
+  return status >= 500;
+}
+
+/**
+ * What the attempt does once the ladder's wait is over, read from the row's state.
+ *
+ * **A lost answer is not always a lost request** (ADR-0154 D2): the machine may have taken the POST the transport gave
+ * up on, and the row says so by having left the two states a resume accepts.
+ *
+ * - **`done`**: the row is `idle`, so the session is back and the attempt is over.
+ * - **`watch`**: the row is `starting`, so a provisioning run of ours is on its way; the entry watches it rather than
+ *   sending a POST whose only answer is a refusal about a session that is coming back (`not_resumable`).
+ * - **`post`**: the row is resumable again — or the machine has moved it somewhere a POST will answer about — so the
+ *   next POST is the one worth making. A row that has gone on to `running` or `deleting` lands here too, and the
+ *   machine's refusal (`session_running`, `session_deleting`) is what ends the attempt then.
+ */
+export function resumeAfterWait(status: SessionState): "done" | "watch" | "post" {
+  if (status === "idle") {
+    return "done";
+  }
+  return status === "starting" ? "watch" : "post";
+}
+
+/**
+ * What the failure dialog says, as the sentence it leads with and the machine's own words under it.
+ *
+ * Three facts, and the third is the one this dialog exists for: a POST can be **accepted** and the row go `error` or
+ * `stopped` anyway — the `202` promises `starting`, and the provisioning's failure is a `session.status` frame, not a
+ * refusal. So when no refusal was read (`code` is `null`), the reason is the row's whole `status_reason`, which is where
+ * the container's own last lines and the failing step are.
+ *
+ * `detail` is `code: message` and the reason joined by newlines, and `null` when there is neither.
+ */
+export type ResumeFailure = { sentence: string; detail: string | null };
+
+export function resumeFailure(facts: {
+  attempts: number;
+  code: string | null;
+  message: string | null;
+  reason: string | null;
+}): ResumeFailure {
+  const tries = facts.attempts === 1 ? "one attempt" : `${facts.attempts} attempts`;
+  const reason = facts.reason === null || facts.reason.trim() === "" ? null : facts.reason;
+  const sentence =
+    facts.code !== null
+      ? `the machine refused the resume after ${tries}`
+      : reason === null
+        ? `the session did not come back after ${tries}`
+        : `the session did not come back after ${tries}, and the machine's own reason is below`;
+  const parts: string[] = [];
+  if (facts.code !== null) {
+    parts.push(sheetFailure(facts.code, facts.message ?? "the machine gave no sentence"));
+  }
+  if (reason !== null) {
+    parts.push(reason);
+  }
+  return { sentence, detail: parts.length === 0 ? null : parts.join("\n") };
+}
+
+// What a dialog's one button says when it is acknowledging a sentence rather than answering a question: the resume's
+// failure, which the operator can only dismiss.
+export const CLOSE_LABEL = "Close";
+
 // What the row's detail span holds: the notice when the state and its reason earn one, and a dash
 // otherwise. One function because the span is written in two places — when the row is built, and when
 // a `session.status` frame turns a live row into a stopped one, which is how an eviction or
@@ -243,7 +401,22 @@ export const PROJECT_REFUSALS: readonly string[] = [
 ];
 
 export function createFailure(code: string, message: string): string {
-  return PROJECT_REFUSALS.includes(code) ? message : `${code}: ${message}`;
+  return PROJECT_REFUSALS.includes(code) ? message : sheetFailure(code, message);
+}
+
+// What a request that failed says: `code: message`, and the message alone when there is no code to put in front of it.
+//
+// One spelling for the page's one idea, because **every** failure a screen prints is this pair: the Changes sheet's
+// (hence the name), a create's refusal when it is not one of the project codes above, a row's notice for a resume the
+// machine refused (`main.ts`'s `showRowNotice`), the box's, and the entry's failure dialog. A request that answered
+// nothing at all carries its transport's own sentence in `message` and no code, which is why the code is nullable: an
+// `unreachable: Error: failed to fetch` printed as `null: unreachable: …` would be a word about the page rather than
+// about the machine.
+//
+// **Not** `createFailure`: its three project codes are the only refusals that drop the prefix, and no route the other
+// callers reach answers one of them.
+export function sheetFailure(code: string | null, message: string): string {
+  return code === null ? message : `${code}: ${message}`;
 }
 
 // What a delete's 202 carries about the work it keeps (spec item 9).
@@ -579,13 +752,6 @@ export function conflictLine(conflicts: string[] | null): string | null {
   return conflicts.length === 0
     ? "the merge conflicts, and git named no path it could not merge"
     : `conflicting: ${conflicts.join(", ")}`;
-}
-
-// What a request that failed says. The `code: message` shape the rest of the page uses, and **not**
-// `createFailure`: its three project codes are the only ones that drop the prefix, and no route this sheet calls
-// answers one of them.
-export function sheetFailure(code: string, message: string): string {
-  return `${code}: ${message}`;
 }
 
 // A commit id as a phone can hold it: git's own default abbreviation length.

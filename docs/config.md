@@ -136,7 +136,7 @@ may reach is the row's, and what it is configured with is the key's (ADR-0100).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `max_live_sessions` | integer | `3` | How many sessions may be live at once (starting, idle or running). At least 1. A create at the cap evicts the least recently used **idle** session, or is refused `409 cap_reached` when nothing is idle (ADR-0024). |
+| `max_live_sessions` | integer | `3` | How many sessions may be live at once (starting, idle or running). At least 1. A create **or a resume** at the cap evicts the least recently used **idle** session, or is refused `409 cap_reached` when nothing is idle (ADR-0024, ADR-0154). |
 | `idle_stop_min` | integer | `30` | Minutes a session's terminal may be quiet before the sweeper stops it. **`0` is the off switch** (no sweeper). Minutes are whole, and the sweeper ticks every five seconds. Quiet is the **recorded terminal output**, not the row's age alone: a session whose terminal has produced a chunk inside the bound is left alone, and so is one with a terminal pane attached, because a session somebody is reading is never swept (ADR-0141). |
 | `stopped_ttl_days` | integer | `7` | Days a `stopped` session is kept before the expiry sweep deletes it and its worktree. At least 1 (ADR-0070). |
 | `min_free_gb` | integer | `20` | Free space, in whole GB, this machine must have on the data root. It is a **preflight** floor — `serve` refuses to boot below it and `doctor` reports it — and the create and the resume answer `507 disk_floor`. `0` disables the floor. |

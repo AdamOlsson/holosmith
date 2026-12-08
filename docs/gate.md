@@ -59,7 +59,7 @@ The build phase ends with a check that the artifact's `git_tag` is *this tree's*
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
 commit, and that is where it says so.
 
-## The serve phase: one booted artifact, 105 cases
+## The serve phase: one booted artifact, 97 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
 `backend = "stub"`, `idle_stop_min = 1`) and a temp data root, runs `serve_cases` in order, and
@@ -72,7 +72,7 @@ passed, so the log names the check behind every verdict.
 | boot and shell | 6 | under 1 s | `/api/health`, the schema version in the banner and the DB, both tables, the app shell, the 404 envelope |
 | browser-facing guards | 7 | under 1 s | `bad_host`, `bad_origin`, `bad_client`, `bad_owner`, the pass, the loopback spelling, and `health` exempt |
 | event log | 3 | ~6 s | the stream, a boot over a newer schema, and a snapshot |
-| session lifecycle over HTTP | 22 | ~90 s | create/202/409/422, idempotence, list, detail, the session screen, a resume's refusals and an unknown id's, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction and refusal, exit classification |
+| session lifecycle over HTTP | 23 | ~90 s | create/202/409/422, idempotence, list, detail, the session screen, a resume's refusals and an unknown id's, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction by a create and by a resume, the cap's refusal, exit classification |
 | pwa and machines | 6 | 18 s | the manifest, the icons and the shell, `hosts`, forwarding, machine trust, `computers`, a cross-machine read. There is no service worker and no subscription store: Web Push retired with the turn it existed for (ADR-0147) |
 | git and worktree | 11 | 13 s | a real repository: worktree and its refusals, changes, diffs, the screen, merge and its three strategies and guards, publish, backup, and a delete that keeps the work |
 | docker backend | 9 | ~50 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), the terminal's recorded chunks, a pane on a real pty — typed bytes and the command they run, a resize read back with `stty size`, a reconnect's replay, two panes at two widths, and the pane a stopped session ends and a resume brings back (`case_terminal_pane`, ADR-0144) — a resume, reconcile and its orphan sweep, the isolation selftest |

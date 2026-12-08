@@ -1,5 +1,9 @@
 # The box says why when a session has no terminal, and keeps the record under it
 
+**Amended by ADR-0154:** the box's Resume is no longer the only way a session's own screen brings one back — entering the
+screen resumes it once, and a failure is a dialog with the machine's words in it. D4's button and its `boxNotice` stay for
+the press, which is the path an operator makes deliberately.
+
 **Amended by ADR-0152:** the key row that D5 draws and hides is gone, so nothing is drawn under the box and a state's
 sentence is the whole of what a box with no terminal says.
 

@@ -85,6 +85,11 @@ next step is the sentence's. The second is the ordinary case, not an error: `[me
 ADR-0061's rule applies one route over — "a name the repository does not have is not a target" — and the
 parameter is what named it.
 
+**Amended by ADR-0154:** the `cap_reached` precedent this sentence cites is gone — a create and a resume both evict, so
+the cap answers one code with one sentence and there is no split to point at. `bad_target`'s shape stands on its own
+reason, which is the rest of the paragraph: one code and two sentences, because the client's move is one and the
+operator's next step is the sentence's.
+
 `target` gets no alphabet of its own here: `merge.targets` is where a branch name is validated
 (`config`'s `is_ref_name`), so membership in that list **is** the validation.
 

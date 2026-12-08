@@ -45,6 +45,12 @@ The story's bullet allows either branch — "evicts the least recently active id
 returns 409" — and eviction is that story's, so this story takes the 409. What the operator sees is the
 create's own `cap_reached`, so a client has one code to learn for "this machine is full".
 
+**Amended by ADR-0154:** the refusal is gone. A resume at the cap now stops an idle session and takes its slot, exactly
+as a create does, so what this section still decides is the **order** — every refusal and the eviction itself happen
+before the transition, and refusing before it is what keeps a row from being stranded in `starting`. The argument that
+kept the asymmetry (the eviction belongs to the request that asks for a new slot) lost its subject when the request an
+operator makes by coming back became one of them.
+
 ## The page resumes once and retries once
 
 The composer's actions are the three the spec's rows name, and now a fourth: `Resume` appears in exactly
@@ -101,7 +107,8 @@ in the brief rather than in this story's code.
   id, a cleared `stopped_at` and an unchanged `worktree`; the pre-stop event log is a **prefix** of the
   log after the resume, with `stopped → starting` and `starting → idle` appended; `error` is resumable
   too (the table's second row); `409 session_idle`, `409 session_running` and `409 session_starting`;
-  `404` for an unknown id; `409 cap_reached` at the cap with the row left `stopped`; the three
+  `404` for an unknown id; `409 cap_reached` at the cap **when nothing is idle**, the row left `stopped`, while a
+  resume at the cap with an `idle` session evicts it and answers 202 (ADR-0154); the three
   `409 session_stopped` refusals the page retries; and the route recorded `Mutating`.
 - `web/test/transcript.test.ts` grows the affordance matrix: `resume` on `stopped` and `error` only.
 - `scripts/verify.sh` grows two cases — the two refusals — for 32 cases, and says in its own comment why

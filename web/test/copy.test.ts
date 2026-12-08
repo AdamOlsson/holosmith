@@ -100,6 +100,13 @@ import {
   ERROR_NOTICE,
   STARTING_NOTICE,
   STOPPED_NOTICE,
+  CLOSE_LABEL,
+  RESUME_ATTEMPTS,
+  RESUME_BACKOFF_MS,
+  autoResumeOnEnter,
+  resumeAfterWait,
+  resumeFailure,
+  resumeRetry,
   drainText,
   paneText,
   STRATEGIES as STRATEGY_WORDS,
@@ -284,6 +291,124 @@ test("a draining machine says so on a session's screen, in the Service screen's 
   const taking = paneText({ status: "running", reason: null, draining: false });
   assert.equal(taking.drain, drainText(false));
   assert.equal(taking.drain, null, "a machine that is taking work was said to be draining");
+});
+
+// ---- entering a session resumes it (ADR-0154) ------------------------------------------------
+//
+// The screen resumes a session whose container is gone when it is opened on it, retries the failures a retry can fix, and
+// says why in a dialog when it cannot come back. The gate has no browser, so these are the cases the entry gets: the
+// rule that decides whether to attempt, the ladder and what is worth spending it on, and the dialog's two halves.
+
+test("entering a stopped or failed session's screen resumes it, on this machine only", () => {
+  // The two states the transition table resumes from, and the entry is the same request the box offers as a press.
+  for (const status of ["stopped", "error"] as SessionState[]) {
+    assert.equal(autoResumeOnEnter({ status, local: true, draining: false }), true, status);
+  }
+  for (const status of ["starting", "idle", "running", "deleting"] as SessionState[]) {
+    assert.equal(autoResumeOnEnter({ status, local: true, draining: false }), false, status);
+  }
+  // A hub forwards a request and not a terminal, so a peer's resume would start a container this screen cannot show.
+  assert.equal(autoResumeOnEnter({ status: "stopped", local: false, draining: false }), false);
+  // A draining machine refuses every POST with `draining`, and it is about to restart; a reload after it resumes.
+  assert.equal(autoResumeOnEnter({ status: "stopped", local: true, draining: true }), false);
+});
+
+test("a retry is worth the machine falling over, an answer that was lost, and a POST that settled", () => {
+  // The ladder as the ticket states it. Three POSTs are one entry's whole attempt, so the second wait is the last one
+  // spent and the 4 s rung is the wait before a fourth POST that is never made.
+  assert.deepEqual([...RESUME_BACKOFF_MS], [1000, 2000, 4000]);
+  assert.equal(RESUME_ATTEMPTS, 3);
+  assert.equal(resumeRetry({ attempt: 1, accepted: false, code: null, status: null }), 1000, "a lost answer");
+  assert.equal(resumeRetry({ attempt: 2, accepted: false, code: null, status: null }), 2000);
+  // An accepted POST whose row settled in `error` or `stopped` is a failed attempt and spends a rung like a lost answer
+  // does: the attempt is the POSTs it made, and a session that comes back `stopped` did not come back.
+  assert.equal(resumeRetry({ attempt: 1, accepted: true, code: null, status: null }), 1000, "a settled attempt");
+  assert.equal(resumeRetry({ attempt: 2, accepted: true, code: null, status: null }), 2000);
+  assert.equal(resumeRetry({ attempt: 3, accepted: true, code: null, status: null }), null);
+  // The machine's own failure, and the two a hub answers for a peer it could not reach.
+  const transient: [string, number][] = [
+    ["internal", 500],
+    ["upstream_unreachable", 502],
+    ["upstream_timeout", 504],
+  ];
+  for (const [code, status] of transient) {
+    assert.equal(resumeRetry({ attempt: 1, accepted: false, code, status }), 1000, code);
+  }
+  // Deterministic: a refusal about a state, a project or a request, and the two `5xx` codes that name a wait.
+  const deterministic: [string, number][] = [
+    ["session_idle", 409],
+    ["session_starting", 409],
+    ["cap_reached", 409],
+    ["bad_project", 422],
+    ["draining", 503],
+    ["disk_floor", 507],
+  ];
+  for (const [code, status] of deterministic) {
+    assert.equal(resumeRetry({ attempt: 1, accepted: false, code, status }), null, code);
+  }
+  // Three POSTs and no fourth, whatever the third answered.
+  assert.equal(resumeRetry({ attempt: 3, accepted: false, code: null, status: null }), null);
+  assert.equal(resumeRetry({ attempt: 4, accepted: false, code: null, status: null }), null);
+});
+
+test("after the wait, the row says whether the attempt is over, watching, or another POST", () => {
+  // A lost answer is not always a lost request: the row is the evidence, and it has three answers.
+  assert.equal(resumeAfterWait("idle"), "done", "the session came back");
+  assert.equal(resumeAfterWait("starting"), "watch", "a provisioning run is on its way, and a POST would be refused");
+  for (const status of ["stopped", "error", "running", "deleting"] as SessionState[]) {
+    assert.equal(resumeAfterWait(status), "post", status);
+  }
+});
+
+test("the failure dialog says how many tries it made and what the machine said", () => {
+  // A refusal: one sentence with the count, and the API's own pair under it.
+  const refused = resumeFailure({
+    attempts: 1,
+    code: "cap_reached",
+    message: "this machine already runs the maximum number of live sessions and none of them is idle",
+    reason: null,
+  });
+  assert.match(refused.sentence, /refused/);
+  assert.match(refused.sentence, /one attempt/);
+  assert.equal(
+    refused.detail,
+    "cap_reached: this machine already runs the maximum number of live sessions and none of them is idle",
+  );
+  // Every attempt the ladder allowed failed the same way, and the sentence says how many that was.
+  const thrice = resumeFailure({
+    attempts: 3,
+    code: "internal",
+    message: "the server could not complete the request",
+    reason: null,
+  });
+  assert.match(thrice.sentence, /3 attempts/);
+  assert.match(thrice.detail as string, /^internal: /);
+  // The failure the dialog exists for: every POST was accepted and the row went `error` anyway, so there is no code at all
+  // and the machine's words are the row's whole reason — several lines of them, which the dialog does not clip.
+  const tail = "error: no turn will run\nstack: frame 3\nstack: frame 0";
+  const failed = resumeFailure({ attempts: 1, code: null, message: null, reason: tail });
+  assert.match(failed.sentence, /did not come back/);
+  assert.match(failed.sentence, /one attempt/);
+  assert.match(failed.sentence, /reason is below/);
+  assert.equal(failed.detail, tail);
+  // Nothing to quote: no code and no reason is one sentence and no second half, and the sentence does not promise one.
+  const silent = resumeFailure({ attempts: 2, code: null, message: null, reason: null });
+  assert.equal(silent.detail, null);
+  assert.doesNotMatch(silent.sentence, /below/);
+  // A refusal with no sentence, and a blank reason, are the same rule: neither becomes an empty line.
+  assert.equal(
+    resumeFailure({ attempts: 1, code: "draining", message: null, reason: "  \n " }).detail,
+    "draining: the machine gave no sentence",
+  );
+  assert.equal(CLOSE_LABEL, "Close");
+});
+
+test("a refusal is one code-and-message pair, or the transport's own sentence", () => {
+  // One spelling for every failure a screen prints: the sheet's, a row's notice, the box's and the entry's dialog. A
+  // request that answered nothing at all already carries its own sentence, so the code is nullable and the null arm is
+  // the message alone.
+  assert.equal(sheetFailure("cap_reached", "this machine is full"), "cap_reached: this machine is full");
+  assert.equal(sheetFailure(null, "unreachable: Error: failed to fetch"), "unreachable: Error: failed to fetch");
 });
 
 test("a badge shows a one-word reason as it is", () => {
@@ -772,6 +897,8 @@ test("a sheet's failure is the envelope's code and message, even for a project r
   // so the sheet keeps the shape every other failure on the page has.
   assert.equal(sheetFailure("not_found", "no such file"), "not_found: no such file");
   assert.equal(sheetFailure("dirty_worktree", "the session has uncommitted work"), "dirty_worktree: the session has uncommitted work");
+  // A transport failure has no code, and the sheet prints its sentence without inventing a prefix for it.
+  assert.equal(sheetFailure(null, "unreachable: Error: failed to fetch"), "unreachable: Error: failed to fetch");
   assert.notEqual(sheetFailure("git_not_directory", "x"), createFailure("git_not_directory", "x"));
 });
 

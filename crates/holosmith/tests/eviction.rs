@@ -1,6 +1,6 @@
-//! The cap and eviction: a create on a full machine stops the least recently active `idle`
-//! session and takes its slot. Nothing is deleted — the victim keeps its history, its worktree path and
-//! its events — and a machine with nothing idle refuses the create with `409 cap_reached` instead.
+//! The cap and eviction: a request that needs a slot on a full machine — a create, and since ADR-0154 a resume — stops
+//! the least recently active `idle` session and takes its slot. Nothing is deleted — the victim keeps its history, its
+//! worktree path and its events — and a machine with nothing idle refuses the request with `409 cap_reached` instead.
 //!
 //! Two states are driven rather than produced: `running` and `error` have no endpoint that puts a
 //! session there (the prompt's turn runner and a container's death own them), so the tests that need
@@ -56,6 +56,16 @@ fn created_id(response: &Response) -> String {
         .as_str()
         .expect("the response names an id")
         .to_string()
+}
+
+/// One resume: a POST with no body, but with the two headers every mutating request carries.
+async fn post_resume(addr: SocketAddr, id: &str) -> Response {
+    let text = format!(
+        "POST /api/sessions/{id}/resume HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
+         Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: 0\r\n\
+         Connection: close\r\n\r\n"
+    );
+    request(addr, &text).await
 }
 
 /// The ADR-0008 envelope for `code`, all three parts asserted.
@@ -298,6 +308,69 @@ async fn two_idle_sessions_of_the_same_age_are_ordered_by_id() {
         "the tie-break is not `id ASC`: {smallest} should have gone and {other} should have stayed"
     );
     assert_eq!(row(&state, &other).status, Status::Idle);
+}
+
+#[tokio::test]
+async fn a_resume_at_the_cap_stops_the_least_recently_active_idle_session() {
+    // The resume's half of the eviction (ADR-0154): the same policy for the other request that takes a slot. The
+    // machine is full with two idle sessions, and the *later-created* one is made the older by `last_active_at` —
+    // which rules out "the oldest row" by construction, exactly as the create's own case does.
+    let dir = TempDir::new("evict-resume-lru");
+    let stub = fast_stub();
+    let state = with_stub(state_in(&dir, cap(2)), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    // A stopped session to resume: it holds no slot, so the two below can fill the cap.
+    let stopped = created_id(&post_create(served.addr, "evict-resume-stopped").await);
+    wait_status(&state, &stopped, Status::Idle).await;
+    drive(&state, &stopped, Trigger::IdleStop, Some("idle_stop")).await;
+    assert_eq!(live(&state), 0, "a stopped session holds no slot");
+
+    let older = created_id(&post_create(served.addr, "evict-resume-older").await);
+    let newer = created_id(&post_create(served.addr, "evict-resume-newer").await);
+    wait_status(&state, &older, Status::Idle).await;
+    wait_status(&state, &newer, Status::Idle).await;
+    assert_eq!(
+        live(&state),
+        2,
+        "the cap is two, so the resume finds it full"
+    );
+    age(&state, &newer, 600);
+
+    let accepted = post_resume(served.addr, &stopped).await;
+    assert_eq!(accepted.status, 202, "{}", accepted.body);
+    // The 202's row is `starting`: the eviction is the request's, and the provisioning it asks for is a task's.
+    let body: Value = serde_json::from_str(&accepted.body).expect("the answer is JSON");
+    assert_eq!(body["id"], stopped.as_str());
+    assert_eq!(body["status"], "starting", "{}", accepted.body);
+
+    // The victim is the aged session — the later-created one, made the older by `last_active_at` — and not the one that
+    // stayed recent, with the eviction's own reason.
+    assert_eq!(row(&state, &newer).status, Status::Stopped);
+    assert_eq!(
+        row(&state, &newer).status_reason.as_deref(),
+        Some("evicted")
+    );
+    assert!(
+        row(&state, &newer).stopped_at.is_some(),
+        "`stopped_at` moves with the state"
+    );
+    assert_eq!(
+        row(&state, &older).status,
+        Status::Idle,
+        "the resume evicted a session that was more recently active"
+    );
+    // Nothing was deleted: the victim's backend was asked to stop it and to snapshot its work first, and the session
+    // that stayed was not called at all.
+    wait_until("the eviction stopped the victim's backend", || {
+        lifecycle(&stub, &newer).contains(&Call::Stop)
+    })
+    .await;
+    assert_eq!(lifecycle(&stub, &newer), [Call::Snapshot, Call::Stop]);
+    assert_eq!(lifecycle(&stub, &older), []);
+    // And the target is live with the slot the victim gave up, so the machine is at the cap and not over it.
+    wait_status(&state, &stopped, Status::Idle).await;
+    assert_eq!(live(&state), 2, "the resume took a slot the eviction freed");
 }
 
 #[tokio::test]

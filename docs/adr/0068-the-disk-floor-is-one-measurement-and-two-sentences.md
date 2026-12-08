@@ -61,6 +61,11 @@ deliberately not shared: the boot's fix is "install coreutils" or "there is no d
 problem", while an operator who tapped *create* needs "free some space". ADR-0008 already says a message must
 describe its own request, and `cap_reached`/`cap_without_idle` is the same split one code over.
 
+**Amended by ADR-0154:** the `cap_reached`/`cap_without_idle` pair this paragraph reasoned from is gone. A create and a
+resume both evict now, so the cap answers one code (`cap_reached`) and one sentence for the two of them, and it
+illustrates no split any more. What D2 decides is untouched — the boot's fix and a request's fix differ, which is why
+their sentences differ — but the citation above is now a sentence that shows nothing about this decision.
+
 Two smaller consequences, both measured rather than assumed:
 
 - `DiskError::Missing` is a *variant*, not a `fail`: `doctor --quick` runs before `server deploy` has created
@@ -113,6 +118,11 @@ It is **one sentence for both requests**, and it therefore says "starts nothing"
 a create would make another session and a resume brings an existing one back, so a sentence naming a *new* session
 would describe only half its callers. That is not the `cap_reached` split — there the two requests have two
 different next steps, while item 14 gives a create and a resume one fix (free some space, or lower the key).
+
+**Amended by ADR-0154:** there is no `cap_reached` split to contrast this with any more: both requests that take a slot
+evict, and both answer one code and one sentence, because their next step is the same one — wait for a turn to end
+rather than tap again. So the contrast above is the disk floor's own: item 14 gives a create and a resume one fix, which
+is why its sentence is shared while the boot's is not.
 
 Carrying `N` is the point: the operator reading a refusal on a phone needs to know *how much* to free, and the
 boot already tells them. Until this story every `ErrorBody.message` was a `&'static str` and every constructor

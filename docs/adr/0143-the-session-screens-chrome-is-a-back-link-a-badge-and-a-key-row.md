@@ -1,5 +1,10 @@
 # The session screen's chrome is a back link, a badge and a key row
 
+**Amended by ADR-0154:** a resume is **no longer only the operator's action**. Entering a session's screen resumes a
+`stopped` or `error` session once, on this machine only, so "opening a screen is a read" no longer holds: the screen is
+an entry, and a session whose container is gone comes back because the operator arrived. The row's and the box's buttons
+stay for the press, which is what D3 decides below.
+
 **Amended by ADR-0152:** the head and the key row are gone. D1's back link, project name and state badge are no
 longer drawn, and D2's key row, its `keys.ts` and the pane seam's `blur`, `input` and `applicationCursorKeys` went
 with it, so what this ADR says about arming, arrow spellings and focus-preserving presses describes a row the screen

@@ -372,12 +372,16 @@ _Avoid_: Exit code, exit status, death, crash detection
 
 **Resume**:
 Bringing a stopped (or failed) session back under the same id: the transition table's `resume` row takes it to
-`starting`, and provisioning walks it to `idle`. It is the operator's action on a `stopped` or `error` session and a
-**row action** on the **sessions screen** — `resumeOffered` is the rule that draws the button in those two states and no
-other — because it is a request about a session whose container is gone rather than a keystroke (ADR-0143). The same
-button is in the **Box** a **session screen** draws when the session has no terminal, and the two buttons make one request
-(`main.ts`'s `postResume`): a screen that says "a resume provisions it again" is where the operator acts on it
-(ADR-0145).
+`starting`, and provisioning walks it to `idle`. It is a **row action** on the **sessions screen** — `resumeOffered` is
+the rule that draws the button in those two states and no other — and it is in the **Box** a **session screen** draws when
+the session has no terminal, and the two buttons make one request (`main.ts`'s `postResume`). Since ADR-0154 **entering**
+a session's screen is also an action: the screen resumes it once, on this machine only and not while the machine drains
+(`autoResumeOnEnter`), retries a transport failure, a `5xx` and an accepted POST whose row settled in `error` or
+`stopped` (`resumeRetry`, three POSTs at most, on a 1 s/2 s/4 s ladder whose third rung is never spent), reads the row
+after each wait to decide whether the attempt is over, watching or posting again (`resumeAfterWait`), and says what the
+machine said in a `<dialog>` when it cannot come back
+(`resumeFailure`). Its names in the server are `Trigger::Resume`, `http::sessions::resume` and `room_for_resume` for the
+slot it takes.
 _Avoid_: Restart, reopen, revive, unpause, wake
 
 **Live session**:
@@ -385,7 +389,9 @@ A session in `starting`, `idle` or `running` — the only states the cap counts.
 _Avoid_: Active session, running session, open session
 
 **Cap**:
-`max_live_sessions`: how many live sessions a machine allows at once, and never fewer than one. A create at the cap stops the least recently active `idle` session and takes its slot, and answers 409 `cap_reached` only when nothing is idle to stop; a resume at the cap refuses (ADR-0022).
+`max_live_sessions`: how many live sessions a machine allows at once, and never fewer than one. A create **and** a resume
+at the cap stop the least recently active `idle` session and take its slot, and answer 409 `cap_reached` only when nothing
+is idle to stop (ADR-0024, ADR-0154).
 _Avoid_: Limit, quota, maximum sessions
 
 **Disk floor**:
@@ -423,7 +429,7 @@ Its machine names are `quota::{Quota, DISK_QUOTA, watchable, measure, over}`, th
 _Avoid_: Disk quota (the code's word, not the concept), storage limit, per-session filesystem, hard cap
 
 **Evict**:
-Stopping the least recently active `idle` session so a create can take its slot: the row becomes `stopped` with reason `evicted` and the container is stopped, while history, worktree and events stay. "Least recently active" is `last_active_at`, and a `starting` or `running` session is never a candidate — it is live and its turn is nobody's to end. Its machine names are `Trigger::Evict`, `SessionRepository::oldest_idle` and the reason `EVICTED`.
+Stopping the least recently active `idle` session so a create or a **resume** can take its slot: the row becomes `stopped` with reason `evicted` and the container is stopped, while history, worktree and events stay. "Least recently active" is `last_active_at`, and a `starting` or `running` session is never a candidate — it is live and its turn is nobody's to end. Its machine names are `Trigger::Evict`, `SessionRepository::oldest_idle`, `http::sessions::evict_one` and the reason `EVICTED`.
 _Avoid_: Kill, delete, prune
 
 **Idle stop**:
