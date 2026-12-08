@@ -1,5 +1,9 @@
 # The session screen is the terminal alone, and a swipe is the way back
 
+**Amended by ADR-0159:** the reason below for leaving a drag outside the edge to the pane — "the terminal scrolls and
+selects under the same finger" — was wrong about the emulator. xterm 6 has no touch handling at all, so that drag
+scrolled nothing. The gesture split this ADR sets out stands unchanged, and the pane's half of it is ADR-0159's.
+
 ADR-0152 removed the session screen's own head and key row but left the page's shared header above it: the machine's
 name, its `version · role · up Ns` line, and one link per other screen. That was still chrome over a terminal — four
 lines and a rule before the first row of the agent's screen, on the phone that has least room for them — and its links

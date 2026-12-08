@@ -1,5 +1,9 @@
 # The pane's emulator is one module, in the app's own colours
 
+**Amended by ADR-0159:** the pane's interface is seven functions, not six. `wheel(ticks)` joined it so a finger's drag
+could be fed into the emulator's own scroll path — the library has no touch handling, and the DOM a wheel event has to
+reach is the library's. The seam, the module boundary and the rule that the library's types stop here are unchanged.
+
 ADR-0140 recorded a session's terminal output, gave a pane a replay, and named one thing out of scope in as many
 words: "the web app's actual pane drawing a replay (the browser half is the session screen's own ticket)". ADR-0135
 turned the session screen into a terminal and left the renderer's question open — its table's last row says real text
@@ -13,14 +17,15 @@ terminal where it used to draw the agent's prose.
 `web/src/terminal.ts` is the only file in the app that imports `@xterm/xterm`, `@xterm/addon-fit` or
 `@xterm/addon-web-links`, and the test that says so reads `web/src/` rather than trusting a reviewer
 (`the library is imported by one file, and it is the pane's`). Its surface is one entry and one interface: `open(element)`
-answers a pane, and a pane is `write(bytes)`, `onData(listener)`, `onResize(listener)`, `fit()`, `focus()`, `dispose()`.
-Nothing in that list is named after the library, and `main.ts` never sees an emulator.
+answers a pane, and a pane is `write(bytes)`, `onData(listener)`, `onResize(listener)`, `fit()`, `focus()`,
+`wheel(ticks)` (ADR-0159) and `dispose()`. Nothing in that list is named after the library, and `main.ts` never sees an
+emulator.
 
 **The constraint is that the choice stays reversible in a file rather than turning into a rewrite.** xterm.js is the
 app's first runtime dependency and it is a young one, and its alternatives speak this same API — `@xterm/headless` is
 this emulator under node, and `web/test/terminal-replay.test.ts` already drives it — so a screen's dependence on the
 library is a dependence on seven functions rather than on thirty. A successor is a change to this file and a check that
-the six functions still mean the same thing.
+the seven functions still mean the same thing.
 
 **The seam is why a node test can drive it.** `web/test/` has no DOM and the gate has no browser (ADR-0018's rule, one
 screen over), so `open` takes a second, optional argument: the emulator constructor, its two addons, a styles reader and

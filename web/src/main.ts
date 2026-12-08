@@ -113,12 +113,14 @@ import {
   type Candidate,
   type Report,
 } from "./service";
-// The pane's emulator, and the app's only import of it: every other module knows one by its six functions
+// The pane's emulator, and the app's only import of it: every other module knows one by its seven functions
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
-// The session screen's one gesture: a drag from the left edge is the way back to the list, because the screen draws no
-// header and no back link (`swipe.ts`, ADR-0153).
+// The session screen's two gestures: a drag from the left edge is the way back to the list, because the screen draws no
+// header and no back link (`swipe.ts`, ADR-0153), and a drag anywhere else is the pane's scroll, because the emulator has
+// no touch path of its own (`touchscroll.ts`, ADR-0159).
 import { onBackSwipe } from "./swipe";
+import { onTouchScroll } from "./touchscroll";
 
 type Health = {
   name: string;
@@ -2760,6 +2762,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // The gesture listens on the document, because the edge it starts at is the viewport's and this screen's box is a
   // centred column with the page's padding around it (ADR-0153).
   onBackSwipe(document, () => location.assign("/"));
+  // And the other gesture, on the box rather than the document: a drag in the pane becomes the notches a wheel would have
+  // sent, and the pane — not this screen — decides what a notch means (ADR-0159). The handle is read rather than held,
+  // because a reconnect replaces the pane under it.
+  onTouchScroll(boxScreen, (ticks) => view?.pane()?.wheel(ticks));
   // The box is decided here rather than with the nodes, for the same reason the pane opens here: a box that is not in the
   // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
   // says, so a reload and a transition go through one writer.

@@ -3,8 +3,10 @@
 // **Why a module rather than the library in `main.ts`.** xterm.js is the app's first runtime dependency, and the
 // choice is meant to stay reversible in a file rather than turn into a rewrite: the alternatives speak this same API
 // (the replay test drives `@xterm/headless`, which is this emulator under node), so the page knows a pane through
-// six functions and none of them is named after the library. `open(element)` is the entry, and the object it
-// answers is `write`, `onData`, `onResize`, `fit`, `focus`, `dispose` — the whole surface a screen needs and no more.
+// seven functions and none of them is named after the library. `open(element)` is the entry, and the object it
+// answers is `write`, `onData`, `onResize`, `fit`, `focus`, `wheel`, `dispose` — the whole surface a screen needs and no
+// more. `wheel` arrived with ADR-0159: the library has no touch path, so a finger's drag is fed in as the notches a wheel
+// would have produced, and the DOM that has to receive them is the library's own.
 //
 // **What this module does not own is the connection.** A pane's bytes arrive on the terminal channel and a close code
 // says why they stopped (ADR-0138, ADR-0140); `main.ts` owns that socket, hands this module the bytes of a recording
@@ -84,7 +86,7 @@ type ScreenTheme = {
 /**
  * One screen's terminal, and the whole of what a caller may ask of it.
  *
- * The six functions are the interface the library is kept behind: a pane is not an emulator, so nothing here names
+ * The seven functions are the interface the library is kept behind: a pane is not an emulator, so nothing here names
  * a library type and a replacement is a change to this file.
  */
 export type Pane = {
@@ -99,6 +101,14 @@ export type Pane = {
   onResize(listener: (grid: Grid) => void): void;
   /** Recompute the grid from the box. The pane does this itself on a resize; this is for a box that moved quietly. */
   fit(): void;
+  /**
+   * Scroll by `ticks` wheel notches: negative towards what came before, positive towards the newest line.
+   *
+   * A notch is the emulator's own input rather than a scroll performed here, because one notch already means two things:
+   * a scroll when the buffer has a scrollback, and an Up/Down sequence for a program on the alternate buffer. A second
+   * spelling of that rule here is a second rule to keep in agreement (ADR-0159).
+   */
+  wheel(ticks: number): void;
   focus(): void;
   dispose(): void;
 };
@@ -131,6 +141,17 @@ export type VisiblePage = {
 // its box by a cell, so a smaller cell is more columns and more rows of the agent's screen rather than a smaller picture
 // of the same one. The library's own default is 15 px, and 70% of it is 10.5 — 11 at the nearest integer.
 const CELL_FONT_PX = 11;
+
+// Where a `wheel` event has to land, innermost first. The scroll host is the element the library registers its own wheel
+// listener on — the one that scrolls a buffer with a scrollback — and it sits inside the pane's root, whose listener is
+// the alternate-buffer one (see `wheel`). The root is the fallback for a build that renames the host: less of the wheel
+// would answer, but the alternate buffer, which is the case a phone has, still would (ADR-0159).
+const SCROLL_HOST = ".xterm-scrollable-element";
+const PANE_ROOT = ".xterm";
+
+// One notch, as the emulator reads it: a line-mode delta of one. A pixel delta goes through the library's trackpad guess,
+// which needs tens of pixels before it answers a single line; a notch is one line by definition and needs no guess.
+const NOTCH = 1;
 
 /**
  * What a pane draws with.
@@ -298,6 +319,27 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
     setGrid({ cols: emulator.cols, rows: emulator.rows });
   }
 
+  // A notch goes in where the emulator's own listeners are, one event per notch: the alternate-buffer listener sends
+  // exactly one sequence per event and ignores the event's magnitude, so the count is the amount.
+  function wheel(ticks: number): void {
+    const host =
+      element.querySelector<HTMLElement>(SCROLL_HOST) ?? element.querySelector<HTMLElement>(PANE_ROOT);
+    if (host === null) {
+      return;
+    }
+    const deltaY = ticks < 0 ? -NOTCH : NOTCH;
+    for (let notch = 0; notch < Math.abs(ticks); notch += 1) {
+      host.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY,
+          deltaMode: WheelEvent.DOM_DELTA_LINE,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  }
+
   const unwatch = seam.page.watch(element, fit);
   fit();
 
@@ -313,6 +355,7 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
       resizeListeners.push(listener);
     },
     fit,
+    wheel,
     focus: () => emulator.focus(),
     dispose: () => {
       unwatch();

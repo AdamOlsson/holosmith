@@ -1,5 +1,5 @@
 // The pane's interface, driven against a stub (ADR-0142). The module is one interface over an emulator, so what a test
-// can measure without a browser is that interface and the colour rule behind it: the six functions, the grid a rotation
+// can measure without a browser is that interface and the colour rule behind it: the seven functions, the grid a rotation
 // moves, a grid read back when the fit changes nothing, the scheme a running page switches under the pane, and the
 // eighteen colours read out of the sheet in both schemes. Nothing here proves that xterm prints a character where a
 // cursor is — that is a browser fact, and the gate has no browser (ADR-0018's rule, one screen over).
@@ -415,7 +415,7 @@ test("the library is imported by one file, and it is the pane's", () => {
 });
 
 // A `Pane` is what `open` answers, and this is the assertion that an unchecked file still says so: the annotation is
-// erased by node's type stripping, and the six functions are the ones `main.ts` calls.
+// erased by node's type stripping, and the seven functions are the ones `main.ts` calls.
 test("open answers the interface, and nothing more", () => {
   const { light } = sheet();
   const { seam } = parts(640, light);
@@ -426,6 +426,74 @@ test("open answers the interface, and nothing more", () => {
     "focus",
     "onData",
     "onResize",
+    "wheel",
     "write",
   ]);
+});
+
+// node has no `WheelEvent`, and the pane builds one per notch, so the test builds the smallest thing that is one: an
+// `Event` carrying the two deltas the emulator reads plus the prototype's `preventDefault`/`stopPropagation`. A browser
+// answers with the real constructor, which is what `terminal.ts` calls.
+class StubWheelEvent extends Event {
+  static readonly DOM_DELTA_PIXEL = 0;
+  static readonly DOM_DELTA_LINE = 1;
+  static readonly DOM_DELTA_PAGE = 2;
+  readonly deltaY: number;
+  readonly deltaMode: number;
+  constructor(type: string, init: WheelEventInit = {}) {
+    super(type, init);
+    this.deltaY = init.deltaY ?? 0;
+    this.deltaMode = init.deltaMode ?? 0;
+  }
+}
+globalThis.WheelEvent ??= StubWheelEvent as unknown as typeof WheelEvent;
+
+// A box whose one answer is the emulator's scroll host, and the events dispatched at it: what a notch has to reach.
+function wheelBox(): { box: HTMLElement; sent: WheelEvent[] } {
+  const sent: WheelEvent[] = [];
+  const scrollHost = {
+    dispatchEvent: (event: Event): boolean => {
+      sent.push(event as WheelEvent);
+      return true;
+    },
+  } as unknown as HTMLElement;
+  const box = {
+    querySelector: (selector: string): HTMLElement | null =>
+      selector === ".xterm-scrollable-element" ? scrollHost : null,
+  } as unknown as HTMLElement;
+  return { box, sent };
+}
+
+// A notch is not a scroll this module performs: it is the emulator's own input, so what a test can measure is the events
+// that input is (ADR-0159).
+test("a wheel notch goes in as the emulator's own wheel event, one event per notch and signed", () => {
+  const { light } = sheet();
+  const { seam } = parts(640, light);
+  const { box, sent } = wheelBox();
+  const pane = open(box, seam);
+  pane.wheel(-2);
+  pane.wheel(1);
+  assert.deepEqual(
+    sent.map((event) => event.deltaY),
+    [-1, -1, 1],
+    "negative is towards what came before, and one event is one notch",
+  );
+  assert.deepEqual(
+    sent.map((event) => event.deltaMode),
+    [1, 1, 1],
+    "a notch is a line, not a pixel the emulator's trackpad guess would eat",
+  );
+  assert.equal(sent[0].type, "wheel");
+  assert.equal(sent[0].bubbles, true, "the pane's root hears what the scroll host hears");
+  assert.equal(sent[0].cancelable, true, "a scroll the emulator performs takes the event's default");
+  assert.equal(pane.wheel(0), undefined, "no notches is no events");
+  assert.equal(sent.length, 3);
+});
+
+test("a box with no scroll host in it is not an error, it is nothing to scroll", () => {
+  const { light } = sheet();
+  const { seam } = parts(640, light);
+  const empty = { querySelector: (): null => null } as unknown as HTMLElement;
+  const pane = open(empty, seam);
+  assert.doesNotThrow(() => pane.wheel(-3));
 });
