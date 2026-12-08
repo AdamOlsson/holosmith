@@ -51,6 +51,18 @@ release which is no longer there answers nothing and the run installs; two paths
 release whichever name reached them, so a run through `current/holosmith`, from `dist/…` or from `~/Downloads`
 classifies correctly and does not depend on which path was typed.
 
+**The bytes compared are the ones the run installs, and a run that builds only writes them in its build phase.** So a
+run that builds reads the mode **twice**: once from whatever `dist/` holds, which is what answers its first line, its
+log and whether a gate is skipped, and once when the build has written the artifact it installs. The second reading is
+not an exception to "the mode is bytes" — it is that rule applied to the file the run actually hands the machine. It
+is also what keeps a promotion from being a no-op: `dist/` holds the *previous* build's bytes, so a checkout pulled
+since the last deploy compares a stale artifact with the live release, reads `repair`, and would write the new binary
+into `dist/` while the machine goes on serving the release it already had. A second reading that changes the answer
+prints `deploy: mode: <mode>` again with its reason, because which of the four a run is, is the first thing an operator
+reads. `--binary`, `--no-build` and `--dry-run` install bytes that are final before the run starts, so they read once;
+that is also why a plain second run of an unchanged tree is still a repair: its build writes back exactly the bytes the
+live release holds.
+
 **A repair is what `install` used to promise.** The old `install` was the deploy plus the start, and its whole
 recovery story was "run it again": a second run of the same tree reported every step `satisfied` and changed nothing.
 That promise is now a mode with three phases — `build`, `preflight`, `health` — and none of them writes, switches,
@@ -81,7 +93,12 @@ The lists are the old pipelines with the verbs' logic turned inside out, and thr
   that filesystem, with `HOLOSMITH_VERIFY_IMAGE` and `HOLOSMITH_BASE_IMAGE` removed from the environment it hands over
   so the wrapper composes the image tag from the tree. A tree that does not prove itself costs the machine nothing. It
   is a **phase** rather than a wrapper around the run so its line is read like every other phase's; the gate is
-  `skipped` with its reason on a repair, a rollback and a plan, which have no candidate to prove.
+  `skipped` with its reason on a repair, a rollback and a plan, which have no candidate to prove — a repair only when
+  its bytes are final, because a repair that builds may turn out to be a promotion once the build has run, and skipping
+  the gate for that run would promote a tree nothing proved.
+- **The build is hoisted out of the lists.** It is the first phase of every mode but the rollback, so the driver runs it
+  once and then dispatches the rest, which keeps every list's words in the order the table gives them while letting the
+  mode be read again from the bytes it wrote (D2).
 - **A repair is not the upgrade's list minus things**: it is the three phases that measure a machine already holding
   these bytes — the build (an operator repairing a tree they have just pulled), the preflight, and the health poll.
 - **A rollback has no `prune`**, because it deletes no release: the release it switches to is one the tree already

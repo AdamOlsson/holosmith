@@ -555,7 +555,10 @@ the job runs the *candidate* tree's own script. Read the script's header before 
 - **The mode is bytes and no flag can force it.** `current` resolving to nothing **installs**, `current` holding
   exactly `--binary`'s (or `dist/`'s) bytes **repairs**, anything else **upgrades**; `--rollback` is the one override.
   A second run of the same tree is therefore a repair — three phases that write nothing and restart nothing — which is
-  the whole recovery procedure.
+  the whole recovery procedure. Those bytes are the ones the run **installs**, so a run that builds reads the mode again
+  once the build has written them: `dist/` before a build is the previous build's, and a checkout pulled since the last
+  deploy would otherwise read as a repair of bytes the machine does not run. That is why a promotion from the app builds
+  before it decides, and why its gate is skipped for a repair only when the repair installs bytes it did not build.
 - **The four phase lists are the contract**, and `case_deploy_install` reads them back as words:
   `install` = `build preflight images tree release switch enable linger health full`; `upgrade` = `build preflight
   images smoke drain tree release switch restart health prune`; `repair` = `build preflight health`; `rollback` =

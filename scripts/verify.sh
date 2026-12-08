@@ -66,7 +66,7 @@
 # whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
 # byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
 # container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
-# thirteen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
+# fourteen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
 # eight in a table) answered by a stand-in that records its argv, its
 # working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
 # answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
@@ -74,7 +74,11 @@
 # python3 (seven keys, the state, the gate's five fields, the `SKIP ` count at column 0, the steps against the run's own
 # phase lines, a detail that is one sentence), a drain socket the case itself probes and then never sees a connection on
 # until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
-# never half-written, and `--report` without a gate writing a repair's and a rollback's steps; the unit's bytes and the
+# never half-written, `--report` without a gate writing a repair's and a rollback's steps, and the one arm whose tree
+# builds: a `dist/` holding the *previous* build's bytes — a press of a checkout that moved since the last deploy —
+# which reads `repair` on its first line, keeps its gate because a repair that builds may be a promotion, and corrects
+# itself to `upgrade` once its own build has written the bytes it installs (a copy of the script over a stand-in
+# `scripts/build.sh`, so this tree is never built here); the unit's bytes and the
 # tree's modes are that first case's tree section, and `doctor`'s `perms` arms are `case_doctor_quick`'s), and
 # `case_deploy_ssh`: the transport — five copies over a stand-in `ssh`, five digests read back on the target, and the
 # target's own run of the same script streamed back (ADR-0078). The three service commands (`case_status`: one line per fact, with
@@ -13999,8 +14003,11 @@ PY
   run_arm() {
     local label="$1" status=0
     shift
+    # The script is this tree's, unless the arm points `HS_ARM_SCRIPT` at a copy of it: one arm needs a `repo_root` of
+    # its own (a stand-in `scripts/build.sh`), and a second copy of these three lines would be a second spelling of what
+    # one run of the script records.
     PATH="$arm_path:$PATH" HOLOSMITH_VERIFY_IMAGE="someone-elses:1.0" \
-      "$repo_root/scripts/deploy.sh" "$@" >"$machine/$label.out" 2>"$machine/$label.err" || status=$?
+      "${HS_ARM_SCRIPT:-$repo_root/scripts/deploy.sh}" "$@" >"$machine/$label.out" 2>"$machine/$label.err" || status=$?
     printf '%s\n' "$status" >"$machine/$label.status"
   }
   # The connections the recorder has seen.
@@ -14255,6 +14262,54 @@ ROWS
   assert_detail rollback "$machine/rollback.json" null
   check "$name/rollback/current" "releases/old" "$(readlink "$tree/current")"
   check "$name/rollback/gate-runs" "$seen" "$(gate_runs)"
+
+  # ---- 7. a stale `dist/` is not a repair: the mode is the bytes the run installs ------------------------
+  #
+  # The arm this case exists for, and the one no other deploy case can be: every other arm installs a `--binary` it
+  # does not build, so its bytes are final before the run starts. A press that **builds** compares `dist/` first, and
+  # `dist/` holds the *previous* build's bytes — so a checkout pulled since the last deploy used to read `repair`, skip
+  # the gate and do nothing at all: the new binary landed in `dist/` and the machine went on serving the release it
+  # already had, with the run reporting success. So the fixture is exactly that: `dist/` starts as the live release's
+  # bytes (the previous build's), a stand-in `scripts/build.sh` writes the artifact this press promotes, and the run has
+  # to say `repair` first, keep its gate, and then correct itself to `upgrade` once the build has written the bytes it
+  # installs. The script is a *copy* in a tree of its own so `repo_root`'s `scripts/build.sh` is the stand-in and the
+  # real tree is never built here.
+  mkdir -p "$machine/repo/scripts/deploy" "$machine/repo/dist/$(uname -m)-unknown-linux-musl"
+  cp -- "$repo_root/scripts/deploy.sh" "$machine/repo/scripts/deploy.sh"
+  cp -- "$repo_root/scripts/smoke.sh" "$machine/repo/scripts/smoke.sh"
+  cp -- "$repo_root"/scripts/deploy/*.in "$machine/repo/scripts/deploy/"
+  cat >"$machine/repo/scripts/build.sh" <<'SHIM'
+#!/bin/bash
+# The stand-in build: the artifact the arm names, where a build leaves one.
+set -euo pipefail
+dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+install -d -m 0755 -- "$dir/dist/$(uname -m)-unknown-linux-musl"
+install -m 0755 -- "$HS_BUILD_SRC" "$dir/dist/$(uname -m)-unknown-linux-musl/holosmith"
+SHIM
+  chmod 0755 -- "$machine/repo/scripts/deploy.sh" "$machine/repo/scripts/smoke.sh" "$machine/repo/scripts/build.sh"
+  cp -- "$tree/releases/old/holosmith" "$machine/repo/dist/$(uname -m)-unknown-linux-musl/holosmith"
+  seen="$(gate_runs)"
+  export HS_ARM_SCRIPT="$machine/repo/scripts/deploy.sh" HS_BUILD_SRC="$artifact"
+  run_arm stale-dist --root "$tree" --config "$config" --role hub --wait 10s --with-gate \
+    --report "$machine/stale-dist.json"
+  unset HS_ARM_SCRIPT HS_BUILD_SRC
+  check "$name/stale-dist/exit" 0 "$(cat "$machine/stale-dist.status")"
+  # The first line is the reading from `dist/`'s bytes, which is the repair the run found — and the second reading, the
+  # one it acts on, is the `upgrade` the build made it.
+  check "$name/stale-dist/mode" "deploy: mode: repair" "$(sed -n '1p' "$machine/stale-dist.out")"
+  check "$name/stale-dist/corrected" 1 \
+    "$(grep -c '^deploy: mode: upgrade (the artifact this run built is not the bytes' "$machine/stale-dist.out" || true)"
+  # The gate a repair used to skip: a repair that builds may be a promotion, so its gate runs.
+  check "$name/stale-dist/gate" 1 "$(grep -c '^deploy: gate: ok' "$machine/stale-dist.out" || true)"
+  check "$name/stale-dist/gate-runs" $((seen + 1)) "$(gate_runs)"
+  check "$name/stale-dist/build" 1 "$(grep -c '^deploy: build: changed' "$machine/stale-dist.out" || true)"
+  # And the run is the upgrade's from the build on, not the repair's three phases: the promoted binary is switched to.
+  check "$name/stale-dist/phases" \
+    "preflight images smoke drain tree release switch restart health prune" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$machine/stale-dist.out" | tail -n +3 | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/stale-dist/current" "releases/$("$artifact" version | sed -n 's/^git_tag //p')" \
+    "$(readlink "$tree/current")"
+  assert_report stale-dist "$machine/stale-dist.json" live verified 0 2
 
   kill "$extra_pid" 2>/dev/null || true
   wait "$extra_pid" 2>/dev/null || true

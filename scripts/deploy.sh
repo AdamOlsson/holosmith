@@ -11,8 +11,11 @@
 # The mode is decided by **bytes**, and no flag can force it: a run whose `current` resolves to nothing installs, one
 # whose `current` holds exactly this binary repairs, and anything else upgrades. So a run through `current/holosmith`,
 # from `dist/…` or from `~/Downloads` classifies correctly, and a second run of the same bytes is a repair rather than
-# an install over itself. `--rollback` is the one override: it is the machine asking to go back, so no artifact is
-# compared and nothing is installed.
+# an install over itself. **Those bytes are the ones this run installs**, which a run that builds only writes in its
+# build phase — so such a run reads the mode twice: the build phase's own line comes first, then the reading the run
+# acts on, and a build that wrote something other than what `dist/` held (the previous build's bytes) says the run is a
+# promotion and not a repair of the tree it found. `--rollback` is the one override: it is the machine asking to go
+# back, so no artifact is compared and nothing is installed.
 #
 # A run prints one line per phase, `deploy: <phase>: <ok|changed|skipped|failed>`, after `deploy: mode: <mode>`, and
 # the first `failed` ends the run. Which phases a mode has is the contract:
@@ -29,7 +32,9 @@
 # nothing — no smoke run, no drain, nothing written or switched. It is a phase rather than a wrapper around
 # the run so its line is read like every other phase's, and it is what a promotion started from the browser has instead
 # of a human's `--acknowledge-review` (ADR-0110 D2). The word stays one of the four because the four are this header's
-# contract; the verdict is in the line's sentence and in the report.
+# contract; the verdict is in the line's sentence and in the report. A repair, a rollback and a plan promote nothing, so
+# the phase is `skipped` with that sentence — a repair only when the bytes are final: a repair that builds may turn out
+# to be a promotion once the build has run, and skipping the gate for it would promote an unproven tree.
 #
 # `ok` is a phase that found nothing to do, `changed` one that did something, `skipped` one that did not run or could
 # not finish its own work — the sentence on the line says which of the two, and never leaves the reader to guess — and
@@ -918,19 +923,37 @@ log="$data/deploy.log"
 # nothing — which is an install, because that machine has no binary to run. `cmp` is the repair test and the only one:
 # two paths holding the same bytes are one release whichever name reached them.
 #
+# **The bytes are the ones this run installs, and a run that builds only writes them in its build phase** — so a run
+# that builds reads the mode **twice**: once here, from whatever `dist/` holds (which is the *previous* build's bytes,
+# and is what answers the first line, the log and whether a gate is skipped), and once when `phase_build` has written
+# the bytes this run installs. Without the second reading a tree pulled since the last deploy compares a stale `dist/`
+# with the live release, reads `repair`, and does nothing at all: the new binary lands in `dist/` and the machine goes
+# on serving the release it already had. `decide_mode` is that one classification and the driver is its only second
+# caller, so the rule is still one `cmp` and not two spellings of it.
+#
 # `--rollback` is the one mode no byte decides: the machine is being asked to go back, so nothing is compared and
 # nothing is installed. It still reads the tree's own bytes — `resolve_rollback` below — because which release is live
 # and which one is behind it are facts about the tree.
 live="$(readlink -f -- "$root/current/holosmith" 2>/dev/null || true)"
-if [ "$rollback" = 1 ]; then
-  mode=rollback
-elif [ -z "$live" ]; then
-  mode=install
-elif [ -f "$bin" ] && cmp -s -- "$live" "$bin"; then
-  mode=repair
-else
-  mode=upgrade
+# Whether `$bin` holds the bytes this run installs, or the file a build is about to overwrite: `--binary` names a file
+# and `--no-build` installs the one `dist/` already holds, so both are final; a plan builds nothing; every other run
+# rebuilds `dist/`, which is the one case where the answer below can be out of date.
+builds=0
+if [ -z "$binary_flag" ] && [ "$build" = 1 ] && [ "$dry_run" = 0 ]; then
+  builds=1
 fi
+decide_mode() {
+  if [ "$rollback" = 1 ]; then
+    mode=rollback
+  elif [ -z "$live" ]; then
+    mode=install
+  elif [ -f "$bin" ] && cmp -s -- "$live" "$bin"; then
+    mode=repair
+  else
+    mode=upgrade
+  fi
+}
+decide_mode
 
 # ---- the log --------------------------------------------------------------------------------------
 #
@@ -1160,8 +1183,13 @@ phase_gate() {
   fi
   case "$mode" in
     repair)
-      say gate skipped "a repair writes nothing and restarts nothing, so there is no candidate for a gate to prove: this run measures the bytes the tree already holds"
-      return 0
+      # A repair's bytes are the live release's — but only a run that does not rebuild them knows that: a run that builds
+      # compares the *previous* build's `dist/`, and a build that writes something else makes this a promotion, which is
+      # the one thing a press must not have skipped its gate for. `builds` is the classification's answer to that.
+      if [ "$builds" = 0 ]; then
+        say gate skipped "a repair writes nothing and restarts nothing, so there is no candidate for a gate to prove: this run measures the bytes the tree already holds"
+        return 0
+      fi
       ;;
     rollback)
       say gate skipped "a rollback promotes nothing: it switches \`current\` to a release this tree already holds, and the gate is the proof a candidate passes before it is made live"
@@ -2243,17 +2271,36 @@ phase_full() {
 #
 # `--with-gate` leads, before any mode's own list: nothing about the machine is asked until the candidate tree has proven
 # itself, and a gate that does not verify ends the run here (ADR-0110 D2).
+#
+# **The build then runs once, outside the lists, and the mode is read again from what it wrote.** `build` is the first
+# phase of every mode but the rollback, so hoisting it here keeps every list's words in the order the header's table
+# gives them, and the second reading is what makes a run that builds honest about which of the three it is: `$bin` was
+# `dist/`'s *previous* build until this phase wrote it, and a tree pulled since the last deploy would otherwise read as a
+# repair of bytes the machine does not run. A reading that changes the answer says so on its own line, because which of
+# the four this run is, is the first question an operator has.
 if [ "$with_gate" = 1 ]; then
   phase_gate
 fi
+if [ "$mode" != rollback ]; then
+  phase_build
+fi
+if [ "$builds" = 1 ]; then
+  mode_before_build="$mode"
+  decide_mode
+  if [ "$mode" != "$mode_before_build" ]; then
+    if [ "$mode" = repair ]; then
+      note "deploy: mode: $mode (the artifact this run built is the bytes \`current\` resolves to, so it measures the tree it found rather than promoting anything)"
+    else
+      note "deploy: mode: $mode (the artifact this run built is not the bytes \`current\` resolves to, so it promotes rather than repairing the tree it found: \`dist/\` held a previous build's bytes when the run classified itself)"
+    fi
+  fi
+fi
 case "$mode" in
   repair)
-    phase_build
     phase_preflight
     phase_health
     ;;
   upgrade)
-    phase_build
     phase_preflight
     phase_images
     phase_smoke
@@ -2275,8 +2322,7 @@ case "$mode" in
     phase_restart
     phase_health
     ;;
-  *)
-    phase_build
+  install)
     phase_preflight
     phase_images
     phase_tree
