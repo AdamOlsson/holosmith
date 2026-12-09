@@ -135,6 +135,15 @@ body {
   overflow: hidden;
 }
 
+/* A double tap on this surface is nothing, not a zoom (ADR-0161). `manipulation` is the one value that takes only that
+   gesture away: the page still pans and pinches, and the delay a browser holds a tap for in case a second one is coming
+   goes with it. It is on every element rather than on the root because a browser intersects the value down from the one
+   that was touched, and the list's scroller and the terminal's pane each own a gesture of their own — neither asks for
+   the zoom this takes away. */
+* {
+  touch-action: manipulation;
+}
+
 /* The shell: one column, the height of the visible page, with the device's own insets as its padding so neither the
    notch nor the home indicator sits over a row of text or a button. */
 #app {
@@ -176,8 +185,18 @@ body {
   display: block;
 }
 
+/* The mark and the wordmark are one link home (ADR-0161), so the bar's own gap is repeated inside it: the mark sits the
+   same 10 px from the wordmark it did when the two were siblings, and the pair is one tap target rather than two. */
+.brand-link {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: inherit;
+}
+
 .brand-name {
-  margin: 0;
   font-family: var(--sans);
   font-size: 17px;
   font-weight: 600;

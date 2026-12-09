@@ -17,6 +17,7 @@ import {
   DEFAULT_THINKING,
   DELETE_LABEL,
   DELETE_TITLE,
+  HOME_PATH,
   KEEP_LABEL,
   LIVE_STATES,
   LOCAL_HOST,
@@ -309,8 +310,22 @@ const SPINNER: Glyph = { box: "0 0 12 12", stroke: 1.6, d: "M6 1a5 5 0 1 1-5 5" 
 
 // Every screen but the session screen draws this: the mark, the wordmark, the version this machine runs, and the gear
 // whose one item is the update screen. The session screen draws nothing (ADR-0153) — it is the terminal.
+//
+// **The mark and the wordmark are one link home** (ADR-0161). The bar is on the sessions screen and on the update screen
+// alike, and the second one is a page an operator opens and then wants out of: the gear's menu has no second item, and
+// the browser's back button may have nothing behind it.
 function appBar(health: Health): HTMLElement {
   const bar = make("header", "app-bar");
+
+  const home = document.createElement("a");
+  home.className = "brand-link";
+  home.href = HOME_PATH;
+  home.addEventListener("click", (event) => {
+    // A press on the bar of the screen it leads to is a noop rather than a second read of the list underneath it.
+    if (location.pathname === HOME_PATH) {
+      event.preventDefault();
+    }
+  });
 
   const brand = document.createElement("img");
   brand.className = "brand";
@@ -319,7 +334,9 @@ function appBar(health: Health): HTMLElement {
   brand.width = 36;
   brand.height = 36;
 
-  const name = make("p", "brand-name", "Holosmith");
+  const name = make("span", "brand-name", "Holosmith");
+  home.append(brand, name);
+
   const version = make("span", "version", health.version);
 
   const gearWrap = make("div", "gear-wrap");
@@ -369,7 +386,7 @@ function appBar(health: Health): HTMLElement {
   });
 
   gearWrap.append(gear, menu);
-  bar.append(brand, name, version, make("span", "app-bar-spacer"), gearWrap);
+  bar.append(home, version, make("span", "app-bar-spacer"), gearWrap);
   return bar;
 }
 

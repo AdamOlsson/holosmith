@@ -487,6 +487,13 @@ export function sessionActionPath(host: string, id: string, action: string): str
   return `${sessionPath(host, id)}/${action}`;
 }
 
+// The sessions screen's address, and the app bar's mark's way home (ADR-0161).
+//
+// `/` is the list: `main.ts`'s `show()` draws this screen for every path that is neither one session's nor the update
+// screen's, and the server answers the app shell for all of them (ADR-0007) — so this is the one address every other
+// address falls back to, and the one the bar can link to without knowing which screen it was drawn over.
+export const HOME_PATH = "/";
+
 // Where a session's page is. `/sessions/<id>` is this machine's, and `/hosts/<host>/sessions/<id>` is another
 // machine's — the API's own prefix, one level out: the address bar names whose session the operator is looking at,
 // a reload lands on the same machine's terminal, and a forwarded call has a path built the same way.
