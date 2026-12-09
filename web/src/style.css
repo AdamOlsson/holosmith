@@ -1,331 +1,961 @@
 /* The emulator's own structural stylesheet — the box the DOM renderer draws its rows into — carried beside the app's,
-   because it is CSS and because the app's colours are applied by `terminal.ts` rather than copied here (ADR-0142). */
+   because it is CSS and because the app's colours are applied by `terminal.ts` rather than copied here (ADR-0142).
+   It is the file's first statement, which `@import` requires: every rule below is the app's own. */
 @import "@xterm/xterm/css/xterm.css";
 
+/* The app's one stylesheet: the palette, the app bar, the sessions screen, the two sheets, the update screen, and the
+   session screen's terminal (whose colours the emulator reads out of these same variables — `terminal.ts`'s `Styles`).
+
+   The three faces are vendored under `public/fonts` and self-hosted: the app is served out of the binary and a session
+   has no network, so a font from a CDN is a font that never arrives. Latin only, the weights the design uses, and
+   `font-display: swap` so a slow first paint is text in a fallback rather than no text at all. */
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/manrope-600.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/manrope-700.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/inter-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/inter-600.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-400.woff2") format("woff2");
+}
+
 :root {
-  color-scheme: light dark;
-  font-family: ui-sans-serif, system-ui, sans-serif;
+  color-scheme: dark;
+  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
   line-height: 1.5;
+
+  /* The palette. A dark screen and one of it: the app is read on a phone, often in a dark room, and the design it was
+     drawn from is this one surface. Surfaces are the navy steps, text is the two inks, and colour is spent on the one
+     action, the five session marks and the danger button. */
+  --paper: #00021c;
+  --card: #0a1130;
+  --card-raised: #10193c;
+  --log: #050a1e;
+  --hover: #121b3d;
+  --line: #1b2547;
+  --line-bright: #2a3768;
+  --ink: #e8edfb;
+  --ink-muted: #98a5c8;
+  --ink-dim: #6b7799;
+  --ink-faint: #4c5680;
+  --action: #0e7efd;
+  --on-action: #00081a;
+  --danger-button: #ff5f6d;
+
+  /* The session marks: five colours a row is given by its id rather than by its state, so two sessions are told
+     apart at a glance and the colour means nothing on its own (`copy.ts`'s `dotIndex`). */
+  --dot-0: #fe7c16;
+  --dot-1: #6b7799;
+  --dot-2: #ff5f6d;
+  --dot-3: #0e7efd;
+  --dot-4: #3ddc97;
+
+  /* The three faces: Manrope for names and headings, Inter for everything read as prose or pressed, JetBrains Mono for
+     the machine's own facts — a version, a host, a commit, a log. */
+  --sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --ui: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
 
   /* The screen's eighteen colours: the sixteen ANSI slots and the ink and paper they are drawn on. `terminal.ts` maps
      these names onto the emulator's theme, so a terminal and a session list are one product and the mapping exists
-     once; the dark scheme below overrides the same eighteen names rather than restating the rule. `--mono` is here for
-     the same reason — a cell's width is a font fact the emulator has to be told — and `--danger` reads an ANSI slot
-     rather than naming a nineteenth colour. */
-  --mono: ui-monospace, monospace;
-  --screen-ink: #23201c;
-  --screen-paper: #fbfaf6;
-  --ansi-black: #2f2b26;
-  --ansi-red: #b3261e;
-  --ansi-green: #1c6b3f;
-  --ansi-yellow: #7a5a00;
-  --ansi-blue: #1f5aa0;
-  --ansi-magenta: #823d8c;
-  --ansi-cyan: #0d6570;
-  --ansi-white: #6f6a63;
-  --ansi-bright-black: #8a847c;
-  --ansi-bright-red: #d03a2f;
-  --ansi-bright-green: #237a4e;
-  --ansi-bright-yellow: #946c00;
-  --ansi-bright-blue: #2f6cb8;
-  --ansi-bright-magenta: #9c52a8;
-  --ansi-bright-cyan: #167c88;
-  --ansi-bright-white: #46423c;
+     once; `--mono` is here for the same reason — a cell's width is a font fact the emulator has to be told — and
+     `--danger` reads an ANSI slot rather than naming a nineteenth colour. */
+  --screen-ink: var(--ink);
+  --screen-paper: var(--paper);
+  --ansi-black: #1b2547;
+  --ansi-red: #ff5f6d;
+  --ansi-green: #3ddc97;
+  --ansi-yellow: #e0b341;
+  --ansi-blue: #6fa9ff;
+  --ansi-magenta: #c79bff;
+  --ansi-cyan: #6ee7e0;
+  --ansi-white: #98a5c8;
+  --ansi-bright-black: #4c5680;
+  --ansi-bright-red: #ff8b91;
+  --ansi-bright-green: #6ff0b6;
+  --ansi-bright-yellow: #f0cf7a;
+  --ansi-bright-blue: #a8cdff;
+  --ansi-bright-magenta: #e0c1ff;
+  --ansi-bright-cyan: #99e6ec;
+  --ansi-bright-white: #e8edfb;
   --danger: var(--ansi-red);
-}
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --screen-ink: #e6e3dd;
-    --screen-paper: #14161a;
-    --ansi-black: #3b4048;
-    --ansi-red: #ff7b70;
-    --ansi-green: #6fd08c;
-    --ansi-yellow: #e0b341;
-    --ansi-blue: #7cb4ff;
-    --ansi-magenta: #d99cff;
-    --ansi-cyan: #5fd3dd;
-    --ansi-white: #c9c5bd;
-    --ansi-bright-black: #8f96a1;
-    --ansi-bright-red: #ff9d94;
-    --ansi-bright-green: #96e3ae;
-    --ansi-bright-yellow: #f0cf7a;
-    --ansi-bright-blue: #a8cdff;
-    --ansi-bright-magenta: #e8c1ff;
-    --ansi-bright-cyan: #99e6ec;
-    --ansi-bright-white: #f4f1ea;
-  }
+  /* The screen's column. A phone's screen is the column and a wider window centres it: the app is one list and one
+     terminal, and a list stretched across a desktop is a line of text a reader loses their place in. */
+  --column: 27.5rem;
 }
 
 /* The page is the screen: `height` is the *visible* page rather than the layout viewport, because a phone's on-screen
    keyboard shrinks only the former and a terminal under the keyboard is a grid taller than the screen (ADR-0142).
-   `terminal.ts` writes the number and `100dvh` — the dynamic viewport — is the answer for a browser that cannot say, so
-   a session's pane is not sized under a phone's own toolbar. The padding is the device's insets, so neither the notch
-   nor the home indicator sits over a row of text. */
+   `terminal.ts` writes the number and `100dvh` — the dynamic viewport — is the answer for a browser that cannot say. */
+html,
 body {
-  margin: 0;
-  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
-    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
-  box-sizing: border-box;
-  height: var(--screen-visible-height, 100dvh);
-  background: var(--screen-paper);
-  color: var(--screen-ink);
+  height: 100%;
 }
 
-/* No page-level scroll on the session screen (ADR-0143 D1): the terminal scrolls its own scrollback, and a page that
-   also moved under a finger already scrolling the pane is two scrollers for one gesture. `:has` rather than a class the
-   screen sets, because every other screen *is* a document that scrolls: a class left on `body` by a screen that forgot
-   to remove it is a bug that only shows up on the screen after it. */
-body:has(> #app > .session-screen) {
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  /* No page-level scroll: every screen scrolls its own list or its own terminal, and two scrollers for one gesture is
+     the bug `terminal.ts` and `swipe.ts` both exist to avoid (ADR-0143, ADR-0153). */
   overflow: hidden;
 }
 
-/* A column, so that the one screen whose body is a terminal can take what the chrome leaves. Every other screen is a
-   document that grows downward, which is what `flex: none` on its children says: a block is sized by its content and
-   the page scrolls under it. */
-main {
-  max-width: 32rem;
+/* The shell: one column, the height of the visible page, with the device's own insets as its padding so neither the
+   notch nor the home indicator sits over a row of text or a button. */
+#app {
+  box-sizing: border-box;
+  height: var(--screen-visible-height, 100dvh);
+  max-width: var(--column);
   margin: 0 auto;
-  height: 100%;
-  min-height: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 
-main > * {
+/* One screen fills the column: a fixed app bar, a body that scrolls, and whatever the screen pins to its bottom. */
+.screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ---- the app bar ------------------------------------------------------------------------------ */
+
+/* The design's header: the mark, the wordmark, the version, and the gear. It costs no height of its own beyond its
+   content, so the screens under it are the ones that scroll. */
+.app-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 10px;
+}
+
+.brand {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  display: block;
+}
+
+.brand-name {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  color: var(--ink);
+}
+
+/* The version, in the mono face because it is a fact about the machine rather than a word: one pill, and the same
+   value `/api/health` answers. */
+.version {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--ink-muted);
+}
+
+.app-bar-spacer {
+  flex: 1;
+}
+
+/* The gear and its menu. The button is the design's 34-pixel square; the menu is absolutely positioned under it, so
+   the bar keeps its height whatever the menu says. */
+.gear-wrap {
+  position: relative;
   flex: none;
 }
 
-h1 {
-  font-size: 1.5rem;
-  margin: 0;
+.gear {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
 }
 
-h2 {
-  font-size: 1.125rem;
-  margin: 0 0 0.5rem;
+.gear[aria-expanded="true"] {
+  border-color: var(--line-bright);
+  background: var(--card-raised);
 }
 
-.machine {
-  border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  padding-bottom: 0.5rem;
-  margin-bottom: 1.5rem;
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 198px;
+  padding: 6px;
+  border: 1px solid var(--line-bright);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
 }
 
-.meta {
-  margin: 0.125rem 0 0;
-  font-size: 0.875rem;
-  opacity: 0.7;
-}
-
-/* One link per other screen, so they need separating: four screens mean three links and two adjacent
-   link texts with nothing between them read as one word. */
-.machine-nav {
+.menu-item {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.75rem;
-  margin-top: 0.25rem;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-family: var(--ui);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
 }
 
-section {
-  margin-bottom: 2rem;
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--hover);
 }
+
+.menu-item svg {
+  color: var(--ink-muted);
+}
+
+/* ---- the eyebrow, and the body each screen scrolls -------------------------------------------- */
+
+.eyebrow {
+  flex: none;
+  margin: 0;
+  padding: 2px 16px 6px;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.88px;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---- the sessions screen ---------------------------------------------------------------------- */
 
 .session-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 16px;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
-/* One row: a column of facts and the trash button at its far right (ADR-0133). The button is the row's own
-   sibling and never the link's child, so a tap on the row reads and a tap on the glyph deletes. */
+/* One row: the session's own card, the mark that tells it apart, and the trash at its far right. The link fills the
+   row and the button is its **sibling** — a button inside an `<a>` is invalid nesting and the tap would navigate —
+   which is what keeps a mis-tap on the row a read rather than a delete. */
 .session {
   display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 0.5rem;
-  padding: 0.75rem;
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 0.5rem;
-  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
 }
 
-/* What the row was before the button arrived: the head, the facts, the step and the retention line. `min-width: 0`
-   is what lets a long id wrap inside the column instead of widening the row past a phone's screen. */
-.session-main {
+.session-link {
   flex: 1;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-/* The row's delete. `margin-left: auto` pins it to the far right, the square is the smallest target that is not
-   a mis-tap under a thumb, and `currentColor` is what makes the glyph follow the row's own colour in either
-   theme. The ring below is the app's first `:focus-visible` treatment: a keyboard operator had nothing to see. */
-.session-delete {
-  flex: none;
-  margin-left: auto;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  padding: 0;
-  border: 0;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: inherit;
-  opacity: 0.7;
-  cursor: pointer;
-}
-
-.session-delete:hover {
-  opacity: 1;
-}
-
-.session-delete:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-
-.session-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.project {
-  font-weight: 600;
-}
-
-.state {
-  font-size: 0.875rem;
-  opacity: 0.8;
-  text-align: right;
-}
-
-/* The session screen's facts row is gone (ADR-0150), and this is the *list* row's: the id, the model and when the
-   session was last active, in one dimmed line under the row's head. */
-.session-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.75rem;
-  font-size: 0.875rem;
-  opacity: 0.8;
-}
-
-.id {
-  font-family: ui-monospace, monospace;
-}
-
-.step,
-.retention {
-  font-size: 0.875rem;
-  opacity: 0.8;
-}
-
-.empty {
-  opacity: 0.7;
-}
-
-form {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.field-name {
-  font-size: 0.875rem;
-  opacity: 0.7;
-}
-
-input[type="text"] {
-  font: inherit;
-  padding: 0.625rem 0.75rem;
-  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
-  border-radius: 0.375rem;
-  background: transparent;
-  color: inherit;
-}
-
-.checkbox {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-height: 44px;
-}
-
-.checkbox input {
-  width: 1.25rem;
-  height: 1.25rem;
-  margin: 0;
-}
-
-button {
-  font: inherit;
-  font-weight: 600;
-  min-height: 44px;
-  padding: 0 1rem;
-  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
-  border-radius: 0.375rem;
-  background: transparent;
-  color: inherit;
-}
-
-button:disabled {
-  opacity: 0.5;
-}
-
-.error {
-  color: var(--danger);
-}
-
-
-/* The session screen: the terminal, and the chrome around it (ADR-0143). */
-.session-link {
+  gap: 12px;
   color: inherit;
   text-decoration: none;
 }
 
-.session-link:hover .project {
-  text-decoration: underline;
-}
-
-/* The way back to the sessions screen on the screen a machine did not answer for: `awayScreen` keeps it because that
-   page has no terminal and no other exit. It is 44 pixels tall because a thumb on a phone is the hand it is hit with,
-   it does not shrink at all — a squeezed link wraps into two lines of escape text — and it keeps its place in the head. */
-.back {
-  display: inline-block;
+/* The mark: an eight-pixel square with a four-pixel radius, in the colour this session's id gave it. */
+.dot {
   flex: none;
-  white-space: nowrap;
-  min-height: 44px;
-  line-height: 44px;
-  color: inherit;
-  font-size: 0.875rem;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--dot-1);
 }
 
-/* The session screen is the one screen whose body is a terminal, so it is a column of fixed chrome with a single
-   flexible row: the pane. `flex: 1` on the screen and `min-height: 0` on both the screen and the pane are what give
-   the emulator a definite height it can *lose* — a canvas sized in pixels never shrinks itself, so the one thing the
-   fit needs from the layout is a box that is already smaller than the screen's content (ADR-0142). It is the page
-   rather than a section in a document, so it keeps none of `section`'s bottom margin: the pane is what the screen has
-   (ADR-0153). */
+.session[data-dot="0"] .dot {
+  background: var(--dot-0);
+}
+
+.session[data-dot="1"] .dot {
+  background: var(--dot-1);
+}
+
+.session[data-dot="2"] .dot {
+  background: var(--dot-2);
+}
+
+.session[data-dot="3"] .dot {
+  background: var(--dot-3);
+}
+
+.session[data-dot="4"] .dot {
+  background: var(--dot-4);
+}
+
+.session-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.session-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-name {
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.33;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The machine, the state and how long ago: one mono line, because each part is a fact rather than a sentence. */
+.session-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.36;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The trash: a 44-pixel tap area around the design's 30-pixel ring, because the ring is what is drawn and the target
+   is what a thumb has to hit. */
+.session-delete {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.delete-ring {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.session-delete:hover .delete-ring {
+  border-color: var(--line-bright);
+  color: var(--ink);
+}
+
+/* A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal.
+   The row is the sentence's home because the row is what stays until the next read (ADR-0133 D4). */
+.row-notice {
+  flex-basis: 100%;
+  margin: 0 0 4px 20px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-dim);
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 14px;
+  color: var(--ink-dim);
+}
+
+.notice {
+  margin: 8px 16px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-dim);
+}
+
+.error {
+  margin: 8px 16px 0;
+  font-size: 13px;
+  color: var(--danger);
+}
+
+/* The bottom bar: the two actions that belong to the machine rather than to a session, and the one the screen is
+   for. It is the screen's last row, so the list scrolls under it and a phone's own bottom inset is its padding. */
+.bar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px max(20px, env(safe-area-inset-bottom));
+}
+
+.bar-row {
+  display: flex;
+  gap: 8px;
+}
+
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  font-family: var(--ui);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:disabled {
+  cursor: default;
+}
+
+/* The two silent ones: a bordered button the same height as the primary, each half the row. */
+.button-quiet {
+  flex: 1;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.button-quiet svg {
+  color: var(--ink-muted);
+}
+
+.button-primary {
+  width: 100%;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 16px;
+}
+
+.button-primary:disabled {
+  opacity: 0.5;
+}
+
+.button-danger {
+  width: 100%;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--danger-button);
+  color: var(--on-action);
+  font-size: 15px;
+}
+
+.button-secondary {
+  width: 100%;
+  height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.button-small {
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line-bright);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+select:focus-visible,
+input:focus-visible,
+button:focus-visible,
+.menu-item:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+/* ---- the sheets -------------------------------------------------------------------------------- */
+
+/* A native `<dialog>`: `showModal()` brings the focus trap, Escape and the top layer with no dependency, and these
+   rules are the sheet — the design's bottom sheet, the width of the column, with the device's bottom inset as its
+   padding. `::backdrop` dims the screen behind it rather than hiding it: the sessions are still readable. */
+.sheet-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  width: 100%;
+  max-width: var(--column);
+  max-height: calc(var(--screen-visible-height, 100dvh) - 2rem);
+  overflow-y: auto;
+  padding: 10px 16px max(20px, env(safe-area-inset-bottom));
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 20px 20px 0 0;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.sheet-dialog::backdrop {
+  background: rgb(0 2 28 / 0.65);
+}
+
+.sheet-dialog[open] {
+  animation: sheet-up 0.18s ease-out;
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(12%);
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-dialog[open] {
+    animation: none;
+  }
+}
+
+/* The grab handle: the design's one sign that the panel came from the bottom of the screen. */
+.sheet-handle {
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 10px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sheet-title {
+  margin: 0;
+  font-family: var(--ui);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.41;
+  color: var(--ink);
+}
+
+.sheet-sentence {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.43;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+/* One labelled control: the eyebrow, then the field itself. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field-name {
+  font-family: var(--ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.88px;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+/* A picker is the field, the chevron is the control's own: one background image rather than a second element, so the
+   tap target stays the whole 44-pixel row. */
+select {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 36px 0 12px;
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: var(--paper);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='8' viewBox='0 0 14 8' fill='none' stroke='%236b7799' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5 7 7l6-5.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 15px;
+  font-weight: 400;
+}
+
+select:disabled {
+  opacity: 0.5;
+}
+
+/* The three thinking levels, as one control: a row of pills in a well, with the chosen one filled. Real radios under
+   the pills, so a keyboard gets arrow keys and one tab stop out of the platform rather than out of a listener. */
+.thinking {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.thinking label {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink-muted);
+  font-family: var(--ui);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.thinking input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.thinking label:has(input:checked) {
+  background: var(--action);
+  color: var(--on-action);
+}
+
+.thinking label:has(input:focus-visible) {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+/* Internet access: the box, its name, and the sentence that says what a box with no tick means. */
+.check {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.check input {
+  grid-row: 1 / span 2;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  appearance: none;
+  border: 2px solid var(--ink-dim);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.check input:checked {
+  border-color: var(--action);
+  background-color: var(--action);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14' fill='none' stroke='%2300081a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 7.5 5.5 10.5 11.5 4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.check input:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+.check-name {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.check-hint {
+  font-size: 12px;
+  line-height: 1.33;
+  color: var(--ink-dim);
+}
+
+/* ---- the update screen ------------------------------------------------------------------------- */
+
+.update-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 16px 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+/* The card's own eyebrow: the machine's vocabulary in the machine's face, dimmer than the screen's own. */
+.card-eyebrow {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.card-rule {
+  height: 2px;
+}
+
+.running-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.running-version {
+  font-family: var(--sans);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  color: var(--ink);
+}
+
+.running-facts {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.candidate-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.candidate-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.candidate-source .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--dot-0);
+}
+
+.press-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.update-button {
+  flex: none;
+  width: 140px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 15px;
+}
+
+.update-button:disabled {
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+.press-note {
+  flex: 1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-muted);
+}
+
+.status {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.23;
+  color: var(--ink);
+}
+
+.spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--action);
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+.screen-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-dim);
+}
+
+/* The run's own lines: the log's own breaks, the machine's own face, and never parsed as markup. */
+.log-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--log);
+}
+
+.log-eyebrow {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.log-lines {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The report's `detail` is the run's own composed sentence for its ending — never a child's tail — and a failure's
+   block carries the log's path under it. */
+.update-detail {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.update-foot {
+  flex: none;
+  margin: 0;
+  padding: 0 16px max(20px, env(safe-area-inset-bottom));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-dim);
+}
+
+/* ---- the session screen: the terminal ---------------------------------------------------------- */
+
+/* The session screen is the whole column and draws no app bar (ADR-0153): it is the terminal, and a drag from the left
+   edge is the way back. A column of fixed chrome with one flexible row, so the emulator has a definite height it can
+   *lose* — a canvas sized in pixels never shrinks itself (ADR-0142). */
 .session-screen {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  margin-bottom: 0;
+  padding: 0 16px max(8px, env(safe-area-inset-bottom));
 }
 
 .session-screen > * {
@@ -333,18 +963,8 @@ button:disabled {
 }
 
 /* The pane's box, and the paper the terminal is drawn on: the palette's, so the screen around it and the screen inside
-   it are one surface. `overflow: hidden` is the box's own promise that the grid fits in it rather than spilling over
-   the screen.
-
-   The floor is the pane's, and it is what the chrome above yields to rather than the other way round: `12rem` is a
-   desktop's minimum and `25vh` is the same claim on a phone, where the chrome above has already taken most of a
-   375-pixel-tall landscape screen. Without it the pane is the child that absorbs the whole deficit —
-   `flex: 1; min-height: 0` resolves to nothing once its siblings fill the column — and a phone would draw a clipped
-   empty box with the chrome keeping the height.
-
-   The box is a column of two rows since ADR-0145: the head, which is what a state with no terminal behind it says, and
-   the screen the pane draws in. A live session's head is empty and costs nothing; a stopped or failed one draws its
-   sentence above the recorded screen the route still serves. */
+   it are one surface. The floor is the pane's, and it is what the chrome above yields to rather than the other way
+   round: `12rem` is a desktop's minimum and `25vh` the same claim on a phone. */
 .session-screen > .terminal-pane {
   display: flex;
   flex-direction: column;
@@ -355,18 +975,12 @@ button:disabled {
 }
 
 /* A box with no screen in it is the height of what it says: `starting`, `deleting`, and a session this machine has no
-   pane for. The floor above is a *terminal's* claim on the column, and a sentence does not need it — a phone then reads
-   the sentence where the terminal would be, rather than an empty sheet of paper with one line at the top. */
+   pane for (ADR-0145). */
 .session-screen > .terminal-pane.no-screen {
   flex: none;
   min-height: 0;
 }
 
-/* The box's head: the sentence a state with no process behind it earns, the machine's reason for a failure, and the one
-   action beside them (ADR-0145). It is a fixed row of the box, not a scroller — a sentence that scrolled away with the
-   record would be no use — and it is drawn *inside* the pane's box so that the sentence and the terminal are one thing
-   on screen rather than a notice beside a rectangle. Its padding lives on its children, because a live session's head
-   has every child hidden and must cost no height at all. */
 .box-head {
   flex: none;
 }
@@ -374,11 +988,11 @@ button:disabled {
 .box-sentence {
   margin: 0.5rem 0.75rem 0;
   font-size: 0.875rem;
+  color: var(--ink-muted);
 }
 
-/* The failed state's reason, whole and in the machine's own lines: the badge clips it to one line (`REASON_MAX`) and
-   this is where the lines the container printed are readable. `pre-wrap` keeps them as lines, and its own scrollbar is
-   the bound — a five-line tail is a paragraph and a hundred lines is still a box under a sentence. */
+/* The failed state's reason, whole and in the machine's own lines: the row clips it to one line and this is where the
+   lines the container printed are readable. `pre-wrap` keeps them, and its own scrollbar is the bound. */
 .box-detail {
   margin: 0.5rem 0.75rem 0;
   font-family: var(--mono);
@@ -387,6 +1001,7 @@ button:disabled {
   overflow-wrap: anywhere;
   max-height: 8rem;
   overflow-y: auto;
+  color: var(--ink-muted);
 }
 
 .box-actions {
@@ -395,12 +1010,24 @@ button:disabled {
   margin: 0.5rem 0.75rem;
 }
 
+.box-resume {
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line-bright);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .box-notice {
   margin: 0 0.75rem 0.5rem;
 }
 
 /* The screen the pane draws in: the box's flexible row, under the head. Nothing here but the emulator, so a hidden one
-   (a box with no record) leaves no rectangle behind. */
+   leaves no rectangle behind. */
 .box-screen {
   flex: 1 1 auto;
   min-height: 0;
@@ -408,74 +1035,42 @@ button:disabled {
 }
 
 /* The sheet is the one child of this screen that can outgrow it: it folds open above the pane, and the page around it
-   does not scroll (`body:has(...)` above). `0 1 auto` and `min-height: 0` make the sheet the row that yields — the pane
-   keeps its floor, because the terminal is what the screen is for — and `overflow-y: auto` is what keeps the sheet's own
-   buttons reachable once it has yielded as far as it can. */
+   does not scroll. */
 .session-screen > .changes {
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
 
-.turn-boundary {
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  opacity: 0.6;
-  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  padding-top: 0.5rem;
-  margin-top: 0.25rem;
-}
-
-.notice {
+/* The way back to the sessions screen on the screen a machine did not answer for: `awayScreen` keeps it because that
+   page has no terminal and no other exit. 44 pixels tall, because a thumb is the hand it is hit with. */
+.back {
+  display: inline-block;
+  flex: none;
+  white-space: nowrap;
+  min-height: 44px;
+  line-height: 44px;
+  color: var(--ink-muted);
   font-size: 0.875rem;
-  opacity: 0.8;
-  margin: 0.5rem 0 0;
+  text-decoration: none;
 }
 
-/* The two native `<dialog>`s — the delete confirmation (ADR-0133) and the resume failure an entry answers with
-   (ADR-0154). A native `<dialog>`: `showModal()` brings the backdrop and the top layer, so this rule is the box and
-   nothing else. `background: var(--screen-paper)` and `color: inherit` are what keep it a sheet of the page's own theme
-   rather than the UA's white box on a dark screen; the delete dialog's buttons are `.confirm`'s block, and the resume
-   failure's detail is the box's own `.box-detail`. */
-.sheet-dialog {
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 0.5rem;
-  padding: 1rem;
-  max-width: min(24rem, 90vw);
-  color: inherit;
-  background: var(--screen-paper);
-}
+/* ---- the Changes sheet (ADR-0067) -------------------------------------------------------------- */
 
-.sheet-dialog::backdrop {
-  background: rgb(0 0 0 / 0.5);
-}
-
-.confirm {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: baseline;
-}
-
-.confirm p {
-  flex-basis: 100%;
-  margin: 0 0 0.25rem;
-  font-size: 0.875rem;
-  opacity: 0.8;
-  /* The publish confirm's second line is the CI warning, and it is a sentence of its own. */
-  white-space: pre-line;
-}
-
-/* The Changes sheet. A folded section rather than an overlay: the pane stays where it was, a
-   merge's notice cannot be dismissed by Escape, and one `hidden` attribute is the whole fold. The diff is a
-   `pre` because a patch's own line breaks *are* its content. */
 .changes {
   margin-bottom: 1rem;
 }
 
 .changes-toggle {
   width: 100%;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .changes-body {
@@ -484,23 +1079,26 @@ button:disabled {
   gap: 0.5rem;
   margin-top: 0.5rem;
   padding: 0.75rem;
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  font-size: 14px;
 }
 
 .changes-counts {
   margin: 0;
-  font-size: 0.875rem;
-  opacity: 0.8;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
-/* A warning is louder than a notice: it is the sentence an operator has to read *before* they agree to
-   something, not an explanation afterwards. */
+/* A warning is louder than a notice: it is the sentence an operator has to read *before* they agree to something. */
 .warning {
   margin: 0;
-  font-size: 0.875rem;
+  font-size: 13px;
   padding: 0.5rem;
-  border-left: 3px solid currentColor;
+  border-left: 3px solid var(--ansi-yellow);
+  color: var(--ink);
 }
 
 .changes-files {
@@ -514,15 +1112,21 @@ button:disabled {
 
 .change-file {
   width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
   text-align: left;
-  font-family: ui-monospace, monospace;
-  font-size: 0.8125rem;
+  font-family: var(--mono);
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 
 .change-file.selected {
-  border-color: currentColor;
-  font-weight: 600;
+  border-color: var(--line-bright);
+  background: var(--hover);
 }
 
 .changes-diff {
@@ -530,9 +1134,12 @@ button:disabled {
   padding: 0.5rem;
   max-height: 24rem;
   overflow: auto;
-  font-size: 0.75rem;
-  background: color-mix(in srgb, currentColor 5%, transparent);
-  border-radius: 0.375rem;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  background: var(--log);
+  border-radius: 8px;
+  color: var(--ink-muted);
   white-space: pre;
 }
 
@@ -540,13 +1147,36 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  align-items: baseline;
+  align-items: flex-end;
 }
 
 .changes-actions .field {
   flex-direction: row;
-  align-items: baseline;
+  align-items: center;
   gap: 0.375rem;
+}
+
+.changes-actions select {
+  height: 40px;
+  width: auto;
+}
+
+.changes-actions button {
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--action);
+  color: var(--on-action);
+  font-family: var(--ui);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.changes-actions button:disabled {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-dim);
 }
 
 .changes-conflict,
@@ -555,192 +1185,53 @@ button:disabled {
   flex-direction: column;
   gap: 0.5rem;
   padding-top: 0.5rem;
-  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-top: 1px solid var(--line);
 }
 
-/* `hidden` is the one rule the layout above must not override, and it is stated *after* the rule that sets a
-   `display` of its own — `.box-actions` — because an author rule of equal specificity that came later would win, and
-   a row without its `hidden` is a visible bug. */
-[hidden] {
-  display: none;
+.changes-publish button {
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 14px;
+  font-weight: 600;
 }
 
-/* The Sessions screen's groups: one section per machine, the machine's name as its heading. The
-   heading is a level below the screen's own, because a group is a part of one list rather than a screen — and it
-   is what "shows which machine owns each session" looks like when the rows themselves do not repeat it. */
-.machine-group + .machine-group {
-  margin-top: 1rem;
+.changes-publish #changes-publish-yes {
+  border: 0;
+  background: var(--action);
+  color: var(--on-action);
 }
 
-.machine-name {
-  font-size: 0.9375rem;
-  margin: 0 0 0.375rem;
-  font-family: ui-monospace, monospace;
-  opacity: 0.8;
-}
-
-/* The Computers screen. A card per machine, the same shape as a session's row: a bordered block with
-   its own name and facts, and the one sentence it has to say. */
-.computers-intro {
-  margin: 0 0 0.75rem;
-  font-size: 0.875rem;
-  opacity: 0.8;
-}
-
-.computer-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.computer {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  padding: 0.75rem;
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 0.5rem;
-  overflow-wrap: anywhere;
-}
-
-.computer-head {
+/* A field inside a dialog's confirm block keeps the sheet's own control. */
+.confirm {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 0.75rem;
+  gap: 0.5rem;
   align-items: baseline;
 }
 
-.computer-name {
-  font-weight: 600;
+.confirm p {
+  flex-basis: 100%;
+  margin: 0 0 0.25rem;
+  font-size: 14px;
+  color: var(--ink-muted);
+  /* The publish confirm's second line is the CI warning, and it is a sentence of its own. */
+  white-space: pre-line;
 }
 
-.computer-url {
-  font-size: 0.8125rem;
-  font-family: ui-monospace, monospace;
-  opacity: 0.7;
+.question {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
 }
 
-.computer-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.75rem;
-  font-size: 0.875rem;
-  opacity: 0.8;
-}
-
-/* An empty fact is a fact this machine did not report (a machine that is not there has no role, version or
-   uptime), and a span with nothing in it still costs the row a gap: it is dropped rather than left as a hole. */
-.computer-facts > span:empty {
+/* `hidden` is the one rule the layout above must not override, and it is stated **last** for that reason: several
+   rules above set a `display` of their own, and at equal specificity the later rule wins. */
+[hidden] {
   display: none;
-}
-
-/* The counts are the one number on the card that says where the work is, so they keep full contrast. */
-.computer-counts {
-  opacity: 1;
-  font-weight: 600;
-}
-
-/* A sentence about a machine is something to act on — a skew, or a refusal — so it is not the dimmed prose the
-   facts are. */
-.computer-sentence {
-  margin: 0;
-  font-size: 0.875rem;
-  padding: 0.375rem 0.5rem;
-  border-left: 3px solid currentColor;
-}
-
-.computer .confirm,
-.computer .notice {
-  font-size: 0.875rem;
-}
-
-/* The one sentence this machine's card has about its own service, and the link beside it. A card has no room for a
-   job's lines, which is what the screen behind the link is for. */
-.computer-service {
-  margin: 0;
-  font-size: 0.875rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.375rem;
-}
-
-/* The Service screen: one button, the one status line beside it, the run's log, and the ending's own block. Its lines
-   are the job's own output, so they keep the log's own breaks and stay monospace — and they are text: a build's
-   output is never parsed as markup. */
-.service-candidate,
-.service-why {
-  margin: 0.25rem 0;
-}
-
-.service-candidate {
-  font-size: 0.875rem;
-  opacity: 0.8;
-}
-
-.service-why {
-  font-size: 0.875rem;
-}
-
-/* The press and its status line: one row, because "is it going" is the button's own question. */
-.service-press {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0.25rem 0;
-}
-
-.service-status {
-  margin: 0;
-  font-size: 0.875rem;
-}
-
-/* The app's first animation: a press is a wait of about three quarters of an hour, and a line of text alone reads as a
-   page that stopped. It stops turning where the operator asked motion to stop, and the text stays. */
-.service-spinner {
-  width: 0.875rem;
-  height: 0.875rem;
-  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  animation: service-spin 0.8s linear infinite;
-}
-
-@keyframes service-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .service-spinner {
-    animation: none;
-  }
-}
-
-.service-lines {
-  margin: 0.25rem 0;
-  padding: 0.5rem;
-  font-size: 0.75rem;
-  font-family: ui-monospace, monospace;
-  line-height: 1.35;
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 0.5rem;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* The report's `detail` is the run's own composed sentence for its ending — never a child's tail — and a failure's
-   block carries the log's path under it: its own block, because it is the one place that says what to do next and it
-   is drawn once the run's lines are gone. `pre-wrap` is what keeps its two lines two. */
-.service-detail {
-  margin: 0.25rem 0;
-  padding: 0.375rem 0.5rem;
-  font-size: 0.875rem;
-  border-left: 3px solid currentColor;
-  white-space: pre-wrap;
 }

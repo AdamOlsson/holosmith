@@ -241,6 +241,12 @@ The web app has its own gate:
 cd web && npm ci && npm test && npm run build
 ```
 
+The app is one dark surface: the sessions list, two bottom sheets and the update screen, with the session's terminal
+unchanged and no navigation but the app bar's gear (ADR-0160). A screen's words are `copy.ts`'s and the update screen's
+are `service.ts`'s, and `npm test` — the only gate with no browser in it — is what can see a sentence; the faces and
+the mark are files under `web/public`, vendored rather than depended on, because a new npm package is a rebuild of the
+image this project's sessions run in.
+
 `scripts/build-web.sh` runs `npm ci` unless `web/node_modules/.holosmith-install` is there and no older than
 `web/package-lock.json`, so a half-finished install is a reinstall rather than a `tsc: Permission denied` two steps
 later (ADR-0122). A `node_modules` that only exists is not an install: delete it, or let the guard do it.

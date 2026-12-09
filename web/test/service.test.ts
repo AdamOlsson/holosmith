@@ -1,4 +1,4 @@
-// The Service screen's rules (ADR-0110, ADR-0158), tested without a browser.
+// The update screen's rules (ADR-0110, ADR-0158), tested without a browser.
 //
 // `npm test` is the only gate that can see a sentence, and no gate may need a browser, so everything the screen
 // decides is a pure function in `web/src/service.ts` and is asserted here: the four reasons the button is withheld,
@@ -18,12 +18,15 @@ import {
   CANDIDATE_PATH,
   JOB_LINES_SHOWN,
   POLL_INTERVAL_MS,
-  PROMOTE_DRAINING,
-  PROMOTE_HUB,
-  PROMOTE_LABEL,
-  PROMOTE_RUNNING,
-  SERVICE_CARD_SENTENCE,
-  SERVICE_PATH,
+  UPDATE_DRAINING,
+  UPDATE_FOOT,
+  UPDATE_FOOT_RUNNING,
+  UPDATE_HELP,
+  UPDATE_HUB,
+  UPDATE_LABEL,
+  UPDATE_NOTE,
+  UPDATE_RUNNING,
+  UPDATE_SCREEN_PATH,
   STATUS_FAILED,
   STATUS_LIVE,
   STATUS_RUNNING,
@@ -37,8 +40,8 @@ import {
   isThisRun,
   jobLines,
   jobRunning,
-  promoteBody,
-  promoteOffered,
+  updateBody,
+  updateOffered,
   refusalSentence,
   statusLine,
   type Candidate,
@@ -84,21 +87,22 @@ test("a machine that has promoted nothing draws no status line, no lines and no 
   assert.deepEqual(jobLines(NOTHING), []);
   assert.equal(detailText(NOTHING), null);
 
-  const offered = promoteOffered({
+  const offered = updateOffered({
     role: "server",
     draining: false,
     running: false,
     candidate: candidateFacts({ ok: true, value: CANDIDATE }),
   });
   assert.deepEqual(offered, { allowed: true, sentence: null });
-  assert.equal(PROMOTE_LABEL, "Promote");
+  assert.equal(UPDATE_LABEL, "Update");
 });
 
 test("the candidate line names the commit and the tag a press would send", () => {
   const sentence = candidateText(candidateFacts({ ok: true, value: CANDIDATE }));
   // `master`'s commit **and** its tag, and the cleanliness a candidate's existence implies: a dirty tree is the
-  // route's refusal, not a candidate with a flag.
-  assert.ok(sentence.includes(CANDIDATE.commit), sentence);
+  // route's refusal, not a candidate with a flag. The commit is abbreviated to git's own seven, which is what a phone
+  // reads; the body a press sends carries it whole (`a press sends the commit the page rendered`).
+  assert.ok(sentence.includes(CANDIDATE.commit.slice(0, 7)), sentence);
   assert.ok(sentence.includes(CANDIDATE.tag), sentence);
   assert.ok(sentence.includes("clean"), sentence);
 });
@@ -106,38 +110,38 @@ test("the candidate line names the commit and the tag a press would send", () =>
 // ---- the four reasons the button is withheld ---------------------------------------
 
 test("a job under way withholds the button and says the job is the reason", () => {
-  const offered = promoteOffered({
+  const offered = updateOffered({
     role: "server",
     draining: false,
     running: true,
     candidate: candidateFacts({ ok: true, value: CANDIDATE }),
   });
-  assert.deepEqual(offered, { allowed: false, sentence: PROMOTE_RUNNING });
+  assert.deepEqual(offered, { allowed: false, sentence: UPDATE_RUNNING });
 });
 
 test("a draining machine withholds the button even with a candidate in hand", () => {
   // The drain's sentence is the **whole** of how that fact reaches an operator: the screen draws no line of its own
   // about it (ADR-0158).
-  const offered = promoteOffered({
+  const offered = updateOffered({
     role: "server",
     draining: true,
     running: false,
     candidate: candidateFacts({ ok: true, value: CANDIDATE }),
   });
-  assert.deepEqual(offered, { allowed: false, sentence: PROMOTE_DRAINING });
-  assert.ok(PROMOTE_DRAINING.includes("draining"), PROMOTE_DRAINING);
+  assert.deepEqual(offered, { allowed: false, sentence: UPDATE_DRAINING });
+  assert.ok(UPDATE_DRAINING.includes("draining"), UPDATE_DRAINING);
 });
 
 test("a hub is refused as a hub, whatever its candidate read answered", () => {
   // The role comes first: "there is no candidate" about a hub would be a smaller fact than the reason, and the route
   // refuses that machine for the same reason (`hub_cannot_promote`).
-  const offered = promoteOffered({
+  const offered = updateOffered({
     role: "hub",
     draining: false,
     running: false,
     candidate: candidateFacts({ ok: false, code: "update_disabled", message: "a hub promotes nothing" }),
   });
-  assert.deepEqual(offered, { allowed: false, sentence: PROMOTE_HUB });
+  assert.deepEqual(offered, { allowed: false, sentence: UPDATE_HUB });
 });
 
 test("no candidate withholds the button with the route's own sentence", () => {
@@ -145,7 +149,7 @@ test("no candidate withholds the button with the route's own sentence", () => {
   // the API's sentence rather than a second one that could drift from it.
   const noCandidate = "this machine has no candidate: … point that key at the checkout with `holosmith config edit`";
   assert.deepEqual(
-    promoteOffered({
+    updateOffered({
       role: "server",
       draining: false,
       running: false,
@@ -155,7 +159,7 @@ test("no candidate withholds the button with the route's own sentence", () => {
   );
   const disabled = "this machine's `[update] enabled` config key is false, so no promotion may be started";
   assert.deepEqual(
-    promoteOffered({
+    updateOffered({
       role: "server",
       draining: false,
       running: false,
@@ -176,12 +180,12 @@ test("no candidate withholds the button with the route's own sentence", () => {
 
 test("a running job's status line is the running sentence, and it is the one that spins", () => {
   assert.deepEqual(statusLine(false, running()), { text: STATUS_RUNNING, spinning: true });
-  assert.equal(STATUS_RUNNING, "Promotion ongoing...");
+  assert.equal(STATUS_RUNNING, "Update ongoing...");
 });
 
-test("a live run says the promotion is complete and asks for the reload", () => {
+test("a live run says the update is complete and asks for the reload", () => {
   assert.deepEqual(statusLine(false, ended("live")), { text: STATUS_LIVE, spinning: false });
-  assert.equal(STATUS_LIVE, "Promotion complete, reload the page.");
+  assert.equal(STATUS_LIVE, "Update complete, reload the page.");
 });
 
 test("every ending that is not live is the failure sentence, and none of them spins", () => {
@@ -194,7 +198,7 @@ test("every ending that is not live is the failure sentence, and none of them sp
       state,
     );
   }
-  assert.equal(STATUS_FAILED, "Promotion failed, see the log for more info.");
+  assert.equal(STATUS_FAILED, "Update failed, see the log for more info.");
 });
 
 // ---- running: the job's lines -------------------------------------------------------
@@ -261,7 +265,7 @@ test("a refused gate's detail is drawn as its own block, with the log's path und
   // A refused gate left the machine as it found it, so nothing withholds a second press: the candidate is still
   // there and the operator may press again once the tree is fixed.
   assert.deepEqual(
-    promoteOffered({
+    updateOffered({
       role: "server",
       draining: false,
       running: false,
@@ -343,22 +347,35 @@ test("an accepted press clears what was drawn: the previous run's ending is not 
 test("a press sends the commit the page rendered", () => {
   // The route compares the body against `master`'s now, so a commit that landed while the page was open is a `422`
   // rather than a promotion of a tree nobody saw.
-  assert.deepEqual(JSON.parse(promoteBody(CANDIDATE.commit)), { commit: CANDIDATE.commit });
-  assert.ok(promoteBody(CANDIDATE.commit).includes(CANDIDATE.commit));
-  assert.equal(
-    candidateText({ found: true, candidate: CANDIDATE }).includes(CANDIDATE.commit),
-    true,
-    "the commit the body carries is not the commit the page drew",
-  );
+  assert.deepEqual(JSON.parse(updateBody(CANDIDATE.commit)), { commit: CANDIDATE.commit });
+  assert.ok(updateBody(CANDIDATE.commit).includes(CANDIDATE.commit));
+  // The line the page drew is the abbreviated one, and the body is the full id: the two are read from one value, so a
+  // body built from the sentence would send a commit `git` cannot resolve.
+  const line = candidateText({ found: true, candidate: CANDIDATE });
+  assert.equal(line.includes(CANDIDATE.commit.slice(0, 7)), true, line);
+  assert.equal(line.includes(CANDIDATE.commit), false, "the page drew the whole commit");
 });
 
 // ---- the screen, the paths and the card --------------------------------------------
 
 test("the screen is a path in the app and two routes on the machine", () => {
-  assert.equal(SERVICE_PATH, "/service");
+  assert.equal(UPDATE_SCREEN_PATH, "/update");
   assert.equal(UPDATE_PATH, "/api/update");
   assert.equal(CANDIDATE_PATH, "/api/update/candidate");
   // One poll per few seconds: a gate prints a line every few seconds, and the report is a file.
   assert.equal(POLL_INTERVAL_MS, 3000);
-  assert.ok(SERVICE_CARD_SENTENCE.includes("this machine"), SERVICE_CARD_SENTENCE);
+  // The screen says "update" in every sentence an operator reads; the machine and the script keep the word
+  // "promotion", which is what this file's own identifiers still say.
+  for (const sentence of [
+    UPDATE_LABEL,
+    UPDATE_HELP,
+    UPDATE_NOTE,
+    UPDATE_FOOT,
+    UPDATE_FOOT_RUNNING,
+    STATUS_RUNNING,
+    STATUS_LIVE,
+    STATUS_FAILED,
+  ]) {
+    assert.doesNotMatch(sentence, /promot/i, sentence);
+  }
 });

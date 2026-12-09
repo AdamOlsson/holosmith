@@ -20,7 +20,7 @@
 # `FAIL` and never with a `SKIP`: the source a build fetches did not answer (`https://musl.cc/`, for the pinned
 # cross toolchains), so the images were never built and nothing about the tree was measured (ADR-0111). A `SKIP` would
 # be a green run over a build that never happened, and a `FAIL` is what `scripts/deploy.sh --with-gate` records as a candidate the
-# gate refused — in the report and on the app's Service screen, about a tree nobody refused.
+# gate refused — in the report and on the app's update screen, about a tree nobody refused.
 #
 # Nine phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
 # cargo test, `cargo test --test schema_previous` (the expand/contract rule), `case_gate_quick` (the worker
@@ -4214,10 +4214,11 @@ case_delete_keeps() {
   wait_for_gone "${name}_gone" "$id"
 
   # The page in bytes. `case_app_shell` proves the served page is `web/dist`; these are the story's own
-  # strings: the affordance, the second request a refused snapshot earns, the sentence that renders the
+  # strings: the affordance, the answer the sheet's second button gives, the sentence that renders the
   # answer's command, and the notice for a delete that kept nothing. A page without them is the gap this
-  # story closes, whatever the API answers.
-  for needle in "Delete session" "Delete anyway" "recover it with" "nothing was kept"; do
+  # story closes, whatever the API answers. There is no force path in the app's sheet any more (ADR-0160):
+  # a refused delete keeps the session and the machine's own sentence is what the sheet shows.
+  for needle in "Delete session" "Keep session" "recover it with" "nothing was kept"; do
     grep -qF -- "$needle" web/dist/assets/*.js ||
       fail "${name}/page" "the shipped page does not carry \"$needle\" in web/dist/assets/*.js"
     assertions=$((assertions + 1))
@@ -4381,13 +4382,9 @@ PY
     fail "${name}/error_row" "the error row was not left as it was: $body"
   assertions=$((assertions + 1))
 
-  # 5. The sentence the Sessions screen draws (item 15's last bullet). No gate may need a browser, so the page's
-  #    copy is grepped out of the bundle it ships, and the arithmetic is `expiryText`'s, which `npm test` owns.
-  for needle in "expires in " "expires within a day" "past its retention window"; do
-    grep -qF -- "$needle" web/dist/assets/*.js ||
-      fail "${name}/page" "the shipped page does not carry \"$needle\" in web/dist/assets/*.js"
-    assertions=$((assertions + 1))
-  done
+  # Nothing about the window is claimed by the page any more: the redesigned session row is one line — the machine,
+  # the state and the age — and the countdown went with the four-line row (ADR-0160). The rule that removes the row is
+  # this case's own four sections, and it is not a sentence a screen prints, so there is nothing here to grep.
 
   # The machine as it was found: this case's sessions, container, network and scratch root go, and the shared
   # boot comes back (`case_disk_quota`'s idiom — a case that stopped it and left `serve_pid` empty fails the
@@ -4495,9 +4492,10 @@ case_pwa() {
     fail "${name}_asset/bytes" "the served bundle is not this tree's web/dist$asset"
   assertions=$((assertions + 1))
   # These needles spell `id="…"` while the source spells `element.id = "…"`: they match because Vite minifies the app
-  # bundle by default, which strips the spaces. `nav-link` is a **class** and not an id: the header draws one link per
-  # other screen, and an id two elements share is not an id.
-  for needle in 'id="nav"' 'nav-link' 'id="computers"' 'id="terminal"' 'id="box-screen"'; do
+  # bundle by default, which strips the spaces. `app-bar` is a **class** and not an id: the bar is drawn by the
+  # sessions and update screens alike, and an id two screens share is not an id.
+  for needle in 'id="session-list"' 'app-bar' 'id="new-session"' 'id="delete-dialog"' 'id="terminal"' \
+    'id="box-screen"'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "${name}_asset/settings" "the served bundle does not carry $needle"
     assertions=$((assertions + 1))
@@ -5296,28 +5294,32 @@ PY
   start_serve
 }
 
-# the Computers screen (spec Roles, item 4, ADR-0076). The screen is a page, and no gate may run a browser
-# — so this case measures **the data the page draws** and **the bytes the artifact ships**, which is the same split
-# `case_changes_screen` makes. Two boots on one box (`case_forward`'s shape, and its reason: a row naming a machine
-# has to spell the port the boot will bind, so both ports are pinned before either config is written):
+# the host registry (spec Roles, item 4, ADR-0076): what the sessions screen reads to find a peer's rows. The screen
+# that used to be this case's name — a card per registry row — retired with the app redesign (ADR-0160), and the
+# **registry** did not: a session on a peer is still one row in one flat list, and every request for it still crosses
+# machines. No gate may run a browser, so this case measures **the data the page draws** and **the bytes the artifact
+# ships**, which is the same split `case_changes_screen` makes. Two boots on one box (`case_forward`'s shape, and its
+# reason: a row naming a machine has to spell the port the boot will bind, so both ports are pinned before either
+# config is written):
 #
 #   1. the hub's own answer: its role is `hub`, its session list is empty, and a create on it is refused — the three
 #      facts `createOffered` rests on ("a hub-only machine shows no new-session affordance for itself");
 #   2. `GET /api/hosts` lists both machines, the peer `reachable` and the machine that is not there `unreachable`;
-#   3. the peer's **health through the hub's hop** — the role, the version and the uptime the card shows, which no
-#      registry row carries (ADR-0076 D1);
+#   3. the peer's **health through the hub's hop** — the role, the version and the uptime, which no registry row
+#      carries (ADR-0076 D1);
 #   4. the peer's **sessions through the hub's hop**, before and after a session is created on it: the list the
 #      group is drawn from, and the row a count folds over;
 #   5. a machine that is not there: its hop answers `502 upstream_unreachable` with a sentence naming it, which is
-#      what the card degrades to rather than an empty list (ADR-0076 D3);
+#      what the list says rather than an empty one (ADR-0076 D3);
 #   6. the registration's refusals, at the API the form posts to, with the code **and** the sentence the screen
 #      prints verbatim (`bad_host_name`, `bad_host_url`); `not_holosmith` is `case_hosts`' pin against a live
 #      listener and `tests/hosts.rs`' otherwise;
 #   7. adding and removing a row from the registry: `POST /api/hosts` then `DELETE /api/hosts/{name}`;
 #   8. a machine that forwards **nothing** — the peer, a `server` with a registry row of its own — answers its own
 #      `404 not_found` for that row's sessions, which is the fact the page's role guard rests on (ADR-0076 D3);
-#   9. `/computers` is this tree's app shell byte for byte, and the **served bundle** carries the screen's ids, its
-#      classes and its sentences.
+#   9. an address no screen owns — `/computers` is the one the retired screen had — is this tree's app shell byte for
+#      byte, and the **served bundle** carries the sessions screen the app does draw and none of the ids the retired
+#      one was built from.
 #
 # What it cannot measure, and does not pretend to: the DOM. A needle in a bundle is not a rendered element — the
 # weak half is why each sentence is a `web/test/copy.test.ts` function with its own test — and the demo is
@@ -5759,7 +5761,10 @@ EOF
   expect_status "$name/peer_forward" "$(answer "$name-peer-forward")" 404
   expect_code "$name/peer_forward" "$(answer "$name-peer-forward")" not_found
 
-  # ---- 9. the screen: this tree's shell, and the bundle's own words -------------------------------
+  # ---- 9. the shell: a retired address is the app's shell, and the bundle draws the screens it has ----
+  # `/computers` is the address the screen this case's name comes from had. The server answers the app shell for every
+  # non-`/api/` path (ADR-0007), so a bookmark of it still opens the app, which then draws its one list — and a bundle
+  # that still carried that screen's ids would be a bundle built from a tree that has it (ADR-0160).
   fetch "$name" GET /computers "Host: 127.0.0.1" || fail "$name/no_answer" "GET /computers did not answer"
   response="$(answer "$name")"
   expect_status "$name" "$response" 200
@@ -5779,22 +5784,21 @@ EOF
   cmp -s "$WORK/responses/${name}_asset.body" "web/dist$asset" ||
     fail "$name/asset/bytes" "the served bundle is not this tree's web/dist$asset"
   assertions=$((assertions + 1))
-  # One id per element the screen is made of — the assignment's own quotes, so deleting a container cannot leave a
-  # sibling's id matching — plus the classes the grouping and the card are built from, plus the **seven** sentences a
-  # decision already fixed: the two reach words (as old as the check, D1/D3), the skew (D5), the forced retry's label
-  # and the Remove question (D6), the page's own machine (D3), the intro, and what a machine that forwards nothing can
-  # read (D3). Every needle is counted, so one that found nothing cannot pass as one that did.
+  # One id per element the sessions screen is made of — the assignment's own quotes, so deleting a container cannot
+  # leave a sibling's id matching — plus the two sheets it opens and the one sentence a row's line is built from.
+  # Every needle is counted, so one that found nothing cannot pass as one that did. The retired screen's ids are
+  # checked **absent**: a bundle that still carried `computers-add` would be one whose tree still has the form.
   for needle in \
-    'id="computers"' 'id="computer-list"' 'id="computers-add"' 'id="computers-name"' \
-    'id="computers-url"' 'id="computers-submit"' 'id="computers-error"' \
-    'machine-group' 'computer-counts' 'computer-sentence' \
-    'reachable at the last check' 'unreachable at the last check' \
-    'a call one of them does not know answers 404' 'Remove anyway' 'local · this machine' \
-    'Every machine this one may send a request to. A session lives on exactly one of them.' \
-    'forwards nothing, so it can read only its own sessions' \
-    'Its row is forgotten here; the machine itself is not changed.'; do
+    'id="session-list"' 'app-bar' 'id="new-session"' 'id="delete-dialog"' \
+    'session-name' 'session-meta' 'delete-ring' 'Internet access'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "$name/asset/screen" "the served bundle does not carry $needle"
+    assertions=$((assertions + 1))
+  done
+  for needle in 'id="computers"' 'computers-add' 'computer-counts' 'machine-group'; do
+    if grep -qF -- "$needle" "$WORK/responses/${name}_asset.body"; then
+      fail "$name/asset/retired" "the served bundle still carries $needle"
+    fi
     assertions=$((assertions + 1))
   done
   # The page's path rule: the hub's forwarding prefix, spelled once for every request that crosses a machine.
@@ -9837,7 +9841,7 @@ case_disk_quota() {
 #
 # Both recipes fetch their pinned musl cross toolchains from musl.cc while the image builds, so a minute of that host being
 # away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 — and `scripts/deploy.sh` turns
-# exit 1 into a run that failed, so the report and the app's Service screen say the gate refused a candidate nobody
+# exit 1 into a run that failed, so the report and the app's update screen say the gate refused a candidate nobody
 # refused. The classification lives where the build's log is (`images::fetch_did_not_answer`), the code is an image
 # build's (`images::FETCH_UNANSWERED`, 4), and this case measures the facts that make them worth having through a
 # `docker` stand-in whose `build` prints musl.cc gone:

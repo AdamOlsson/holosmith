@@ -1,5 +1,8 @@
-// The Service screen's rules (ADR-0110, ADR-0158): the commit a promotion would make live, the one button, the status
-// line beside it, and the run's lines while it runs.
+// The update screen's rules (ADR-0110, ADR-0158): the commit a press would make live, the one button, the status line
+// beside it, and the run's lines while it runs.
+//
+// The screen is the app's word for what the machine and `scripts/deploy.sh` call a **promotion**: an operator is
+// updating this machine, so every sentence here says "update" and nothing in the artifact or the script changes.
 //
 // `main.ts` turns these answers into nodes and decides nothing, and `web/test/service.test.ts` is the only gate that
 // can see a sentence — `npm test`, with no browser, so every branch here is a pure function of plain values. The clock
@@ -22,7 +25,7 @@
 // The screen's own address, and the two routes it reads and posts to — which are two paths, because a press and its
 // job's record are one route and the candidate is another. Spelled once, here: `copy.ts` keeps the other screens'
 // paths, and a path spelled twice is a read that 404s in one place.
-export const SERVICE_PATH = "/service";
+export const UPDATE_SCREEN_PATH = "/update";
 export const UPDATE_PATH = "/api/update";
 export const CANDIDATE_PATH = "/api/update/candidate";
 
@@ -35,7 +38,11 @@ export const POLL_INTERVAL_MS = 3000;
 // lines are what a run is doing, and the whole log is the file's, at the path the job names.
 export const JOB_LINES_SHOWN = 12;
 
-// The commit a promotion would make live, as `GET /api/update/candidate` answers it. `source` is the checkout it was
+// How much of the candidate's commit a phone reads: git's own abbreviation length, which is what `git log --oneline`
+// prints and what an operator recognises. The full id is the body a press sends, never this line.
+export const SHORT_CANDIDATE = 7;
+
+// The commit a press would make live, as `GET /api/update/candidate` answers it. `source` is the checkout it was
 // read from, rendered as a string by the route: it is the machine's fact and the page only prints it.
 export type Candidate = { source: string; commit: string; tag: string };
 
@@ -64,32 +71,40 @@ export type Report = {
 // ---- the sentences -----------------------------------------------------------------------------
 
 // The button's one word.
-export const PROMOTE_LABEL = "Promote";
+export const UPDATE_LABEL = "Update";
+
+// What the button does, beside it, while there is no run to describe.
+export const UPDATE_HELP = "Runs the gate, then switches this machine's release.";
+
+// The line under the press, before it is made: what the restart costs the sessions that are idle.
+export const UPDATE_NOTE = "Idle sessions are stopped for the restart and resume on the next boot.";
+
+// The paragraph at the foot of the screen: the same fact as `UPDATE_NOTE`, said about the job rather than the sessions
+// — the run outlives the restart because it is a unit of its own. While a run is going the foot says what the page is
+// doing with the log instead, because that is the reader's question then.
+export const UPDATE_FOOT =
+  "The update is asked of this machine and runs in a transient unit, so it outlives the restart it performs.";
+export const UPDATE_FOOT_RUNNING =
+  "The page reads the run's log until it ends. Reload after the restart to see the machine it left behind.";
 
 // The status line beside the button, one sentence per ending (ADR-0158): what a phone needs is whether the run is
 // still going and how it ended. The wait is not stated before the press any more — that paragraph went with the rest
 // of the screen's prose — and the running sentence carries no duration, because no rule here knows one.
-export const STATUS_RUNNING = "Promotion ongoing...";
-export const STATUS_LIVE = "Promotion complete, reload the page.";
-export const STATUS_FAILED = "Promotion failed, see the log for more info.";
+export const STATUS_RUNNING = "Update ongoing...";
+export const STATUS_LIVE = "Update complete, reload the page.";
+export const STATUS_FAILED = "Update failed, see the log for more info.";
 
 // Why the button is off. Three of them are the page's own facts — a machine that refuses the route at all, one that is
 // draining, one with a job already under way — and the rest are the route's sentences, passed through below. The drain
 // is one of them and only one: the screen draws no line of its own about it, so in the one arm that answers it — a
 // machine that is not a hub and has no job under way — this sentence is the whole of how the fact reaches an operator
 // (ADR-0158).
-export const PROMOTE_HUB =
-  "this machine is a hub: it has no release tree and no Docker to run the gate in, so a promotion is asked of a server";
-export const PROMOTE_DRAINING =
-  "this machine is draining for a restart, so it takes no new work and starts no promotion until it comes back";
-export const PROMOTE_RUNNING =
-  "a promotion is already under way on this machine: the page shows its lines until it ends";
-
-// The Computers screen's one sentence about this machine's own service, and the link that says more. On **this**
-// machine's card only: a peer's card is a peer's, and a promotion is asked of the machine it would restart.
-export const SERVICE_CARD_SENTENCE =
-  "what this machine is running, and the commit a promotion would make live, are on its service screen";
-export const SERVICE_LINK_LABEL = "Service";
+export const UPDATE_HUB =
+  "this machine is a hub: it has no release tree and no Docker to run the gate in, so an update is asked of a server";
+export const UPDATE_DRAINING =
+  "this machine is draining for a restart, so it takes no new work and starts no update until it comes back";
+export const UPDATE_RUNNING =
+  "an update is already under way on this machine: the page shows its lines until it ends";
 
 // One sentence for a refusal the page has to show, in the API's own words — `no_candidate` and `update_disabled` are
 // a press's answers too, and each names the repair (`holosmith config edit`, the config key and the restart). A code
@@ -109,7 +124,7 @@ export function candidateText(facts: CandidateFacts): string {
   if (!facts.found) {
     return refusalSentence(facts);
   }
-  return `\`master\` is ${facts.candidate.commit} (${facts.candidate.tag}), and the tree is clean`;
+  return `\`master\` is ${facts.candidate.commit.slice(0, SHORT_CANDIDATE)} (${facts.candidate.tag}), and the tree is clean`;
 }
 
 // Whether the page offers the button, and the one sentence that says why not: the control is drawn and disabled rather
@@ -119,20 +134,20 @@ export function candidateText(facts: CandidateFacts): string {
 // The order is the machine's own facts first (a hub promotes nothing whatever it says, then a job already running,
 // then the drain), and the candidate last: a machine that could not start a promotion at all is the sentence that
 // answers the question, and "there is no candidate" about a hub would be a smaller fact than the reason.
-export function promoteOffered(facts: {
+export function updateOffered(facts: {
   role: string;
   draining: boolean;
   running: boolean;
   candidate: CandidateFacts;
 }): { allowed: boolean; sentence: string | null } {
   if (facts.role === "hub") {
-    return { allowed: false, sentence: PROMOTE_HUB };
+    return { allowed: false, sentence: UPDATE_HUB };
   }
   if (facts.running) {
-    return { allowed: false, sentence: PROMOTE_RUNNING };
+    return { allowed: false, sentence: UPDATE_RUNNING };
   }
   if (facts.draining) {
-    return { allowed: false, sentence: PROMOTE_DRAINING };
+    return { allowed: false, sentence: UPDATE_DRAINING };
   }
   if (!facts.candidate.found) {
     return { allowed: false, sentence: refusalSentence(facts.candidate) };
@@ -141,8 +156,8 @@ export function promoteOffered(facts: {
 }
 
 // The body a press posts: the commit **the page rendered**, not one read again. The route compares it against
-// `master`'s now, so a commit that landed while the page was open is a `422` rather than a promotion nobody saw.
-export function promoteBody(commit: string): string {
+// `master`'s now, so a commit that landed while the page was open is a `422` rather than an update nobody saw.
+export function updateBody(commit: string): string {
   return JSON.stringify({ commit });
 }
 

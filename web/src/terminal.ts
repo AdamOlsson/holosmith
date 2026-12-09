@@ -14,11 +14,11 @@
 // what lets a test drive the whole interface from node.
 //
 // **The theme is the app's, and the mapping is this file's.** The eighteen colours are `style.css`'s custom
-// properties in both schemes, because a terminal in one product's colours beside a session list in another's is two
-// products. Which app colour is `black` and which is `brightBlack` is a rule rather than a colour, and it lives here
-// as a pure function of the record read out of the sheet. The scheme itself is the page's and it can change under a
-// running pane, so the preference is watched and the palette re-read when it fires: the app around the pane re-themes
-// live, and a terminal left in the scheme the page loaded in is the one surface in the other product.
+// properties, because a terminal in one product's colours beside a session list in another's is two products. Which app
+// colour is `black` and which is `brightBlack` is a rule rather than a colour, and it lives here as a pure function of
+// the record read out of the sheet. The app is one scheme — a dark screen and no twin of it (ADR-0160) — so the
+// eighteen are one block, and the page's preference is still watched: the palette is a record read out of the sheet and
+// the emulator is the one surface the sheet cannot reach, so a sheet that ever gains a second block re-themes it here.
 //
 // **The renderer is the DOM one.** xterm 6 renders into DOM nodes and has no renderer option; the WebGL addon is the
 // opt-out, and it is deliberately not loaded. Real text is what keeps native selection, find-in-page and a screen
@@ -119,8 +119,9 @@ export type Styles = { getPropertyValue(name: string): string };
 /**
  * The page's light-or-dark preference.
  *
- * A media query rather than a value read once: `style.css`'s `prefers-color-scheme` block is what re-themes the app
- * around the pane, and it fires while a pane is open.
+ * A media query rather than a value read once: it fires while a pane is open, and the pane answers it by reading the
+ * sheet again. The app has one scheme today (ADR-0160), so the re-read answers the same eighteen colours; the seam is
+ * the pane's way of not assuming that, and `web/test/terminal.test.ts` is what pins it.
  */
 export type Scheme = {
   /** Call `listener` when the preference changes; answer with the way to stop. */
@@ -285,8 +286,8 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
     }
   }
 
-  // The scheme is the page's and it can change under a running pane, so the palette is re-read when it does: the app
-  // around the pane is already re-themed by the sheet's own media query, and the emulator is the one surface the sheet
+  // The preference is the page's and it can change under a running pane, so the palette is re-read when it does: the
+  // app around the pane is already re-themed by the sheet's own rules, and the emulator is the one surface the sheet
   // cannot reach.
   const unwatchScheme = seam.scheme.watch(() => {
     emulator.options.theme = theme(palette(seam.styles));
@@ -372,7 +373,7 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
 }
 
 // Which app colour is which slot. The colours are `style.css`'s and this is the only place that says so, which is what
-// keeps the light and the dark scheme one mapping rather than two.
+// keeps one scheme one mapping rather than a palette per screen.
 function theme(colours: Palette): ScreenTheme {
   return {
     foreground: colours.ink,
@@ -401,7 +402,7 @@ function theme(colours: Palette): ScreenTheme {
 
 // The palette, read from the sheet's custom properties. A property the sheet does not carry reads as the empty
 // string, which is the library's own "no colour" and not a colour of its own — the test asserts the sheet carries all
-// eighteen in both schemes, so a rename here is a failing test rather than a screen in the library's default blue.
+// eighteen, so a rename here is a failing test rather than a screen in the library's default blue.
 function palette(styles: Styles): Palette {
   const colour = (property: string): string => styles.getPropertyValue(property).trim();
   return {

@@ -7,10 +7,18 @@
 // a `fetch` or an `EventSource`: every rule is a pure function of plain values, which is what lets `npm test`
 // measure a sentence with no browser.
 //
-// The clock is not read here either: a rule that needs "now" takes it as an argument (`expiryText`).
+// The clock is not read here either: a rule that needs "now" takes it as an argument (`shortAge`).
 
 // The six states, spelled as the API spells them (spec item 8).
 export type SessionState = "starting" | "idle" | "running" | "stopped" | "error" | "deleting";
+
+// The states in which a session has (or is getting) a running container. One spelling, shared by the row's stream (a
+// live row holds one open) and by anything that counts the work in flight.
+export const LIVE_STATES: ReadonlySet<SessionState> = new Set<SessionState>([
+  "starting",
+  "idle",
+  "running",
+]);
 
 // Whether a session offers Resume: the transition table's only two `resume` rows are `stopped` and `error`, and
 // every other state either has a container already or has no way back at all (`deleting`).
@@ -22,35 +30,6 @@ export type SessionState = "starting" | "idle" | "running" | "stopped" | "error"
 // which is what this replaced `affordances` for.
 export function resumeOffered(state: SessionState): boolean {
   return state === "stopped" || state === "error";
-}
-
-// How much of a reason the badge shows, in characters.
-//
-// A reason is normally one word (`evicted`, `idle_stop`) or one short sentence, and fits. An unexpected
-// exit's is not: it is the last few lines the container printed (spec item 6), so the badge shows
-// the *last* of them — the error itself, not the oldest line of the tail — on one line and clipped.
-// `session.log` keeps every line; the badge has one ellipsis' worth of room.
-export const REASON_MAX = 48;
-
-// A reason as one line a badge can hold: its last non-empty line, clipped.
-export function headline(reason: string): string {
-  const lines = reason
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-  // A reason with no content at all keeps what it was given: an empty badge is the producer's answer, not
-  // this function's to invent.
-  const text = lines.length === 0 ? reason.trim() : lines[lines.length - 1]!;
-  return text.length > REASON_MAX ? `${text.slice(0, REASON_MAX)}…` : text;
-}
-
-// What a row's badge says: the state, and its reason when there is one.
-//
-// One function because the badge is written in five places — the list row, the screen's badge, and the
-// three paths a `session.status` frame takes — and because a reason's *shape* is the renderer's business:
-// the row keeps what happened, and this decides how much of it a phone shows.
-export function stateText(state: SessionState, reason: string | null): string {
-  return reason === null ? state : `${state} · ${headline(reason)}`;
 }
 
 // What a stopped session's row says beyond its state, or `null` when its reason needs no sentence.
@@ -117,7 +96,7 @@ export const STOPPED_NOTICE =
 export const ERROR_NOTICE =
   "this session failed and its container is gone — a resume provisions it again, and the machine's own reason is below";
 
-// What a session being removed says, in the delete's own words (`DELETE_QUESTION`'s order: the turn, the container and
+// What a session being removed says, in the delete's own words (`deleteQuestion`'s order: the stop, the container and
 // the worktree). There is no action: a delete is accepted and answered elsewhere, and the row this screen was opened
 // from is where it was confirmed.
 export const DELETING_NOTICE =
@@ -332,59 +311,9 @@ export function resumeFailure(facts: {
 // failure, which the operator can only dismiss.
 export const CLOSE_LABEL = "Close";
 
-// What the row's detail span holds: the notice when the state and its reason earn one, and a dash
-// otherwise. One function because the span is written in two places — when the row is built, and when
-// a `session.status` frame turns a live row into a stopped one, which is how an eviction or
-// an idle stop arrives — and two spellings there would show the operator different things
-// depending on whether they were watching.
-//
+// A number a row cannot count: the em dash says "not measured" where `0` would be a claim about a file git could
+// not count (a binary's two counts, `countsText`).
 export const NO_DETAIL = "—";
-
-// A day, in the whole seconds every timestamp on this wire is in (`stopped_at`, `last_active_at`).
-export const DAY = 86_400;
-
-// What a stopped row says about how long it has left before the daily job reaches it (spec item 15).
-//
-// `null` when there is nothing to say: a row that never stopped has no `stopped_at`, and a machine that is not
-// expiring anything has no positive window (`stopped_ttl_days` refuses `0` in the config, so this arm is a
-// defensive one). `now` is passed in rather than read here, because a sentence is a rule and a rule with a
-// clock inside it cannot be tested — `main.ts` reads `Date.now()` and hands it over.
-//
-// **It says "expires", never "will be deleted".** The job snapshots before it removes anything and skips a row
-// whose snapshot fails, so a session on this list may well outlive its window with its work intact; a sentence
-// that promised a delete would be a claim the server refuses to make.
-//
-// The boundaries are a whole number of days because that is what an operator counts. `remaining <= 0` is a row
-// the job has not reached yet (it ran, or will run, on its own tick) and not an error: saying "past its
-// retention window" is the truth and leaves the fix to the operator.
-export function expiryText(stoppedAt: number | null, ttlDays: number, now: number): string | null {
-  if (stoppedAt === null || !Number.isFinite(ttlDays) || ttlDays <= 0) {
-    return null;
-  }
-  const remaining = stoppedAt + ttlDays * DAY - now;
-  if (remaining <= 0) {
-    return "past its retention window";
-  }
-  // Rounded up, so a row with six days and twenty hours left reads "7 days": a countdown that dropped a day
-  // the moment a second passed would tell the operator the window was shorter than it is.
-  const days = Math.ceil(remaining / DAY);
-  return days === 1 ? "expires within a day" : `expires in ${days} days`;
-}
-
-export function stoppedDetail(
-  state: SessionState,
-  reason: string | null,
-  expires: string | null = null,
-): string {
-  if (state !== "stopped") {
-    return NO_DETAIL;
-  }
-  // Two facts, never both at once: what the stop was (when its reason earns a sentence) and how
-  // long it has left. A row with neither keeps the dash, because an empty span is the producer's answer and not
-  // this function's to invent.
-  const parts = [stoppedNotice(reason), expires].filter((part): part is string => part !== null);
-  return parts.length === 0 ? NO_DETAIL : parts.join(" · ");
-}
 
 // What a create's refusal says in the form's error area.
 //
@@ -456,30 +385,19 @@ export function deletedNotice(kept: Kept | null): string {
   return kept.recovery === null ? sentence : `${sentence}; recover it with ${kept.recovery}`;
 }
 
-// What a delete refused with `409 unsaved_work` says, and the word the button that goes ahead carries.
-//
-// The envelope's own message names `?force=true`, which is a query string rather than a button: on a phone
-// the screen offers the second request instead of telling the operator how to type one, so the sentence
-// here says what is being decided.
-export const UNSAVED_WORK_NOTICE =
-  "the uncommitted work could not be saved, so nothing was deleted";
-
-export const FORCED_DELETE_LABEL = "Delete anyway";
-
 // What a delete's confirmation asks, and the words on its two buttons.
 //
-// A row on the sessions screen can be `running`, and a delete ends its turn before it removes anything
-// (ADR-0023), so the question says so: the trash glyph is the only thing an operator taps, and this sentence is
-// the only place that says a turn is about to stop. The order is the request's own — the turn, the container and
-// the worktree, the snapshot — because that is the order the delete does them in.
-//
-export const DELETE_QUESTION =
-  "Delete this session? A running turn is ended, its container and its worktree are removed, " +
-  "and uncommitted work is snapshotted first.";
+// The sentence names the session, because a sheet that covers the list has no row under it to point at. The order is
+// the request's own — the stop, the container, the worktree — and there is no force path behind the button any more:
+// a delete refused for uncommitted work is answered with the machine's own sentence, in the sheet the operator
+// pressed (`main.ts`'s `sendDelete`).
+export function deleteQuestion(project: string): string {
+  return `${project} will be stopped, its container removed and its worktree deleted. This can't be undone.`;
+}
 
-export const DELETE_LABEL = "Delete";
+export const DELETE_LABEL = "Delete session";
 
-export const CANCEL_LABEL = "Cancel";
+export const KEEP_LABEL = "Keep session";
 
 // The trash button's accessible name, with its row's id in it.
 //
@@ -773,19 +691,142 @@ export function diffPath(host: string, id: string, path: string): string {
   return `${sessionPath(host, id)}/changes/diff?path=${encodeURIComponent(path)}`;
 }
 
-// ---- the Computers screen (ADR-0076) ----------------------------------------------------
+// ---- the sessions screen's rows -------------------------------------------------------------
 //
-// Item 4's screen as a hub draws it: one section per machine, and every word on it a function here. The data
-// comes from three answers this build already serves and nothing new — `GET /api/hosts` (the registry's rows),
-// and for each row one forwarded `GET /api/hosts/<name>/health` and one `GET /api/hosts/<name>/sessions`
-// (ADR-0074). So there is no second reader of a machine's facts and no new route; what is new is that one page
-// asks several machines the same two questions.
+// The list is one flat card per session: a mark, the project's name, one mono line under it, and the trash. The
+// mark's colour says nothing about the state — five colours are handed out by the session's own id, so two sessions
+// are told apart at a glance and a colour that *meant* something would have to mean the same thing on every phone
+// (`DOT_COUNT`). The state is a word in the meta line, which is where a reader gets it.
 
-// Where one session's owner is *not* this machine. The one comparison the page can make: a row whose origin is
-// the origin this page was served from is this machine. The server's own `hosts::is_local` also folds a scheme's
-// default port, which a page cannot do without inventing a second copy of the folding — so a row registered with
-// the port spelled out is drawn as a second machine, forwarded to over the network, exactly as ADR-0074 says the
-// server treats it.
+// How many marks there are, and therefore the range of `dotIndex`.
+export const DOT_COUNT = 5;
+
+// Which mark a session carries. A hash of the id rather than the row's index: a row's place in the list moves when
+// another session is created or deleted, and a colour that changed under the operator would be a second signal
+// pretending to be the first.
+export function dotIndex(id: string): number {
+  let hash = 0;
+  for (const character of id) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  }
+  return hash % DOT_COUNT;
+}
+
+// The state as a row says it. `error` is the wire's word for a session that failed, and "failed" is what an
+// operator reads; every other state is spelled as the API spells it, so the two vocabularies cannot drift into
+// four words for one state.
+export function stateWord(state: SessionState): string {
+  return state === "error" ? "failed" : state;
+}
+
+export const MINUTE_S = 60;
+export const HOUR_S = 60 * MINUTE_S;
+export const DAY_S = 24 * HOUR_S;
+
+// How long ago, as the row's one mono line can hold it: `12m`, `2h`, `yesterday`, `3d`. A sentence ("3 min ago") is
+// what the row's meta line used to carry, and one line with three facts in it has room for the compact form only.
+// `now` is passed in rather than read here, because a rule with a clock inside it cannot be tested.
+export function shortAge(at: number, now: number): string {
+  const elapsed = now - at;
+  if (elapsed < MINUTE_S) {
+    return "now";
+  }
+  if (elapsed < HOUR_S) {
+    return `${Math.floor(elapsed / MINUTE_S)}m`;
+  }
+  if (elapsed < DAY_S) {
+    return `${Math.floor(elapsed / HOUR_S)}h`;
+  }
+  if (elapsed < 2 * DAY_S) {
+    return "yesterday";
+  }
+  return `${Math.floor(elapsed / DAY_S)}d`;
+}
+
+// What a machine is called on a row's meta line: the name this machine was given, or `local`, and a peer's registry
+// name as it is. `hostLabel`'s "· this machine" belongs to a picker that offers several machines; a row's line has no
+// room for it, and the list is flat, so every row names its own machine the same way.
+export function rowHostLabel(host: string, machineName: string): string {
+  if (host !== LOCAL_HOST) {
+    return host;
+  }
+  return machineName === "" ? LOCAL_HOST : machineName;
+}
+
+// What a machine is called where a screen has to name it as an owner: a picker's option, and the sentence a session
+// on another machine earns. `local` is the reserved name this machine's own sessions are reached by, and "· this
+// machine" is what says which machine the page is on — no machine's own name can say that (two may share one).
+export function hostLabel(host: string): string {
+  return host === LOCAL_HOST ? "local · this machine" : host;
+}
+
+// What **this** machine is called in a picker that offers several machines.
+//
+// `hostLabel` answers for a name in the URL space, where this machine's is the reserved `local`; a machine that has
+// been given a `machine_name` of its own says so instead, because that is the string its notifications carry and the
+// operator needs to see it. The `· this machine` half stays: it is *whose* page this is, which no name can say (two
+// machines may be called the same thing by mistake).
+export function ownLabel(machineName: string): string {
+  return machineName === "" || machineName === LOCAL_HOST
+    ? "local · this machine"
+    : `${machineName} · this machine`;
+}
+
+// What a machine has been up, from the health answer's `uptime_s`: the update screen's one mono fact about it.
+export function uptimeText(uptimeS: number): string {
+  const hours = Math.floor(uptimeS / HOUR_S);
+  const minutes = Math.floor((uptimeS % HOUR_S) / MINUTE_S);
+  return hours > 0 ? `up ${hours}h ${minutes}m` : `up ${minutes}m`;
+}
+
+// The row's one line: the machine, the state, and how long ago it last did anything.
+export function rowMeta(host: string, state: SessionState, at: number, now: number): string {
+  return `${host} · ${stateWord(state)} · ${shortAge(at, now)}`;
+}
+
+// The three thinking levels the form offers, and the one it starts on. The value is what the create's body carries:
+// the agent's own level name, lowercase, because that is what pi reads.
+export type Thinking = { value: string; label: string };
+
+export const THINKING_OPTIONS: readonly Thinking[] = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+];
+
+export const DEFAULT_THINKING = "medium";
+
+// What the new-session sheet says when there is nowhere to create: a hub reaches no server, or this machine's role
+// runs no sessions and its registry names no reachable peer. The sheet still opens — the bar's one button is the
+// affordance — and this is the sentence that stands where the press would.
+export const NO_CREATE_TARGET = "no machine is reachable, so there is nowhere to start a session yet";
+
+// The models the form offers. One, by the design: the machine stores a DeepSeek key and the product is scaffolding
+// for that pair, so a catalog and a route to fetch one are not in this build.
+export const MODELS: readonly string[] = ["deepseek-v4.1-flash"];
+
+// The projects the form offers: the ones the list already knows, in the order the machine answered them, and
+// `holosmith` alone on a machine with no sessions yet. A project list of its own is a route this build does not
+// have; a select of the names in front of the operator is a list with no way to be wrong, and a name the create
+// refuses is one the operator has not got in front of them anyway.
+export function projectOptions(projects: readonly string[]): string[] {
+  const unique: string[] = [];
+  for (const project of projects) {
+    if (project !== "" && !unique.includes(project)) {
+      unique.push(project);
+    }
+  }
+  return unique.length === 0 ? ["holosmith"] : unique;
+}
+
+// ---- which machine a create may name ---------------------------------------------------------
+
+
+// Where one session's owner is *not* this machine. The one comparison the page can make: a registry row whose origin
+// is the origin this page was served from is this machine. The server's own `hosts::is_local` also folds a scheme's
+// default port, which a page cannot do without inventing a second copy of the folding — so a row registered with the
+// port spelled out is drawn as a second machine, forwarded to over the network, exactly as ADR-0074 says the server
+// treats it.
 export function isLocalRow(url: string, origin: string): boolean {
   return stripOriginSlash(url) === stripOriginSlash(origin);
 }
@@ -793,184 +834,6 @@ export function isLocalRow(url: string, origin: string): boolean {
 function stripOriginSlash(origin: string): string {
   return origin.replace(/\/+$/, "");
 }
-
-// The two numbers beside a machine's name: how many of its sessions could be working, and how many are parked.
-//
-// `live` is the three states a container can be in — `starting`, `running`, `idle` — and `stopped` is **every
-// other state a row can hold**: `stopped`, `error` and the transient `deleting`. That is not a shortcut, it is
-// the rule that keeps the two numbers equal to the machine's row count: a `deleting` row counted in neither would
-// make a card's arithmetic something the operator has to reconcile, and a machine's own list is the authority on
-// what it holds. `error` is a parked session an operator can resume, so it belongs with `stopped` and not with
-// the work in flight.
-export type SessionCounts = { live: number; stopped: number };
-
-// The states in which a session has (or is getting) a running container. One spelling, shared by the row's
-// stream (a live row holds one open) and the count above.
-export const LIVE_STATES: ReadonlySet<SessionState> = new Set<SessionState>([
-  "starting",
-  "idle",
-  "running",
-]);
-
-export function sessionCounts(rows: readonly { status: SessionState }[]): SessionCounts {
-  let live = 0;
-  for (const row of rows) {
-    if (LIVE_STATES.has(row.status)) {
-      live += 1;
-    }
-  }
-  return { live, stopped: rows.length - live };
-}
-
-// One machine's two numbers, as the card draws them.
-export function sessionCountsText(counts: SessionCounts): string {
-  return `${counts.live} live · ${counts.stopped} stopped`;
-}
-
-// What a session count could not be read means. Never "0": a machine that did not answer has not told us it holds
-// no sessions, and a zero would be a claim about a machine nothing measured.
-export const COUNTS_UNKNOWN = "—";
-
-// How a registry row's reach reads beside the time it was measured.
-//
-// The registry's `reach` is as old as the boot's probe (ADR-0073/0074), so the word says *when* it was measured
-// and the card puts the time beside it. The row's own `last_error` is that probe's sentence, and the forwarded
-// read's refusal is now's sentence — two moments, two sentences, and the card shows the fresh one when there is
-// one.
-export function reachText(reach: string): string {
-  return reach === "reachable" ? "reachable at the last check" : "unreachable at the last check";
-}
-
-// When anything last asked a machine its health, in the same coarse words a session's activity uses.
-export const NEVER_CHECKED = "never checked";
-
-export function lastCheckText(at: number, now: number): string {
-  return at > 0 ? `checked ${relativeTime(at, now)}` : NEVER_CHECKED;
-}
-
-// "3 min ago", coarse on purpose. It reads a time from an answer and never from a frame: no frame carries one,
-// so the text is as fresh as the answer that drew it. Moved here from `main.ts` because the Computers
-// screen's last-check line is a second caller, and a sentence written twice is the pair that drifts.
-const MINUTE = 60;
-const HOUR = 60 * MINUTE;
-
-export function relativeTime(at: number, now: number): string {
-  const elapsed = now - at;
-  if (elapsed < MINUTE) {
-    return "just now";
-  }
-  if (elapsed < HOUR) {
-    return `${Math.floor(elapsed / MINUTE)} min ago`;
-  }
-  if (elapsed < DAY) {
-    return `${Math.floor(elapsed / HOUR)} h ago`;
-  }
-  return `${Math.floor(elapsed / DAY)} d ago`;
-}
-
-// What a machine runs, beside its version: the health answer's third and second keys.
-export function uptimeText(uptimeS: number): string {
-  const hours = Math.floor(uptimeS / HOUR);
-  const minutes = Math.floor((uptimeS % HOUR) / MINUTE);
-  if (hours > 0) {
-    return `up ${hours}h ${minutes}m`;
-  }
-  return `up ${minutes}m`;
-}
-
-// The sentence a version skew earns (item 4's "version skew is visible, since it affects which API a call can
-// use"). `null` when the machine runs this build's version — which is the common case and needs no sentence at
-// all, where a "same version" note would be one more line to read.
-//
-// Not a refusal, and never one: ADR-0074 forwards to a peer whatever version it reports, because refusing to
-// would make an upgrade a flag day. What the operator needs is that a call the older build does not know answers
-// `404` — a fact about an API, not about a machine being wrong.
-export function skewNote(version: string, own: string): string | null {
-  return version === own
-    ? null
-    : `version ${version} · this machine runs ${own}, so a call one of them does not know answers 404`;
-}
-
-// The three refusals a registration can give, by ADR-0008's codes (ADR-0073): the name, the URL, and a machine
-// that answered and is not a Holosmith.
-//
-// A refusal from this list is a **sentence about the value the operator typed**, and the code in front of it
-// would be a word to act on that is not one (`createFailure`'s rule for a project's refusals). Every
-// other code keeps its word, because it names something the operator cannot see in the form.
-export const HOST_REFUSALS: readonly string[] = ["bad_host_name", "bad_host_url", "not_holosmith"];
-
-export function hostFailure(code: string, message: string): string {
-  return HOST_REFUSALS.includes(code) ? message : `${code}: ${message}`;
-}
-
-// The two codes that mean **the machine did not answer**: the hub's own `502` and `504` for a forwarded
-// call. They earn the peer's message alone, without the code in front, for `hostFailure`'s own reason one step out —
-// `upstream_unreachable: workshop could not be reached at http://…` reads as a word to look up about a machine that is
-// simply away (the rule on the list's groups, and this is the same rule for the two screens that did not have
-// it: a session's page and the settings screen's rows).
-export const UPSTREAM_CODES: readonly string[] = ["upstream_unreachable", "upstream_timeout"];
-
-export function isAwayCode(code: string): boolean {
-  return UPSTREAM_CODES.includes(code);
-}
-
-export function awaySentence(code: string, message: string): string {
-  return isAwayCode(code) ? message : hostFailure(code, message);
-}
-
-// What a session's machine is called on the screen. `local` is the name this machine's own sessions are reached
-// by (GLOSSARY's **Local**), and on a page that shows several machines the operator needs to know that this one is
-// the page's own host rather than another row in the registry.
-export function hostLabel(host: string): string {
-  return host === LOCAL_HOST ? "local · this machine" : host;
-}
-
-// What **this** machine is called on its own screens.
-//
-// `hostLabel` answers for a name in the URL space, where this machine's is the reserved `local`; a machine that has
-// been given a `machine_name` of its own says so instead, because that is the string its notifications carry and the
-// operator needs to see it — a mismatch with the hub's registry row is then visible on this screen rather than only
-// as a `404` when a notification is tapped. The `· this machine` half stays: it is *whose* page this is, which no
-// name can say (two machines may be called the same thing by mistake).
-export function ownLabel(machineName: string): string {
-  return machineName === "" || machineName === LOCAL_HOST
-    ? "local · this machine"
-    : `${machineName} · this machine`;
-}
-
-// One sentence for a machine whose role forwards nothing. A `server` still keeps a registry — the seed is copied to
-// every machine so the lists stay aligned — but the forwarding route exists only where a machine forwards
-// (ADR-0074), so a hop out of a `server` is its own `404 not_found`, a sentence about no endpoint rather than about
-// the machine that was asked. Drawn where the other machines' rows would be, so the screen says why they are absent
-// instead of offering a control whose only answer is a refusal (`createOffered`'s rule, one screen over).
-export function forwardingNote(role: string): string | null {
-  return forwards(role) ? null : `a ${role} machine forwards nothing, so it can read only its own sessions`;
-}
-
-// What the Computers screen says about itself, above its cards.
-export const COMPUTERS_INTRO =
-  "Every machine this one may send a request to. A session lives on exactly one of them.";
-
-// The Add form's one button, and the Remove affordance's question and button.
-export const HOST_ADD_LABEL = "Add machine";
-export const HOST_REMOVE_LABEL = "Remove";
-
-export function hostRemoveQuestion(host: string): string {
-  return `Remove ${host}? Its row is forgotten here; the machine itself is not changed.`;
-}
-
-// What a machine's section says while its own answer is still in flight. The list is drawn with this machine's rows
-// at once and each machine's group filled as its answer arrives, so one machine that is away cannot hold the whole
-// screen back for the hop's bound.
-export const GROUP_WAITING = "reading…";
-
-// Whether a refused removal can be retried with `?force=true`: `409 host_busy` is the only code that says the
-// request would work if the operator meant it, and its own message names the sessions that are still live.
-export function hostForceOffered(code: string): boolean {
-  return code === "host_busy";
-}
-
-export const HOST_FORCE_LABEL = "Remove anyway";
 
 // Whether this machine offers the new-session form **for itself** (item 5's "a hub-only machine shows no
 // new-session affordance for itself").
@@ -1000,9 +863,8 @@ export function createTargets(
 ): string[] {
   const local = createOffered(role) ? [LOCAL_HOST] : [];
   // Two filters, both the screen's own rules one hop out. A machine that does not `forwards` reaches no peer at all
-  // (its own `/api/hosts/<name>/…` is a `404 not_found`, which is the sentence `forwardingNote` already draws on the
-  // list), so it must offer no peer here. And a registry row whose `url` is this machine is this machine: a seed that
-  // names it would otherwise offer one computer twice.
+  // (its own `/api/hosts/<name>/…` is a `404 not_found`), so it must offer no peer here. And a registry row whose
+  // `url` is this machine is this machine: a seed that names it would otherwise offer one computer twice.
   if (!forwards(role)) {
     return local;
   }
@@ -1012,103 +874,25 @@ export function createTargets(
   return [...local, ...reachable];
 }
 
-// What the form's one button says, before and after the picker moves: the machine is the one thing about this form
-// that can point at the wrong computer, so the label names it (item 11's "the UI shows which machine it will run on").
-export function startLabel(host: string): string {
-  return `Start session on ${hostLabel(host)}`;
-}
-
-// What a hub with nothing to offer says, instead of a form whose only choice is unavailable.
-export const NO_CREATE_TARGET =
-  "no machine is reachable: register one on the Computers screen, or start a session on the machine itself";
-
-// What this machine's session list says about keys, and the two rules the new-session form draws from it.
-//
-// The ids only, which is the API's rule as much as this type's: a key never leaves the machine it is stored on, and a
-// length or a prefix of one is a key (ADR-0093). `providers` is in the provider table's order, and `default_provider`
-// is the table's first row — the same id `key set`'s refusal names first, sent by the machine so the page never
-// spells it.
-export type KeyFacts = { providers: string[]; default_provider: string };
-
-// The model the form starts on when the machine's default provider has a key: `deepseek-v4.1-flash`, the tail of
-// the `opencode-go` row on the `openai-completions` shape ADR-0097 added to it — the model the smoke recording
-// captures and the keyed create tests store, though ADR-0097 says the real-key turn for it is still owed (ADR-0104). The
-// constant is coupled to the provider table's first row, because that is what `default_provider` is: a release that
-// made another provider the first row would have to pick that row's tail with it. One constant rather than a table
-// of every provider's catalog, which nothing here could keep current, and the qualified form is still worth
-// starting from: the bare id is resolved across every provider that has a key, and pi answers several candidates
-// with `status: "ambiguous"` (the reading ADR-0050's measurement exists to remove), while `<provider>/` at least
-// names one.
-export const DEFAULT_MODEL = "deepseek-v4.1-flash";
-
-// The example tail for a machine whose only key is another provider: `claude-haiku-5-5`, the tail of the pair the
-// credential path measured, `opencode-go/claude-haiku-5-5` (ADR-0050, ADR-0093) — the model was measured, not this
-// provider's pair. Nothing here knows this provider's catalog, so the pair stays an example the operator edits, and
-// `DEFAULT_MODEL` is the tail this build's own recording captures.
-export const FALLBACK_MODEL = "claude-haiku-5-5";
-
-// The model field's starting value: `<provider>/<model>`, never a bare id.
-//
-// The provider is the machine's default when this machine has a key for it, else the first one it does have (the list
-// is in table order, so that answer is stable), else the default again: a machine with no key starts the field at the
-// provider the sentence below tells the operator to store one for, so the two agree. The tail follows the same split:
-// the default arm is `DEFAULT_MODEL`, the tail the smoke recording captures and the keyed create tests store; a
-// fallback provider gets `FALLBACK_MODEL` qualified with itself, an example the operator owns (see `FALLBACK_MODEL`).
-export function modelPrefill(keys: KeyFacts): string {
-  const provider = keys.providers.includes(keys.default_provider)
-    ? keys.default_provider
-    : (keys.providers[0] ?? keys.default_provider);
-  const model = provider === keys.default_provider ? DEFAULT_MODEL : FALLBACK_MODEL;
-  return `${provider}/${model}`;
-}
-
-// What the form says beside itself on a machine with no provider key: the command, with the machine's own default
-// provider id. A session created here would start and could not answer, and the key proxy's own sentence about it is
-// a `503` the agent's next model call produces — this is the same fact before the session exists, which is the only
-// moment it can still be acted on.
-export function noKeyNotice(keys: KeyFacts): string | null {
-  return keys.providers.length === 0
-    ? `no provider key is stored on this machine; run \`holosmith key set ${keys.default_provider}\``
-    : null;
-}
-
-// The facts the new-session form draws from: the machine the picker names, never this one by default.
-//
-// A create is a request to the machine in the path, so the model the form prefills and the sentence beside it are
-// facts about **that** machine. `own` answers for `LOCAL_HOST`, which `createTargets` puts first exactly when this
-// machine can create; `peer` is what that machine's session-list answer carried, or `null` while it has not
-// answered.
-//
-// A peer that has not answered has told this page nothing, and the fallback says no more than that: `providers: []`
-// is "unknown" and not "none" (`noKeyNotice` is never drawn from it), and `default_provider` is the one fact every
-// machine of one release shares — it is the provider table's first row, which no config key moves.
-export function targetKeyFacts(host: string, own: KeyFacts, peer: KeyFacts | null): KeyFacts {
-  if (host === LOCAL_HOST) {
-    return own;
-  }
-  return peer ?? { providers: [], default_provider: own.default_provider };
-}
-
-// The no-key sentence, drawn only where its subject is: this machine's own store.
-//
-// It names a file on the machine the operator is looking at and a command run on it, and a peer's store is the peer's
-// operator's business — a hub, which the product never asks to store a key at all (`server deploy` skips `key set`
-// there), would otherwise say this about every session it forwards.
-export function targetNoKeyNotice(host: string, keys: KeyFacts): string | null {
-  return host === LOCAL_HOST ? noKeyNotice(keys) : null;
-}
-
 // What a session's page says under the sentence when the machine that owns it did not answer at all. The pane, the keys,
 // the delete and the Changes sheet are all requests to that machine, so the page offers none of them: this sentence is
 // why there is nothing else on the screen.
+// The two codes that mean **the machine did not answer**: the hub's own `502` and `504` for a forwarded call. They earn
+// the peer's message alone, without a code in front: `upstream_unreachable: workshop could not be reached at http://…`
+// reads as a word to look up about a machine that is simply away.
+export const UPSTREAM_CODES: readonly string[] = ["upstream_unreachable", "upstream_timeout"];
+
+export function isAwayCode(code: string): boolean {
+  return UPSTREAM_CODES.includes(code);
+}
+
+export function awaySentence(code: string, message: string): string {
+  return isAwayCode(code) ? message : `${code}: ${message}`;
+}
+
+// What a session's page says under the sentence when the machine that owns it did not answer at all.
 export const AWAY_DETAIL =
   "every action on a session is a request to the machine that owns it, so they are offered again once it answers";
-
-// What the settings screen says when the registry could not be read: this machine's own row is still true, and the
-// other machines are missing for a reason rather than absent.
-export function registryMissing(sentence: string): string {
-  return `the registry could not be read, so other machines are missing: ${sentence}`;
-}
 
 // A session page whose machine went away **while the page was open**. The read that drew the screen
 // succeeded, so there is no reply to quote; the stream's own connection failing is the observation, and a screen kept

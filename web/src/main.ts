@@ -1,105 +1,91 @@
-// The app shell: the screens that share one stream, and the header every screen but the session screen draws. `/` is
-// the machine's health, the session list and the new-session form; `/hosts/<host>/sessions/<id>` is one session's
-// terminal alone, with a left-edge swipe as the way back (ADR-0153). Every value either screen shows came from a
-// response or from a stream frame, so a reconnect has nothing to reconcile and there is no cache to invalidate
-// (ADR-0017). The one value the list keeps that is not on screen is the pending Idempotency-Key a retry has to repeat.
+// The app shell: the sessions screen, the two sheets it opens, the update screen, and a session's terminal.
 //
-// The screen's words and paths are `copy.ts`'s — every sentence it prints is a pure function tested without a DOM.
-// The terminal is `terminal.ts`'s behind one interface (ADR-0142). What the event stream still carries is
-// `session.status`, one frame per transition, and nothing the agent printed (ADR-0147): a screen reads it to patch the
-// badge and the box, and the agent's own output reaches it as bytes in the pane.
+// `/` is the machine's sessions, its new-session sheet and its delete sheet; `/update` is what this machine is
+// running and the one press that moves it; `/hosts/<host>/sessions/<id>` is one session's terminal alone, with a
+// left-edge swipe as the way back (ADR-0153). Every value a screen shows came from a response or from a stream frame,
+// so a reconnect has nothing to reconcile and there is no cache to invalidate (ADR-0017). The one value the list
+// keeps that is not on screen is the pending Idempotency-Key a create's retry has to repeat.
+//
+// The screens' words and paths are `copy.ts`'s and the update screen's are `service.ts`'s — every sentence either
+// prints is a pure function tested without a DOM. The terminal is `terminal.ts`'s behind one interface (ADR-0142).
+// What the event stream still carries is `session.status`, one frame per transition, and nothing the agent printed
+// (ADR-0147): a screen reads it to patch a row's line and the box, and the agent's own output reaches it as bytes in
+// the pane.
 
 import {
-  CANCEL_LABEL,
   CLOSE_LABEL,
-  COMPUTERS_INTRO,
-  COUNTS_UNKNOWN,
+  DEFAULT_THINKING,
   DELETE_LABEL,
-  DELETE_QUESTION,
-  FORCED_DELETE_LABEL,
-  GROUP_WAITING,
-  HOST_ADD_LABEL,
-  HOST_FORCE_LABEL,
-  HOST_REMOVE_LABEL,
+  KEEP_LABEL,
   LIVE_STATES,
   LOCAL_HOST,
-  NOTHING_COMMITTED,
+  MODELS,
   NO_CREATE_TARGET,
+  NOTHING_COMMITTED,
   RESUME_LABEL,
   STRATEGIES,
-  UNSAVED_WORK_NOTICE,
+  THINKING_OPTIONS,
   AWAY_DETAIL,
   autoResumeOnEnter,
   awaySentence,
   isAwayCode,
   apiPath,
   ciWarning,
-  createFailure,
-  createTargets,
-  expiryText,
   conflictLine,
   countsLine,
+  createFailure,
+  createOffered,
+  createTargets,
+  deleteQuestion,
   deletedNotice,
   deleteSessionLabel,
   diffPath,
+  dotIndex,
   fileLine,
   forwards,
-  forwardingNote,
-  hostFailure,
-  hostForceOffered,
   hostLabel,
-  hostRemoveQuestion,
   isLocalRow,
-  lastCheckText,
   mergeBlocked,
   mergedNotice,
-  modelPrefill,
   ownLabel,
   paneText,
-  preselectedTarget,
+  projectOptions,
   publishQuestion,
   publishVisible,
   publishedNotice,
-  reachText,
-  relativeTime,
   resumeAfterWait,
   resumeFailure,
-  resumeOffered,
   resumeRetry,
   resumeSessionLabel,
+  rowHostLabel,
+  rowMeta,
   sessionActionPath,
-  sessionCounts,
-  sessionCountsText,
   sessionHref,
   sessionIdFromPath,
   sessionPath,
+  preselectedTarget,
   sheetFailure,
-  skewNote,
-  startLabel,
-  stateText,
-  stoppedDetail,
   STREAM_LOST,
-  streamPath,
-  targetKeyFacts,
-  targetNoKeyNotice,
   targetOptions,
+  streamPath,
   uptimeText,
   type Changes,
   type Kept,
-  type KeyFacts,
   type Merged,
   type Published,
   type ResumeFailure,
   type SessionState,
 } from "./copy";
 import {
-  SERVICE_PATH,
   CANDIDATE_PATH,
   POLL_INTERVAL_MS,
-  PROMOTE_LABEL,
-  SERVICE_CARD_SENTENCE,
-  SERVICE_LINK_LABEL,
+  UPDATE_FOOT,
+  UPDATE_FOOT_RUNNING,
+  UPDATE_HELP,
+  UPDATE_LABEL,
+  UPDATE_NOTE,
   UPDATE_PATH,
+  UPDATE_SCREEN_PATH,
   candidateFacts,
   candidateText,
   detailBlockText,
@@ -107,8 +93,8 @@ import {
   jobLines,
   jobRunning,
   isThisRun,
-  promoteBody,
-  promoteOffered,
+  updateBody,
+  updateOffered,
   statusLine,
   type Candidate,
   type Report,
@@ -117,8 +103,8 @@ import {
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
 // The session screen's two gestures: a drag from the left edge is the way back to the list, because the screen draws no
-// header and no back link (`swipe.ts`, ADR-0153), and a drag anywhere else is the pane's scroll, because the emulator has
-// no touch path of its own (`touchscroll.ts`, ADR-0159).
+// app bar and no back link (`swipe.ts`, ADR-0153), and a drag anywhere else is the pane's scroll, because the emulator
+// has no touch path of its own (`touchscroll.ts`, ADR-0159).
 import { onBackSwipe } from "./swipe";
 import { onTouchScroll } from "./touchscroll";
 
@@ -128,11 +114,11 @@ type Health = {
   role: string;
   uptime_s: number;
   // What this machine calls itself: the `machine_name` config key, `local` for a machine that has no name of its
-  // own. The create form's first option is labelled with it, so the string a forwarded call is built from is one the
+  // own. A row's meta line names its machine with it, so the string a forwarded call is built from is one the
   // operator can see.
   machine_name: string;
-  // Whether this machine is refusing new work while it waits for its turns and a restart. The Service screen withholds
-  // the promotion button while it is set; a session's screen draws it above the box.
+  // Whether this machine is refusing new work while it waits for its turns and a restart. The update screen
+  // withholds its button while it is set; a session's screen draws it above the box.
   draining: boolean;
 };
 
@@ -141,7 +127,8 @@ type ErrorEnvelope = {
   message: string;
 };
 
-// The four provisioning steps, in order (ADR-0015).
+// The four provisioning steps, in order (ADR-0015). A step report (`from === to`) names the one now running; the row
+// does not draw them any more, so the frame's `step` is read and dropped.
 type Step = "worktree" | "network" | "container" | "pi";
 
 // One list element: the columns this screen renders out of the row's fifteen.
@@ -152,14 +139,13 @@ type Session = {
   status: SessionState;
   status_reason: string | null;
   last_active_at: number;
-  // When the state became `stopped`, and `null` in every other state (ADR-0016's one writer keeps the two in
-  // step). The list draws the days it has left from this and the machine's window.
+  // When the state became `stopped`, and `null` in every other state (ADR-0016's one writer keeps the two in step).
+  // The row does not draw it — the design's row is one line — and a session's screen knows the state without it; it is
+  // here because the row is the API's row and a screen that counts the window down again would read it.
   stopped_at: number | null;
 };
 
-// One session's row as the session screen reads it: the same fifteen columns, of which the list only
-// draws six. `thinking` and `network` are what the create was accepted with, so the screen can say
-// how the agent is configured without a second endpoint.
+// One session's row as the session screen reads it: the same fifteen columns, of which the list draws four.
 type SessionDetail = Session & {
   thinking: string;
   network: boolean;
@@ -184,12 +170,11 @@ function newKey(): string {
 type SessionList = {
   sessions: Session[];
   network_default: boolean;
-  // The machine's stopped-session window in days: the row carries `stopped_at`, this carries the
-  // number, and the page adds them. One clock — the browser's — draws the countdown.
+  // The machine's stopped-session window in days. No screen draws it (ADR-0160): the countdown was the four-line row's,
+  // and the daily job that holds a stopped session to the window is the machine's.
   stopped_ttl_days: number;
-  // The providers this machine has a key for, in the provider table's order (`KeyFacts`), and which id
-  // is the table's first row. Ids only, never a value: the form's model example and its no-key sentence are
-  // both built from these two, so the page spells neither.
+  // The providers this machine has a key for, in the provider table's order, and which id is the table's first row.
+  // Ids only, never a value: a key never leaves the machine it is stored on (ADR-0093).
   providers: string[];
   default_provider: string;
 };
@@ -202,9 +187,6 @@ type StatusFrame = {
   reason: string | null;
 };
 
-// The six states are `SessionState` in `copy.ts`: one spelling, shared by the list, the screen
-// and the stream.
-
 // A response or the ADR-0008 envelope that refused it, so one path renders either.
 type Answer<T> =
   | { ok: true; value: T }
@@ -212,24 +194,6 @@ type Answer<T> =
 
 // The app shell's one node, and the only element every render starts from.
 const app = document.querySelector<HTMLElement>("#app");
-
-// The Computers screen's address, and the header's rule: one link per **other** screen, and never one to the page
-// you are on — a link to the page you are reading is a no-op the operator has to read before ignoring it. Three
-// screens are listed, and a session's own page is not among them: it is reached from a row.
-const COMPUTERS_PATH = "/computers";
-
-type NavLink = { href: string; label: string };
-
-// Every screen the app serves, in the order the header lists them.
-const SCREENS: readonly NavLink[] = [
-  { href: "/", label: "Sessions" },
-  { href: COMPUTERS_PATH, label: "Computers" },
-  { href: SERVICE_PATH, label: "Service" },
-];
-
-function navLinks(pathname: string): NavLink[] {
-  return SCREENS.filter((screen) => screen.href !== pathname);
-}
 
 // The open stream per row, and every open stream: a row that leaves a live state lets go of its
 // own, and the window closing lets go of them all.
@@ -253,124 +217,212 @@ function make<K extends keyof HTMLElementTagNameMap>(
   return element;
 }
 
-function textInput(name: string, value: string): HTMLInputElement {
-  const input = document.createElement("input");
-  input.type = "text";
-  input.name = name;
-  input.value = value;
-  input.autocomplete = "off";
-  return input;
-}
-
-// One labelled control. `HTMLElement` rather than `HTMLInputElement`: the create form's machine is a
-// `<select>`, and a field helper that only took an input would have had the picker drawn outside its own label.
+// One labelled control. `HTMLElement` rather than `HTMLInputElement`: the sheets' pickers are `<select>`s, and a
+// helper that only took an input would have had the picker drawn outside its own label.
 function field(label: string, input: HTMLElement): HTMLLabelElement {
   const element = make("label", "field");
   element.append(make("span", "field-name", label), input);
   return element;
 }
 
-// "3 min ago", coarse on purpose, is `copy.ts`'s `relativeTime`: the Computers screen's last-check line
-// asked for it too, and a sentence written twice is the pair that drifts.
-
-// One row: the project and the state with its reason, then the id, the model and the last
-// activity, then the provisioning step (while starting) or what the stop means (stopped).
-// Every node is built with `createElement` and filled with `textContent`: the payload carries
-// operator- and agent-controlled text and none of it is parsed as markup.
+// ---- the icons ---------------------------------------------------------------------------------
 //
-// The row is two columns: everything above, and the trash button at the far right (ADR-0133). The button is the
-// link's **sibling** and never its child — a button inside an `<a>` is invalid nesting and the tap would navigate
-// — which is what keeps a mis-tap on the row a read rather than a delete.
-//
-// `host` is the machine that owns the row: it is the row's link's first segment, the machine every request
-// for this row is made against, and the stream's own path. A row is the *peer's* row, forwarded byte for byte
-// (ADR-0074), so the machine it lives on is the page's fact and not a column of the answer.
-function sessionRow(session: Session, ttlDays: number, host: string): HTMLLIElement {
-  const row = make("li", "session");
-  row.dataset.session = session.id;
-  row.dataset.host = host;
+// One `<svg>` per glyph, drawn here rather than fetched: the app ships no icon set, a set is a dependency, and a
+// dependency is a rebuild of the project image that this app's sessions run in. Every glyph takes `currentColor`,
+// which is what lets one of them sit on the navy, in the muted ink and on the primary button without a second copy.
 
-  const main = make("div", "session-main");
+const ns = "http://www.w3.org/2000/svg";
 
-  const head = document.createElement("a");
-  head.className = "session-head session-link";
-  head.href = sessionHref(host, session.id);
-  head.append(
-    make("span", "project", session.project),
-    make("span", "state", stateText(session.status, session.status_reason)),
-  );
+type Glyph = {
+  /** The viewBox's own box. */
+  box: string;
+  /** One path's `d`: every glyph here is a single path. */
+  d: string;
+  /** The stroke's width, in the viewBox's units. */
+  stroke: number;
+  /** Filled rather than stroked, for a glyph whose shape is a silhouette. */
+  filled?: boolean;
+};
 
-  const meta = make("div", "session-meta");
-  meta.append(
-    make("span", "id", session.id),
-    make("span", "model", session.model),
-    make("span", "activity", `active ${relativeTime(session.last_active_at, secondsNow())}`),
-  );
-
-  const step = make("span", "step");
-  // What a stopped row says: the sentence its reason earns (an eviction lost nothing, and the badge alone would
-  // read like a loss —) and the days it has left before the daily job reaches it. One span,
-  // because both are "what this row's state means", and one function, because the frame path writes it too.
-  const detail = stoppedDetail(
-    session.status,
-    session.status_reason,
-    expiryText(session.stopped_at, ttlDays, secondsNow()),
-  );
-  const retention = make("span", "retention", detail);
-  retention.title = detail;
-  retention.hidden = session.status !== "stopped";
-  main.append(head, meta, step, retention);
-
-  // The one excluded state is `deleting`, whose transition table has no way out (ADR-0023): every other row is
-  // deletable — `stopped` is what the daily expiry deletes, `running` is a turn the flow ends itself, and a
-  // peer's row is a request the hub forwards (ADR-0074).
-  const remove = make("button", "session-delete");
-  remove.type = "button";
-  remove.title = DELETE_TITLE;
-  remove.setAttribute("aria-label", deleteSessionLabel(session.id));
-  remove.append(trashGlyph());
-  remove.hidden = session.status === "deleting";
-  remove.addEventListener("click", () => {
-    openDeleteDialog(row);
-  });
-
-  // Resume, the row's third control and the one a session screen no longer has: a resume is a request about a session
-  // whose container is gone, not a keystroke, so it belongs where every other thing done to a session is done — the row
-  // (ADR-0133's rule, one action over; ADR-0143 D3). Like the trash it is the link's sibling, because a button inside an
-  // `<a>` is invalid nesting and the tap would navigate.
-  const resume = make("button", "session-resume", RESUME_LABEL);
-  resume.type = "button";
-  resume.title = RESUME_TITLE;
-  resume.setAttribute("aria-label", resumeSessionLabel(session.id));
-  // The transition table's two `resume` rows and no others: a row that is alive has a container already, and a
-  // `deleting` one has no way out at all.
-  resume.hidden = !resumeOffered(session.status);
-  resume.addEventListener("click", () => {
-    void sendResume(row);
-  });
-
-  row.append(main, resume, remove);
-  syncStream(row, session.status);
-  return row;
+function glyphOf(shape: Glyph, width: number, height: number): SVGSVGElement {
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", shape.box);
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("aria-hidden", "true");
+  if (shape.filled === true) {
+    svg.setAttribute("fill", "currentColor");
+  } else {
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", String(shape.stroke));
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+  }
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", shape.d);
+  svg.append(path);
+  return svg;
 }
 
-// The machine's stopped-session window in days, as the list carried it.
-//
-// Read from the DOM rather than kept in a module variable, because `main.ts` keeps no state beyond the DOM (the
-// same rule that makes a row's id a `data-` attribute): the list element carries the number, and every reader —
-// a row built at load time, a row a create prepends, a row a frame patches — asks the same element. `0` when the
-// list is not there or the answer carried nothing, and `expiryText` says nothing for a non-positive window.
-function stoppedTtlDays(list: HTMLElement | null): number {
-  const raw = list?.dataset.stoppedTtlDays;
-  if (raw === undefined) {
-    return 0;
-  }
-  const days = Number(raw);
-  return Number.isFinite(days) ? days : 0;
+const GEAR: Glyph = {
+  box: "0 0 24 24",
+  stroke: 1.8,
+  d:
+    "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" +
+    "M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z",
+};
+
+const TRASH: Glyph = {
+  box: "0 0 16 16",
+  stroke: 1.4,
+  d:
+    "M3 4.5h10M6.5 4.5V3a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 .5.5v1.5M4.5 4.5l.6 8.2a.5.5 0 0 0 .5.3h5.8a.5.5 0 0 0 .5-.3l.6-8.2M6.8 7.2v3.6M9.2 7.2v3.6",
+};
+
+const FOLDER_PLUS: Glyph = {
+  box: "0 0 24 24",
+  stroke: 1.8,
+  d: "M21 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2ZM12 11v6M9 14h6",
+};
+
+const PUZZLE: Glyph = {
+  box: "0 0 24 24",
+  stroke: 1.7,
+  d:
+    "M19.44 7.85c-.05.32.06.65.29.88l1.57 1.57c.47.47.7 1.09.7 1.7s-.23 1.24-.7 1.71l-1.61 1.61a.98.98 0 0 1-.84.27c-.47-.07-.8-.48-.97-.92a2.5 2.5 0 1 0-3.21 3.21c.45.17.86.5.93.97a.98.98 0 0 1-.28.84l-1.61 1.61a2.4 2.4 0 0 1-1.7.7 2.4 2.4 0 0 1-1.71-.7l-1.57-1.57a1.03 1.03 0 0 0-.87-.29c-.5.07-.85.5-1.03.97a2.5 2.5 0 1 1-3.23-3.24c.46-.18.89-.53.96-1.02a1.03 1.03 0 0 0-.29-.88L2.7 13.7a2.4 2.4 0 0 1-.7-1.7c0-.62.23-1.24.7-1.71L4.23 8.77c.24-.24.58-.35.92-.3.51.08.87.53 1.07 1.01a2.5 2.5 0 1 0 3.26-3.26c-.48-.2-.93-.56-1.01-1.07-.05-.34.06-.68.3-.92L10.3 2.7a2.4 2.4 0 0 1 1.7-.7c.62 0 1.24.23 1.71.7l1.57 1.57c.23.23.55.34.87.29.5-.07.85-.5 1.03-.97a2.5 2.5 0 1 1 3.23 3.24c-.46.18-.89.53-.96 1.02Z",
+};
+
+const PLAY: Glyph = { box: "0 0 24 24", stroke: 1.8, d: "M6 3.8 20 12 6 20.2Z" };
+
+const ARROW_UP: Glyph = { box: "0 0 11 13", stroke: 1.4, d: "M5.4 12V1.6M1 5.6l4.4-4.4 4.4 4.4" };
+
+// The wait's one motion: three quarters of a circle with round caps, turned by `style.css`.
+const SPINNER: Glyph = { box: "0 0 12 12", stroke: 1.6, d: "M6 1a5 5 0 1 1-5 5" };
+
+// ---- the app bar -------------------------------------------------------------------------------
+
+// Every screen but the session screen draws this: the mark, the wordmark, the version this machine runs, and the gear
+// whose one item is the update screen. The session screen draws nothing (ADR-0153) — it is the terminal.
+function appBar(health: Health): HTMLElement {
+  const bar = make("header", "app-bar");
+
+  const brand = document.createElement("img");
+  brand.className = "brand";
+  brand.src = "/logo.png";
+  brand.alt = "";
+  brand.width = 36;
+  brand.height = 36;
+
+  const name = make("p", "brand-name", "Holosmith");
+  const version = make("span", "version", health.version);
+
+  const gearWrap = make("div", "gear-wrap");
+  const gear = make("button", "gear");
+  gear.type = "button";
+  gear.setAttribute("aria-label", "Settings");
+  gear.setAttribute("aria-haspopup", "menu");
+  gear.setAttribute("aria-expanded", "false");
+  gear.append(glyphOf(GEAR, 16, 16));
+
+  const menu = make("div", "menu");
+  menu.setAttribute("role", "menu");
+  menu.hidden = true;
+  const update = document.createElement("a");
+  update.className = "menu-item";
+  update.href = UPDATE_SCREEN_PATH;
+  update.setAttribute("role", "menuitem");
+  update.append(glyphOf(ARROW_UP, 11, 13), make("span", "", UPDATE_LABEL));
+  menu.append(update);
+
+  const close = (): void => {
+    if (menu.hidden) {
+      return;
+    }
+    menu.hidden = true;
+    gear.setAttribute("aria-expanded", "false");
+  };
+  gear.addEventListener("click", (event) => {
+    // The document's own listener closes the menu on the next click anywhere; a click on the gear is the one that
+    // must not close what it just opened.
+    event.stopPropagation();
+    const opening = menu.hidden;
+    menu.hidden = !opening;
+    gear.setAttribute("aria-expanded", opening ? "true" : "false");
+    // A keyboard opens the menu and lands on its one item; a thumb opens it and reads it, and the focus ring the
+    // browser draws for `:focus-visible` stays where the operator's own focus is. `detail` is 0 for a click the
+    // platform synthesized from a key press.
+    if (opening && event.detail === 0) {
+      update.focus();
+    }
+  });
+  document.addEventListener("click", close);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      close();
+    }
+  });
+
+  gearWrap.append(gear, menu);
+  bar.append(brand, name, version, make("span", "app-bar-spacer"), gearWrap);
+  return bar;
 }
 
 function secondsNow(): number {
   return Math.floor(Date.now() / 1000);
+}
+
+// ---- one row -----------------------------------------------------------------------------------
+
+// One session's card: the mark that tells it apart, the project's name, the one mono line under it, and the trash.
+//
+// The button is the link's **sibling** and never its child — a button inside an `<a>` is invalid nesting and the tap
+// would navigate — which is what keeps a mis-tap on the row a read rather than a delete.
+//
+// `host` is the machine that owns the row: it is the row's link's first segment, the machine every request for this
+// row is made against, and the stream's own path. A row is the *peer's* row, forwarded byte for byte (ADR-0074), so
+// the machine it lives on is the page's fact and not a column of the answer. `machineName` is what that machine calls
+// itself, which is what a row's own line prints.
+function sessionRow(session: Session, host: string, machineName: string): HTMLLIElement {
+  const row = make("li", "session");
+  row.dataset.session = session.id;
+  row.dataset.host = host;
+  row.dataset.project = session.project;
+  row.dataset.machine = rowHostLabel(host, machineName);
+  row.dataset.active = String(session.last_active_at);
+  row.dataset.dot = String(dotIndex(session.id));
+
+  const head = document.createElement("a");
+  head.className = "session-link";
+  head.href = sessionHref(host, session.id);
+
+  const text = make("span", "session-text");
+  text.append(
+    make("span", "session-name", session.project),
+    make("span", "session-meta", rowMeta(row.dataset.machine, session.status, session.last_active_at, secondsNow())),
+  );
+  head.append(make("span", "dot"), text);
+
+  const remove = make("button", "session-delete");
+  remove.type = "button";
+  remove.title = "Delete session";
+  remove.setAttribute("aria-label", deleteSessionLabel(session.id));
+  remove.append(withRing(glyphOf(TRASH, 14, 15)));
+  remove.hidden = session.status === "deleting";
+  remove.addEventListener("click", () => {
+    openDeleteSheet(row);
+  });
+
+  row.append(head, remove);
+  syncStream(row, session.status);
+  return row;
+}
+
+// The trash's ring: the design's 30-pixel box inside the button's 44-pixel tap area.
+function withRing(icon: SVGSVGElement): HTMLElement {
+  const ring = make("span", "delete-ring");
+  ring.append(icon);
+  return ring;
 }
 
 // One source exactly while the row is live, and none otherwise: the row that comes back to a live
@@ -397,10 +449,8 @@ function openSource(row: HTMLLIElement): void {
   if (id === undefined || host === undefined) {
     return;
   }
-  // The create's answer carries `events` and a list element does not; both spell this path, so one
-  // rule opens a stream for a row however it arrived. The row's own machine is where the stream is:
-  // a remote row's frames come through the hub's forwarding route, which relays the peer's stream event for
-  // event (ADR-0074).
+  // The row's own machine is where the stream is: a remote row's frames come through the hub's forwarding route,
+  // which relays the peer's stream event for event (ADR-0074).
   const source = new EventSource(streamPath(host, id));
   rowSources.set(row, source);
   openSources.add(source);
@@ -422,272 +472,235 @@ function parseStatusFrame(data: string): StatusFrame | null {
   }
 }
 
-// Patch one row from one frame, in arrival order. A step report (`from === to`) names the step now
-// running and changes nothing else; a transition is the new state, its reason, and the end of the
-// step line.
+// Patch one row from one frame, in arrival order. A step report (`from === to`) names the step now running and
+// changes nothing the row draws; a transition is the new state, and it is the row's one line that says it.
 function applyStatus(row: HTMLLIElement, frame: StatusFrame): void {
   if (frame.from === frame.to) {
-    const step = row.querySelector<HTMLElement>(".step");
-    if (step !== null && frame.step !== null) {
-      step.textContent = `${frame.step}…`;
-    }
     return;
   }
-  patchRowState(row, frame.to, frame.reason);
+  patchRowState(row, frame.to);
 }
 
-// What one row's state means, written into the nodes that carry it: the badge, the step line, the retention
-// detail, and the two buttons a transition can take away (the trash, and the Resume the state stops offering). One
-// function because a frame, a delete's 202 and a resume's 202 are answers about one row, and a second writer of the
-// same nodes is the pair that drifts (`stoppedDetail` serves the row's build and its patch the same way).
-function patchRowState(row: HTMLLIElement, status: SessionState, reason: string | null): void {
-  const state = row.querySelector<HTMLElement>(".state");
-  if (state !== null) {
-    state.textContent = stateText(status, reason);
-  }
-  const step = row.querySelector<HTMLElement>(".step");
-  if (step !== null) {
-    step.textContent = "";
-  }
-  const retention = row.querySelector<HTMLElement>(".retention");
-  if (retention !== null) {
-    // A state change is the only path by which a row *becomes* stopped while the operator is looking at
-    // it — an eviction lands exactly this way — so the detail line is written here too, not only
-    // where the row was built. One function, so the two paths cannot say different things.
-    //
-    // A frame carries no `stopped_at`: the transition that produced it just wrote the clock, so this
-    // instant *is* the row's stop as far as the page can tell, and the countdown starts from a number no
-    // fresher answer could improve on.
-    //
-    // Two numbers that happen to be equal, named apart: the transition just wrote `stopped_at`, so the stop
-    // instant is the frame's arrival, while `now` is what the countdown is measured against.
-    const stoppedAt = secondsNow();
-    const now = stoppedAt;
-    const expires =
-      status === "stopped"
-        ? expiryText(stoppedAt, stoppedTtlDays(row.closest(".session-list")), now)
-        : null;
-    const detail = stoppedDetail(status, reason, expires);
-    retention.hidden = status !== "stopped";
-    retention.textContent = detail;
-    retention.title = detail;
+// What one row's state means, written into the nodes that carry it: the meta line, and the trash a `deleting` row
+// does not offer. One function because a frame, a delete's 202 and a resume's 202 are answers about one row, and a
+// second writer of the same nodes is the pair that drifts.
+function patchRowState(row: HTMLLIElement, status: SessionState): void {
+  row.dataset.active = row.dataset.active ?? String(secondsNow());
+  const active = Number(row.dataset.active);
+  const meta = row.querySelector<HTMLElement>(".session-meta");
+  if (meta !== null) {
+    // A frame carries no clock, so `last_active_at` is the row's last known one — except that a transition to a
+    // parked state (a stop, an eviction, a failure) *is* the last activity, and the row says `now` for it.
+    const at = status === "stopped" || status === "error" ? secondsNow() : active;
+    row.dataset.active = String(at);
+    meta.textContent = rowMeta(row.dataset.machine ?? LOCAL_HOST, status, at, secondsNow());
   }
   // `deleting` has no way out of the transition table, so its row offers nothing to delete (ADR-0023): the same
-  // write that says the row is being removed is what takes the button away, whether the delete was asked for
-  // here or arrived on another page's frame.
+  // write that says the row is being removed is what takes the button away.
   const remove = row.querySelector<HTMLElement>(".session-delete");
   if (remove !== null) {
     remove.hidden = status === "deleting";
   }
-  // Resume is the same kind of fact about the same row: it exists in the two states the transition table resumes from,
-  // and a row that moves into or out of one of them is drawn by this write rather than by a reload (ADR-0143 D3).
-  const resume = row.querySelector<HTMLElement>(".session-resume");
-  if (resume !== null) {
-    resume.hidden = !resumeOffered(status);
-  }
 }
 
-// One machine's sessions, in the payload the sessions list answers with: a group is one machine's answer, the
-// refusal that stood in for it, or `null` while its answer is still in flight. The `host` is the machine's
-// registry name, whose own answer carries the stopped window the rows count down against — the **peer's**
-// `stopped_ttl_days` and not this machine's, which is what makes a countdown a fact about the machine that owns the
-// row.
-type SessionGroup = {
-  host: string;
-  answer: Answer<SessionList> | null;
+// ---- the sessions screen -----------------------------------------------------------------------
+
+// What a screen hangs on to: the list it appends a created row to, and the one place a sentence about the machine's
+// own answer can be drawn (`say`).
+type SessionsScreen = {
+  element: HTMLElement;
+  list: HTMLUListElement;
+  addRow: (session: Session, host: string) => void;
+  say: (text: string) => void;
 };
 
-// The list, and the one way a machine's section is filled once its answer arrives.
+// The screen: the app bar, the eyebrow, the list, and the bar pinned to the bottom.
 //
-// The groups are drawn **before** the reads land, each with a word saying it is reading, and each section is filled
-// by its own answer: the reads run in parallel and a machine that is away answers at the hop's bound (ADR-0074's
-// 5 s, plus the connect), so waiting for all of them would be a blank home screen for the slowest machine — where the
-// Computers screen's cards are right to degrade one at a time (ADR-0076 D1). One writer per section: `fillGroup` is
-// called once for each host, from whichever answer arrives.
-type SessionsList = { element: HTMLElement; fill: (host: string, answer: Answer<SessionList>) => void };
-
-function sessionList(groups: SessionGroup[], note: string | null): SessionsList {
-  const section = make("section", "sessions");
-  section.append(make("h2", "", "Sessions"));
-  const bodies = new Map<string, HTMLElement>();
-  for (const group of groups) {
-    const machine = make("section", "machine-group");
-    machine.dataset.host = group.host;
-    const body = make("div", "machine-body");
-    machine.append(make("h3", "machine-name", hostLabel(group.host)), body);
-    bodies.set(group.host, body);
-    section.append(machine);
-    if (group.answer === null) {
-      body.append(make("p", "waiting", GROUP_WAITING));
-    } else {
-      fillGroup(body, group.host, group.answer);
-    }
-  }
-  if (note !== null) {
-    // A machine that forwards nothing cannot read another machine's rows, and the seed is copied to every machine —
-    // so the screen says why those machines are missing rather than drawing a section per row that would answer
-    // `404 not_found` (ADR-0076 D3).
-    section.append(make("p", "notice", note));
-  }
-  return {
-    element: section,
-    fill: (host, answer) => {
-      const body = bodies.get(host);
-      if (body !== undefined) {
-        fillGroup(body, host, answer);
-      }
-    },
-  };
-}
-
-// One machine's body: its rows, or the sentence that stood in for them.
-function fillGroup(body: HTMLElement, host: string, answer: Answer<SessionList>): void {
-  if (!answer.ok) {
-    // The refusal's own sentence, in the place the rows would have been: an empty list would read as a machine with
-    // no sessions, which is a claim nothing measured (ADR-0076 D3). The sentence alone and not through `hostFailure`:
-    // it already names the machine and what went wrong, and the code in front of it would be a word to look up about
-    // a machine that is simply away.
-    body.replaceChildren(make("p", "notice", answer.message));
-    return;
-  }
-  const rows = answer.value.sessions;
-  const ttlDays = answer.value.stopped_ttl_days;
-  const list = make("ul", "session-list");
-  // The one place the window enters the page: a row's own columns do not carry the machine's setting, and
-  // the frame path has no request to ask, so the element is the junction. Since there is one such element per
-  // machine, and the row's `.closest()` finds its own — which is why the selector is a class and not the single
-  // `#session-list` id it was.
-  list.dataset.stoppedTtlDays = String(ttlDays);
-  list.dataset.host = host;
-  if (rows.length === 0) {
-    list.append(make("li", "empty", "No sessions yet."));
-  }
-  for (const session of rows) {
-    list.append(sessionRow(session, ttlDays, host));
-  }
-  body.replaceChildren(list);
-}
-
-function addSession(session: Session, host: string): void {
-  // A session a create just made belongs to **the machine the form named**: the form posts to
-  // `/api/hosts/<host>/sessions`, and the answer is that machine's own row, so the row is drawn in that machine's
-  // group rather than in this machine's. A group that is not on screen is a row with nowhere to land, and the
-  // operator's own reload is the honest answer.
-  const list = document.querySelector<HTMLUListElement>(`.session-list[data-host="${host}"]`);
-  if (list === null) {
-    return;
-  }
-  // One row per id: a retry can be answered with a session the list already holds, and two rows
-  // for one session would mean two streams applying every frame twice.
-  const existing = list.querySelector<HTMLElement>(`[data-session="${session.id}"]`);
-  if (existing !== null) {
-    return;
-  }
-  list.querySelector<HTMLElement>(".empty")?.remove();
-  // Prepended because the repository lists newest activity first and a create is the newest. The window comes
-  // off the list's own dataset: a create's answer carries the row and not the machine's setting.
-  list.prepend(sessionRow(session, stoppedTtlDays(list), host));
-}
-
-// The new-session form. `own` is this machine's own answer to the session list: the checkbox starts where the config
-// says, and the model field and the key sentence start from the **selected** machine's key facts (`targetKeyFacts`,
-// `targetNoKeyNotice`) — a bare model id is a question pi's resolver may answer with `ambiguous`, and a prefill
-// derived from this machine for a session that runs on a peer is a model the peer may have no key for at all. The
-// operator may still change both for this session.
-//
-// Since the form also says **which machine** the session runs on, and it says so in the request rather than
-// in the body: the post goes to `POST /api/hosts/<host>/sessions`, so a hub forwards it to the machine the operator
-// picked and a machine that runs no sessions still answers `403 sessions_disabled` for its own path. `targets` is
-// `createTargets`' answer — this machine first when it can create, then every reachable peer — and `groups` carries
-// the answer each peer's rows came in, which is also where the form's facts about a peer come from.
-function createSection(
+// `$projects` is read at the moment the sheet opens rather than when the screen is drawn: a create's own answer adds a
+// row, and the next sheet should offer the project that row named.
+function sessionsScreen(
+  health: Health,
   own: SessionList,
   targets: string[],
-  ownName: string,
-  groups: SessionGroup[],
-): { element: HTMLElement; fill: (host: string, answer: Answer<SessionList>) => void } {
-  // One machine's key facts as the page knows them. A peer's arrive with its group's answer, so this map is the one
-  // place the form looks; `null` is a machine that has not answered (or refused), which `targetKeyFacts` turns into
-  // the fallback that names no fact of it.
-  const answers = new Map<string, KeyFacts | null>();
-  for (const group of groups) {
-    answers.set(group.host, peerKeyFacts(group.answer));
-  }
-  const factsFor = (host: string): KeyFacts => targetKeyFacts(host, own, answers.get(host) ?? null);
+  $projects: () => string[],
+): SessionsScreen {
+  const screen = make("div", "screen");
+  const body = make("div", "body");
+  const list = make("ul", "session-list");
+  list.id = "session-list";
+  body.append(list);
+  screen.append(appBar(health), make("p", "eyebrow", "Sessions"), body);
 
-  const section = make("section", "create");
+  const say = (text: string): void => {
+    const existing = body.querySelector<HTMLElement>(".notice");
+    const notice = existing ?? make("p", "notice");
+    notice.textContent = text;
+    if (existing === null) {
+      body.append(notice);
+    }
+  };
+
+  const bar = make("div", "bar");
+  const actions = make("div", "bar-row");
+  const newProject = make("button", "button button-quiet");
+  newProject.type = "button";
+  newProject.append(glyphOf(FOLDER_PLUS, 16, 14), make("span", "", "New project"));
+  const addMcp = make("button", "button button-quiet");
+  addMcp.type = "button";
+  addMcp.append(glyphOf(PUZZLE, 16, 15), make("span", "", "Add MCP"));
+  actions.append(newProject, addMcp);
+
+  const start = make("button", "button button-primary");
+  start.type = "button";
+  start.append(glyphOf(PLAY, 14, 16), make("span", "", "New session"));
+  start.addEventListener("click", () => {
+    openCreateSheet(health, own, targets, $projects(), (session, host) => {
+      addRow(session, host);
+    });
+  });
+  bar.append(actions, start);
+  screen.append(bar);
+
+  const addRow = (session: Session, host: string): void => {
+    const existing = list.querySelector<HTMLElement>(`[data-session="${session.id}"]`);
+    if (existing !== null) {
+      return;
+    }
+    list.querySelector<HTMLElement>(".empty")?.remove();
+    // Prepended because the machine lists newest activity first and a create is the newest.
+    list.prepend(sessionRow(session, host, health.machine_name));
+  };
+
+  return { element: screen, list, addRow, say };
+}
+
+// The machine bar's own actions are scaffolding this build has no route behind: `New project` is a command
+// (`holosmith project add <url>`) and MCP is one machine-level key. Both are drawn and inert, which is what the
+// design asks for and what a reader of this file should know before wiring one up.
+
+// ---- the new-session sheet ---------------------------------------------------------------------
+
+// The design's one form, in a bottom sheet: the project, the machine (only when there is more than one), the model,
+// the thinking level and the internet switch. A native `<dialog>`: `showModal()` brings the focus trap, Escape and
+// the top layer with no dependency, and a tap on the backdrop is the way out without a Cancel button.
+//
+// `targets` is `createTargets`' answer — this machine first when it can create, then every reachable peer — and the
+// machine picker is drawn only when that list is longer than one: an operator with a single machine picks nothing,
+// which is what makes the sheet the design's four fields.
+function openCreateSheet(
+  health: Health,
+  own: SessionList,
+  targets: string[],
+  projects: string[],
+  created: (session: Session, host: string) => void,
+): void {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.id = "new-session";
+  dialog.append(make("div", "sheet-handle"));
+
   const form = document.createElement("form");
-  const project = textInput("project", "holosmith");
-  // The initial selection is `targets[0]`, which `createTargets` makes `LOCAL_HOST` exactly when this machine can
-  // create — so the first draw is this machine's facts on a `server` and the first peer's on a `hub`. No form is drawn
-  // for an empty list (`render`'s `targets.length > 0`).
-  const model = textInput("model", modelPrefill(factsFor(targets[0])));
-  const thinking = textInput("thinking", "high");
-  const network = document.createElement("input");
-  network.type = "checkbox";
-  network.name = "network";
-  network.checked = own.network_default;
-  const internet = make("label", "checkbox");
-  internet.append(network, make("span", "", "Internet access"));
-  const button = make("button", "", "Start session");
-  button.type = "submit";
-  const error = make("p", "error");
-  error.hidden = true;
+  form.className = "sheet-body";
 
-  // The machine, as a control of its own. A `<select>` even when there is one machine: the form must say where the
-  // session runs either way, and a form whose label vanishes when a second machine is registered is a form whose
-  // answer changed without the operator doing anything.
+  const project = document.createElement("select");
+  project.name = "project";
+  for (const name of projectOptions(projects)) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    project.append(option);
+  }
+
   const machine = document.createElement("select");
   machine.name = "machine";
   for (const host of targets) {
     const option = document.createElement("option");
     option.value = host;
-    option.textContent = host === LOCAL_HOST ? ownLabel(ownName) : hostLabel(host);
+    option.textContent = host === LOCAL_HOST ? ownLabel(health.machine_name) : hostLabel(host);
     machine.append(option);
   }
-  // The notice the form draws under itself, one element so the picker can withdraw it again: a `hidden` paragraph and
-  // not an appended one, because a `change` that had to remove and re-add a node would have to remember its place.
-  const noKey = make("p", "notice");
 
-  // The model the page last put in the field. The field is written again only while it still holds this value: a model
-  // the operator typed is theirs, and a picker that changed it under them would be a form editing an answer.
-  let prefilled = model.value;
-  const redraw = (): void => {
-    button.textContent = startLabel(machine.value);
-    const facts = factsFor(machine.value);
-    const next = modelPrefill(facts);
-    if (model.value === prefilled) {
-      model.value = next;
-    }
-    prefilled = next;
-    const notice = targetNoKeyNotice(machine.value, facts);
-    noKey.textContent = notice ?? "";
-    noKey.hidden = notice === null;
-  };
-  // Before the click, not only after it: the button names the machine the picker holds, so the one thing about this
-  // form that can point at the wrong computer is on the button (item 11's "the UI shows which machine it will run
-  // on"). The label, the model and the sentence are all that machine's, which is why one function moves all three. A
-  // create's answer then puts the row in that machine's own group with its own `hostLabel` badge.
-  machine.addEventListener("change", redraw);
-  redraw();
+  const model = document.createElement("select");
+  model.name = "model";
+  for (const id of MODELS) {
+    const option = document.createElement("option");
+    option.value = id;
+    option.textContent = id;
+    model.append(option);
+  }
 
-  // The key of the submission in flight or last refused. A retry has to repeat the same request,
-  // so a refusal keeps the key; a 202 means the next press is a new intent, so it is dropped
-  // (ADR-0017).
+  // The thinking level, as the design's three pills. Real radios under them: a keyboard gets arrow keys and one tab
+  // stop out of the platform rather than out of a listener.
+  const thinking = make("div", "thinking");
+  for (const level of THINKING_OPTIONS) {
+    const choice = make("label", "");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "thinking";
+    radio.value = level.value;
+    radio.checked = level.value === DEFAULT_THINKING;
+    choice.append(radio, make("span", "", level.label));
+    thinking.append(choice);
+  }
+
+  const network = document.createElement("input");
+  network.type = "checkbox";
+  network.name = "network";
+  network.checked = own.network_default;
+  const internet = make("label", "check");
+  internet.append(
+    network,
+    make("span", "check-name", "Internet access"),
+    make("span", "check-hint", "Off means the session has no egress at all."),
+  );
+
+  const error = make("p", "error");
+  error.hidden = true;
+
+  const button = make("button", "button button-primary");
+  button.type = "submit";
+  button.append(glyphOf(PLAY, 14, 16), make("span", "", "Start session"));
+
+  form.append(
+    make("h2", "sheet-title", "New session"),
+    field("Project", project),
+    targets.length > 1 ? field("Machine", machine) : machine,
+    field("Model", model),
+    field("Thinking", thinking),
+    internet,
+    error,
+    button,
+  );
+  // The machine picker's `<select>` is only in the document when it is a choice; a form with one hidden machine would
+  // send the value under a control nobody can see.
+  if (targets.length <= 1) {
+    machine.hidden = true;
+  }
+  // And a machine that has nowhere to create says so where the press would be, rather than offering one that can only
+  // be refused (`createOffered`'s rule, one screen out).
+  if (targets.length === 0) {
+    button.disabled = true;
+    error.textContent = NO_CREATE_TARGET;
+    error.hidden = false;
+  }
+  dialog.append(form);
+
+  // The key of the submission in flight or last refused. A retry has to repeat the same request, so a refusal keeps
+  // the key; a 202 means the next press is a new intent, so it is dropped (ADR-0017).
   let pendingKey: string | null = null;
 
   const fail = (code: string, message: string): void => {
-    // A project's refusal is a sentence about the repository and the operator reads it as one: the code
-    // in front of it would be a word to act on and this is not one (`createFailure`).
+    // A project's refusal is a sentence about the repository and the operator reads it as one: the code in front of
+    // it would be a word to act on and this is not one (`createFailure`).
     error.textContent = createFailure(code, message);
     error.hidden = false;
   };
 
-  const submit = async (key: string): Promise<void> => {
+  const submit = async (key: string, target: string): Promise<void> => {
     button.disabled = true;
     error.hidden = true;
+    const chosen = form.querySelector<HTMLInputElement>('input[name="thinking"]:checked');
     try {
-      const target = machine.value;
       const response = await fetch(apiPath(target, "sessions"), {
         method: "POST",
         headers: {
@@ -698,7 +711,7 @@ function createSection(
         body: JSON.stringify({
           project: project.value,
           model: model.value,
-          thinking: thinking.value,
+          thinking: chosen?.value ?? DEFAULT_THINKING,
           network: network.checked,
         }),
       });
@@ -707,13 +720,12 @@ function createSection(
         fail(envelope.code, envelope.message);
         return;
       }
-      const created = (await response.json()) as Session;
-      // The row is on screen before its stream has said anything: the 202's row is `starting`, and it lands in the
-      // group of the machine the request named — the peer's own row, the peer's own group.
-      addSession(created, target);
-      // Only now is the submission finished: a body that did not parse is a retry of this key, not
-      // a new intent, so the key survives it.
+      const session = (await response.json()) as Session;
+      // The row is on screen before its stream has said anything: the 202's row is `starting`, and it lands where the
+      // request named — the peer's own row, drawn by this page.
+      created(session, target);
       pendingKey = null;
+      dialog.close();
     } catch (failure) {
       fail("unreachable", String(failure));
     } finally {
@@ -730,434 +742,223 @@ function createSection(
       try {
         pendingKey = newKey();
       } catch (failure) {
-        // A browser with no CSPRNG cannot make a request the server will accept, and a dead button
-        // explains nothing: say which failure it is.
+        // A browser with no CSPRNG cannot make a request the server will accept, and a dead button explains
+        // nothing: say which failure it is.
         fail("unreachable", `this page cannot create a key: ${String(failure)}`);
         return;
       }
     }
-    void submit(pendingKey);
+    void submit(pendingKey, machine.value);
   });
 
-  form.append(
-    field("machine", machine),
-    field("project", project),
-    field("model", model),
-    field("thinking", thinking),
-    internet,
-    button,
-  );
-  section.append(make("h2", "", "New session"), form);
-  // The machine's answer about keys, beside the form and never in `error`: a refusal replaces that paragraph on the
-  // next submit, and this sentence is true whether or not anyone has pressed the button.
-  section.append(noKey, error);
-  return {
-    element: section,
-    fill: (host, answer) => {
-      // A peer's answer is the only way the form learns a peer's keys, and it is worth redrawing only when the picker
-      // is on that machine: every other host's facts are drawn the moment it is selected.
-      answers.set(host, peerKeyFacts(answer));
-      if (host === machine.value) {
-        redraw();
-      }
-    },
-  };
-}
-
-// The key facts one machine's list answer carries, or `null` for an answer that has not arrived or was a refusal.
-// The three fields are picked out rather than the whole answer passed on: the facts are what the form draws, and an
-// `Answer` in the map would be a second spelling of "has this machine answered" that `targetKeyFacts` re-decides.
-function peerKeyFacts(answer: Answer<SessionList> | null): KeyFacts | null {
-  if (answer === null || !answer.ok) {
-    return null;
-  }
-  return { providers: answer.value.providers, default_provider: answer.value.default_provider };
-}
-
-// What a machine with nothing to offer draws instead of a form: a hub whose registry has no reachable peer, or a
-// machine whose only candidate is itself and a `hub` role. A control whose one choice can only be refused is the
-// affordance `createOffered`'s rule exists to withhold, one step out.
-function noCreateSection(): HTMLElement {
-  const section = make("section", "create");
-  section.append(make("h2", "", "New session"), make("p", "empty", NO_CREATE_TARGET));
-  return section;
-}
-
-// The header every screen but the session screen shares: the machine's own facts, and the links between the screens.
-// Which links exist is `copy.ts`'s `navLinks` rule — one per screen other than this one — so another screen is a row in
-// `SCREENS` and not a branch here, and `case_pwa` sees the class in the served bundle. The links carry a **class** and
-// no id four screens mean three links on every page, and an id two elements share is not an id.
-function header(health: Health, navs: NavLink[]): HTMLElement {
-  const element = make("header", "machine");
-  const nav_ = make("nav", "machine-nav");
-  nav_.id = "nav";
-  for (const nav of navs) {
-    const link = make("a", "nav-link", nav.label);
-    link.href = nav.href;
-    nav_.append(link);
-  }
-  element.append(
-    make("h1", "", health.name),
-    make("p", "meta", `${health.version} · ${health.role} · up ${health.uptime_s}s`),
-    nav_,
-  );
-  return element;
-}
-
-// ---- the Computers screen (ADR-0076) -------------------------------------------------
-
-// One registry row as `GET /api/hosts` answers it: the struct's field order, with `version` and `last_error`
-// nullable because a machine that never answered has none of them.
-type HostRow = {
-  name: string;
-  url: string;
-  reach: string;
-  version: string | null;
-  last_error: string | null;
-  last_checked_at: number;
-};
-
-type HostList = { hosts: HostRow[] };
-
-// The two facts a card cannot read out of the registry: what the machine is running **now** and what it holds
-// **now**. Both are one forwarded read each (ADR-0074), and both are fetched together so N machines cost two
-// hops each rather than four.
-//
-// This machine's own health is the answer the page already made, so its card costs one read and not two: asking
-// itself `/api/health` over loopback to learn a value it holds would be the round trip that adds nothing.
-async function readMachine(
-  host: string,
-  own: Health,
-): Promise<[Answer<Health>, Answer<SessionList>]> {
-  const health =
-    host === LOCAL_HOST
-      ? Promise.resolve<Answer<Health>>({ ok: true, value: own })
-      : getJson<Health>(apiPath(host, "health"));
-  return Promise.all([health, getJson<SessionList>(apiPath(host, "sessions"))]);
-}
-
-// One machine's card: what the registry knows (its name, its origin, its last check, and what that check found)
-// and what it answers now (its role, its version, its uptime, and how many sessions it holds).
-//
-// `row` is `null` for this page's own machine when the registry does not name it — a machine's own row is a row
-// like any other, but the page is served by it and does not need one to describe it (ADR-0076 D3).
-function machineCard(
-  own: Health,
-  host: string,
-  url: string,
-  row: HostRow | null,
-  refresh: () => void,
-): HTMLLIElement {
-  const card = make("li", "computer");
-  card.dataset.host = host;
-
-  const head = make("div", "computer-head");
-  head.append(
-    make("span", "computer-name", hostLabel(host)),
-    make("span", "computer-url", url),
-  );
-
-  const facts = make("div", "computer-facts");
-  const role = make("span", "computer-role");
-  const version = make("span", "computer-version");
-  const uptime = make("span", "computer-uptime");
-  const reach = make("span", "computer-reach", row === null ? "" : reachText(row.reach));
-  const checked = make("span", "computer-checked");
-  const counts = make("span", "computer-counts", COUNTS_UNKNOWN);
-  facts.append(role, version, uptime, reach, checked, counts);
-  if (row === null) {
-    // A machine the registry does not name has no probe behind it — but it *was* just asked: this page's own health
-    // answer is that check (ADR-0076 D1), so `reachable` and "checked just now" are the same words the rows use
-    // rather than a second way of saying "the page is being served by it".
-    reach.textContent = reachText("reachable");
-    checked.textContent = lastCheckText(secondsNow(), secondsNow());
-  } else {
-    checked.textContent = lastCheckText(row.last_checked_at, secondsNow());
-    // The probe's own sentence, on hover: the row's `reach` is as old as the boot (ADR-0073), and the fresh answer
-    // is the read below. A title is where a stale fact belongs — beside the word, not instead of the current one.
-    if (row.last_error !== null) {
-      reach.title = row.last_error;
+  dialog.addEventListener("click", (event) => {
+    // A click whose target is the dialog itself is a click on the backdrop: the sheet's own box is a child.
+    if (event.target === dialog) {
+      dialog.close();
     }
-  }
-
-  // The one sentence area: the skew about a version that differs, or the reason a read was refused. One area
-  // because they are one question — "is there something about this machine I have to act on" — and two lines of
-  // refusal for one unreachable machine is noise (the health hop and the sessions hop fail together).
-  const sentence = make("p", "computer-sentence");
-  sentence.hidden = true;
-  const say = (text: string | null): void => {
-    sentence.textContent = text ?? "";
-    sentence.hidden = text === null;
-  };
-
-  const section = document.createDocumentFragment();
-  section.append(head, facts, sentence);
-
-  // Removal is a request to **this** machine's registry, never a forwarded one: a registry is each machine's own
-  // and the hub's route refuses to relay `hosts/…` (ADR-0074). It exists only when there is a row to delete.
-  if (row !== null) {
-    const start = make("button", "secondary", HOST_REMOVE_LABEL);
-    start.type = "button";
-    const confirm = make("div", "confirm");
-    confirm.hidden = true;
-    const question = make("p", "question", hostRemoveQuestion(host));
-    const yes = make("button", "danger", HOST_REMOVE_LABEL);
-    yes.type = "button";
-    const cancel = make("button", "secondary", "Cancel");
-    cancel.type = "button";
-    // The retry a `409 host_busy` earns: the row names live sessions, and `?force=true` is the operator saying
-    // they meant it (a session delete's `unsaved_work` arm, one registry out).
-    const forced = make("button", "danger", HOST_FORCE_LABEL);
-    forced.type = "button";
-    forced.hidden = true;
-    confirm.append(question, yes, cancel);
-    const notice = make("p", "notice");
-    notice.hidden = true;
-
-    const send = async (force: boolean): Promise<void> => {
-      yes.disabled = true;
-      forced.disabled = true;
-      try {
-        const path = apiPath(LOCAL_HOST, `hosts/${encodeURIComponent(host)}`);
-        const response = await fetch(`${path}${force ? "?force=true" : ""}`, {
-          method: "DELETE",
-          headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-        });
-        if (response.ok) {
-          refresh();
-          return;
-        }
-        const envelope = (await response.json()) as ErrorEnvelope;
-        // The API's own sentence, verbatim: it is the one the CLI will show too (ADR-0076 D6).
-        notice.textContent = hostFailure(envelope.code, envelope.message);
-        notice.hidden = false;
-        if (hostForceOffered(envelope.code)) {
-          confirm.hidden = true;
-          forced.hidden = false;
-        }
-      } catch (failure) {
-        notice.textContent = `unreachable: ${String(failure)}`;
-        notice.hidden = false;
-      } finally {
-        yes.disabled = false;
-        forced.disabled = false;
-      }
-    };
-
-    start.addEventListener("click", () => {
-      confirm.hidden = false;
-      start.hidden = true;
-      notice.hidden = true;
-    });
-    cancel.addEventListener("click", () => {
-      confirm.hidden = true;
-      start.hidden = false;
-    });
-    yes.addEventListener("click", () => {
-      void send(false);
-    });
-    forced.addEventListener("click", () => {
-      void send(true);
-    });
-    section.append(start, confirm, forced, notice);
-  }
-
-  // This machine's own service, one sentence and the link to the screen that draws it (ADR-0110 D2's placement: a
-  // job's lines while it runs do not fit in a card, so the card says what the screen is for and the screen is where
-  // the button is). Only this machine's card: a peer's card is a peer's, and a promotion is asked of the machine it
-  // would restart.
-  if (host === LOCAL_HOST) {
-    const service = make("p", "computer-service");
-    const link = make("a", "computer-service-link", SERVICE_LINK_LABEL);
-    link.href = SERVICE_PATH;
-    service.append(make("span", "", SERVICE_CARD_SENTENCE), link);
-    section.append(service);
-  }
-
-  card.append(section);
-
-  // This machine's own facts are the ones the page already fetched, so its card is complete before it is drawn —
-  // except for its session count, which is one local read.
-  if (row === null || host === LOCAL_HOST) {
-    role.textContent = own.role;
-    version.textContent = own.version;
-    uptime.textContent = uptimeText(own.uptime_s);
-  }
-
-  void (async () => {
-    if (host !== LOCAL_HOST && !forwards(own.role)) {
-      // The same fact the sessions list carries: a machine that forwards nothing has no route to a peer's health or
-      // sessions, so the card says why instead of drawing two `404 not_found` sentences about an endpoint that does
-      // not exist here (ADR-0076 D3). What the *registry* knows — the origin, the reach, the last check — is drawn
-      // above, because that is this machine's own row and needs no hop.
-      say(forwardingNote(own.role));
-      return;
-    }
-    const [health, sessions] = await readMachine(host, own);
-    if (health.ok) {
-      role.textContent = health.value.role;
-      version.textContent = health.value.version;
-      uptime.textContent = uptimeText(health.value.uptime_s);
-      // The skew is about the API a call can use, and it is about the machine we just asked — never the registry's
-      // boot-time `version`, which a redeploy makes stale (ADR-0076 D5).
-      say(skewNote(health.value.version, own.version));
-    } else {
-      // The machine did not answer: the registry's boot-time version is the only one there is (a redeploy makes it
-      // stale, which is why it is the fallback and not the first answer), and the sentence is about this read
-      // rather than about a skew nothing measured.
-      if (row !== null && row.version !== null) {
-        version.textContent = row.version;
-      }
-      // The hop's `message` alone, not through `hostFailure`: that function keeps a code in front of a sentence the
-      // operator has to act on (`bad_body`, `unsupported`), and this sentence already says which machine was asked
-      // and what went wrong. A code here would be a word to look up about a machine that is simply away.
-      say(health.message);
-    }
-    if (sessions.ok) {
-      counts.textContent = sessionCountsText(sessionCounts(sessions.value.sessions));
-    } else if (health.ok) {
-      // One sentence per failed machine, and the count says that nothing measured it rather than `0`.
-      say(sessions.message);
-    }
-  })();
-
-  return card;
-}
-
-// The screen: this machine first, then every registry row that is not this machine, then the form that registers
-// one. `refresh` redraws the whole screen, which is what an add or a remove means — the page holds no state, so a
-// fresh answer is the whole of updating it (ADR-0017).
-function computersSection(health: Health, rows: HostRow[]): HTMLElement {
-  const section = make("section", "computers");
-  section.id = "computers";
-  section.append(
-    make("h2", "", "Computers"),
-    make("p", "computers-intro", COMPUTERS_INTRO),
-  );
-
-  const list = make("ul", "computer-list");
-  list.id = "computer-list";
-  const refresh = (): void => {
-    void show();
-  };
-  const local = rows.find((row) => isLocalRow(row.url, location.origin)) ?? null;
-  list.append(machineCard(health, LOCAL_HOST, location.origin, local, refresh));
-  for (const row of rows) {
-    if (isLocalRow(row.url, location.origin)) {
-      continue;
-    }
-    list.append(machineCard(health, row.name, row.url, row, refresh));
-  }
-  section.append(list);
-
-  // The registration form: the two fields `POST /api/hosts` takes, and its own refusal area. The API owns every rule
-  // — the name's alphabet, the URL's host and port, and whether the machine answers as a Holosmith — so this form
-  // validates nothing and prints the sentence it is given (ADR-0076 D6).
-  const form = document.createElement("form");
-  form.id = "computers-add";
-  const name = textInput("name", "");
-  name.id = "computers-name";
-  name.placeholder = "workshop";
-  const url = textInput("url", "");
-  url.id = "computers-url";
-  url.placeholder = "https://workshop.tail1a2b.ts.net";
-  const submit = make("button", "", HOST_ADD_LABEL);
-  submit.type = "submit";
-  submit.id = "computers-submit";
-  const error = make("p", "error");
-  error.id = "computers-error";
-  error.hidden = true;
-  form.append(field("name", name), field("url", url), submit);
-  form.addEventListener("submit", (event) => {
-    // A form with no action is a GET of this path with the fields in the query string: a reload that throws away
-    // the screen. The submit is swallowed whether or not there is anything to send.
-    event.preventDefault();
-    if (submit.disabled) {
-      return;
-    }
-    submit.disabled = true;
-    error.hidden = true;
-    void (async () => {
-      try {
-        const response = await fetch(apiPath(LOCAL_HOST, "hosts"), {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-          body: JSON.stringify({ name: name.value, url: url.value }),
-        });
-        if (!response.ok) {
-          const envelope = (await response.json()) as ErrorEnvelope;
-          error.textContent = hostFailure(envelope.code, envelope.message);
-          error.hidden = false;
-          return;
-        }
-        // Registered: the row (and the probe's verdict on it) is an answer the server already has, so the whole
-        // screen is redrawn rather than the new card being drawn from a guess.
-        refresh();
-      } catch (failure) {
-        error.textContent = `unreachable: ${String(failure)}`;
-        error.hidden = false;
-      } finally {
-        submit.disabled = false;
-      }
-    })();
   });
-  section.append(make("h2", "", "Add a machine"), form, error);
-  return section;
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+  });
+
+  // The sheet opens with the focus on itself: the first field would otherwise be ringed before the operator has typed
+  // anything, and a dialog that takes focus is what a screen reader announces. `aria-label` is the name it announces,
+  // because the title is a child rather than a label.
+  dialog.tabIndex = -1;
+  dialog.setAttribute("aria-label", "New session");
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.focus();
 }
 
-// ---- the Service screen (ADR-0110, ADR-0158) -------------------------------------------------
+// ---- the delete sheet --------------------------------------------------------------------------
 
-// This machine's own service: the candidate a promotion would make live, one button, the status line beside it, and
-// the run's lines while it runs.
+// One row's click: the design's confirmation, over a dimmed list. Nothing is requested until *Delete session*, and
+// *Keep session*, Escape or a tap on the backdrop leave the session exactly as it was.
+//
+// There is no force path: a delete the machine refuses for uncommitted work keeps the session and its own sentence is
+// drawn in the sheet (`sendDelete`), which is the one place the operator can read what happened.
+function openDeleteSheet(row: HTMLLIElement): void {
+  const id = row.dataset.session;
+  const host = row.dataset.host;
+  if (id === undefined || host === undefined) {
+    return;
+  }
+  const project = row.dataset.project ?? id;
+
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.id = "delete-dialog";
+  const actions = make("div", "sheet-body");
+
+  const yes = make("button", "button button-danger");
+  yes.type = "button";
+  yes.append(glyphOf(TRASH, 15, 16), make("span", "", DELETE_LABEL));
+  const keep = make("button", "button button-secondary");
+  keep.type = "button";
+  keep.textContent = KEEP_LABEL;
+  const notice = make("p", "error");
+  notice.hidden = true;
+
+  actions.append(yes, keep);
+  dialog.append(
+    make("div", "sheet-handle"),
+    make("h2", "sheet-title", "Delete this session?"),
+    make("p", "sheet-sentence", deleteQuestion(project)),
+    actions,
+    notice,
+  );
+
+  keep.addEventListener("click", () => {
+    dialog.close();
+  });
+  yes.addEventListener("click", () => {
+    void sendDelete(row, host, id, yes, keep, notice, dialog);
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) {
+      dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+  });
+
+  document.body.append(dialog);
+  dialog.showModal();
+  keep.focus();
+}
+
+// One DELETE, with the two headers every mutating request carries (the guard reads the content type as well). The
+// 202's body is the row plus `kept`; a refusal is ADR-0008's envelope, and its words are the sheet's notice.
+async function sendDelete(
+  row: HTMLLIElement,
+  host: string,
+  id: string,
+  yes: HTMLButtonElement,
+  keep: HTMLButtonElement,
+  notice: HTMLElement,
+  dialog: HTMLDialogElement,
+): Promise<void> {
+  yes.disabled = true;
+  keep.disabled = true;
+  notice.hidden = true;
+  try {
+    const response = await fetch(sessionPath(host, id), {
+      method: "DELETE",
+      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
+    });
+    const body = (await response.json()) as Partial<Session> &
+      Partial<ErrorEnvelope> & { kept?: Kept | null };
+    if (!response.ok) {
+      notice.textContent = sheetFailure(body.code ?? null, body.message ?? "the delete did not answer");
+      notice.hidden = false;
+      return;
+    }
+    // Accepted: the row is `deleting`, so its stream closes with the state (`deleting` is not live), its trash goes
+    // with it, and the answer's `kept` is what the row says under its facts. The list is **not** re-read — the page
+    // holds no state of its own, and a reload is the honest way to see a finished teardown's row gone.
+    patchRowState(row, "deleting");
+    syncStream(row, "deleting");
+    showRowNotice(row, deletedNotice(body.kept ?? null));
+    dialog.close();
+  } catch (failure) {
+    notice.textContent = `unreachable: ${String(failure)}`;
+    notice.hidden = false;
+  } finally {
+    yes.disabled = false;
+    keep.disabled = false;
+  }
+}
+
+// A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal.
+// The row is the sentence's home because the row is what stays until the next read (ADR-0133 D4).
+function showRowNotice(row: HTMLLIElement, text: string): void {
+  const existing = row.querySelector<HTMLElement>(".row-notice");
+  const notice = existing ?? make("p", "notice row-notice");
+  if (existing === null) {
+    row.append(notice);
+  }
+  notice.textContent = text;
+  notice.hidden = false;
+}
+
+// ---- the update screen -------------------------------------------------------------------------
+
+// This machine's own release: what it is running, the commit a press would make live, one button, the run's lines
+// while it runs, and the ending's own block when it ends.
 //
 // Every sentence is `service.ts`'s and every branch that matters is a rule there, which is what lets `npm test` see
 // them without a browser. This function turns those answers into nodes; the only state it keeps is the page's own —
 // the `202`'s `since` while it waits for a report of its own, and the poll's one timer. The two facts the button's
 // rule needs from the machine — its `role` and whether it is `draining` — are the load's answer and are not re-read:
-// the version the screen used to redraw is in the page header, and a reload is the honest way to see the machine the
-// promotion left behind. The candidate is read once, at the load, for the same reason: it is five `git` children, and
-// a promotion makes the commit a press sent live rather than moving `master`.
-function serviceSection(
+// the version the screen draws is the load's, and a reload is the honest way to see the machine the press left behind.
+function updateScreen(
   health: Health,
   candidate: Answer<Candidate>,
   report: Answer<Report>,
 ): HTMLElement {
-  const section = make("section", "service");
-  section.id = "service";
+  const screen = make("div", "screen");
+  const body = make("div", "body");
+  const content = make("div", "update-body");
   const facts = candidateFacts(candidate);
   const role = health.role;
   const draining = health.draining;
-  section.append(make("h2", "", "Service"), make("p", "service-candidate", candidateText(facts)));
 
-  // The press and the one status line beside it, in one row so a phone reads them as one thing: the button, the
-  // spinner that is the page's only motion, and the run's own word. `aria-busy` on the row is what keeps a screen
-  // reader quiet while the spinner turns and lets the ending be announced when it stops.
-  const pressRow = make("div", "service-press");
+  // What this machine is running: its version, and in the mono face the role and how long it has been up.
+  const running = make("div", "card");
+  const runningRow = make("div", "running-row");
+  runningRow.append(
+    make("span", "running-version", health.version),
+    make("span", "running-facts", `${health.role} · ${uptimeText(health.uptime_s)}`),
+  );
+  running.append(make("p", "card-eyebrow", "Running here"), make("div", "card-rule"), runningRow);
+
+  // The candidate: the commit a press would send, and the checkout it would be read from.
+  const card = make("div", "card");
+  card.append(make("p", "card-eyebrow", "Candidate"), make("div", "card-rule"));
+  card.append(make("p", "candidate-text", candidateText(facts)));
+  if (facts.found) {
+    const source = make("div", "candidate-source");
+    source.append(make("span", "dot"), make("span", "", facts.candidate.source));
+    card.append(make("div", "card-rule"), source);
+  }
+
+  // The press and what is beside it: the run's own word while there is one, and the sentence that says what the
+  // button does before there is.
+  const pressRow = make("div", "press-row");
   pressRow.setAttribute("aria-busy", "false");
-  const press = make("button", "", PROMOTE_LABEL);
+  const press = make("button", "button update-button");
   press.type = "button";
-  press.id = "service-promote";
-  const spinner = make("span", "service-spinner");
-  spinner.setAttribute("aria-hidden", "true");
-  const status = make("p", "service-status");
-  status.id = "service-status";
+  press.append(glyphOf(ARROW_UP, 11, 13), make("span", "", UPDATE_LABEL));
+  const help = make("p", "press-note", UPDATE_HELP);
+  const status = make("p", "status");
   status.setAttribute("aria-live", "polite");
-  pressRow.append(press, spinner, status);
-  const why = make("p", "service-why");
-  why.id = "service-why";
-  const notice = make("p", "error");
-  notice.id = "service-notice";
-  notice.hidden = true;
-  section.append(pressRow, why, notice);
+  const spinner = glyphOf(SPINNER, 12, 12);
+  spinner.classList.add("spinner");
+  status.append(spinner);
+  const statusText = make("span", "", "");
+  status.append(statusText);
+  pressRow.append(press, help, status);
 
-  // The ending's own block and the run's log. The lines are one text node in a `<pre>` — a build's output is text and
-  // never markup — and the detail block keeps its own newlines: its first line is the run's composed sentence, and when
-  // the run failed its second is the path of the log that sentence sends the reader to.
-  const detail = make("p", "service-detail");
-  detail.id = "service-detail";
-  const lines = make("pre", "service-lines");
-  lines.id = "service-lines";
-  section.append(detail, lines);
+  // The ending's own block, and the run's lines: one text node each in a `<pre>` — a build's output is text and never
+  // markup — and the detail block keeps its own newlines, because its first line is the run's composed sentence and
+  // when the run failed its second is the path of the log that sentence sends the reader to.
+  const detail = make("p", "update-detail");
+  detail.hidden = true;
+  const note = make("p", "screen-note", UPDATE_NOTE);
+  const log = make("div", "log-card");
+  const logLines = make("pre", "log-lines");
+  log.append(make("p", "log-eyebrow", "Log"), logLines);
+  log.hidden = true;
+
+  const notice = make("p", "error");
+  notice.hidden = true;
+
+  content.append(running, card, pressRow, notice, detail, note, log);
+  body.append(content);
+  const foot = make("p", "update-foot", UPDATE_FOOT);
+  screen.append(appBar(health), make("p", "eyebrow", "Update"), body, foot);
 
   // The last answer to `GET /api/update` this page holds, and the `202`'s `since` while it waits for a report of its
   // own. `accepted` is the whole of `http/update.rs`'s window: a report written before it is the **previous** run's,
@@ -1168,33 +969,44 @@ function serviceSection(
 
   const waiting = (): boolean =>
     accepted !== null && !(last.ok && isThisRun(last.value.since, accepted));
+
   const underWay = (): boolean => waiting() || (last.ok && jobRunning(last.value));
 
   const draw = (): void => {
-    const offered = promoteOffered({
+    const offered = updateOffered({
       role,
       draining,
       running: underWay(),
       candidate: facts,
     });
     press.disabled = !offered.allowed;
-    why.textContent = offered.sentence ?? "";
-    why.hidden = offered.sentence === null;
+    // The disabled reason is the press's neighbour when there is no run to describe; a run's own word is the status
+    // line, and two sentences beside one button is one too many.
+    help.textContent = offered.sentence ?? UPDATE_HELP;
+    help.hidden = false;
 
     // What the page draws from the report is the report of **this** run (`drawnReport`): while the `202` has no
     // report of its own, the previous run's ending, its lines and its sentence are all taken back.
     const shown = drawnReport(waiting(), last.ok ? last.value : null);
     const line = statusLine(waiting(), shown);
-    status.textContent = line?.text ?? "";
     status.hidden = line === null;
-    spinner.hidden = line === null || !line.spinning;
+    statusText.textContent = line?.text ?? "";
+    spinner.toggleAttribute("hidden", line === null || !line.spinning);
+    help.hidden = line !== null;
     pressRow.setAttribute("aria-busy", line !== null && line.spinning ? "true" : "false");
 
-    const text = jobLines(shown);
-    lines.textContent = text.join("\n");
-    lines.hidden = text.length === 0;
-    detail.textContent = detailBlockText(shown) ?? "";
-    detail.hidden = detail.textContent === "";
+    // The run's lines while it has any, in the design's log card; and, with nothing running, the sentence about the
+    // restart in the card's place.
+    const lines = jobLines(shown);
+    log.hidden = lines.length === 0;
+    logLines.textContent = lines.join("\n");
+    note.hidden = lines.length > 0;
+
+    const detailText = detailBlockText(shown);
+    detail.textContent = detailText ?? "";
+    detail.hidden = detailText === null;
+
+    foot.textContent = lines.length > 0 ? UPDATE_FOOT_RUNNING : UPDATE_FOOT;
 
     // One timer, and the next read only while something is still coming: an ending stops the poll. A job that was
     // killed leaves `running` in the file (`http/update.rs` names that cost), so that page polls until it is closed.
@@ -1206,8 +1018,8 @@ function serviceSection(
     }
   };
 
-  // One re-read of the job. A refused read — no promotion has run on this machine, or it went away — keeps the lines
-  // the page already has and the press it is waiting for.
+  // One re-read of the job. A refused read — no update has run on this machine, or it went away — keeps the lines the
+  // page already has and the press it is waiting for.
   const poll = async (): Promise<void> => {
     const answer = await getJson<Report>(UPDATE_PATH);
     if (answer.ok) {
@@ -1223,7 +1035,7 @@ function serviceSection(
   press.addEventListener("click", () => {
     void (async () => {
       if (!candidate.ok) {
-        // The button is never offered without a candidate (`promoteOffered`), so this is a press that arrived between
+        // The button is never offered without a candidate (`updateOffered`), so this is a press that arrived between
         // two draws rather than a request to make.
         return;
       }
@@ -1234,27 +1046,22 @@ function serviceSection(
           method: "POST",
           headers: { "content-type": "application/json", "x-holosmith-client": "1" },
           // The commit the page rendered, never one read again: a `master` that moved while this page was open is the
-          // `422` that says so (`promoteBody`).
-          body: promoteBody(candidate.value.commit),
+          // `422` that says so (`updateBody`).
+          body: updateBody(candidate.value.commit),
         });
         if (!response.ok) {
           const envelope = (await response.json()) as ErrorEnvelope;
           notice.textContent = `${envelope.code}: ${envelope.message}`;
           notice.hidden = false;
           // `409 update_running` is the one refusal that names a job this page did not start — a second phone's
-          // press, or a job this page's own earlier load started (the transient unit is the lock, and only the route
-          // starts it). `last` is still the load's answer, so `underWay()` is false, `draw` schedules no timer and the
-          // button stays offered for a job the screen's own rule says is under way; one report read puts the job in
-          // hand. The refusal's notice stays: it is the sentence the operator pressed for.
+          // press, or a job this page's own earlier load started. One report read puts the job in hand.
           if (envelope.code === "update_running") {
             await poll();
           }
           return;
         }
         // The `202`: the job exists, and the page waits for a report that is its own rather than rendering the last
-        // run's ending as this one. Only an accepted press takes the drawn report back — a refused one must not hide a
-        // live job's lines — and `accepted` is what clears them, because nothing the previous report says is this
-        // run's.
+        // run's ending as this one.
         const started = (await response.json()) as { job: string; since: number };
         accepted = started.since;
       } catch (failure) {
@@ -1267,18 +1074,17 @@ function serviceSection(
   });
 
   draw();
-  return section;
+  return screen;
 }
 
-// ---- the session screen ----------------------------------------------------------
+// ---- one session's stream ----------------------------------------------------------------------
 
 // The nodes the stream writes into, bundled so its signature says what it needs: the one way a state change patches
 // the screen, and the line that says the machine stopped answering.
 //
 // **The one kind it reads is `session.status`**, and there is no second: the log's `error` frame, whose one producer is
 // the disk cap (ADR-0069), is answered by the `session.status` transition the same stop writes, and the sentence a
-// screen shows for it is the box's — the row's `status_reason` (ADR-0149). A page that folded a machine frame into a
-// block of its own would be a second renderer of the same news, below a terminal that is already the record.
+// screen shows for it is the box's — the row's `status_reason` (ADR-0149).
 type StreamTarget = {
   // The one way a `session.status` frame patches the screen: the Changes sheet and the box. The pane is not
   // a reader: a terminal's state is its bytes.
@@ -1289,17 +1095,13 @@ type StreamTarget = {
 // The session's stream: the machine's own frames, one connection per screen. The browser owns `Last-Event-ID` and
 // resends the last seq it saw (ADR-0014), so a reconnect resumes after what is already on screen and the page needs
 // no cursor of its own.
-//
-// There is no fold and no paging: the replay is the session's whole log, which holds a `session.status` per
-// transition and an `error` per policy — tens of rows, because nothing the agent printed is in it (ADR-0147).
 function openSessionStream(host: string, id: string, target: StreamTarget): void {
   const { showState, lost } = target;
   const source = new EventSource(streamPath(host, id));
   openSources.add(source);
 
   // A connection that fails is not a frame: `EventSource` dispatches a plain `Event` named `error` and retries on
-  // its own, and a machine that went away leaves the record below as the last thing it sent. The sentence says
-  // exactly that rather than letting a stale screen read as live (ADR-0017).
+  // its own, and a machine that went away leaves the record below as the last thing it sent.
   source.addEventListener("error", (event) => {
     if (!(event instanceof MessageEvent)) {
       lost.textContent = STREAM_LOST;
@@ -1328,17 +1130,14 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
 // ---- the session's pane (ADR-0142) ------------------------------------------------------------
 
 // The route's four endings, and each one is a sentence because each one leaves the screen in a different state
-// (ADR-0138, ADR-0140): `1013` the pane fell behind the terminal's fan-out and must connect again, `1000` the
-// session's terminal has ended and its whole record was sent before the close, `1003` a text message that was not the
-// pane's grid, and `1011` the write into the pty failed.
+// (ADR-0138, ADR-0140).
 const CLOSE_ENDED = 1000;
 const CLOSE_REFUSED = 1003;
 const CLOSE_FAILED = 1011;
 const CLOSE_AGAIN = 1013;
 
 // How many times a pane that fell behind reconnects by itself, and how long it waits. A reconnect starts the emulator
-// over, because the replay is the session's whole record rather than a delta of it: a screen this pane cannot keep up
-// with would otherwise be redrawn from the first byte for ever.
+// over, because the replay is the session's whole record rather than a delta of it.
 const PANE_RECONNECTS = 3;
 const PANE_RECONNECT_MS = 1000;
 
@@ -1362,43 +1161,15 @@ function paneElsewhere(host: string): string {
   return `${hostLabel(host)} owns this session, and this machine forwards requests rather than a terminal's connection. Open the session on ${hostLabel(host)} to type into it.`;
 }
 
-// One session's pane: an emulator from `terminal.ts` and the socket under it (ADR-0138, ADR-0139, ADR-0140). The bytes
-// down are the terminal's and go into the emulator unchanged; the bytes up are what the operator typed; and the one
-// text frame up is the grid this pane is drawing in, which is the channel's only control frame.
-//
-// The pane's own box is `style.css`'s `.box-screen`: the flexible row of the box, under the head a state with no process
-// behind it says its sentence in, so the emulator has a definite height it can lose. This function is called once the
-// screen is in the document, because a box that is not laid out has no size to divide into cells, and only for a
-// session this machine owns — a session on another machine has no pane here at all.
-//
-// It answers a handle rather than nothing, because the screen has to reach the emulator the socket is under: a state
-// that has no terminal at all lets the whole record go (ADR-0145). A reconnect disposes the emulator and opens
-// another, so the handle reads `pane` rather than holding it.
+// One session's pane: an emulator from `terminal.ts` and the socket under it (ADR-0138, ADR-0139, ADR-0140).
 type TerminalView = {
   /** The pane as it is now, or `null` before the first connection and after a dispose. */
   pane(): Pane | null;
-  /**
-   * Let the terminal go — the socket, the emulator, and the box's record with them, because the session moved to a state
-   * with no terminal at all. Nothing is explained: a close this call caused is not news, and a sentence about it would
-   * be a second one beside the box's own (ADR-0145).
-   */
+  /** Let the terminal go — the socket, the emulator, and the box's record with them (ADR-0145). */
   close(): void;
 };
 
 // What a pane tells the screen, in three channels because the screen answers each one differently.
-//
-// `says` is the *connection*: a close that is about the socket rather than the session (`1013` a pane that fell behind,
-// `1003` a message a pane never sends, `1011` a write into the pty that failed, a dropped socket), and `null` when a
-// socket opens and the last one is no longer true. It **never consults the state and speaks in every one of them**,
-// because a record that stopped arriving is news the state's own sentence cannot carry — a phone reading a stopped
-// session's replay is exactly where a pane falls behind.
-//
-// `ended` is the *terminal*: the session's pty ended and its whole record was sent before the close (`1000`). `refused`
-// is the machine opening *no* pane: a handshake that never upgraded, which is a session that never launched rather than
-// a connection that dropped, and which the box answers by giving its emulator back (`refusedFromPane`, `giveUpScreen`).
-// Both of those **do** consult the state, because the four states with a sentence of their own — `starting`, `stopped`,
-// `error`, `deleting` — have already said what they have to say about this session in the box's own head, and a second
-// sentence beside it would be the weaker of the two.
 type PaneNews = {
   says(sentence: string | null): void;
   ended(): void;
@@ -1423,17 +1194,15 @@ function openTerminal(
   // Whether this pane ever reached an upgrade. A close without one is the machine refusing the pane, and a close after
   // one is a connection that dropped: two states, and one sentence each.
   let attached = false;
-  // Whether this handle has let the terminal go. A released pane explains nothing and reconnects to nothing: the box it
-  // drew in is being given to a sentence (see `close`).
+  // Whether this handle has let the terminal go.
   let released = false;
 
   function say(text: string): void {
     news.says(text);
   }
 
-  // The grid goes up whenever this pane knows one and has somewhere to send it, which is why it is a function rather
-  // than two `send` calls: the report a pane makes before its socket has opened is the one the socket's own `open`
-  // repeats.
+  // The grid goes up whenever this pane knows one and has somewhere to send it: the report a pane makes before its
+  // socket has opened is the one the socket's own `open` repeats.
   function report(): void {
     if (grid === null || socket === null || socket.readyState !== WebSocket.OPEN) {
       return;
@@ -1442,14 +1211,12 @@ function openTerminal(
   }
 
   function explain(event: CloseEvent): void {
-    // A pane this screen has let go of is not an ending to explain: the box's own sentence is the one the operator reads.
+    // A pane this screen has let go of is not an ending to explain.
     if (released) {
       return;
     }
     switch (event.code) {
       case CLOSE_ENDED:
-        // The one ending the state may already have said: a stopped session's replay closes this way by design, so the
-        // screen decides whether `PANE_ENDED` is news or a second sentence.
         news.ended();
         return;
       case CLOSE_AGAIN:
@@ -1471,10 +1238,6 @@ function openTerminal(
           say(PANE_DROPPED);
           return;
         }
-        // No upgrade was ever reached: the machine opened no pane for this session, which is a session with no terminal
-        // rather than a connection that dropped — so this is not the connection's channel at all. `refused` is the whole
-        // of it, and the screen answers it from the state: the box stops holding an emulator nothing was ever sent to,
-        // and its sentence is written only where the state has none of its own to repeat.
         news.refused();
     }
   }
@@ -1484,9 +1247,7 @@ function openTerminal(
     if (released) {
       return;
     }
-    // A reconnect starts the emulator over, because the replay is the session's whole record. The emulator's own `open`
-    // appends its element to the box and nothing takes it away again, so the box is emptied here: a lag that reconnects
-    // twice would otherwise leave two emulator roots in it, one of them the one this pane was told it had let go of.
+    // A reconnect starts the emulator over, because the replay is the session's whole record.
     pane?.dispose();
     box.replaceChildren();
     pane = openPane(box);
@@ -1509,14 +1270,11 @@ function openTerminal(
     openSockets.add(connection);
     connection.addEventListener("open", () => {
       attached = true;
-      // The pane answered, so whatever the last connection said about a close is no longer true.
       news.says(null);
       report();
     });
     connection.addEventListener("message", (message) => {
       const data: unknown = message.data;
-      // The route sends no text down: a text frame would be a protocol this pane does not speak, and a `Blob` is what
-      // `binaryType` is set to avoid.
       if (typeof data === "string" || !(data instanceof ArrayBuffer) || pane === null) {
         return;
       }
@@ -1549,17 +1307,11 @@ function openTerminal(
   };
 }
 
-// The Changes sheet (spec item 12's UI): item 12's screen, folded away behind one button.
-//
-// A section that draws itself from an answer and is patched by the one state callback the screen already has —
-// the shape the delete affordance had before it moved to the sessions screen's rows (ADR-0023's precedent) — with
-// three differences the story adds: it re-reads when the row's state changes (a turn ending is what moves a
-// branch), it has three actions rather than one, and every sentence it shows is a rule in `copy.ts`,
-// because `npm test` is the only gate that can see one.
-//
-// Two closure variables hold what the server said — the last answer and the last row state — so the disabled
-// reason and the pickers are derived from the answer the body rendered rather than read back out of the DOM. They
-// are derived from the last update, with no lifetime of their own (ADR-0017).
+// ---- the Changes sheet (ADR-0067) --------------------------------------------------------------
+
+// A section that draws itself from an answer and is patched by the one state callback the screen already has: it
+// re-reads when the row's state changes (a turn ending is what moves a branch), it has three actions rather than one,
+// and every sentence it shows is a rule in `copy.ts`, because `npm test` is the only gate that can see one.
 type ChangesSheet = {
   element: HTMLElement;
   update: (state: SessionState) => void;
@@ -1583,8 +1335,7 @@ function envelopeOf(text: string): ErrorEnvelope | null {
 }
 
 // One refusal as the notice area renders it, whichever shape the body has: an envelope, or the plain text a route
-// that failed before it could answer JSON left behind. Four requests below need exactly this, which is why it is a
-// function rather than four copies of the same three lines.
+// that failed before it could answer JSON left behind.
 function refusalLine(status: number, text: string): string {
   const envelope = envelopeOf(text);
   return envelope === null ? sheetFailure(String(status), text) : sheetFailure(envelope.code, envelope.message);
@@ -1722,8 +1473,6 @@ function changesSection(host: string, id: string, initial: SessionState): Change
 
   const render = (): void => {
     const answer = last;
-    // Every shape the body can take is decided here, from `answer`, `state` and `busy`: an element that is not
-    // re-decided keeps last render's state, which is exactly how a button stays enabled after its refusal.
     merge.disabled = true;
     reason.hidden = true;
     target.disabled = true;
@@ -1783,8 +1532,7 @@ function changesSection(host: string, id: string, initial: SessionState): Change
     // still the one from before the tap — and a stale `mergeable: true` would then wipe the paths the refusal just
     // named. A fresh answer clears it in `load()`, because the agent's commit is what a fixed conflict looks like.
     const paths = conflictLine(conflicts);
-    const said =
-      conflictMessage ?? (answer.mergeable === false ? answer.mergeable_reason : null);
+    const said = conflictMessage ?? (answer.mergeable === false ? answer.mergeable_reason : null);
     conflict.hidden = said === null && paths === null;
     conflictText.textContent = said ?? "";
     conflictText.hidden = said === null;
@@ -1858,9 +1606,7 @@ function changesSection(host: string, id: string, initial: SessionState): Change
   };
 
   // The merge, with its own `fetch`: rule 6's 60 seconds belongs to the hub, and a blanket timeout on the shared helper
-  // would cut a request the server is honestly slow about (ADR-0065 D8, ADR-0066 D12). A delete no longer waits out an
-  // `abort_grace` — the turn it ended retired with the transcript (ADR-0147) — but the merge is five git children and
-  // that is the wait this timeout exists for.
+  // would cut a request the server is honestly slow about (ADR-0065 D8, ADR-0066 D12).
   const sendMerge = async (): Promise<void> => {
     busy = true;
     clearNotice();
@@ -1884,9 +1630,8 @@ function changesSection(host: string, id: string, initial: SessionState): Change
             : [];
         }
         say(refusalLine(response.status, text));
-        // A refusal is also news about the branch: `dirty_worktree` means the answer on screen is stale, and
-        // `session_running` means a turn just started. Re-read so the disabled reason converges on what the
-        // refusal named rather than staying a button that would refuse again.
+        // A refusal is also news about the branch: re-read so the disabled reason converges on what the refusal named
+        // rather than staying a button that would refuse again.
         await load();
         return;
       }
@@ -1981,160 +1726,20 @@ function changesSection(host: string, id: string, initial: SessionState): Change
   };
 }
 
-// The delete confirmation the sessions screen's rows share (ADR-0133).
-//
-// A native `<dialog>`: `showModal()` brings the backdrop, the focus trap, Escape and the top layer with no CSS
-// stack and no dependency, and the alternative — an inline `.confirm` inside a row's `li` — reflows a phone's list
-// and has no room for the refusal's sentence. One element is created on first use and found again by its id,
-// because `main.ts` keeps no state beyond the DOM (ADR-0017): the row it was opened for is in its `dataset`, the
-// same way a row's id is on the row.
-//
-// Nothing is requested until *Delete*, *Cancel* and Escape leave the session exactly as it was, and the buttons
-// are never the default focus — *Cancel* is, because a destructive default is the wrong thing under a thumb.
-const DELETE_DIALOG_ID = "delete-dialog";
+// ---- the resume failure an entry answers with (ADR-0154) ---------------------------------------
 
-// The entry's failure dialog, and the one word that finds it again. Its id is its own rather than the delete's: the two
-// are different questions about the same session — one removes it, the other says that coming back to it did not work —
-// and a screen may have both elements in the document at once.
-const RESUME_DIALOG_ID = "resume-dialog";
-
-// The button's tooltip. Its accessible name is `deleteSessionLabel(id)`, one id per row; this is the mouse's
-// shorter one, and the glyph itself is `aria-hidden`, so it contributes nothing to either.
-const DELETE_TITLE = "Delete session";
-
-// The Resume button's tooltip, on the delete's split: `RESUME_LABEL` is the text, `resumeSessionLabel(id)` the
-// accessible name and this the mouse's sentence.
-const RESUME_TITLE = "Resume session";
-
-// The row's glyph: one inline `<svg>` and no icon set (ADR-0133). `currentColor` is what makes it survive the
-// dark theme and a row's muted opacity, and one path is enough for a lid, a body and two slats.
-function trashGlyph(): SVGSVGElement {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "16");
-  svg.setAttribute("height", "16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.5");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "M3 4.5h10M6.5 4.5V3a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 .5.5v1.5M4.5 4.5l.6 8.2a.5.5 0 0 0 .5.3h5.8a.5.5 0 0 0 .5-.3l.6-8.2M6.8 7.2v3.6M9.2 7.2v3.6");
-  svg.append(path);
-  return svg;
-}
-
-type DeleteDialogParts = {
-  question: HTMLElement;
-  yes: HTMLButtonElement;
-  forced: HTMLButtonElement;
-  cancel: HTMLButtonElement;
-  notice: HTMLElement;
-};
-
-// The dialog's parts, looked up rather than captured: the element outlives every open, and a listener bound at
-// its build has nothing else to read at click time.
-function deleteDialogParts(dialog: HTMLDialogElement): DeleteDialogParts | null {
-  const question = dialog.querySelector<HTMLElement>(".question");
-  const yes = dialog.querySelector<HTMLButtonElement>(".delete-yes");
-  const forced = dialog.querySelector<HTMLButtonElement>(".delete-forced");
-  const cancel = dialog.querySelector<HTMLButtonElement>(".delete-cancel");
-  const notice = dialog.querySelector<HTMLElement>(".notice");
-  if (question === null || yes === null || forced === null || cancel === null || notice === null) {
-    return null;
-  }
-  return { question, yes, forced, cancel, notice };
-}
-
-// The element once, then the same one every time. The buttons reuse `.confirm`'s block layout, which is the one
-// the host card and the publish step already draw.
-function deleteDialog(): HTMLDialogElement {
-  const existing = document.getElementById(DELETE_DIALOG_ID);
-  if (existing !== null) {
-    return existing as HTMLDialogElement;
-  }
-  const dialog = document.createElement("dialog");
-  dialog.id = DELETE_DIALOG_ID;
-  dialog.className = "sheet-dialog";
-
-  const confirm = make("div", "confirm");
-  const question = make("p", "question", DELETE_QUESTION);
-  const yes = make("button", "danger delete-yes", DELETE_LABEL);
-  yes.type = "button";
-  const forced = make("button", "danger delete-forced", FORCED_DELETE_LABEL);
-  forced.type = "button";
-  forced.hidden = true;
-  const cancel = make("button", "secondary delete-cancel", CANCEL_LABEL);
-  cancel.type = "button";
-  confirm.append(question, yes, forced, cancel);
-
-  const notice = make("p", "notice");
-  notice.hidden = true;
-  dialog.append(confirm, notice);
-
-  yes.addEventListener("click", () => {
-    void sendDelete(dialog, false);
-  });
-  forced.addEventListener("click", () => {
-    void sendDelete(dialog, true);
-  });
-  cancel.addEventListener("click", () => {
-    dialog.close();
-  });
-  // Escape closes a modal dialog natively; this one listener is the whole of "the dialog is over", so a
-  // `dataset` naming a row nobody is asking about cannot be left behind for the next open to trust.
-  dialog.addEventListener("close", () => {
-    delete dialog.dataset.session;
-    delete dialog.dataset.host;
-  });
-
-  document.body.append(dialog);
-  return dialog;
-}
-
-// One row's click: reset the element to the question, name the row, and open it.
-function openDeleteDialog(row: HTMLLIElement): void {
-  const id = row.dataset.session;
-  const host = row.dataset.host;
-  if (id === undefined || host === undefined) {
-    return;
-  }
-  const dialog = deleteDialog();
-  const parts = deleteDialogParts(dialog);
-  if (parts === null) {
-    return;
-  }
-  // The question state on every open: the element outlives the row it was opened for, so the last open's
-  // refusal notice, forced button and disabled pair may not survive into this one.
-  parts.question.hidden = false;
-  parts.yes.hidden = false;
-  parts.yes.disabled = false;
-  parts.forced.hidden = true;
-  parts.forced.disabled = false;
-  parts.cancel.hidden = false;
-  parts.notice.textContent = "";
-  parts.notice.hidden = true;
-  dialog.dataset.session = id;
-  dialog.dataset.host = host;
-  dialog.showModal();
-  parts.cancel.focus();
-}
-
-// The failure a session's entry answers with when the session did not come back (ADR-0154).
-//
 // A `<dialog>` and not the box's `boxNotice`: that sentence is the answer to a press the operator just made, and this
-// one is the answer to having opened the screen — the session is not back, and the whole of what this entry produced is
-// the reason. `showModal` puts it in the top layer over a box that still says `stopped`, so the operator dismisses it
-// before reading a screen that has no terminal, and Escape closes it natively.
+// one is the answer to having opened the screen — the session is not back, and the whole of what this entry produced
+// is the reason.
 type ResumeDialogParts = {
   sentence: HTMLElement;
   detail: HTMLElement;
   close: HTMLButtonElement;
 };
 
-// The parts looked up rather than captured, for the delete dialog's reason: the element outlives every open.
+const RESUME_DIALOG_ID = "resume-dialog";
+
+// The parts looked up rather than captured, for the delete sheet's reason: the element outlives every open.
 function resumeDialogParts(dialog: HTMLDialogElement): ResumeDialogParts | null {
   const sentence = dialog.querySelector<HTMLElement>(".question");
   const detail = dialog.querySelector<HTMLElement>(".resume-detail");
@@ -2145,8 +1750,9 @@ function resumeDialogParts(dialog: HTMLDialogElement): ResumeDialogParts | null 
   return { sentence, detail, close };
 }
 
-// The element once, then the same one every time: a session's screen is drawn once per address, but the dialog lives in
-// the document and a second entry — a reload, or another session — resets its words rather than appending a second box.
+// The element once, then the same one every time: a session's screen is drawn once per address, but the dialog lives
+// in the document and a second entry — a reload, or another session — resets its words rather than appending a
+// second box.
 function resumeFailureDialog(): HTMLDialogElement {
   const existing = document.getElementById(RESUME_DIALOG_ID);
   if (existing !== null) {
@@ -2156,13 +1762,13 @@ function resumeFailureDialog(): HTMLDialogElement {
   dialog.id = RESUME_DIALOG_ID;
   dialog.className = "sheet-dialog";
 
-  const sentence = make("p", "question");
-  // The machine's own words — a refusal's `code: message`, and the row's whole `status_reason` — in the box's own
-  // `pre-wrap` block, because an exit classifier's tail is several lines and a paragraph would fold them into one.
+  const sentence = make("p", "sheet-title");
+  // The machine's own words — a refusal's `code: message`, and the row's whole `status_reason` — in a `pre-wrap`
+  // block, because an exit classifier's tail is several lines and a paragraph would fold them into one.
   const detail = make("pre", "box-detail resume-detail");
-  const close = make("button", "secondary resume-close", CLOSE_LABEL);
+  const close = make("button", "button button-secondary resume-close", CLOSE_LABEL);
   close.type = "button";
-  dialog.append(sentence, detail, close);
+  dialog.append(make("div", "sheet-handle"), sentence, detail, close);
 
   close.addEventListener("click", () => {
     dialog.close();
@@ -2171,9 +1777,8 @@ function resumeFailureDialog(): HTMLDialogElement {
   return dialog;
 }
 
-// One failure, in the one dialog. Every open writes both halves, so nothing the previous entry said survives into this
-// one: `detail` is hidden when the machine gave no words at all, which is a row that came back to neither state and said
-// nothing about it.
+// One failure, in the one dialog. Every open writes both halves, so nothing the previous entry said survives into
+// this one: `detail` is hidden when the machine gave no words at all.
 function showResumeFailure(text: ResumeFailure): void {
   const dialog = resumeFailureDialog();
   const parts = resumeDialogParts(dialog);
@@ -2189,45 +1794,14 @@ function showResumeFailure(text: ResumeFailure): void {
   parts.close.focus();
 }
 
-// The row a dialog's `dataset` names, found again rather than held: the list is one read's answer and a later
-// read can replace its rows, so a held element could be a node no longer on the page.
-function rowFor(host: string, id: string): HTMLLIElement | null {
-  return document.querySelector<HTMLLIElement>(
-    `.session-list[data-host="${host}"] .session[data-session="${id}"]`,
-  );
-}
+// ---- one resume, and the page's only spelling of it ---------------------------------------------
 
-// A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal through
-// `sheetFailure`, because the API's own sentence is the one an operator acts on. The row is the sentence's home
-// because the row is what stays until the next read (ADR-0133 D4) — a delete has only been accepted, and a row removed
-// on the 202 would tell the operator it had finished.
-function showRowNotice(row: HTMLLIElement, text: string): void {
-  const existing = row.querySelector<HTMLElement>(".row-notice");
-  const notice = existing ?? make("p", "notice row-notice");
-  if (existing === null) {
-    const meta = row.querySelector(".session-meta");
-    if (meta !== null) {
-      meta.after(notice);
-    } else {
-      row.querySelector(".session-main")?.append(notice);
-    }
-  }
-  notice.textContent = text;
-  notice.hidden = false;
-}
-
-// One resume, and the page's only spelling of it: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes,
-// with the two headers every mutating request carries (the guard reads the content type as well).
+// One resume: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes, with the two headers every mutating
+// request carries.
 //
-// Three things ask for it — the button on a stopped or failed row, the box a session with no terminal draws (ADR-0145),
-// and entering the session's screen (ADR-0154) — so the request is here once and the callers keep what differs, which is
-// what each does with the answer: a row is patched from the 202 and its stream opened (a stopped row has none), the
-// session screen takes the row from the same answer and lets the stream's own `session.status` frame say the same a
-// moment later, and an entry reads the refusal's `code` and `status` to decide whether a retry is worth it.
-//
-// A refusal carries the machine's words rather than one composed sentence: a row prints them through `sheetFailure`, the
-// entry's dialog prints them beside the reason, and a retry needs the status the sentence does not carry. No answer at
-// all is `code`/`status` `null` with the transport's own sentence, which is the one failure a retry can fix.
+// A refusal carries the machine's words rather than one composed sentence — the entry's dialog prints them beside the
+// reason, and a retry needs the status the sentence does not carry. No answer at all is `code`/`status` `null` with
+// the transport's own sentence, which is the one failure a retry can fix.
 type ResumeAnswer =
   | { ok: true; session: Partial<Session> }
   | { ok: false; code: string | null; message: string; status: number | null };
@@ -2240,8 +1814,6 @@ async function postResume(host: string, id: string): Promise<ResumeAnswer> {
     });
     const body = (await response.json()) as Partial<Session> & Partial<ErrorEnvelope>;
     if (!response.ok) {
-      // A refusal is the sentence an operator works from: a slot taken, the disk floor, the project's own refusal — each
-      // names what is wrong, and a code in front of it is the pair the API's own answers use.
       return {
         ok: false,
         code: body.code ?? null,
@@ -2260,102 +1832,17 @@ async function postResume(host: string, id: string): Promise<ResumeAnswer> {
   }
 }
 
-// One resume from a row. There is no resume-and-retry ladder here any more — that was the prompt box's, and a resume *is*
-// the way back (ADR-0143 D3) — so a refusal is its own sentence under the row's facts and nothing is retried.
-//
-// The 202 carries the row, now `starting`, so the badge, the retention line and the button are patched from it and its
-// stream is opened: a stopped row has none (only a live state does), so the answer is what puts the provisioner's steps
-// on the screen rather than a wait for a frame nothing is listening for.
-async function sendResume(row: HTMLLIElement): Promise<void> {
-  const id = row.dataset.session;
-  const host = row.dataset.host;
-  const resume = row.querySelector<HTMLButtonElement>(".session-resume");
-  if (id === undefined || host === undefined || resume === null) {
-    return;
-  }
-  resume.disabled = true;
-  const answer = await postResume(host, id);
-  resume.disabled = false;
-  if (!answer.ok) {
-    showRowNotice(row, sheetFailure(answer.code, answer.message));
-    return;
-  }
-  if (answer.session.status !== undefined) {
-    patchRowState(row, answer.session.status, answer.session.status_reason ?? null);
-    syncStream(row, answer.session.status);
-  }
-}
+// ---- the screens a session is not -------------------------------------------------------------
 
-// One DELETE, with the two headers every mutating request carries (the guard reads the content type as well) and
-// the request's one spelling of force. The 202's body is the row plus `kept`; a refusal is ADR-0008's envelope,
-// and `409 unsaved_work` is the one code with a second request of its own.
-async function sendDelete(dialog: HTMLDialogElement, force: boolean): Promise<void> {
-  const id = dialog.dataset.session;
-  const host = dialog.dataset.host;
-  const parts = deleteDialogParts(dialog);
-  if (id === undefined || host === undefined || parts === null) {
-    return;
-  }
-  parts.yes.disabled = true;
-  parts.forced.disabled = true;
-  try {
-    const response = await fetch(`${sessionPath(host, id)}${force ? "?force=true" : ""}`, {
-      method: "DELETE",
-      headers: { "content-type": "application/json", "x-holosmith-client": "1" },
-    });
-    const body = (await response.json()) as Partial<Session> &
-      Partial<ErrorEnvelope> & { kept?: Kept | null };
-    if (!response.ok) {
-      if (body.code === "unsaved_work") {
-        // The question is answered: the same request without force will only earn this 409 again, so the question
-        // and the primary button go and the one button that can go ahead takes their place. *Cancel* stays, which
-        // is the only way out of a dialog whose question has just been withdrawn.
-        parts.question.hidden = true;
-        parts.yes.hidden = true;
-        parts.forced.hidden = false;
-        parts.notice.textContent = UNSAVED_WORK_NOTICE;
-        parts.notice.hidden = false;
-        return;
-      }
-      parts.notice.textContent = `${body.code ?? response.status}: ${body.message ?? "the delete did not answer"}`;
-      parts.notice.hidden = false;
-      return;
-    }
-    // Accepted: the row is `deleting`, so its stream closes with the state (`deleting` is not live), its trash
-    // goes with it, and the answer's `kept` is what the row says under its facts. The list is **not** re-read —
-    // the page holds no state of its own, and a reload is the honest way to see a finished teardown's row gone.
-    const row = rowFor(host, id);
-    if (row !== null) {
-      patchRowState(row, "deleting", null);
-      syncStream(row, "deleting");
-      showRowNotice(row, deletedNotice(body.kept ?? null));
-    }
-    dialog.close();
-  } catch (failure) {
-    parts.notice.textContent = `unreachable: ${String(failure)}`;
-    parts.notice.hidden = false;
-  } finally {
-    parts.yes.disabled = false;
-    parts.forced.disabled = false;
-  }
-}
-
-// `host` is the machine the session lives on, from the address: it is the segment between `hosts` and `sessions` in
-// the page's own path, and the first argument of every request the screen makes — a page spells nothing against a
-// machine it was not told about.
 // What a session's page draws when the machine that owns it did not answer.
 //
 // Not a bare notice: the operator came here from the list, so the screen keeps the way back and the name of the
-// machine whose session it is, and says the machine's own sentence — `hostFailure` drops the code of the two
-// upstream words, because "upstream_unreachable: workshop could not be reached" reads as a word to look up about a
-// machine that is simply away (on the one screen that did not have it yet).
-//
-// Nothing is invented: no cached screen, no counts, no false `idle`. The one affordance is a reload, which is a
-// new read of the same address — the sentence the machine would answer if it came back.
+// machine whose session it is, and says the machine's own sentence.
 function awayScreen(health: Health, host: string, code: string, message: string): void {
   if (app === null) {
     return;
   }
+  const screen = make("div", "screen");
   const section = make("section", "session-screen");
   section.id = "session-away";
   section.dataset.host = host;
@@ -2366,17 +1853,12 @@ function awayScreen(health: Health, host: string, code: string, message: string)
   back.textContent = "← All sessions";
 
   const retry = document.createElement("a");
-  retry.className = "secondary";
+  retry.className = "back";
   retry.href = location.pathname;
   retry.textContent = "Try again";
 
   const head = make("div", "session-head");
-  // `state` is the badge's look; `machine-state` says which fact this badge is (a machine's reach, not a session's
-  // state) — a list row's badge is the session's, and the two must not read as one vocabulary.
-  head.append(
-    make("span", "project", hostLabel(host)),
-    make("span", "state machine-state", "unreachable"),
-  );
+  head.append(make("span", "session-name", hostLabel(host)));
 
   section.append(
     back,
@@ -2385,26 +1867,22 @@ function awayScreen(health: Health, host: string, code: string, message: string)
     make("p", "notice", AWAY_DETAIL),
     retry,
   );
-  app.replaceChildren(header(health, navLinks(location.pathname)), section);
+  screen.append(appBar(health), section);
+  app.replaceChildren(screen);
 }
 
-// The session screen: the terminal, and the chrome the terminal does not draw. The box is drawn from the
-// answer and then patched by `session.status`, so a reconnect has nothing to reconcile; the row that is not live still
-// opens a stream, because this is the screen the operator asked by name.
+// The session screen: the terminal, and the chrome the terminal does not draw. The box is drawn from the answer and
+// then patched by `session.status`, so a reconnect has nothing to reconcile.
 //
 // **What is here, and what is not.** The Changes sheet, the box (the sentence a state earns, and the terminal or its
 // record under it), and nothing under the pane — because nothing is drawn below the terminal (ADR-0149) and no facts
-// row is drawn above it (ADR-0150). There is no header either: not the machine's name and its version and uptime, not
-// the links to the other screens, and not a back link — the screen is the terminal and fills the page, and the way
-// back is a drag from the left edge (`swipe.ts`, ADR-0153). What is *not* here is a
-// prompt box: typing happens in the terminal, so the screen composes no keystroke and no prompt of its own — and the
-// Changes sheet no longer composes one either: its two request buttons are Merge and Publish, and the agent's half
-// (a commit, a resolved conflict) is typed in the pane (ADR-0064 D10, ADR-0065 D4, ADR-0147 D5).
+// row is drawn above it (ADR-0150). There is no app bar either: the screen is the terminal and fills the page, and
+// the way back is a drag from the left edge (`swipe.ts`, ADR-0153). What is *not* here is a prompt box: typing
+// happens in the terminal (ADR-0147).
 //
-// **Resume is here as well as on the row** (ADR-0145): a session with no terminal has a box whose sentence is the whole
-// of what the screen can say about it, and an operator reading "a resume provisions it again" should not have to go back
-// to the list to act on it. Delete stays the row's: it is the affordance the row was opened from and confirmed in, and
-// the screen's job is to get the session back rather than to remove it (ADR-0133).
+// **Resume is here** (ADR-0145): a session with no terminal has a box whose sentence is the whole of what the screen
+// can say about it, and an operator reading "a resume provisions it again" should not have to go back to the list to
+// act on it.
 function sessionScreen(health: Health, host: string, session: SessionDetail): void {
   if (app === null) {
     return;
@@ -2418,9 +1896,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   lost.hidden = true;
 
   // The box, and it is one box (ADR-0145): the sentence a state earns at the top of it, and the screen the pane draws
-  // in under that sentence. Not a sheet over a stale terminal and not an empty rectangle — a session with no terminal to
-  // draw puts its sentence and its action in the same box the terminal would be in, which is why the sentence is the
-  // box's own head rather than a notice beside one.
+  // in under that sentence.
   const terminal = make("div", "terminal-pane");
   terminal.id = "terminal";
   const boxHead = make("div", "box-head");
@@ -2430,14 +1906,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const boxActions = make("div", "box-actions");
   const boxResume = make("button", "box-resume", RESUME_LABEL);
   boxResume.type = "button";
-  // The accessible name carries the session's id, the row's own rule: a reader hears which session this button is about
-  // without anything else being read first (ADR-0145 reuses `resumeSessionLabel` rather than spelling a second one).
   boxResume.setAttribute("aria-label", resumeSessionLabel(session.id));
   boxResume.addEventListener("click", () => void resumeFromBox(boxResume));
   boxActions.append(boxResume);
-  // A refusal is the API's own sentence, where the operator pressed: a resume at a machine whose sessions are all busy
-  // names the slot it could not take, and nothing about the screen's state changed, so the box is still the box it was.
-  // The entry's own failures are the dialog's rather than this notice's (ADR-0154): this one answers a press.
+  // A refusal is the API's own sentence, where the operator pressed.
   const boxNotice = make("p", "error box-notice");
   boxNotice.hidden = true;
   boxHead.append(boxSentence, boxDetail, boxActions, boxNotice);
@@ -2446,18 +1918,11 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   terminal.append(boxHead, boxScreen);
 
   // The line a pane's own sentences are written on, a sibling of the box and not a part of it, and **above** it rather
-  // than under it: a close code is about the connection, and the box's header is about the session's state — and a
-  // sentence drawn under the terminal is the one thing this screen does not do (ADR-0149). Two of the pane's channels
-  // are answered from the state — the terminal's own ending, whose `1000` is the moment a stopped session's sentence
-  // describes, and the machine opening no pane at all — because the four states with a sentence of their own have
-  // already said what became of this session in the box's head; those two are written only where the state says
-  // nothing, and taken back when it says (`endedFromPane`, `refusedFromPane`, `noticeEnded`). A connection's sentence is
-  // the other way round: it speaks in every state, because a connection that dropped is news the row cannot carry.
+  // than under it: a close code is about the connection, and the box's header is about the session's state (ADR-0149).
   const terminalNotice = make("p", "notice");
   terminalNotice.id = "terminal-notice";
   terminalNotice.hidden = true;
-  // Whether this screen owns a pane at all: a session on another machine has none, and one sentence is the whole of
-  // what this screen says about that rather than a socket that would hang (ADR-0138).
+  // Whether this screen owns a pane at all: a session on another machine has none.
   const ownsPane = host === LOCAL_HOST;
   if (!ownsPane) {
     terminalNotice.textContent = paneElsewhere(host);
@@ -2465,8 +1930,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   }
 
   // The machine's own state, drawn from the health answer under the session's facts: a machine draining for a restart
-  // is about to stop this session under the operator and bring it back afterwards, which is the one fact the row cannot
-  // say. The sentence is `drainText`'s.
+  // is about to stop this session under the operator and bring it back afterwards.
   const drain = make("p", "notice");
   drain.id = "drain";
   drain.hidden = true;
@@ -2477,23 +1941,20 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // frame's own copy of it. One value, written by `showState`.
   const shown = { status: session.status, reason: session.status_reason };
 
-  // Whether the notice holds a sentence the *state* owns: `PANE_ENDED` from `endedFromPane` or `PANE_UNSERVED` from
-  // `refusedFromPane`, each written only where the rule's sentence for the current state is `null`. A state that arrives
-  // with a sentence of its own says the same fact better in the box's head, so `drawBox` takes the notice back when it
-  // sees this latch set. A connection's sentence is never in here, because it is not the state's to take back.
+  // Whether the notice holds a sentence the *state* owns: `PANE_ENDED` or `PANE_UNSERVED`, each written only where
+  // the rule's sentence for the current state is `null`. A state that arrives with a sentence of its own says the same
+  // fact better in the box's head, so `drawBox` takes the notice back when it sees this latch set.
   let noticeEnded = false;
 
-  // The box's screen, drawn or not. It is one function because two paths decide it — the rule's answer, and a
-  // handshake the machine refused (`giveUpScreen`) — and the two writes it owns (`boxScreen`'s `[hidden]` and
-  // `.no-screen`, which is the box's height) are the set that has to agree about whether there is a terminal here. The
-  // claim that narrows to this is the box's *presentation*: the state itself is still `showState`'s alone.
+  // The box's screen, drawn or not. Two paths decide it — the rule's answer, and a handshake the machine refused
+  // (`giveUpScreen`) — and the two writes it owns are the set that has to agree about whether there is a terminal here.
   function showScreen(drawn: boolean): void {
     boxScreen.hidden = !drawn;
     terminal.classList.toggle("no-screen", !drawn);
   }
 
   // The record goes: the emulator, the handle and the bytes in the box. A close this page causes explains nothing, so
-  // the handle's own `close` is what says the socket is not to be reported (see `TerminalView.close`).
+  // the handle's own `close` is what says the socket is not to be reported.
   function releaseScreen(): void {
     view?.close();
     view = null;
@@ -2501,53 +1962,38 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   }
 
   // The box's one writer *for the state's answer*, and it is a reader of the state's one writer: the first paint and
-  // every `session.status` transition come through here, because the moments that change what the box says are the
-  // moments that change the state — a resume's `starting` and then its `idle`, an idle stop or a drain arriving while the
-  // operator watches, a delete from the list a tab away. Two writers of one state is the blocker ADR-0135 records.
+  // every `session.status` transition come through here.
   function drawBox(state: SessionState, reason: string | null): void {
     const text = paneText({ status: state, reason, draining: health.draining });
     boxSentence.textContent = text.sentence ?? "";
     boxSentence.hidden = text.sentence === null;
-    // The failed state's reason is the machine's own tail, whole: the badge clips it to one line (`headline`) and this
-    // is where an operator reads the lines the container printed (ADR-0145).
+    // The failed state's reason is the machine's own tail, whole.
     boxDetail.textContent = text.detail ?? "";
     boxDetail.hidden = text.detail === null;
     boxActions.hidden = !text.resume;
     // A refusal was the answer to *this* state's question, so a state that has moved on has nothing left to refuse.
     boxNotice.hidden = true;
-    // The drain is the *local* machine's sentence, so it is drawn only for a session this machine runs: a peer's session
-    // is the peer's, and this machine's restart says nothing about it.
+    // The drain is the *local* machine's sentence, so it is drawn only for a session this machine runs.
     drain.textContent = text.drain ?? "";
     drain.hidden = !ownsPane || text.drain === null;
 
-    // What the box can hold. `idle` and `running` are the two states whose container is up and drawing in, so the box is
-    // the terminal; `stopped` and `error` are the two whose container is gone but whose *record* the route may still
-    // serve, drawn under the sentence (ADR-0140, ADR-0145). Whether there is one is the route's answer and not this
-    // line's: bytes arrive and the record is drawn, or the handshake is refused and the box keeps only what its head says
-    // (`giveUpScreen`). `starting` and `deleting` have nothing to draw — a create's container is not up and a delete's is
-    // being removed — and a peer's session has no pane here at all, so those boxes are the sentence alone; a *live* peer
-    // has no sentence either and is no box at all, its `paneElsewhere` notice being the sibling below this one.
+    // What the box can hold. `idle` and `running` are the two states whose container is up and drawing in, so the box
+    // is the terminal; `stopped` and `error` are the two whose container is gone but whose *record* the route may still
+    // serve (ADR-0140, ADR-0145). `starting` and `deleting` have nothing to draw.
     const drawing = state === "idle" || state === "running";
     const drawsRecord = ownsPane && (drawing || state === "stopped" || state === "error");
     if (!drawsRecord) {
-      // The session has moved to a state with no terminal at all — a resume's `starting` is the one an operator's own
-      // press causes — so the record goes with it rather than sitting under the sentence as a stale screen.
       releaseScreen();
     }
     showScreen(drawsRecord);
     if (drawsRecord && view === null) {
-      // The pane is opened once: a live state moving to another live state is the same terminal, and a stopped one is a
-      // record that has already been sent.
       view = openTerminal(host, session.id, boxScreen, {
         says: sayFromPane,
         ended: endedFromPane,
         refused: refusedFromPane,
       });
     }
-    // The box's sentence is the state's own, so the pane's sentence about the same fact — the terminal's ending, or the
-    // machine opening no pane — is not a second one: the notice the state owns is taken back once the state says it. A
-    // connection's sentence is not this line's to take — a pane that dropped is still dropped whatever the row says. A
-    // peer's session has no pane here, and its notice is the sentence that says why there is none.
+    // The box's sentence is the state's own, so the pane's sentence about the same fact is not a second one.
     if (ownsPane && text.sentence !== null && noticeEnded) {
       noticeEnded = false;
       terminalNotice.hidden = true;
@@ -2555,20 +2001,15 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     }
   }
 
-  // Where a pane's sentences about the *connection* go: a close's reason, or the clear a socket's open makes. These
-  // speak in every state, so nothing here asks what the state says — a lagging pane over a stopped session's record is
-  // exactly the case the operator needs told, and `PANE_BEHIND` ("reload to read the record again") is the only way back
-  // to a truncated one.
+  // Where a pane's sentences about the *connection* go: a close's reason, or the clear a socket's open makes.
   function sayFromPane(sentence: string | null): void {
     noticeEnded = false;
     terminalNotice.textContent = sentence ?? "";
     terminalNotice.hidden = sentence === null;
   }
 
-  // Where the terminal's own *ending* goes, and one of the two channels that consult the state: a stopped session's pane
-  // closes with code 1000 *after* sending its whole record by design (ADR-0140), so the box's own sentence has already
-  // said it and `PANE_ENDED` would be a second one. The states it still explains are the live ones whose terminal ended
-  // before the `session.status` frame that explains why arrived.
+  // Where the terminal's own *ending* goes: a stopped session's pane closes with code 1000 *after* sending its whole
+  // record by design, so the box's own sentence has already said it.
   function endedFromPane(): void {
     if (paneText({ status: shown.status, reason: shown.reason, draining: health.draining }).sentence !== null) {
       return;
@@ -2578,11 +2019,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     terminalNotice.hidden = false;
   }
 
-  // Where the machine *opening no pane at all* goes — the other channel that consults the state, and it consults it the
-  // same way: a handshake that never upgraded is a session that never launched, which is `no_terminal`, and a `stopped`
-  // or `error` box's head has already said what became of that session in its own words. The sentence is therefore news
-  // only where the state has none — a live `idle` or `running` session whose terminal never launched. The box gives its
-  // emulator back whatever the state says, because nothing will ever be sent to it.
+  // Where the machine *opening no pane at all* goes: a handshake that never upgraded is a session that never launched.
   function refusedFromPane(): void {
     const text = paneText({ status: shown.status, reason: shown.reason, draining: health.draining });
     giveUpScreen();
@@ -2594,20 +2031,15 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     terminalNotice.hidden = false;
   }
 
-  // The box's screen after a refusal: the machine has no terminal for this session at all — a row that never launched
-  // answers `no_terminal` — so the box gives the emulator back rather than drawing an empty screen under nothing. What
-  // is left is whatever the box's head says, and the box is the height of that; the sentence beside it, where the head
-  // says nothing, is `refusedFromPane`'s rather than this one's. The handle is released with it, so a state that later has
-  // a terminal — the resume's own `idle` — opens a pane of its own.
+  // The box's screen after a refusal: the machine has no terminal for this session at all, so the box gives the
+  // emulator back rather than drawing an empty screen under nothing.
   function giveUpScreen(): void {
     releaseScreen();
     showScreen(false);
   }
 
-  // The box's Resume: the row's own request, shared with the sessions screen (see `postResume`). The 202 carries the
-  // row now `starting`, so the box is patched from it and the stream's own `session.status` frame says the same a
-  // moment later; the panel is not the row, so there is no row notice and no stream to open — this screen holds a
-  // stream for every state, which is what makes the resume's `starting` and its `idle` arrive here.
+  // The box's Resume: the row's own request, shared with the list (see `postResume`). The 202 carries the row now
+  // `starting`, so the box is patched from it and the stream's own `session.status` frame says the same a moment later.
   async function resumeFromBox(button: HTMLButtonElement): Promise<void> {
     button.disabled = true;
     boxNotice.hidden = true;
@@ -2623,11 +2055,8 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     }
   }
 
-  // The one place a state change patches the screen: the Changes sheet and the box. Two
-  // writers of one state is the blocker the review found, so it is one function — and the sheet is the reader that
-  // *acts* on the transition: a turn ending is what moves the branch, so it re-reads. The delete affordance is not one
-  // of the readers: it is a button on a list row, and the row it was pressed from is what the answer patches
-  // (ADR-0133). Neither is the pane: a terminal's state is its bytes, not this row's word.
+  // The one place a state change patches the screen: the Changes sheet and the box. The sheet is the reader that
+  // *acts* on the transition: a turn ending is what moves the branch, so it re-reads.
   function showState(state: SessionState, reason: string | null): void {
     shown.status = state;
     shown.reason = reason;
@@ -2638,15 +2067,8 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
 
   // ---- entering the session resumes it (ADR-0154) --------------------------------------------
   //
-  // The screen was opened on a session whose container is gone, so the session is resumed without a press — one guarded
-  // attempt per entry, retried only for the failures `resumeRetry` says a retry can fix, and said out loud in the failure
-  // dialog when it cannot come back. A **reload is a new entry and resumes again**: the page keeps no memory of a
-  // previous entry's refusal, because a reload is the operator asking the same question again and a screen that
-  // remembered one would need state the app does not keep (ADR-0017).
-  //
-  // The **outcome is the stream's, not the POST's**: a `202` promises `starting`, and what an operator needs told is the
-  // row's own next state — `idle` is the session back and `error` is provisioning that failed. Nothing here sends a
-  // second POST while the row is `starting`; that request is refused `not_resumable`, which is right and is not news.
+  // The screen was opened on a session whose container is gone, so the session is resumed without a press — one
+  // guarded attempt per entry, retried only for the failures `resumeRetry` says a retry can fix.
 
   /**
    * One attempt's trouble. `accepted` is where it came from: `false` is the request (a refusal, or no answer at all,
@@ -2664,9 +2086,8 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // An accepted POST's pending ending, while the screen is watching the row for it.
   let settleResume: ((trouble: ResumeTrouble | null) => void) | null = null;
 
-  // The stream's half of the watch, called for every `session.status` frame: `idle` is the session back with a terminal,
-  // and `error` or `stopped` is the attempt over — including `stopped`, because the exit classifier calls a clean exit
-  // that, and a session whose agent quits at once is a session the entry did not get back.
+  // The stream's half of the watch, called for every `session.status` frame: `idle` is the session back with a
+  // terminal, and `error` or `stopped` is the attempt over.
   function watchResume(state: SessionState, reason: string | null): void {
     if (settleResume === null || state === "starting" || state === "running" || state === "deleting") {
       return;
@@ -2676,17 +2097,15 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     settle(state === "idle" ? null : { accepted: true, code: null, message: null, status: null, reason });
   }
 
-  // How long an answer waits for the row: no bound, because the machine's own transition is the signal and a provisioning
-  // that takes a minute (a project's first image build is one) is not a failure. A machine that stops answering leaves
-  // it waiting and says `STREAM_LOST` above the box, which is honest: nothing has been decided.
+  // How long an answer waits for the row: no bound, because the machine's own transition is the signal and a
+  // provisioning that takes a minute (a project's first image build is one) is not a failure.
   function resumeSettled(): Promise<ResumeTrouble | null> {
     return new Promise((resolve) => {
       settleResume = resolve;
     });
   }
 
-  // One POST and, when it was accepted, the row's own ending. A refusal keeps the machine's own words and the status the
-  // retry rule reads; a lost answer has neither.
+  // One POST and, when it was accepted, the row's own ending.
   async function resumeOnce(): Promise<ResumeTrouble | null> {
     const answer = await postResume(host, session.id);
     if (!answer.ok) {
@@ -2703,8 +2122,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     if (!autoResumeOnEnter({ status: shown.status, local: ownsPane, draining: health.draining })) {
       return;
     }
-    // How many POSTs this entry has made, which is what `resumeRetry` bounds. The outer loop's next turn is a POST; the
-    // inner one spends the ladder on an answer that is already in hand.
+    // How many POSTs this entry has made, which is what `resumeRetry` bounds.
     let posted = 0;
     for (;;) {
       posted += 1;
@@ -2732,7 +2150,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
           return;
         }
         await new Promise((done) => setTimeout(done, wait));
-        // The row, not the POST, decides what is left to do: `resumeAfterWait` is that rule and its three arms.
+        // The row, not the POST, decides what is left to do.
         const next = resumeAfterWait(shown.status);
         if (next === "done") {
           return;
@@ -2752,23 +2170,18 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const section = make("section", "session-screen");
   section.id = "session";
   section.dataset.session = session.id;
-  // The box, in the order a phone reads it, and the box is the column's flexible child (`style.css`). The pane's own
-  // notice is above the box and nothing is under it, so a session that has a terminal has nothing below the terminal
-  // (ADR-0149, ADR-0152).
+  // The box, in the order a phone reads it, and the box is the column's flexible child. The pane's own notice is above
+  // the box and nothing is under it, so a session that has a terminal has nothing below the terminal (ADR-0149).
   section.append(drain, changes.element, lost, terminalNotice, terminal);
-  // The session screen draws **no header**: not the machine's name, not its version and uptime, not the links to the
-  // other screens. It is the terminal, full height, and the header is one screen back — the swipe below (ADR-0153).
   app.replaceChildren(section);
   // The gesture listens on the document, because the edge it starts at is the viewport's and this screen's box is a
   // centred column with the page's padding around it (ADR-0153).
   onBackSwipe(document, () => location.assign("/"));
-  // And the other gesture, on the box rather than the document: a drag in the pane becomes the notches a wheel would have
-  // sent, and the pane — not this screen — decides what a notch means (ADR-0159). The handle is read rather than held,
-  // because a reconnect replaces the pane under it.
+  // And the other gesture, on the box rather than the document: a drag in the pane becomes the notches a wheel would
+  // have sent, and the pane — not this screen — decides what a notch means (ADR-0159).
   onTouchScroll(boxScreen, (ticks) => view?.pane()?.wheel(ticks));
-  // The box is decided here rather than with the nodes, for the same reason the pane opens here: a box that is not in the
-  // document has no size, and the grid is what a size is divided by. This is also the first paint of everything the box
-  // says, so a reload and a transition go through one writer.
+  // The box is decided here rather than with the nodes: a box that is not in the document has no size, and the grid is
+  // what a size is divided by.
   drawBox(session.status, session.status_reason);
   openSessionStream(host, session.id, {
     showState: (state, reason) => {
@@ -2777,48 +2190,24 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     },
     lost,
   });
-  // The entry is the last thing this function does, so the box and the stream are in place before an answer arrives: the
-  // 202 patches the box through `showState`, and the outcome comes back on the stream this line has just opened.
+  // The entry is the last thing this function does, so the box and the stream are in place before an answer arrives.
   void resumeOnEntry();
 }
 
-// The sessions list: one group per machine, and the create form only where this machine can create.
-//
-// `own` is this machine's answer, which is also where the form's `network_default` comes from and the only place a
-// create can post to. `groups` carries every machine's rows, and is also where the form reads a peer's key facts;
-// `health.role` decides the affordance.
-//
-// The returned `fill` has two readers: the machine's group, which always wants the answer, and the form, which wants
-// it only while the picker names that machine (`createSection`'s `fill` decides). One callback, so a peer's answer
-// cannot reach one of them and not the other.
-function render(
-  health: Health,
-  own: SessionList,
-  groups: SessionGroup[],
-  note: string | null,
-  targets: string[],
-): SessionsList | null {
-  if (app === null) {
-    return null;
-  }
-  const list = sessionList(groups, note);
-  const sections: HTMLElement[] = [header(health, navLinks(location.pathname)), list.element];
-  // The form is drawn when there is somewhere to put a session: this machine (a role that runs sessions) or a peer
-  // that said it was reachable. A hub with no reachable peer says why instead of offering a choice that can only be
-  // refused (§1.5's question 2, `createOffered`'s rule one machine out).
-  const create = targets.length > 0 ? createSection(own, targets, health.machine_name, groups) : null;
-  sections.push(create === null ? noCreateSection() : create.element);
-  app.replaceChildren(...sections);
-  const fillGroup = list.fill;
-  return {
-    element: list.element,
-    fill: (host, answer) => {
-      fillGroup(host, answer);
-      create?.fill(host, answer);
-    },
-  };
-}
+// ---- the shell ---------------------------------------------------------------------------------
 
+// One registry row as `GET /api/hosts` answers it. The screen draws no machine, but the registry is what says where a
+// session may be created and which peers have rows to show; `version`, `reach` and `last_error` are not read.
+type HostRow = {
+  name: string;
+  url: string;
+  reach: string;
+};
+
+type HostList = { hosts: HostRow[] };
+
+// `host` is the machine the session lives on, from the address: it is the segment between `hosts` and `sessions` in
+// the page's own path, and the first argument of every request the screen makes.
 function renderFailure(code: string, message: string): void {
   if (app === null) {
     return;
@@ -2840,26 +2229,101 @@ async function getJson<T>(path: string): Promise<Answer<T>> {
   }
 }
 
+// The sessions screen: this machine's rows, then each other machine's, in the registry's order.
+//
+// One request per machine: this machine's own list, then each registry row's own — the peer's rows are the peer's,
+// forwarded byte for byte, so the page gets a `host` for each row rather than adding one to somebody else's. The reads
+// run in parallel and each machine's rows are appended as its answer arrives; a machine that is away is a sentence
+// under the list rather than a group that vanished, and a machine that forwards nothing is not read at all
+// (ADR-0074's forwarding route exists only where a machine forwards).
+async function home(health: Health): Promise<void> {
+  const own = await getJson<SessionList>(apiPath(LOCAL_HOST, "sessions"));
+  if (!own.ok) {
+    renderFailure(own.code, own.message);
+    return;
+  }
+  const projects = (): string[] =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>(".session"),
+      (row) => row.dataset.project ?? "",
+    );
+  const targets = createOffered(health.role) ? [LOCAL_HOST] : [];
+  const screen = sessionsScreen(health, own.value, targets, projects);
+  if (app !== null) {
+    app.replaceChildren(screen.element);
+  }
+  if (own.value.sessions.length === 0) {
+    screen.list.append(make("li", "empty", "No sessions yet."));
+  }
+  for (const session of own.value.sessions) {
+    screen.list.append(sessionRow(session, LOCAL_HOST, health.machine_name));
+  }
+
+  const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));
+  if (!hosts.ok) {
+    // The registry is a second read and the sessions are the screen: a machine that cannot list its own peers still
+    // shows its own, and the notice says the rest are missing for a reason rather than absent.
+    screen.say(`the registry could not be read, so other machines are missing: ${hosts.message}`);
+    return;
+  }
+  const others = hosts.value.hosts.filter((row) => !isLocalRow(row.url, location.origin));
+  // The machines a create may name: this one first, then every peer the registry's last probe called reachable — and
+  // the list of them is what the sheet's picker is drawn from when it is opened.
+  targets.push(
+    ...createTargets(health.role, hosts.value.hosts, location.origin).filter(
+      (host) => host !== LOCAL_HOST,
+    ),
+  );
+  if (!forwards(health.role)) {
+    if (others.length > 0) {
+      screen.say(`a ${health.role} machine forwards nothing, so it can read only its own sessions`);
+    }
+    return;
+  }
+  // Each peer's rows, appended in the registry's order: the answers race, so they are buffered and flushed in order
+  // rather than in the order the network happened to finish them.
+  const answers = new Map<string, Answer<SessionList>>();
+  let next = 0;
+  const flush = (): void => {
+    while (next < others.length) {
+      const row = others[next];
+      const answer = row === undefined ? undefined : answers.get(row.name);
+      if (row === undefined || answer === undefined) {
+        return;
+      }
+      next += 1;
+      if (!answer.ok) {
+        screen.say(answer.message);
+        continue;
+      }
+      for (const session of answer.value.sessions) {
+        screen.list.append(sessionRow(session, row.name, health.machine_name));
+      }
+    }
+  };
+  for (const row of others) {
+    void getJson<SessionList>(apiPath(row.name, "sessions")).then((answer) => {
+      answers.set(row.name, answer);
+      flush();
+    });
+  }
+}
+
 async function show(): Promise<void> {
   const health = await getJson<Health>(apiPath(LOCAL_HOST, "health"));
   if (!health.ok) {
     renderFailure(health.code, health.message);
     return;
   }
-  // The path decides the screen. `/sessions/<id>` is read from the address rather than from a
-  // router: the server already answers the app shell for every non-`/api/` path (ADR-0007), so a
-  // reload of one session's screen lands here with nothing installed (ADR-0017). Since the address also
-  // names **whose** session it is — `/hosts/<host>/sessions/<id>` — and every request below is made against it.
+  // The path decides the screen. `/<hosts>/<host>/sessions/<id>` is read from the address rather than from a router:
+  // the server already answers the app shell for every non-`/api/` path (ADR-0007), so a reload of one session's
+  // screen lands here with nothing installed (ADR-0017).
   const address = sessionIdFromPath(location.pathname);
   if (address !== null) {
     const session = await getJson<SessionDetail>(sessionPath(address.host, address.id));
     if (!session.ok) {
-      // A machine that is away is a **state of this session**, not a page that failed to load (, item 11's
-      // "degrades to a clear state per session rather than an empty list"): the hub's own `502 upstream_unreachable`
-      // and `504 upstream_timeout` say the machine did not answer, and everything this page could offer —
-      // the pane, the delete, the Changes sheet — is a request to that same machine. So the screen
-      // says whose session it is and what happened, and offers one thing that can now work: the same read again.
-      // Anything else (a `404`, a refusal) keeps the plain notice, because the page has nothing to add to it.
+      // A machine that is away is a **state of this session**, not a page that failed to load: the hub's own `502`
+      // and `504` say the machine did not answer, and everything this page could offer is a request to that machine.
       if (isAwayCode(session.code)) {
         awayScreen(health.value, address.host, session.code, session.message);
         return;
@@ -2870,82 +2334,25 @@ async function show(): Promise<void> {
     sessionScreen(health.value, address.host, session.value);
     return;
   }
-  // `/computers` is the registry's own screen: one row per machine, and this machine's row first. A registry that
-  // cannot be read is not a reason to draw nothing, and the notice says the rest are missing rather than absent.
-  if (location.pathname === COMPUTERS_PATH) {
-    const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));
-    if (!hosts.ok) {
-      renderFailure(hosts.code, hosts.message);
-      return;
-    }
-    app?.replaceChildren(
-      header(health.value, navLinks(location.pathname)),
-      computersSection(health.value, hosts.value.hosts),
-    );
-    return;
-  }
-  // `/service` is this machine's own (ADR-0110): what it is running, the commit a promotion would make live, one
-  // button, and the job's lines while it runs. Both reads are asked once — the candidate is five `git` children on
-  // the machine, and the section polls the job alone and reads this machine's health again only when a job **ends**,
-  // because a promotion replaces the process the load's answer came from — and a refusal from either is a **state of
-  // this screen**, not a page that failed: a hub answers `403` and a machine that never promoted answers `404`, and
-  // both are sentences the section draws.
-  if (location.pathname === SERVICE_PATH) {
+  // `/update` is this machine's own: what it is running, the commit a press would make live, one button, and the job's
+  // lines while it runs. Both reads are asked once — the candidate is five `git` children on the machine — and a
+  // refusal from either is a **state of this screen**, not a page that failed: a hub answers `403` and a machine that
+  // never updated answers `404`, and both are sentences the screen draws.
+  if (location.pathname === UPDATE_SCREEN_PATH) {
     const [candidate, report] = await Promise.all([
       getJson<Candidate>(CANDIDATE_PATH),
       getJson<Report>(UPDATE_PATH),
     ]);
-    app?.replaceChildren(
-      header(health.value, navLinks(location.pathname)),
-      serviceSection(health.value, candidate, report),
-    );
+    const screen = updateScreen(health.value, candidate, report);
+    app?.replaceChildren(screen);
     return;
   }
-  // The list after the health: a machine whose database is not open answers 500 here, and that
-  // envelope is what the operator needs to see rather than a page that half drew.
-  //
-  // One request per machine: this machine's own list, then each registry row's own — the peer's rows are the
-  // peer's, forwarded byte for byte, so the page gets a `host` for each group rather than adding one to somebody
-  // else's row (ADR-0074). A machine that cannot be reached is a group with its refusal's sentence, not a group
-  // that vanished (ADR-0076 D3).
-  const own = await getJson<SessionList>(apiPath(LOCAL_HOST, "sessions"));
-  if (!own.ok) {
-    renderFailure(own.code, own.message);
-    return;
-  }
-  const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));
-  if (!hosts.ok) {
-    renderFailure(hosts.code, hosts.message);
-    return;
-  }
-  const skipped = hosts.value.hosts.filter((row) => !isLocalRow(row.url, location.origin));
-  // A machine that forwards nothing cannot read another machine's rows: its own route for one is its `404 not_found`
-  // (ADR-0074 registers the forwarding route only where a machine forwards), so those rows are reported as the reason
-  // they are missing rather than as a section each (ADR-0076 D3).
-  const readable = forwards(health.value.role);
-  const note = readable || skipped.length === 0 ? null : forwardingNote(health.value.role);
-  const remote = readable ? skipped : [];
-  const list = render(
-    health.value,
-    own.value,
-    [{ host: LOCAL_HOST, answer: own }, ...remote.map((row) => ({ host: row.name, answer: null }))],
-    note,
-    createTargets(health.value.role, hosts.value.hosts, location.origin),
-  );
-  if (list === null) {
-    return;
-  }
-  // Each machine's group is filled by its own answer, so one machine that is away cannot hold the list back for the
-  // hop's whole bound (ADR-0076 D3).
-  for (const row of remote) {
-    void getJson<SessionList>(apiPath(row.name, "sessions")).then((answer) => {
-      list.fill(row.name, answer);
-    });
-  }
+  // Everything else — including an address from before the computers screen was removed — is the sessions screen.
+  await home(health.value);
 }
 
-// Navigating away ends the streams: the server counts them, and a source the page forgets
-// would keep one open until the browser decides to drop it.
+// Navigating away ends the streams: the server counts them, and a source the page forgets would keep one open until
+// the browser decides to drop it.
 window.addEventListener("beforeunload", () => {
   for (const source of openSources) {
     source.close();

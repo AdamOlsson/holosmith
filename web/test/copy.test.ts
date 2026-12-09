@@ -11,107 +11,83 @@ import { test } from "node:test";
 
 import {
   AWAY_DETAIL,
-  COMPUTERS_INTRO,
-  COUNTS_UNKNOWN,
-  GROUP_WAITING,
-  HOST_ADD_LABEL,
-  HOST_FORCE_LABEL,
-  NO_CREATE_TARGET,
-  DEFAULT_MODEL,
-  FALLBACK_MODEL,
-  modelPrefill,
-  noKeyNotice,
-  targetKeyFacts,
-  targetNoKeyNotice,
-  STREAM_LOST,
-  awaySentence,
-  createTargets,
-  isAwayCode,
-  ownLabel,
-  registryMissing,
-  startLabel,
-  HOST_REFUSALS,
-  HOST_REMOVE_LABEL,
-  LIVE_STATES,
-  NEVER_CHECKED,
-  NO_DETAIL,
-  REASON_MAX,
-  RESUME_LABEL,
-  PROJECT_REFUSALS,
-  CANCEL_LABEL,
-  DELETE_LABEL,
-  DELETE_QUESTION,
-  createFailure,
-  deletedNotice,
-  deleteSessionLabel,
-  resumeOffered,
-  resumeSessionLabel,
-  FORCED_DELETE_LABEL,
-  UNSAVED_WORK_NOTICE,
-  DAY,
-  expiryText,
-  apiPath,
-  createOffered,
-  forwards,
-  forwardingNote,
-  hostFailure,
-  hostForceOffered,
-  hostLabel,
-  hostRemoveQuestion,
-  isLocalRow,
-  lastCheckText,
-  LOCAL_HOST,
-  sessionActionPath,
-  sessionCounts,
-  sessionCountsText,
-  sessionHref,
-  sessionIdFromPath,
-  sessionPath,
-  skewNote,
-  stateText,
-  stoppedDetail,
-  stoppedNotice,
-  type Kept,
-  streamPath,
-  uptimeText,
-  relativeTime,
-  reachText,
-  type SessionState,
   CI_WARNING,
+  CLOSE_LABEL,
+  DEFAULT_THINKING,
+  DELETE_LABEL,
+  DELETING_NOTICE,
   DIRTY_MERGE_REASON,
+  DOT_COUNT,
+  ERROR_NOTICE,
+  KEEP_LABEL,
+  LIVE_STATES,
+  LOCAL_HOST,
+  MODELS,
   NO_TARGET_REASON,
   NOTHING_COMMITTED,
+  PROJECT_REFUSALS,
+  RESUME_ATTEMPTS,
+  RESUME_BACKOFF_MS,
+  RESUME_LABEL,
   RUNNING_MERGE_REASON,
+  STARTING_NOTICE,
+  STREAM_LOST,
+  STOPPED_NOTICE,
+  STRATEGIES as STRATEGY_WORDS,
+  THINKING_OPTIONS,
+  UPSTREAM_CODES,
+  apiPath,
+  autoResumeOnEnter,
+  awaySentence,
   ciWarning,
   conflictLine,
   countsLine,
   countsText,
+  createFailure,
+  createOffered,
+  createTargets,
+  deleteQuestion,
+  deleteSessionLabel,
+  deletedNotice,
   diffPath,
+  dotIndex,
+  drainText,
   fileLine,
+  forwards,
+  hostLabel,
+  isAwayCode,
+  isLocalRow,
   mergeBlocked,
   mergedNotice,
+  ownLabel,
+  paneText,
   preselectedTarget,
+  projectOptions,
   publishQuestion,
   publishVisible,
   publishedNotice,
-  sheetFailure,
-  statusWord,
-  DELETING_NOTICE,
-  ERROR_NOTICE,
-  STARTING_NOTICE,
-  STOPPED_NOTICE,
-  CLOSE_LABEL,
-  RESUME_ATTEMPTS,
-  RESUME_BACKOFF_MS,
-  autoResumeOnEnter,
   resumeAfterWait,
   resumeFailure,
+  resumeOffered,
   resumeRetry,
-  drainText,
-  paneText,
-  STRATEGIES as STRATEGY_WORDS,
+  resumeSessionLabel,
+  rowHostLabel,
+  rowMeta,
+  sessionActionPath,
+  sessionHref,
+  sessionIdFromPath,
+  sessionPath,
+  sheetFailure,
+  shortAge,
+  stateWord,
+  statusWord,
+  stoppedNotice,
+  streamPath,
   targetOptions,
+  uptimeText,
   type Changes,
+  type Kept,
+  type SessionState,
 } from "../src/copy.ts";
 
 test("a row offers Resume in exactly the two states the transition table resumes from", () => {
@@ -175,12 +151,11 @@ test("a session stopped by the disk cap says so, and promises the same nothing",
   assert.match(notice, /resume/);
   assert.notEqual(notice, stoppedNotice("evicted"), "two reasons, one sentence");
   assert.notEqual(notice, stoppedNotice("idle_stop"), "three reasons, one sentence");
-  assert.equal(stoppedDetail("stopped", "disk_quota"), notice);
 });
 
 test("every other reason is the caller's to show, so no sentence is invented for it", () => {
   // The map is three words wide: a forced abort is not data loss and a delete's own reason must not be
-  // softened, so both get `null` and the badge's `state · reason` stands alone.
+  // softened, so both get `null` and the box's own sentence stands alone.
   for (const reason of [
     null,
     "",
@@ -237,13 +212,12 @@ test("a stopped session with no sentence of its own still says what a stop kept"
 
 test("a failed session's box carries the machine's reason whole, where the badge clips it", () => {
   // An `error` row's reason is the exit classifier's last few lines or the provisioning step that refused, so it is
-  // several lines of the machine's own words rather than a badge's one. The badge keeps its clipped last line
-  // (`stateText`), and this is the box's: the operator reads the whole tail once.
+  // several lines of the machine's own words — and a row's one line has no room for them. This is the box's: the
+  // operator reads the whole tail once.
   const tail = "error: no turn will run\nstack: frame 3\nstack: frame 0";
   const text = paneText({ status: "error", reason: tail, draining: false });
   assert.equal(text.sentence, ERROR_NOTICE);
-  assert.equal(text.detail, tail, "the box dropped lines the badge is the only thing clipping");
-  assert.ok((text.detail as string).length > REASON_MAX, "the tail is longer than the badge's room");
+  assert.equal(text.detail, tail, "the box dropped lines the row's one line has no room for");
   assert.equal(text.resume, true, "a failed session is one the table resumes from");
 });
 
@@ -412,121 +386,6 @@ test("a refusal is one code-and-message pair, or the transport's own sentence", 
   assert.equal(sheetFailure(null, "unreachable: Error: failed to fetch"), "unreachable: Error: failed to fetch");
 });
 
-test("a badge shows a one-word reason as it is", () => {
-  // The five reason words the machine writes on its own, and the two a client request does. Nothing about a
-  // single-line reason is the renderer's to change.
-  for (const reason of ["evicted", "idle_stop", "disk_quota", "forced_abort", "deleted", "turn_timeout", "pi_exit"]) {
-    assert.equal(stateText("stopped", reason), `stopped · ${reason}`);
-  }
-  assert.equal(stateText("idle", null), "idle", "a reasonless row is its state alone");
-});
-
-test("interrupted is a reason on an idle row, not a state and not a notice", () => {
-  // a `kill -9` mid-turn comes back as an `idle` row whose reason says what happened to the turn.
-  // The badge is the only place the operator learns it — so it has to render, and it must not borrow a
-  // sentence from the two reasons that promise nothing was lost (`stoppedNotice` is for stopped rows, and
-  // an interrupted turn is not a loss to explain but a fact to state).
-  assert.equal(stateText("idle", "interrupted"), "idle · interrupted");
-  assert.equal(stoppedNotice("interrupted"), null);
-  for (const state of ["starting", "idle", "running", "stopped", "error", "deleting"] as const) {
-    assert.notEqual(state, "interrupted" as never, "interrupted became a state");
-  }
-});
-
-test("a badge shows a multi-line reason's last line, clipped", () => {
-  // the unexpected exit is the first reason that is more than a sentence: the last few lines the
-  // container printed, one per line. The badge has room for one of them, and the useful one is the last —
-  // the error itself rather than the oldest line of the tail. `session.log` keeps all of it.
-  const tail = "error: no turn will run\nstack: frame 3\nstack: frame 0";
-  assert.equal(stateText("error", tail), "error · stack: frame 0");
-
-  const long = "".padEnd(REASON_MAX + 20, "x");
-  const clipped = stateText("error", long);
-  assert.equal(clipped, `error · ${"x".repeat(REASON_MAX)}…`);
-  assert.ok(clipped.length < long.length, "the badge clipped nothing");
-
-  // Blank lines are not lines: a tail padded with them still shows its last real one.
-  assert.equal(stateText("error", "boom\n\n  \n"), "error · boom");
-});
-
-test("the detail line says the same thing whether the row was drawn or turned", () => {
-  // the lesson from the review: the span is written twice — by `sessionRow` when the list is
-  // drawn, and by `applyStatus` when a `session.status` frame turns a live row into a stopped one,
-  // which is how an eviction arrives while the operator watches. One function, so they cannot differ.
-  assert.equal(stoppedDetail("stopped", "evicted"), stoppedNotice("evicted"));
-  assert.notEqual(stoppedDetail("stopped", "evicted"), NO_DETAIL);
-  assert.equal(stoppedDetail("stopped", "idle_stop"), stoppedNotice("idle_stop"));
-  assert.notEqual(stoppedDetail("stopped", "idle_stop"), NO_DETAIL);
-
-  // A stopped row whose reason earns no sentence keeps the dash, and so does every other state: the
-  // span is only visible on a stopped row anyway, and a stale sentence under `running` would be a
-  // claim about a session that is working.
-  assert.equal(stoppedDetail("stopped", null), NO_DETAIL);
-  assert.equal(stoppedDetail("stopped", "forced_abort"), NO_DETAIL);
-  for (const state of ["starting", "idle", "running", "error", "deleting"] as SessionState[]) {
-    assert.equal(stoppedDetail(state, "evicted"), NO_DETAIL, state);
-  }
-});
-
-test("a stopped row counts the days it has left, in whole days, from the machine's window", () => {
-  // spec item 15: the row carries `stopped_at`, the answer carries `stopped_ttl_days`, and the page
-  // adds them. `now` is passed in so these are facts about the arithmetic and not about when the suite ran.
-  const now = 1_700_000_000;
-  // Just stopped: the whole window is left.
-  assert.equal(expiryText(now, 7, now), "expires in 7 days");
-  // Six days in: one day left, and it is not "in 1 days".
-  assert.equal(expiryText(now - 6 * DAY, 7, now), "expires within a day");
-  // A second further, and it is still one day: rounding *up* is what keeps a countdown from dropping a day the
-  // moment a second passes.
-  assert.equal(expiryText(now - 6 * DAY - 1, 7, now), "expires within a day");
-  assert.equal(expiryText(now - 3 * DAY, 7, now), "expires in 4 days");
-  // The cutoff itself, and a row the job has not reached yet: both are past the window, and neither is a claim
-  // that anything was removed.
-  assert.equal(expiryText(now - 7 * DAY, 7, now), "past its retention window");
-  assert.equal(expiryText(now - 8 * DAY, 7, now), "past its retention window");
-  // The window is the machine's, not a constant of the renderer.
-  assert.equal(expiryText(now, 1, now), "expires within a day");
-});
-
-test("a row with no stop and a machine with no window say nothing at all", () => {
-  // `stopped_at` is null in every state but `stopped`, so a row that never stopped has no countdown; and a
-  // non-positive window is the config's `0` (which it refuses) reaching a defensive arm. Neither invents a
-  // sentence — the span keeps its dash, which is the producer's answer and not this function's to make up.
-  const now = 1_700_000_000;
-  assert.equal(expiryText(null, 7, now), null);
-  assert.equal(expiryText(now, 0, now), null);
-  assert.equal(expiryText(now, -1, now), null);
-  assert.equal(expiryText(now, Number.NaN, now), null);
-});
-
-test("the days-remaining sentence never claims the session will be deleted", () => {
-  // The job snapshots first and skips a row whose snapshot fails, so a session can outlive its window with its
-  // work intact. "expires" is what the answer can promise; "will be deleted" is a claim it cannot make.
-  const now = 1_700_000_000;
-  for (const stoppedAt of [now, now - 6 * DAY, now - 8 * DAY]) {
-    const text = expiryText(stoppedAt, 7, now);
-    assert.ok(text !== null);
-    assert.doesNotMatch(text, /delet/i, text);
-  }
-});
-
-test("the detail line carries the stop's sentence and the countdown, and only on a stopped row", () => {
-  //  joins the two facts a stopped row has. One function, because the span is written by `sessionRow` and
-  // by `applyStatus` — and a row that is not stopped shows neither.
-  const idle = stoppedNotice("idle_stop");
-  assert.ok(idle !== null);
-  assert.equal(stoppedDetail("stopped", "idle_stop", "expires in 3 days"), `${idle} · expires in 3 days`);
-  // A reason with no sentence still gets the countdown, and vice versa.
-  assert.equal(stoppedDetail("stopped", null, "expires in 3 days"), "expires in 3 days");
-  assert.equal(stoppedDetail("stopped", "forced_abort", "expires in 3 days"), "expires in 3 days");
-  assert.equal(stoppedDetail("stopped", "evicted", null), stoppedDetail("stopped", "evicted"));
-  // Neither fact: the dash.
-  assert.equal(stoppedDetail("stopped", "forced_abort", null), NO_DETAIL);
-  for (const state of ["starting", "idle", "running", "error", "deleting"] as SessionState[]) {
-    assert.equal(stoppedDetail(state, "evicted", "expires in 3 days"), NO_DETAIL, state);
-  }
-});
-
 test("the screen reads which machine's session it is from the address", () => {
   assert.deepEqual(sessionIdFromPath("/sessions/0123456789abcdef"), {
     host: LOCAL_HOST,
@@ -646,38 +505,32 @@ test("a delete's sentence is not a stop's", () => {
   }
 });
 
-test("the refused-snapshot sentence offers a decision, not a query string", () => {
-  // The envelope's own message names `?force=true`; on a phone the screen shows a button instead, so the
-  // sentence the page puts beside it must not send the operator looking for a URL to edit.
-  assert.match(UNSAVED_WORK_NOTICE, /could not be saved/, UNSAVED_WORK_NOTICE);
-  assert.doesNotMatch(UNSAVED_WORK_NOTICE, /force|\?/, UNSAVED_WORK_NOTICE);
-  assert.equal(FORCED_DELETE_LABEL, "Delete anyway");
-});
-
-// The confirmation in front of a row's delete (ADR-0133). The session screen no longer draws the affordance, so
-// the question is what says a turn is about to stop — the row it is asked from can be `running`.
-test("the delete question names the turn, the container, the worktree and the snapshot, in that order", () => {
+// The confirmation in front of a row's delete (ADR-0133), in the design's words: the sentence names the session,
+// because the sheet covers the list, and the things it promises to take away are in the order the request does them —
+// the stop, the container, the worktree.
+test("the delete question names the session and what goes, in the order the delete does it", () => {
+  const question = deleteQuestion("auth-refresh");
   const at = (text: string): number => {
-    const index = DELETE_QUESTION.indexOf(text);
-    assert.ok(index >= 0, `the question does not name ${text}: ${DELETE_QUESTION}`);
+    const index = question.indexOf(text);
+    assert.ok(index >= 0, `the question does not name ${text}: ${question}`);
     return index;
   };
-  const turn = at("running turn");
+  const stopped = at("stopped");
   const container = at("container");
   const worktree = at("worktree");
-  const snapshot = at("snapshotted");
-  assert.ok(turn < container, DELETE_QUESTION);
-  assert.ok(container < worktree, DELETE_QUESTION);
-  assert.ok(worktree < snapshot, DELETE_QUESTION);
-  // It is a question, and the delete is one request either way.
-  assert.match(DELETE_QUESTION, /^Delete this session\?/, DELETE_QUESTION);
+  assert.ok(stopped < container, question);
+  assert.ok(container < worktree, question);
+  // The session is named, and the last thing the sentence says is that the request cannot be undone.
+  assert.match(question, /^auth-refresh will be stopped/, question);
+  assert.match(question, /can't be undone\.$/, question);
+  // A second session's sentence is a different sentence: nothing here is a constant with a name pasted on.
+  assert.notEqual(deleteQuestion("hs-loki"), question);
 });
 
 test("the two buttons are words, and the trash names the row it would delete", () => {
-  assert.equal(DELETE_LABEL, "Delete");
-  assert.equal(CANCEL_LABEL, "Cancel");
-  // The forced request is the same dialog's second button, so the two danger words must stay distinguishable.
-  assert.notEqual(FORCED_DELETE_LABEL, DELETE_LABEL);
+  assert.equal(DELETE_LABEL, "Delete session");
+  assert.equal(KEEP_LABEL, "Keep session");
+  assert.notEqual(KEEP_LABEL, DELETE_LABEL);
   // A screen reader hears one button per row: the id is part of the accessible name, and "Delete session" is
   // what the shipped bundle is grepped for.
   const label = deleteSessionLabel("0123456789abcdef");
@@ -685,7 +538,77 @@ test("the two buttons are words, and the trash names the row it would delete", (
   assert.match(label, /\b0123456789abcdef\b/, label);
 });
 
-// --- the Changes sheet's rules ----------------------------------------------------------
+// ---- the row's one line ----------------------------------------------------------------------
+
+test("a row's age is the compact form the line has room for", () => {
+  const now = 1_700_000_000;
+  assert.equal(shortAge(now, now), "now");
+  assert.equal(shortAge(now - 59, now), "now");
+  assert.equal(shortAge(now - 60, now), "1m");
+  assert.equal(shortAge(now - 59 * 60, now), "59m");
+  assert.equal(shortAge(now - 3_600, now), "1h");
+  assert.equal(shortAge(now - 23 * 3_600, now), "23h");
+  assert.equal(shortAge(now - 30 * 3_600, now), "yesterday");
+  assert.equal(shortAge(now - 2 * 86_400, now), "2d");
+});
+
+test("a row's mark is its id's, and it never moves when the list does", () => {
+  // Five marks, and the same id always gets the same one: a row's index would change when another session is created,
+  // and a colour that moved under the operator would be a second signal pretending to be the first.
+  assert.equal(DOT_COUNT, 5);
+  const id = "0123456789abcdef";
+  assert.equal(dotIndex(id), dotIndex(id));
+  assert.ok(dotIndex(id) >= 0 && dotIndex(id) < DOT_COUNT, String(dotIndex(id)));
+  const marks = new Set<string>();
+  for (let index = 0; index < 200; index += 1) {
+    marks.add(String(dotIndex(`session-${index}`)));
+  }
+  // Every mark is reachable, so five colours are five and not a hash that lands on two.
+  assert.equal(marks.size, DOT_COUNT, [...marks].join(","));
+});
+
+test("a row's state word is the wire's, except the one the design spells differently", () => {
+  for (const state of ["starting", "idle", "running", "stopped", "deleting"] as SessionState[]) {
+    assert.equal(stateWord(state), state);
+  }
+  assert.equal(stateWord("error"), "failed");
+});
+
+test("a row's line is the machine, the state and the age, and a local row names this machine", () => {
+  const now = 1_700_000_000;
+  assert.equal(rowMeta("hs-thor", "running", now - 12 * 60, now), "hs-thor · running · 12m");
+  assert.equal(rowMeta(LOCAL_HOST, "error", now - 30 * 3_600, now), "local · failed · yesterday");
+  // A machine with a name of its own prints it; one with none is `local`, and the "· this machine" half of a
+  // multi-machine picker's label has no place in a one-line row.
+  assert.equal(rowHostLabel(LOCAL_HOST, "workshop"), "workshop");
+  assert.equal(rowHostLabel(LOCAL_HOST, ""), LOCAL_HOST);
+  assert.equal(rowHostLabel("hs-loki", "workshop"), "hs-loki");
+});
+
+test("a project list is the names the list knows, and one name when it knows none", () => {
+  assert.deepEqual(projectOptions([]), ["holosmith"]);
+  assert.deepEqual(projectOptions(["hs-b", "hs-a"]), ["hs-b", "hs-a"]);
+  // One name per project, in the order the machine answered them: two sessions in one project are one option.
+  assert.deepEqual(projectOptions(["hs-a", "hs-b", "hs-a"]), ["hs-a", "hs-b"]);
+  assert.deepEqual(projectOptions(["", "hs-a"]), ["hs-a"]);
+});
+
+test("the sheet offers three thinking levels and the one model this build knows", () => {
+  assert.deepEqual(
+    THINKING_OPTIONS.map((option) => option.value),
+    ["low", "medium", "high"],
+  );
+  assert.deepEqual(
+    THINKING_OPTIONS.map((option) => option.label),
+    ["Low", "Medium", "High"],
+  );
+  // The design's own selection, and one of the three it draws.
+  assert.ok(THINKING_OPTIONS.some((option) => option.value === DEFAULT_THINKING), DEFAULT_THINKING);
+  assert.equal(DEFAULT_THINKING, "medium");
+  assert.deepEqual([...MODELS], ["deepseek-v4.1-flash"]);
+});
+
+// --- the Changes sheet's rules ---// --- the Changes sheet's rules ----------------------------------------------------------
 //
 // The sheet is the first screen since phase 1 with rules of its own, and `npm test` is the only gate that can see
 // them: no `case_*` may need a browser. Every assertion below is a sentence or a branch the screen shows.
@@ -727,7 +650,7 @@ test("a file row names the path, the status as a word and both counts", () => {
 test("a binary file's counts are an em dash and never a zero", () => {
   // `null` is git's `-` in `--numstat`, and the whole point of the answer carrying `null` rather than `0`: a
   // binary file changed entirely, and "no lines changed" would be the opposite of the truth.
-  assert.equal(countsText(null, null), `${NO_DETAIL} ${NO_DETAIL}`);
+  assert.equal(countsText(null, null), "— —");
   assert.equal(fileLine({ path: "b/bin.dat", status: "M", additions: null, deletions: null }), "b/bin.dat · modified · — —");
   const line = fileLine({ path: "b/bin.dat", status: "A", additions: null, deletions: null });
   assert.ok(!line.includes("+0") && !line.includes("−0"), `a binary file claims a count: ${line}`);
@@ -937,89 +860,11 @@ test("a session's page names its machine, and the address reads back", () => {
   }
 });
 
-test("the two counts are live work and everything else, and they add up", () => {
-  const rows: { status: SessionState }[] = [
-    { status: "starting" },
-    { status: "running" },
-    { status: "idle" },
-    { status: "stopped" },
-    { status: "error" },
-    { status: "deleting" },
-  ];
-  assert.deepEqual(sessionCounts(rows), { live: 3, stopped: 3 });
-  // The rule that makes the card's arithmetic the operator's: the two numbers are the machine's row count.
-  for (const row of rows) {
-    const counts = sessionCounts([row]);
-    assert.equal(counts.live + counts.stopped, 1, row.status);
-  }
-  assert.deepEqual(sessionCounts([]), { live: 0, stopped: 0 });
-  // `live` is the three states a container can be in, and that set is the one the row's stream reads too.
-  assert.deepEqual([...LIVE_STATES].sort(), ["idle", "running", "starting"]);
-  assert.equal(sessionCountsText({ live: 2, stopped: 0 }), "2 live · 0 stopped");
-  assert.equal(sessionCountsText({ live: 0, stopped: 1 }), "0 live · 1 stopped");
-  // A count nothing measured is not a zero.
-  assert.notEqual(COUNTS_UNKNOWN, "0");
-});
-
-test("a version skew is one sentence, and the same version is no sentence", () => {
-  assert.equal(skewNote("0.1.0", "0.1.0"), null);
-  const note = skewNote("0.0.1", "0.1.0");
-  assert.ok(note !== null);
-  // Both versions are in it: an operator has to be able to say which machine is behind.
-  assert.ok(note.includes("0.0.1"), note);
-  assert.ok(note.includes("0.1.0"), note);
-  // It is about the API, not about a machine being wrong: the acceptance says skew "affects which API a call can
-  // use", and 404 is what a call the older build does not know answers.
-  assert.ok(note.includes("404"), note);
-});
-
-test("a machine's reach is as old as the last check, and says so", () => {
-  assert.equal(reachText("reachable"), "reachable at the last check");
-  assert.equal(reachText("unreachable"), "unreachable at the last check");
-  // Any other word is not a pass: the column holds two words and a third is a corrupt row, which reads as not
-  // reachable rather than as reachable.
-  assert.equal(reachText("something else"), "unreachable at the last check");
-  const now = 1_700_000_000;
-  assert.equal(lastCheckText(now - 120, now), "checked 2 min ago");
-  assert.equal(lastCheckText(0, now), NEVER_CHECKED);
-  assert.equal(lastCheckText(now, now), "checked just now");
-});
-
-test("relative time is coarse, and it reads a time it is given", () => {
-  const now = 1_700_000_000;
-  assert.equal(relativeTime(now, now), "just now");
-  assert.equal(relativeTime(now - 59, now), "just now");
-  assert.equal(relativeTime(now - 60, now), "1 min ago");
-  assert.equal(relativeTime(now - 3599, now), "59 min ago");
-  assert.equal(relativeTime(now - 3600, now), "1 h ago");
-  assert.equal(relativeTime(now - 2 * DAY, now), "2 d ago");
-});
-
 test("uptime reads as hours and minutes", () => {
   assert.equal(uptimeText(0), "up 0m");
   assert.equal(uptimeText(90), "up 1m");
   assert.equal(uptimeText(3600), "up 1h 0m");
   assert.equal(uptimeText(3660), "up 1h 1m");
-});
-
-test("a registration's refusal is the API's sentence, not a code in front of it", () => {
-  for (const code of HOST_REFUSALS) {
-    assert.equal(hostFailure(code, "the sentence"), "the sentence", code);
-  }
-  // Every other code keeps its word: it names something the operator cannot see in the form.
-  assert.equal(hostFailure("upstream_unreachable", "went away"), "upstream_unreachable: went away");
-  assert.equal(hostFailure("bad_body", "no"), "bad_body: no");
-  // The three the acceptance names, spelled the way `http::error` spells them (ADR-0073).
-  assert.deepEqual([...HOST_REFUSALS], ["bad_host_name", "bad_host_url", "not_holosmith"]);
-});
-
-test("only a busy row earns the forced retry", () => {
-  assert.equal(hostForceOffered("host_busy"), true);
-  for (const code of ["not_found", "bad_host_url", "internal", "upstream_unreachable"]) {
-    assert.equal(hostForceOffered(code), false, code);
-  }
-  // The label is the operator's word for "yes, I know", and it is not the plain Delete's.
-  assert.notEqual(HOST_FORCE_LABEL, "Remove");
 });
 
 test("which roles forward another machine's requests", () => {
@@ -1048,30 +893,6 @@ test("this machine's host name is labelled as the page's own", () => {
   assert.ok(hostLabel(LOCAL_HOST).includes(LOCAL_HOST));
   assert.ok(hostLabel(LOCAL_HOST).includes("this machine"));
   assert.equal(hostLabel("workshop"), "workshop");
-});
-
-test("a machine that forwards nothing says so, and a forwarding one has nothing to say", () => {
-  assert.equal(forwards("server"), false);
-  const note = forwardingNote("server") ?? "";
-  // It names the role, because "why is this empty" is the question the sentence answers, and it says what the limit
-  // is rather than apologising for it.
-  assert.ok(note.includes("server"), note);
-  assert.ok(note.includes("forwards nothing"), note);
-  assert.equal(forwardingNote("hub"), null);
-  assert.equal(forwardingNote("both"), null);
-  // The waiting word is not a sentence about a machine: nothing is known yet, and a zero would be a claim.
-  assert.notEqual(GROUP_WAITING, "");
-});
-
-test("the Computers screen's own words are rules too", () => {
-  assert.ok(COMPUTERS_INTRO.includes("A session lives on exactly one of them."), COMPUTERS_INTRO);
-  // The question names the machine, and it says the one thing an operator has to know: a row is not a machine.
-  const question = hostRemoveQuestion("workshop");
-  assert.ok(question.startsWith("Remove workshop?"), question);
-  assert.ok(question.includes("the machine itself is not changed"), question);
-  assert.notEqual(hostRemoveQuestion("workshop"), hostRemoveQuestion("attic"));
-  assert.equal(HOST_REMOVE_LABEL, "Remove");
-  assert.equal(HOST_ADD_LABEL, "Add machine");
 });
 
 test("a session's action is spelled on the machine that owns it", () => {
@@ -1122,105 +943,9 @@ test("a create may name this machine or a reachable peer, and nothing else", () 
   );
 });
 
-test("the button says which machine before the click, and a hub with nothing to offer says why", () => {
-  assert.equal(startLabel(LOCAL_HOST), "Start session on local · this machine");
-  assert.equal(startLabel("workshop"), "Start session on workshop");
-  assert.match(NO_CREATE_TARGET, /no machine is reachable/);
-});
-
 // ---- the model a create starts from -------------------------------------------------------
 
-test("the model field starts at a provider this machine has a key for", () => {
-  const defaultProvider = "opencode-go";
-  // The fresh machine the story is about: one key, and it is the default provider's. The literal is the assertion —
-  // interpolating the constant would pass even if the constant named a model nothing in this build replays.
-  assert.equal(
-    modelPrefill({ providers: [defaultProvider], default_provider: defaultProvider }),
-    "opencode-go/deepseek-v4.1-flash",
-  );
-  assert.equal(DEFAULT_MODEL, "deepseek-v4.1-flash");
-  // The default provider wins even when another key sorts (or is listed) before it: this is the machine's own
-  // first row, not the list's first element.
-  assert.equal(
-    modelPrefill({ providers: ["anthropic", defaultProvider], default_provider: defaultProvider }),
-    "opencode-go/deepseek-v4.1-flash",
-  );
-  // A machine with a key for something else starts at the first provider it does have — the list is in table order,
-  // so that choice is the same on every load — and still names it. That pair is an **example the operator edits**:
-  // nothing here can know another provider's catalog, and `claude-haiku-5-5` was measured on the default provider,
-  // not on this one, so the fallback keeps the tail of that measured pair. The qualified form is still the one to
-  // start from, because a bare id is the ambiguity this prefill exists to remove.
-  assert.equal(
-    modelPrefill({ providers: ["anthropic", "openai"], default_provider: defaultProvider }),
-    "anthropic/claude-haiku-5-5",
-  );
-  assert.equal(FALLBACK_MODEL, "claude-haiku-5-5");
-  // No key at all: the field and the sentence below it name the same provider, so `key set` is the command that makes
-  // the value the operator is looking at real.
-  assert.equal(
-    modelPrefill({ providers: [], default_provider: defaultProvider }),
-    "opencode-go/deepseek-v4.1-flash",
-  );
-  // Always `provider/model`: a bare id is the shape pi answers with `ambiguous` when several providers have a key.
-  for (const keys of [
-    { providers: [], default_provider: defaultProvider },
-    { providers: [defaultProvider], default_provider: defaultProvider },
-  ]) {
-    assert.equal(modelPrefill(keys).split("/")[0], keys.providers[0] ?? keys.default_provider);
-  }
-});
-
-test("a machine with no provider key is told which command stores one", () => {
-  const notice = noKeyNotice({ providers: [], default_provider: "opencode-go" });
-  assert.equal(notice, "no provider key is stored on this machine; run `holosmith key set opencode-go`");
-  // The id is the machine's own answer and never a literal: a build whose first row changed says the new one.
-  assert.match(
-    noKeyNotice({ providers: [], default_provider: "some-other-provider" }) ?? "",
-    /key set some-other-provider`$/,
-  );
-  // One key, and there is nothing to say: the form is a form, not a warning.
-  assert.equal(
-    noKeyNotice({ providers: ["opencode-go"], default_provider: "opencode-go" }),
-    null,
-  );
-});
-
 // ---- the machine the form's facts belong to ------------------------------------------------------------
-
-test("the form's facts are the selected machine's, and an unanswered peer names no fact of its own", () => {
-  const own = { providers: ["opencode-go"], default_provider: "opencode-go" };
-  // The first target is this machine exactly when it can create, and it is this machine's own answer.
-  assert.deepEqual(targetKeyFacts(LOCAL_HOST, own, null), own);
-  // A peer that has answered contributes its own list: the ids it has a key for and the table's first row. The arm is
-  // the peer's, so a machine whose only key is something else prefills from that key, not from this machine's.
-  assert.deepEqual(
-    targetKeyFacts("workshop", own, { providers: ["anthropic"], default_provider: "opencode-go" }),
-    { providers: ["anthropic"], default_provider: "opencode-go" },
-  );
-  // A peer that has not answered — including one whose read was a refusal — has told the page nothing. The fallback is
-  // `providers: []` ("unknown", and the notice is never drawn from it) and the one fact every machine of one release
-  // shares: `default_provider` is the provider table's first row, so it names no machine the page has not heard from.
-  const unknown = targetKeyFacts("workshop", own, null);
-  assert.deepEqual(unknown, { providers: [], default_provider: "opencode-go" });
-  // Which is the default provider's own qualified example: the field is never empty and never a bare id.
-  assert.equal(modelPrefill(unknown), "opencode-go/deepseek-v4.1-flash");
-  // A peer that has not answered yet still gets the default tail, qualified with the provider id it named — here a
-  // hypothetical build whose first row is `groq`.
-  assert.equal(
-    modelPrefill(targetKeyFacts("workshop", { providers: ["anthropic"], default_provider: "groq" }, null)),
-    "groq/deepseek-v4.1-flash",
-  );
-});
-
-test("the no-key sentence is drawn only for this machine, never for a peer", () => {
-  const bare = { providers: [], default_provider: "opencode-go" };
-  // This machine's store: the sentence, built from the id the list carried.
-  assert.match(targetNoKeyNotice(LOCAL_HOST, bare) ?? "", /key set opencode-go`$/);
-  assert.equal(targetNoKeyNotice(LOCAL_HOST, { providers: ["opencode-go"], default_provider: "opencode-go" }), null);
-  // A peer's store is the peer's operator's business. A hub is the machine the product never asks to hold a key at
-  // all, and it would otherwise say this about every session it forwards.
-  assert.equal(targetNoKeyNotice("workshop", bare), null);
-});
 
 test("an away machine's sentences name what the page cannot do", () => {
   // Both are rules rather than prose in `main.ts`: a sentence the operator reads when a machine goes away, and one
@@ -1238,9 +963,8 @@ test("an away machine's own words, and the two codes that earn them", () => {
   assert.equal(isAwayCode("not_found"), false, "a machine that answered is not away");
   assert.equal(awaySentence("upstream_unreachable", "workshop could not be reached at http://x"), "workshop could not be reached at http://x");
   assert.equal(awaySentence("upstream_timeout", "workshop did not answer in time"), "workshop did not answer in time");
-  // Anything else keeps `hostFailure`'s rule: the code in front of a sentence about what the operator typed.
+  // Anything else keeps the envelope's own shape: the code in front of the machine's sentence.
   assert.equal(awaySentence("not_found", "no such host"), "not_found: no such host");
-  assert.match(registryMissing("workshop could not be reached"), /^the registry could not be read/);
 });
 
 test("this machine's own name is what its own screens call it", () => {

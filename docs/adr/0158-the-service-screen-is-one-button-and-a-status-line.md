@@ -1,5 +1,12 @@
 # The Service screen is one button and a status line, and a promotion's log is one run's
 
+**Renamed and redrawn by ADR-0160:** the screen is the app's **update** screen at `/update`, reached from the app bar's
+gear, and its two lettered blocks are the design's `Running here` and `Candidate` cards. Every rule this ADR decided
+still holds — the one button, the one status line beside it, the log's lines only while a run is going, the ending's
+composed `detail` with the log's path under it, and the refused-press notice — and what changed is the words (every
+sentence an operator reads says "update"; the machine and `scripts/deploy.sh` still say "promotion") and the page's
+own shape. The Computers screen's card that linked here went with the screen.
+
 ADR-0110 shipped the Service screen with nine things on it: a heading, the live version, the machine's drain, the
 candidate, a button, a paragraph stating the wait before the press, the sentence that says why the button is off, the
 press's refusal, and a job block with its own heading, last lines, ending sentence and the report's `detail`. Nine is

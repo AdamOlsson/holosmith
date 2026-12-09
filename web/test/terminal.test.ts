@@ -44,16 +44,13 @@ function property(slot: string): string {
 }
 
 /**
- * `style.css`, split into its two schemes: the custom properties of `:root`, and the ones the
- * `prefers-color-scheme: dark` block overrides them with.
+ * `style.css`'s custom properties: one `:root` block, because the app is one scheme (ADR-0160).
  *
  * Read as text rather than through a stylesheet engine, because there is no engine here and because the assertion is
- * about the sheet being one home for the colours: every name the pane reads is a name the sheet carries, twice.
+ * about the sheet being one home for the colours: every name the pane reads is a name the sheet carries.
  */
-function sheet(): { light: Map<string, string>; dark: Map<string, string> } {
-  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
-  const [before, after] = css.split("@media (prefers-color-scheme: dark)");
-  return { light: declarations(before), dark: declarations(after ?? "") };
+function sheet(): Map<string, string> {
+  return declarations(readFileSync(new URL("../src/style.css", import.meta.url), "utf8"));
 }
 
 /** The `--name: value;` pairs of the first block in `text`, which is the `:root` a scheme is written in. */
@@ -222,9 +219,9 @@ function parts(height: number | null, colours: Map<string, string>) {
 // A pane's element: the stub emulator and the stub page are the only two things that would have touched it.
 const BOX = {} as HTMLElement;
 
-test("the theme is the sheet's eighteen colours, in whichever scheme the page is in", () => {
-  const { light, dark } = sheet();
-  for (const scheme of [light, dark]) {
+test("the theme is the sheet's eighteen colours", () => {
+  {
+    const scheme = sheet();
     const { seam, made } = parts(640, scheme);
     open(BOX, seam);
     const theme = made[0].options.theme;
@@ -240,34 +237,24 @@ test("the theme is the sheet's eighteen colours, in whichever scheme the page is
   }
 });
 
-test("neither scheme leaves a colour to the library's default", () => {
-  const { light, dark } = sheet();
-  const themes = [light, dark].map((scheme) => {
-    const { seam, made } = parts(640, scheme);
-    open(BOX, seam);
-    return made[0].options.theme;
-  });
-  for (const theme of themes) {
-    const values = [...SLOTS.map((slot) => theme[slot]), theme.foreground, theme.background];
-    for (const value of values) {
-      // An empty string is a custom property the sheet does not carry, and the library's own default colour rather
-      // than a colour of the app's.
-      assert.notEqual(value, "", "a theme entry is empty: the sheet and the mapping disagree about a name");
-    }
-    // Eighteen colours, not one colour eighteen times: a mapping that read one property for every slot would pass the
-    // assertions above.
-    assert.equal(new Set(values).size, values.length, "two slots of one scheme are the same colour");
+test("no slot is left to the library's default, and no two are one colour", () => {
+  const scheme = sheet();
+  const { seam, made } = parts(640, scheme);
+  open(BOX, seam);
+  const theme = made[0].options.theme;
+  const values = [...SLOTS.map((slot) => theme[slot]), theme.foreground, theme.background];
+  for (const value of values) {
+    // An empty string is a custom property the sheet does not carry, and the library's own default colour rather than
+    // a colour of the app's.
+    assert.notEqual(value, "", "a theme entry is empty: the sheet and the mapping disagree about a name");
   }
-  // And the two schemes are two schemes: every one of the eighteen differs, which is what a `prefers-color-scheme`
-  // block is for.
-  const [themed, dimmed] = themes;
-  for (const slot of [...SLOTS, "foreground", "background"]) {
-    assert.notEqual(themed[slot], dimmed[slot], `${slot} is the same colour in both schemes`);
-  }
+  // Eighteen colours, not one colour eighteen times: a mapping that read one property for every slot would pass the
+  // assertions above.
+  assert.equal(new Set(values).size, values.length, "two slots are the same colour");
 });
 
 test("the cell's font is the sheet's monospace stack", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, made } = parts(640, light);
   open(BOX, seam);
   assert.equal(made[0].options.fontFamily, light.get("--mono"));
@@ -275,7 +262,7 @@ test("the cell's font is the sheet's monospace stack", () => {
 });
 
 test("the cell is smaller than the library's default, so a phone reads more of the screen", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, made } = parts(640, light);
   open(BOX, seam);
   // The library's own cell is 15 px, and the pane asks for 70% of it at the nearest integer. A whole number because a
@@ -285,7 +272,7 @@ test("the cell is smaller than the library's default, so a phone reads more of t
 });
 
 test("a byte written reaches the emulator unchanged, including one that is not text", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, made } = parts(640, light);
   const pane = open(BOX, seam);
   // A terminal's output is not required to be valid UTF-8, and `0xff` alone is not: a pane that decoded on the way in
@@ -296,7 +283,7 @@ test("a byte written reaches the emulator unchanged, including one that is not t
 });
 
 test("a keystroke comes back as bytes, encoded once", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, made } = parts(640, light);
   const pane = open(BOX, seam);
   const typed: Uint8Array[] = [];
@@ -309,7 +296,7 @@ test("a keystroke comes back as bytes, encoded once", () => {
 });
 
 test("a grid is reported as soon as it is known, and again when it changes", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, resize } = parts(640, light);
   const pane = open(BOX, seam);
   const grids: Grid[] = [];
@@ -327,7 +314,7 @@ test("a grid is reported as soon as it is known, and again when it changes", () 
 });
 
 test("a pane that fits exactly the emulator's starting grid still reports it", () => {
-  const { light } = sheet();
+  const light = sheet();
   // The box divides into the 80×24 an emulator already draws in, so a real `FitAddon` proposes the grid the emulator has
   // and calls no `resize` at all.
   const { seam, resizes } = parts(640, light);
@@ -340,24 +327,30 @@ test("a pane that fits exactly the emulator's starting grid still reports it", (
   assert.deepEqual(grids, [{ cols: 80, rows: 24 }]);
 });
 
-test("a scheme change under a running pane re-themes the emulator", () => {
-  const { light, dark } = sheet();
+test("a scheme change under a running pane re-reads the sheet", () => {
+  const light = sheet();
   const { seam, made, schemeTo } = parts(640, light);
   open(BOX, seam);
   assert.equal(made[0].options.theme.foreground, light.get("--screen-ink"));
-  // The sheet's dark block is a media query, so the app around the pane re-themes the moment an operator switches; the
-  // emulator's colours are a JavaScript object and have to be handed the new scheme's.
-  schemeTo(dark);
+  // The pane's colours are a JavaScript object, and the sheet is what re-themes the app around it — so the emulator is
+  // handed the sheet's properties again when the page says the preference moved. There is one scheme to read today
+  // (ADR-0160) and the seam is still the pane's way of re-reading, which is what this pins.
+  const moved = new Map(light);
+  moved.set("--screen-ink", "#101010");
+  moved.set("--screen-paper", "#020202");
+  moved.set("--ansi-red", "#ff0000");
+  schemeTo(moved);
   const theme = made[0].options.theme;
-  assert.equal(theme.foreground, dark.get("--screen-ink"));
-  assert.equal(theme.background, dark.get("--screen-paper"));
+  assert.equal(theme.foreground, "#101010");
+  assert.equal(theme.background, "#020202");
+  assert.equal(theme.red, "#ff0000");
   for (const slot of SLOTS) {
-    assert.equal(theme[slot], dark.get(property(slot)), `${slot} did not follow the scheme`);
+    assert.equal(theme[slot], moved.get(property(slot)), `${slot} did not follow the sheet`);
   }
 });
 
 test("a fit asks the addon and hands the page its visible height", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, applied, changed, shrinkTo } = parts(640, light);
   const pane = open(BOX, seam);
   // The number `style.css`'s height rule reads, written once on the way in: a pane that never reports one leaves the
@@ -374,7 +367,7 @@ test("a fit asks the addon and hands the page its visible height", () => {
 });
 
 test("dispose lets go of the emulator, the page and every listener", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, made, changed, resize, watching, schemeWatching, schemeTo } = parts(640, light);
   const pane = open(BOX, seam);
   const grids: Grid[] = [];
@@ -387,13 +380,13 @@ test("dispose lets go of the emulator, the page and every listener", () => {
   // pane was let go does not reach it either.
   resize({ cols: 10, rows: 10 });
   changed();
-  schemeTo(sheet().dark);
+  schemeTo(sheet());
   pane.fit();
   assert.deepEqual(grids, [{ cols: 80, rows: 24 }]);
 });
 
 test("a pane brings the emulator and its two addons, and focuses when it is asked to", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam, made } = parts(640, light);
   const pane = open(BOX, seam);
   // One emulator, two addons: the fit that divides the box, and the links a program's URLs become.
@@ -417,7 +410,7 @@ test("the library is imported by one file, and it is the pane's", () => {
 // A `Pane` is what `open` answers, and this is the assertion that an unchecked file still says so: the annotation is
 // erased by node's type stripping, and the seven functions are the ones `main.ts` calls.
 test("open answers the interface, and nothing more", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam } = parts(640, light);
   const pane: Pane = open(BOX, seam);
   assert.deepEqual(Object.keys(pane).sort(), [
@@ -467,7 +460,7 @@ function wheelBox(): { box: HTMLElement; sent: WheelEvent[] } {
 // A notch is not a scroll this module performs: it is the emulator's own input, so what a test can measure is the events
 // that input is (ADR-0159).
 test("a wheel notch goes in as the emulator's own wheel event, one event per notch and signed", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam } = parts(640, light);
   const { box, sent } = wheelBox();
   const pane = open(box, seam);
@@ -491,7 +484,7 @@ test("a wheel notch goes in as the emulator's own wheel event, one event per not
 });
 
 test("a box with no scroll host in it is not an error, it is nothing to scroll", () => {
-  const { light } = sheet();
+  const light = sheet();
   const { seam } = parts(640, light);
   const empty = { querySelector: (): null => null } as unknown as HTMLElement;
   const pane = open(empty, seam);

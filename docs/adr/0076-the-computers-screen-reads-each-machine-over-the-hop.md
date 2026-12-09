@@ -1,5 +1,11 @@
 # The Computers screen reads each machine over the hop it already forwards with
 
+**The screen is retired by ADR-0160.** What it read is unchanged — the registry is still `GET /api/hosts`, and the
+sessions screen still reads a peer's health and sessions over the same hop to draw that peer's rows in its one flat
+list — but there is no Computers page: the registration, removal and forced removal are the CLI's, and the sentences
+about reach, skew and a machine that forwards nothing went with the cards. The decisions below are kept as the record
+of what was built and why the hop is read the way it is.
+
 **Amended by ADR-0151:** D4 is retired entirely. There is no preview link to offer, no peer preview origin to dial and
 no `hosts.preview` on a row: the listener D4 points at is deleted. The rest of this ADR — the health and sessions reads
 through the hop, and the card that degrades to a sentence — is untouched.

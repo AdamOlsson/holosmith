@@ -97,8 +97,13 @@ async fn a_shipped_asset_is_served_with_its_content_type() {
         served.finish().await.expect("a clean shutdown");
         return;
     }
-    let (bytes, content_type) = web::asset("/favicon.svg").expect("a built app ships a favicon");
-    let response = fetch(served.addr, "/favicon.svg").await;
+    // The home-screen icon the manifest names: a shipped asset that is not the shell, and the `png` arm of
+    // `web::content_type` on the wire. `case_pwa` compares the same bytes with `cmp`; this is the cheaper check that a
+    // file the app carries is answered with the type its extension maps to.
+    let (bytes, content_type) =
+        web::asset("/icons/icon-192.png").expect("a built app ships its icons");
+    assert_eq!(content_type, "image/png");
+    let response = fetch(served.addr, "/icons/icon-192.png").await;
     assert_eq!(response.status, 200);
     assert_eq!(response.header("content-type"), Some(content_type));
     assert_eq!(response.body, String::from_utf8_lossy(bytes));
