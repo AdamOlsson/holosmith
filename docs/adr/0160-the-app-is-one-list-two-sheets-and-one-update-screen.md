@@ -75,7 +75,9 @@ machine that is away is one sentence under the list, and a machine that forwards
 
 The new-session form and the delete confirmation are bottom sheets: a native `<dialog>` with `showModal()`, so the
 focus trap, Escape and the top layer are the platform's, and a tap on the backdrop is the way out with no Cancel
-button. Only these two are sheets; the resume-failure dialog and the Changes sheet keep their shapes.
+button. Only these two are sheets; the resume-failure dialog and the Changes sheet keep their shapes. **The third sheet
+came later**: `New project` opens a sheet of its own, which is graphics with no route behind it (ADR-0162), so "two"
+below and in this decision's title is the count this change decided.
 
 **The form is the design's four fields.** `Project` is a picker of the names the list already knows (`projectOptions`),
 and `holosmith` when it knows none: a project list of its own is a route this build does not have, and a name the create
@@ -96,12 +98,14 @@ app has no second request while the API's flag stays the CLI's.
 
 ## D5 — Two scaffolds that do nothing, and what the gate measures instead
 
-`New project` and `Add MCP` are drawn and inert. A project is created by a command that clones (`holosmith project
-add <url>`) and MCP is one machine-level key (`[linear] mcp`), so both buttons stand where a route will go and the code
-says so where they are built.
+**`Add MCP` is still drawn and inert** — MCP is one machine-level key (`[linear] mcp`), so the button stands where a
+route will go and the code says so where it is built. `New project` is no longer inert: it opens the design's drawer,
+which draws its three frames and makes no request (ADR-0162). A project is still created by the command that clones
+(`holosmith project add <url>`), and the sheet's press is where that route will land.
 
 The gate follows the app rather than the other way round. `case_pwa`'s bundle needles are the screens that exist —
-`id="session-list"`, `app-bar`, `id="new-session"`, `id="delete-dialog"`, `id="terminal"`, `id="box-screen"` — and
+`id="session-list"`, `app-bar`, `id="new-session"`, `id="new-project"`, `id="delete-dialog"`, `id="terminal"`,
+`id="box-screen"` — and
 `case_computers`' section 9 (which is about the bytes, not the API) now proves the retired address still serves the
 app's shell, that the bundle carries the sessions screen, and that **none of the retired screen's ids is in it**. The
 delete case greps `Keep session` for the button the forced path used to have, and the expiry case no longer greps a

@@ -1,7 +1,7 @@
-// The app shell: the sessions screen, the two sheets it opens, the update screen, and a session's terminal.
+// The app shell: the sessions screen, the sheets it opens, the update screen, and a session's terminal.
 //
-// `/` is the machine's sessions, its new-session sheet and its delete sheet; `/update` is what this machine is
-// running and the one press that moves it; `/hosts/<host>/sessions/<id>` is one session's terminal alone, with a
+// `/` is the machine's sessions, its three sheets — a create, a delete and the new project's — and `/update` is what
+// this machine is running and the one press that moves it; `/hosts/<host>/sessions/<id>` is one session's terminal alone, with a
 // left-edge swipe as the way back (ADR-0153). Every value a screen shows came from a response or from a stream frame,
 // so a reconnect has nothing to reconcile and there is no cache to invalidate (ADR-0017). The one value the list
 // keeps that is not on screen is the pending Idempotency-Key a create's retry has to repeat.
@@ -23,6 +23,7 @@ import {
   LOCAL_HOST,
   MODELS,
   NETWORK_HINT,
+  NEW_PROJECT_TITLE,
   NEW_SESSION_TITLE,
   NO_CREATE_TARGET,
   NO_SESSIONS_YET,
@@ -36,6 +37,7 @@ import {
   isAwayCode,
   apiPath,
   ciWarning,
+  cloneHint,
   conflictLine,
   countsLine,
   createFailure,
@@ -48,12 +50,15 @@ import {
   dotIndex,
   fileLine,
   forwards,
+  GIT_URL_PLACEHOLDER,
   hostLabel,
   isLocalRow,
   mergeBlocked,
   mergedNotice,
   ownLabel,
   paneText,
+  PROJECT_NAME_PLACEHOLDER,
+  projectNameRefusal,
   projectOptions,
   publishQuestion,
   publishVisible,
@@ -300,6 +305,9 @@ const PUZZLE: Glyph = {
 };
 
 const PLAY: Glyph = { box: "0 0 24 24", stroke: 1.8, d: "M6 3.8 20 12 6 20.2Z" };
+
+// The new-project sheet's press: the design's plus, drawn at 16.
+const PLUS: Glyph = { box: "0 0 24 24", stroke: 1.8, d: "M12 4.5v15M4.5 12h15" };
 
 const ARROW_UP: Glyph = { box: "0 0 11 13", stroke: 1.4, d: "M5.4 12V1.6M1 5.6l4.4-4.4 4.4 4.4" };
 
@@ -567,6 +575,9 @@ function sessionsScreen(
   const newProject = make("button", "button button-quiet");
   newProject.type = "button";
   newProject.append(glyphOf(FOLDER_PLUS, 16, 14), make("span", "", "New project"));
+  newProject.addEventListener("click", () => {
+    openProjectSheet();
+  });
   const addMcp = make("button", "button button-quiet");
   addMcp.type = "button";
   addMcp.append(glyphOf(PUZZLE, 16, 15), make("span", "", "Add MCP"));
@@ -596,9 +607,10 @@ function sessionsScreen(
   return { element: screen, list, addRow, say };
 }
 
-// The machine bar's own actions are scaffolding this build has no route behind: `New project` is a command
-// (`holosmith project add <url>`) and MCP is one machine-level key. Both are drawn and inert, which is what the
-// design asks for and what a reader of this file should know before wiring one up.
+// The machine bar's other action, MCP, is scaffolding this build has no route behind: MCP is one machine-level key and
+// no screen here sets one. It is drawn and inert, which is what the design asks for and what a reader of this file
+// should know before wiring it up. `New project` is beside it and opens its own sheet, which is graphics and nothing
+// else — see `openProjectSheet`.
 
 // ---- the new-session sheet ---------------------------------------------------------------------
 
@@ -802,6 +814,136 @@ function openCreateSheet(
   document.body.append(dialog);
   dialog.showModal();
   dialog.focus();
+}
+
+// ---- the new-project sheet ---------------------------------------------------------------------
+
+// The bar's other action, and the design's three frames: the sheet opens empty with the name focused, a typed name
+// fills the address's own sentence, and a name the rule refuses is drawn red beside the field it is about.
+//
+// **The graphics and nothing behind them.** This build has no `POST /api/projects`, so the press makes no request: it
+// asks the name the one rule the sheet can answer for itself — one path segment, because the checkout lands at
+// `projects/<name>` — and a name that rule accepts leaves the sheet exactly where it is. A route behind the press is
+// what turns this into a create, and `holosmith project add <url>` is the command that already does it.
+//
+// A native `<dialog>` like the two sheets beside it, so the focus trap, Escape and a tap on the backdrop are the
+// platform's. The difference is where the focus starts: the create sheet focuses itself, and this one focuses the name
+// field, because the design's first frame is that field ringed with the keyboard up.
+function openProjectSheet(): void {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.id = "new-project";
+  dialog.append(make("div", "sheet-handle"));
+
+  const form = document.createElement("form");
+  form.className = "sheet-body";
+
+  // The name: the sheet's one required control, and the field the refusal belongs to. A `<div>` field with a `<label>`
+  // naming the well, rather than `field()`'s wrapping label, because the refusal is a `<p>` and a `<p>` inside a
+  // `<label>` is content the platform will not accept.
+  const name = textWell("project", "project-name", PROJECT_NAME_PLACEHOLDER, "");
+  const refusal = make("p", "refusal");
+  refusal.id = "project-name-refusal";
+  refusal.hidden = true;
+  name.setAttribute("aria-describedby", refusal.id);
+
+  const nameLabel = make("label", "field-name", "Project name");
+  nameLabel.htmlFor = name.id;
+  const nameField = make("div", "field");
+  nameField.append(nameLabel, name, refusal);
+
+  // The address: optional, so it is the only field with a pill beside its eyebrow, and in the mono face because a URL
+  // is a machine fact. Both the pill and the sentence are the field's description rather than a second label: the
+  // pill says the field may stay empty, and the sentence says where the clone lands — `<name>` until there is a name.
+  const address = textWell("url", "project-url", GIT_URL_PLACEHOLDER, "well-address");
+  const optional = make("span", "optional", "optional");
+  optional.id = "project-url-optional";
+  const hint = make("p", "field-note", cloneHint(""));
+  hint.id = "project-url-hint";
+  address.setAttribute("aria-describedby", `${optional.id} ${hint.id}`);
+
+  const addressLabel = make("label", "field-name", "Git URL");
+  addressLabel.htmlFor = address.id;
+  const labelRow = make("div", "field-row");
+  labelRow.append(addressLabel, optional);
+
+  const addressField = make("div", "field");
+  addressField.append(labelRow, address, hint);
+
+  // The press, off until there is a name: the design draws it at half strength rather than hidden, because a button
+  // that appears is a layout that moves under the thumb.
+  const press = make("button", "button button-primary");
+  press.type = "submit";
+  press.disabled = true;
+  press.append(glyphOf(PLUS, 16, 16), make("span", "", "Add project"));
+
+  form.append(make("h2", "sheet-title", NEW_PROJECT_TITLE), nameField, addressField, press);
+  dialog.append(form);
+
+  // A refusal is about the name that was pressed, so typing again takes it away rather than leaving a red sentence
+  // under a field the operator has already changed. Its text goes with it: `aria-describedby` names that node for the
+  // field's whole life, and a hidden node still describes what it holds.
+  const clear = (): void => {
+    if (!refusal.hidden) {
+      refusal.textContent = "";
+      refusal.hidden = true;
+      name.removeAttribute("aria-invalid");
+    }
+  };
+
+  // The field's value **is** the name, untrimmed: it is what the route this press will call receives, and `" atlas"` is
+  // a name `crates/holosmith/src/projects.rs` refuses, so trimming here would accept a string the machine never will.
+  name.addEventListener("input", () => {
+    press.disabled = name.value === "";
+    hint.textContent = cloneHint(name.value);
+    clear();
+  });
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = projectNameRefusal(name.value);
+    if (text === null) {
+      // Accepted, and nothing behind the press yet: the sheet stays, the field keeps its ring, and the route this
+      // press would call is the create a later build adds.
+      return;
+    }
+    refusal.textContent = text;
+    refusal.hidden = false;
+    name.setAttribute("aria-invalid", "true");
+    name.focus();
+  });
+
+  dialog.addEventListener("click", (event) => {
+    // A click whose target is the dialog itself is a click on the backdrop: the sheet's own box is a child.
+    if (event.target === dialog) {
+      dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+  });
+
+  dialog.tabIndex = -1;
+  dialog.setAttribute("aria-label", NEW_PROJECT_TITLE);
+  document.body.append(dialog);
+  dialog.showModal();
+  name.focus();
+}
+
+// One text control in the design's paper well: the class carries the shape, and the two attributes a phone's keyboard
+// would otherwise capitalise or correct a directory name with are off, because a name is a machine fact too.
+function textWell(name: string, id: string, placeholder: string, extra: string): HTMLInputElement {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.name = name;
+  input.id = id;
+  input.className = extra === "" ? "well" : `well ${extra}`;
+  input.placeholder = placeholder;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("autocapitalize", "none");
+  input.setAttribute("autocorrect", "off");
+  return input;
 }
 
 // ---- the delete sheet --------------------------------------------------------------------------

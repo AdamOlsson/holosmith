@@ -238,8 +238,9 @@ _Avoid_: Client key, request id, dedupe token, idempotency token
 
 **Sessions screen**:
 The page the operator works from, at `/`: the **app bar** (the mark, the wordmark, the version this machine runs and
-the gear that opens the **update screen**), one **flat list** of sessions, and the bottom bar whose `New session`
-button opens the **new-session sheet** (`New project` and `Add MCP` are drawn and inert, ADR-0160 D5). The list is
+the gear that opens the **update screen**), one **flat list** of sessions, and the bottom bar — whose `New session`
+button opens the **new-session sheet**, whose `New project` button opens the **new-project sheet**, and whose `Add MCP`
+button is drawn and inert (ADR-0160 D5, ADR-0162). The list is
 flat — no group per machine and no counts — so every row names its own machine: the project's name over
 `machine · state · age` in the mono face, with a mark and the **delete**'s trash. The mark's colour says nothing
 about the state — five colours are handed out by a hash of the session's id, so two sessions are told apart at a
@@ -251,6 +252,17 @@ state of its own. Each row carries its session's **delete**: a trash button behi
 an accepted delete leaves the row `deleting`, with the answer's `kept` sentence under its facts, until the next read
 (ADR-0133, ADR-0160).
 _Avoid_: Dashboard, home page, console, session list page
+
+**New-project sheet**:
+The **sessions screen**'s third sheet, opened by the bar's `New project`: a name field with the focus on open, a
+`Git URL` field marked `optional` whose sentence says where the clone lands (`projects/<name>`, and the typed name
+once there is one), and the `Add project` press, at half strength until there is a name. **It is graphics with no
+route behind it** — the press requests nothing, writes no row and closes nothing — and its one refusal is the rule the
+page can answer alone: a name is one path segment (`projects.rs`'s `name_is_valid`, which the page copies), so a
+separator, a space, a name past 255 characters or `.`/`..` is drawn red beside the field with the sentence that says so
+(ADR-0162). Its words are `copy.ts`'s (`NEW_PROJECT_TITLE`, `cloneHint`, `projectNameRefusal`) and its markup is
+`main.ts`'s `openProjectSheet`.
+_Avoid_: Drawer, project dialog, create-project form
 
 **Session screen**:
 The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does

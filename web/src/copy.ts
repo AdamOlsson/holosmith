@@ -857,6 +857,44 @@ export const NEW_SESSION_TITLE = "New session";
 // allow-list at all, and the label says nothing about what an unticked box means.
 export const NETWORK_HINT = "Off means the session has no egress at all.";
 
+// The new-project sheet's words: its title, which is also the name a screen reader announces it by, and the two
+// placeholders the design draws. A placeholder is a word the page prints, so it is here with the sentences; the sheet
+// itself is `main.ts`'s, beside the two it sits next to.
+export const NEW_PROJECT_TITLE = "New project";
+export const PROJECT_NAME_PLACEHOLDER = "holosmith";
+export const GIT_URL_PLACEHOLDER = "https://github.com/you/holosmith.git";
+
+// The sentence under the address: where a clone lands, and what an empty address means instead. `<name>` stands in
+// while there is no name to print, because the sentence describes the field before it describes the operator's own
+// project — the design draws it that way in the empty frame.
+export function cloneHint(name: string): string {
+  return `Cloned into projects/${name === "" ? "<name>" : name}. Leave empty to use a checkout that is already there.`;
+}
+
+// The one rule the sheet can check without asking the machine, and the sentence a name that breaks it gets: the
+// checkout is `projects/<name>`, so the name is a single path segment — 1 to 255 characters of letters, digits, dot,
+// underscore and dash, and not `.` or `..`, which are the two segments that leave the projects root while being spelled
+// like a name.
+//
+// **The rule has one owner and it is not this file**: `crates/holosmith/src/projects.rs`'s `name_is_valid` is what the
+// create and `project add` ask, and this is a second spelling of it because the page has to draw the design's refusal
+// frame before there is a route to refuse it. Two things keep the copy honest — `project add`'s own sentence is copied
+// below word for word, and a `bad_project` answer from the route this press will call replaces it (`sheetFailure`).
+//
+// **An empty name is not a refusal.** There is nothing to be wrong yet: the sheet's press is off until a character is
+// typed, and a red sentence under an untouched field would be an accusation.
+const PROJECT_NAME = /^[A-Za-z0-9._-]{1,255}$/;
+
+export function projectNameRefusal(name: string): string | null {
+  if (name === "" || (name !== "." && name !== ".." && PROJECT_NAME.test(name))) {
+    return null;
+  }
+  // `projects.rs`'s sentence, less the value it names (the field is already showing it), the markdown quotes a
+  // terminal reads and a phone does not, and the trailing clause about the projects root, which is the reason rather
+  // than the rule.
+  return "A project name is one path segment: 1 to 255 characters of letters, digits, dot, underscore and dash, and not \".\" or \"..\".";
+}
+
 // The models the form offers. One, by the design: the machine stores a DeepSeek key and the product is scaffolding
 // for that pair, so a catalog and a route to fetch one are not in this build.
 export const MODELS: readonly string[] = ["deepseek-v4.1-flash"];

@@ -26,6 +26,7 @@ import {
   LOCAL_HOST,
   MODELS,
   NETWORK_HINT,
+  NEW_PROJECT_TITLE,
   NEW_SESSION_TITLE,
   NO_SESSIONS_YET,
   NO_TARGET_REASON,
@@ -67,6 +68,10 @@ import {
   ownLabel,
   paneText,
   preselectedTarget,
+  GIT_URL_PLACEHOLDER,
+  PROJECT_NAME_PLACEHOLDER,
+  cloneHint,
+  projectNameRefusal,
   projectOptions,
   publishQuestion,
   publishVisible,
@@ -639,6 +644,50 @@ test("a row's line is the machine, the state and the age, and a local row names 
   assert.equal(rowHostLabel(LOCAL_HOST, "workshop"), "workshop");
   assert.equal(rowHostLabel(LOCAL_HOST, ""), LOCAL_HOST);
   assert.equal(rowHostLabel("hs-loki", "workshop"), "hs-loki");
+});
+
+// The new-project sheet's words: its title, the two placeholders the design draws, the sentence under the address and
+// the one rule the sheet can answer without asking the machine. The sheet itself is markup in `main.ts`, which this
+// gate cannot see, so the two things it can see are here.
+test("the new-project sheet names itself, and its title is not the create's", () => {
+  assert.equal(NEW_PROJECT_TITLE, "New project");
+  assert.notEqual(NEW_PROJECT_TITLE, NEW_SESSION_TITLE);
+  // Both placeholders are the design's, and the address's is a URL rather than a word: it is the shape the field
+  // wants, and a reader of the code can tell which field is which without the sheet.
+  assert.equal(PROJECT_NAME_PLACEHOLDER, "holosmith");
+  assert.match(GIT_URL_PLACEHOLDER, /^https:\/\//, GIT_URL_PLACEHOLDER);
+  assert.match(GIT_URL_PLACEHOLDER, /\.git$/, GIT_URL_PLACEHOLDER);
+});
+
+// The sentence under the address is where the checkout lands, and it is `projects/<name>` until there is a name to
+// print — the design's empty frame prints the placeholder, and the filled one prints the typed name.
+test("the address's sentence follows the name that was typed", () => {
+  assert.match(cloneHint(""), /^Cloned into projects\/<name>\./);
+  assert.match(cloneHint("atlas-web"), /^Cloned into projects\/atlas-web\./);
+  for (const name of ["", "atlas-web"]) {
+    assert.match(cloneHint(name), /Leave empty to use a checkout that is already there\.$/, name);
+  }
+});
+
+// One path segment, because the checkout is `projects/<name>`: a name carrying a separator invents a directory outside
+// the projects root, `.` and `..` are the two names spelled like one that leave it, and past 255 characters the
+// directory name no longer fits what a filesystem takes for one. An empty name is not a refusal — the press is off
+// until a character is typed — so `""` answers `null` here like a good name does. The rule is
+// `crates/holosmith/src/projects.rs`'s `name_is_valid`, copied, so these are its cases.
+test("a project name is one path segment, and an empty one is not a refusal", () => {
+  for (const good of ["holosmith", "atlas-web", "v0.2.1", "a_b", "9", "A".repeat(255)]) {
+    assert.equal(projectNameRefusal(good), null, good);
+  }
+  assert.equal(projectNameRefusal(""), null, "the press is off rather than refused");
+  for (const bad of ["a/b", "..", ".", "a b", "a\tb", " atlas", "atlas ", "A".repeat(256), "caf\u00e9"]) {
+    const refusal = projectNameRefusal(bad);
+    assert.equal(typeof refusal, "string", bad);
+    // The sentence says what the field will take rather than what the operator did: it is read while the field is red
+    // and the next character typed is the answer to it. It names the bound too — a 300-character name has no separator
+    // in it, so a sentence about separators alone would be false of the field it is drawn under.
+    assert.match(refusal as string, /one path segment/, bad);
+    assert.match(refusal as string, /1 to 255 characters/, bad);
+  }
 });
 
 test("a project list is the names the list knows, and one name when it knows none", () => {

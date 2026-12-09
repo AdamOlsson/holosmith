@@ -3,8 +3,9 @@
    It is the file's first statement, which `@import` requires: every rule below is the app's own. */
 @import "@xterm/xterm/css/xterm.css";
 
-/* The app's one stylesheet: the palette, the app bar, the sessions screen, the two sheets, the update screen, and the
-   session screen's terminal (whose colours the emulator reads out of these same variables — `terminal.ts`'s `Styles`).
+/* The app's one stylesheet: the palette, the app bar, the sessions screen, the sheets it opens, the update screen, and
+   the session screen's terminal (whose colours the emulator reads out of these same variables — `terminal.ts`'s
+   `Styles`).
 
    The three faces are vendored under `public/fonts` and self-hosted: the app is served out of the binary and a session
    has no network, so a font from a CDN is a font that never arrives. Latin only, the weights the design uses, and
@@ -648,6 +649,86 @@ a:focus-visible {
   letter-spacing: 0.88px;
   text-transform: uppercase;
   color: var(--ink-muted);
+}
+
+/* The new-project sheet's well: one line of text on the paper, the same 44 pixels and 10 radius a picker has, so a
+   form of pickers and a form of typing are one control. The caret is the action's blue, and the placeholder is the
+   faintest ink — a word the field is not yet. */
+.well {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  caret-color: var(--action);
+  font-family: var(--ui);
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.well::placeholder {
+  color: var(--ink-faint);
+}
+
+/* The address is a machine fact, read better in the mono face — a URL's own punctuation is what the eye is checking. */
+.well-address {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+/* A refused field: the well turns the danger ink and the sentence that says why sits under it, where the field it is
+   about is. The sentence is drawn by the sheet, and the attribute is what a screen reader reads beside it. */
+.well[aria-invalid="true"] {
+  border-color: var(--danger-button);
+}
+
+/* The ring, on `:focus` rather than on `:focus-visible`. A well is focused when it is about to be typed in, whichever
+   hand did the focusing — and this sheet focuses its name field itself as it opens, which a pointer-only heuristic
+   refuses to call keyboard work: the design's first frame is that field ringed, and it would have been the one frame
+   drawn without one. The global `:focus-visible` rule still covers a keyboard's way through the rest of the sheet. */
+.well:focus {
+  outline: 2px solid var(--action);
+  outline-offset: 2px;
+}
+
+/* The eyebrow row of a field that has something beside it: the design's two ends, one label and one pill. */
+.field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* The pill that says a field may stay empty, in the mono face because it is a fact about the request rather than a
+   word of the form. */
+.optional {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card-raised);
+  color: var(--ink-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+/* Under a field: what the field means, or what it just refused. Two rules and one shape, because a hint and a refusal
+   are the same sentence in two inks — the dim one explains, the danger one is about the operator's own typing. */
+.field-note,
+.refusal {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.field-note {
+  color: var(--ink-dim);
+}
+
+.refusal {
+  color: var(--danger-button);
 }
 
 /* A picker is the field, the chevron is the control's own: one background image rather than a second element, so the

@@ -4494,8 +4494,8 @@ case_pwa() {
   # These needles spell `id="…"` while the source spells `element.id = "…"`: they match because Vite minifies the app
   # bundle by default, which strips the spaces. `app-bar` is a **class** and not an id: the bar is drawn by the
   # sessions and update screens alike, and an id two screens share is not an id.
-  for needle in 'id="session-list"' 'app-bar' 'id="new-session"' 'id="delete-dialog"' 'id="terminal"' \
-    'id="box-screen"'; do
+  for needle in 'id="session-list"' 'app-bar' 'id="new-session"' 'id="new-project"' 'id="delete-dialog"' \
+    'id="terminal"' 'id="box-screen"'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "${name}_asset/settings" "the served bundle does not carry $needle"
     assertions=$((assertions + 1))
@@ -5787,11 +5787,11 @@ EOF
     fail "$name/asset/bytes" "the served bundle is not this tree's web/dist$asset"
   assertions=$((assertions + 1))
   # One id per element the sessions screen is made of — the assignment's own quotes, so deleting a container cannot
-  # leave a sibling's id matching — plus the two sheets it opens and the one sentence a row's line is built from.
+  # leave a sibling's id matching — plus the sheets it opens and the one sentence a row's line is built from.
   # Every needle is counted, so one that found nothing cannot pass as one that did. The retired screen's ids are
   # checked **absent**: a bundle that still carried `computers-add` would be one whose tree still has the form.
   for needle in \
-    'id="session-list"' 'app-bar' 'id="new-session"' 'id="delete-dialog"' \
+    'id="session-list"' 'app-bar' 'id="new-session"' 'id="new-project"' 'id="delete-dialog"' \
     'session-name' 'session-meta' 'delete-ring' 'Internet access'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
       fail "$name/asset/screen" "the served bundle does not carry $needle"
