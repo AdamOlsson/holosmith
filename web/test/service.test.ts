@@ -168,7 +168,7 @@ test("no candidate withholds the button with the route's own sentence", () => {
     { allowed: false, sentence: disabled },
   );
 
-  // A refusal whose code the page has nothing to add to keeps it in front, as `hostFailure` does.
+  // A refusal whose code the page has nothing to add to keeps it in front, as `copy.ts`'s `createFailure` does.
   assert.equal(
     refusalSentence({ code: "unreachable", sentence: "TypeError: fetch failed" }),
     "unreachable: TypeError: fetch failed",

@@ -1,7 +1,7 @@
 //! `POST /api/update`, `GET /api/update` and `GET /api/update/candidate`: a promotion started from a request, the
 //! last one read back, and the commit a press would make live (ADR-0110).
 //!
-//! The app's Service screen needs three things the route table did not have: a way to **start** a job, a way to see
+//! The app's update screen needs three things the route table did not have: a way to **start** a job, a way to see
 //! how it is going **after the process that served the request has been replaced** — which a promotion does on
 //! purpose, because its last step restarts the unit it runs under — and a way to name the commit a press would make
 //! live **before** there is one. So the three routes are one set:

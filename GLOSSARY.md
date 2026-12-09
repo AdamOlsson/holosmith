@@ -237,14 +237,19 @@ The `Idempotency-Key` header a create carries, stored verbatim in the unique col
 _Avoid_: Client key, request id, dedupe token, idempotency token
 
 **Sessions screen**:
-The page the operator works from, at `/`: the machine's health, the sessions held **by each machine** with each one's
-state and last activity, and — where this machine runs sessions — the form that creates one. Its groups are one
-answer per machine (`GET /api/sessions` for this one, `GET /api/hosts/<name>/sessions` for every **host registry**
-row), so a session's owner is the heading above it, and a machine that answered nothing is a group whose body is the
-refusal's sentence — never an empty list. A machine whose **role** forwards nothing has one group, its own, and one
-sentence saying so. Its states arrive as `session.status` frames, so the page holds no state of its own. Each row
-carries its session's **delete**: a trash button behind one confirmation in a pop-up, and an accepted delete leaves
-the row `deleting`, with the answer's `kept` sentence under its facts, until the next read (ADR-0133).
+The page the operator works from, at `/`: the **app bar** (the mark, the wordmark, the version this machine runs and
+the gear that opens the **update screen**), one **flat list** of sessions, and the bottom bar whose `New session`
+button opens the **new-session sheet** (`New project` and `Add MCP` are drawn and inert, ADR-0160 D5). The list is
+flat — no group per machine and no counts — so every row names its own machine: the project's name over
+`machine · state · age` in the mono face, with a mark and the **delete**'s trash. The mark's colour says nothing
+about the state — five colours are handed out by a hash of the session's id, so two sessions are told apart at a
+glance — and the state reaches the operator as the word in that line. Rows come from `GET /api/sessions` for this
+machine and then `GET /api/hosts/<name>/sessions` for every **host registry** row, appended in the registry's order;
+a machine whose **role** forwards nothing is not read at all and says so, and a peer that answered a refusal is one
+sentence under the list — never an empty one. Its states arrive as `session.status` frames, so the page holds no
+state of its own. Each row carries its session's **delete**: a trash button behind one confirmation in a sheet, and
+an accepted delete leaves the row `deleting`, with the answer's `kept` sentence under its facts, until the next read
+(ADR-0133, ADR-0160).
 _Avoid_: Dashboard, home page, console, session list page
 
 **Session screen**:
@@ -264,45 +269,40 @@ after that arrives on the session's stream; the path is read from the address, n
 scroll: the pane scrolls its own scrollback and the **Changes sheet** its own body.
 _Avoid_: Detail page, viewer, session viewer
 
-**Computers screen**:
-The page that lists the machines, at `/computers`: one card per machine with its name, origin, **role**, version,
-**reach**, when anything last asked, and its live and stopped session counts; the form that registers a machine
-(`POST /api/hosts`, whose refusal is shown as the API's own sentence — without its code for `bad_host_name`,
-`bad_host_url` and `not_holosmith`, because those are sentences about a value the operator typed) and the remove
-affordance (`?force=true` for a `409 host_busy`). Nothing on it is stored: for every machine but this one, role,
-version and uptime come from one forwarded `GET /api/hosts/<name>/health` and the counts from one forwarded
-`/sessions`, folded by `status` — `live` is `starting`/`running`/`idle` and `stopped` is every other state. This
-machine's own card is drawn from the health answer the page was served by and one local `/sessions`. A machine that
-does not answer is a card with the refusal's sentence and a `—` count, never a zero; a version that differs from this
-build's is one sentence, never a refusal; and where this machine's **role** forwards nothing, every other card says
-that instead of asking. This machine is always the first card, and its own start form appears only where `role` is not
-`hub`. Its
-rules are `web/src/copy.ts`'s functions — among them `apiPath`, `hostRef`, `sessionCounts`, `skewNote`,
-`reachText`, `lastCheckText`, `hostFailure` and `createOffered` — with tests in `web/test/copy.test.ts`, and its
-DOM is `main.ts`'s `computersSection`. This machine's own card carries one sentence and a link to the **Service
-screen**, and nothing else about the service: what is running is a card's fact, and a promotion's job is a screen's.
+**Computers screen** (retired):
+The page that used to list every machine at `/computers`: one card per **host registry** row with its name, origin,
+**role**, version, **reach**, when anything last asked and its live and stopped session counts, the form that
+registered a machine (`POST /api/hosts`) and the remove affordance. It retired with ADR-0160: the registry is still
+the API's — `GET`/`POST /api/hosts`, `DELETE /api/hosts/{name}`, the words at **Host registry** — and register and
+remove are `holosmith host`'s, while a machine's sessions are rows of the **sessions screen**, whose flat list is where
+a peer's sessions are read and where a machine that answered nothing is one sentence. The counts, the reach and skew
+sentences and the version comparison went with the screen: `copy.ts` lost `COMPUTERS_INTRO`, `reachText`,
+`lastCheckText`, `skewNote`, `forwardingNote`, `hostFailure`, `hostForceOffered` and `sessionCounts`, and `main.ts`
+lost `computersSection`. The address still serves the app's shell — it is the sessions screen — and no case expects a
+card there.
 _Avoid_: Machines page, hosts page, fleet view, nodes
 
-**Service screen**:
-The app's screen for **this** machine's own service, at `/service`: the **candidate** (`master`'s commit and tag, or
-the refusal's own sentence when there is none), one promote button with its **status line** beside it, the run's
-`detail` when it ends — with the log's path under it when the run failed — and the log's last lines while it runs
-(ADR-0158). The live version is the page header's and the drain is a why-the-button-is-off sentence, because a job is
-one button and a log and the screen is those. It is a screen of its own rather than a card on the **Computers** screen
-even though that one owns "what is this machine running" for every machine, because a promotion's job prints for about
-45 minutes and its lines do not fit in a card: this machine's card carries one sentence and a link here instead. The
-button is drawn and disabled rather than hidden, with the sentence that says why (a hub, a job already under way, a
-draining machine, or the API's own refusal — `promoteOffered`'s rule, and the same shape as every other offered
-action's), and the press is all the screen asks: a press sends the commit the page rendered, so a `master` that moved
-while the page was open is a `422` and not a promotion nobody saw. Its two reads are `GET /api/update/candidate` and
-`GET /api/update`, the second polled while a job is under way; a report whose `since` is before the press's own `202`
-is the previous run and is not rendered as this one. The log is **one run's** (`update.rs`'s `truncate:`), so a
-finished run's lines are not drawn and a fresh visit to a machine with no job under way draws none.
-Its rules are `web/src/service.ts`'s — `promoteOffered`, `candidateText`, `statusLine`, `jobLines`, `detailBlockText`,
-`failedEnding`, `drawnReport`, `isThisRun` — with tests in `web/test/service.test.ts`, its DOM is `main.ts`'s
-`serviceSection`, and its path is `service.ts`'s `SERVICE_PATH`. A `hub` has no service of its own: it answers
-`GET /api/update/candidate` `403`, and `GET /api/update` `404` until a job of this release has written a report.
-_Avoid_: Update screen, deploy screen, promote page, release page
+**Update screen**:
+The app's screen for **this** machine's own release, at `/update` and reached from the app bar's gear: the **candidate**
+(`master`'s commit and tag, or the refusal's own sentence when there is none), one **update** button with its
+**status line** beside it, the run's `detail` when it ends — with the log's path under it when the run failed — and the
+log's last lines while it runs (ADR-0158). It draws two cards, `Running here` (the version, the role and the uptime)
+and `Candidate` (the line, then the checkout with its mark), and its footer is the run's state's sentence. The word is
+the app's: the machine and `scripts/deploy.sh` still call the act a **promotion**, and every sentence an operator reads
+says "update" (ADR-0160). The button is drawn and disabled rather than hidden, with the sentence that says why (a hub,
+a job already under way, a draining machine, a machine that never deployed, or the API's own refusal — `updateOffered`'s
+rule, and the same shape as every other offered action's), and the press is all the screen asks: a press sends the
+commit the page rendered, so a `master` that moved while the page was open is a `422` and not a promotion nobody saw.
+Its two reads are `GET /api/update/candidate` and `GET /api/update`, the second polled while a job is under way; a
+report whose `since` is before the press's own `202` is the previous run and is not rendered as this one. The log is
+**one run's** (`update.rs`'s `truncate:`), so a finished run's lines are not drawn and a fresh visit to a machine with
+no job under way draws none.
+Its rules are `web/src/service.ts`'s — `updateOffered`, `candidateFacts`, `candidateText`, `statusLine`, `jobRunning`,
+`jobLines`, `detailText`, `detailBlockText`, `failedEnding`, `drawnReport`, `isThisRun` — with tests in
+`web/test/service.test.ts`, its DOM is `main.ts`'s `updateScreen`, and its path is `service.ts`'s `UPDATE_SCREEN_PATH`.
+A `hub` has no release of its own: it answers `GET /api/update/candidate` `403`, and `GET /api/update` `404` until a
+job of this release has written a report.
+_Avoid_: Service screen, deploy screen, promote page, release page
 
 **Terminal keys** (retired):
 The row of keys that used to sit under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that
@@ -475,8 +475,9 @@ The daily policy that removes a session nobody came back to, so the operator doe
 first and keeps its **Kept work** — which is why an expiry is a delete and never a purge. A **WIP snapshot** that
 fails skips the row instead of forcing it (a policy may not discard work), and nothing about the row moves, so
 the same row is a candidate tomorrow: the retry is the candidate set. An `error` row is never a candidate, and
-neither is one already `deleting`. It is item 15's `stopped_at` clock that decides, and the **Sessions screen**
-shows the days a stopped row has left from that column plus the machine's window. Its machine names are
+neither is one already `deleting`. It is item 15's `stopped_at` clock that decides, and no screen counts the days down
+any more: the retention countdown left the row with the four-line row, and the **Sessions screen** says a deleted row
+was kept instead (ADR-0160, ADR-0133). Its machine names are
 `expiry::Expiry` (and `Expiry::sweep`, one pass a test awaits), `expiry::TICK`, `expiry::cutoff`,
 `Trigger::Expire`, `SessionRepository::expired_before` and `sessions::complete_deletion` (the **Delete flow**'s
 second half, which the operator's `DELETE` runs too).
@@ -709,9 +710,10 @@ pipe but not stored whole) with escape sequences and redraws and all, because th
 `docker run`'s own stderr (`agent::ERRORS_TAIL`): the CLI's sentences and the helper's refusals, which is all a launch
 that never reached the container has to say. No timestamps. It is the complete record, where the row's `status_reason`
 keeps only `exit::REASON_LINES` of what the terminal *showed* of a failure. Its machine names are `exit::LOG_FILE` and
-`exit::session_dir`. The badge a row shows is not this file: a multi-line reason is rendered as its last line, clipped,
-by `copy.ts`'s `stateText`. `holosmith logs --session ID` is its reader (and `-f` follows it), which is why the
-command needs no `tail`.
+`exit::session_dir`. A row draws none of this file, and no longer draws a reason either: the state is one word in the
+row's one line, and a reason that is a sentence — an `error`'s tail, a stop's notice — is the session screen's box,
+drawn whole in the machine's own lines (`copy.ts`'s `paneText`, ADR-0145). `holosmith logs --session ID` is its reader
+(and `-f` follows it), which is why the command needs no `tail`.
 _Avoid_: Container log, pi log, stderr log, transcript
 
 **Event writer**:
@@ -1228,7 +1230,7 @@ failure *after* the drain leaves it draining, which the sentence names.
 _Avoid_: Deploy (that installs, repairs, upgrades or rolls a machine back), rollout, release
 
 **Update**:
-The **press**, and not a verb: `POST /api/update` starts one **promotion** from the app's Service screen, whose job is
+The **press**, and not a verb: `POST /api/update` starts one **promotion** from the app's **update screen**, whose job is
 the candidate tree's own `scripts/deploy.sh --with-gate` in a transient user unit, and `GET /api/update` answers the
 **deploy report** and the log after the restart the job performs. The route's refusals run in one order — the body's
 two shapes, a hub's `403 update_disabled`, `[update] enabled` false, a machine that never deployed (`409

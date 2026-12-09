@@ -10,8 +10,9 @@
 //!
 //! Three things this module decides, and each is a sentence rather than a mechanism:
 //!
-//! - **A refusal prints the API's own `message`**, by `hostFailure`'s rule (ADR-0076 D6), so the CLI and the
-//!   Computers screen cannot fork one refusal into two sentences.
+//! - **A refusal prints the API's own `message`**, by the rule ADR-0076 D6 recorded — verbatim for the codes about a
+//!   value the operator typed, `code: message` for the rest, as `copy.ts`'s `createFailure` does for the app — so a
+//!   refusal cannot fork into two sentences.
 //! - **A row prints [`crate::hosts::facts`]**, the same words `holosmith status` prints — one sentence for a machine's
 //!   state, two commands.
 //! - **Nothing is invented when nothing answers.** A machine whose `serve` is not running has no registry to add to,

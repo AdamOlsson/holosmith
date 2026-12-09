@@ -16,11 +16,15 @@ import {
   CLOSE_LABEL,
   DEFAULT_THINKING,
   DELETE_LABEL,
+  DELETE_TITLE,
   KEEP_LABEL,
   LIVE_STATES,
   LOCAL_HOST,
   MODELS,
+  NETWORK_HINT,
+  NEW_SESSION_TITLE,
   NO_CREATE_TARGET,
+  NO_SESSIONS_YET,
   NOTHING_COMMITTED,
   RESUME_LABEL,
   STRATEGIES,
@@ -68,6 +72,7 @@ import {
   STREAM_LOST,
   targetOptions,
   streamPath,
+  unsavedWorkNotice,
   uptimeText,
   type Changes,
   type Kept,
@@ -405,7 +410,7 @@ function sessionRow(session: Session, host: string, machineName: string): HTMLLI
 
   const remove = make("button", "session-delete");
   remove.type = "button";
-  remove.title = "Delete session";
+  remove.title = DELETE_LABEL;
   remove.setAttribute("aria-label", deleteSessionLabel(session.id));
   remove.append(withRing(glyphOf(TRASH, 14, 15)));
   remove.hidden = session.status === "deleting";
@@ -631,7 +636,14 @@ function openCreateSheet(
 
   // The thinking level, as the design's three pills. Real radios under them: a keyboard gets arrow keys and one tab
   // stop out of the platform rather than out of a listener.
+  //
+  // The row is built here rather than by `field()` because a group is not one control: that helper wraps its control in
+  // a `<label>`, a label may hold no other label, and its activation runs on the first labelable descendant — so a tap
+  // on the word "Thinking" would check the first pill, which is `low`, and change the create's `thinking` under the
+  // operator. A `<span>` names the group instead, and `aria-labelledby` is what tells a screen reader what it is.
   const thinking = make("div", "thinking");
+  thinking.setAttribute("role", "group");
+  thinking.setAttribute("aria-labelledby", "thinking-label");
   for (const level of THINKING_OPTIONS) {
     const choice = make("label", "");
     const radio = document.createElement("input");
@@ -642,6 +654,10 @@ function openCreateSheet(
     choice.append(radio, make("span", "", level.label));
     thinking.append(choice);
   }
+  const thinkingName = make("span", "field-name", "Thinking");
+  thinkingName.id = "thinking-label";
+  const thinkingField = make("div", "field");
+  thinkingField.append(thinkingName, thinking);
 
   const network = document.createElement("input");
   network.type = "checkbox";
@@ -651,7 +667,7 @@ function openCreateSheet(
   internet.append(
     network,
     make("span", "check-name", "Internet access"),
-    make("span", "check-hint", "Off means the session has no egress at all."),
+    make("span", "check-hint", NETWORK_HINT),
   );
 
   const error = make("p", "error");
@@ -662,11 +678,11 @@ function openCreateSheet(
   button.append(glyphOf(PLAY, 14, 16), make("span", "", "Start session"));
 
   form.append(
-    make("h2", "sheet-title", "New session"),
+    make("h2", "sheet-title", NEW_SESSION_TITLE),
     field("Project", project),
     targets.length > 1 ? field("Machine", machine) : machine,
     field("Model", model),
-    field("Thinking", thinking),
+    thinkingField,
     internet,
     error,
     button,
@@ -765,7 +781,7 @@ function openCreateSheet(
   // anything, and a dialog that takes focus is what a screen reader announces. `aria-label` is the name it announces,
   // because the title is a child rather than a label.
   dialog.tabIndex = -1;
-  dialog.setAttribute("aria-label", "New session");
+  dialog.setAttribute("aria-label", NEW_SESSION_TITLE);
   document.body.append(dialog);
   dialog.showModal();
   dialog.focus();
@@ -803,7 +819,7 @@ function openDeleteSheet(row: HTMLLIElement): void {
   actions.append(yes, keep);
   dialog.append(
     make("div", "sheet-handle"),
-    make("h2", "sheet-title", "Delete this session?"),
+    make("h2", "sheet-title", DELETE_TITLE),
     make("p", "sheet-sentence", deleteQuestion(project)),
     actions,
     notice,
@@ -851,7 +867,12 @@ async function sendDelete(
     const body = (await response.json()) as Partial<Session> &
       Partial<ErrorEnvelope> & { kept?: Kept | null };
     if (!response.ok) {
-      notice.textContent = sheetFailure(body.code ?? null, body.message ?? "the delete did not answer");
+      // One refusal is the sheet's own: `409 unsaved_work` carries an envelope whose message ends by naming the
+      // `?force=true` the CLI has and this app does not, so its sentence is the explanation without that advice
+      // (`unsavedWorkNotice`). Every other refusal is the pair `sheetFailure` prints everywhere else.
+      const code = body.code ?? null;
+      const message = body.message ?? "the delete did not answer";
+      notice.textContent = code === "unsaved_work" ? unsavedWorkNotice(message) : sheetFailure(code, message);
       notice.hidden = false;
       return;
     }
@@ -1962,7 +1983,9 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   }
 
   // The box's one writer *for the state's answer*, and it is a reader of the state's one writer: the first paint and
-  // every `session.status` transition come through here.
+  // every `session.status` transition come through here. The sentence is written on every call and not only when the
+  // state changes, so a reason that has gone — a cut turn a later transition cleared — is taken back with it, and a
+  // live session's `interrupted` sentence (`paneText`) is drawn above its terminal like any other.
   function drawBox(state: SessionState, reason: string | null): void {
     const text = paneText({ status: state, reason, draining: health.draining });
     boxSentence.textContent = text.sentence ?? "";
@@ -2253,7 +2276,7 @@ async function home(health: Health): Promise<void> {
     app.replaceChildren(screen.element);
   }
   if (own.value.sessions.length === 0) {
-    screen.list.append(make("li", "empty", "No sessions yet."));
+    screen.list.append(make("li", "empty", NO_SESSIONS_YET));
   }
   for (const session of own.value.sessions) {
     screen.list.append(sessionRow(session, LOCAL_HOST, health.machine_name));

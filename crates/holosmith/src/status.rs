@@ -34,7 +34,8 @@
 //! merged the seed and at every registration since — there is no timer that repeats a probe. So these lines are a
 //! **read**, not a health check: `checked <n>s ago` is what says so, and it is the only form of the fact this command
 //! can honestly print. Asking each machine live would be a hop per row (a CLI with N network timeouts and no bound
-//! of its own), and it is what the Computers screen does because a page can afford it and a registry row cannot.
+//! of its own), and it is what the sessions screen does when it appends a peer's rows — one forwarded read per machine
+//! — because a page can afford it and a registry row cannot.
 //!
 //! # Why uptime is a request and not a file
 //!

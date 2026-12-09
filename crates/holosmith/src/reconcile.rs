@@ -60,7 +60,8 @@ use crate::worktree::{self, Retained, WORKTREES, Worktree};
 /// The reason a row that was `running` carries after the restart (spec item 8).
 ///
 /// A *reason*, not a state: no row is ever in a state called `interrupted` (the state machine's own test
-/// refuses the word), and the page renders it as `idle · interrupted` through `stateText`.
+/// refuses the word), and the page draws it as the sentence over a live session's terminal (`copy.ts`'s
+/// `INTERRUPTED_NOTICE`, through the box's `paneText`).
 pub const INTERRUPTED: &str = "interrupted";
 
 /// How long one daemon question may take on the startup path.

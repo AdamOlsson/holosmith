@@ -89,7 +89,10 @@ picker could only ever create here, and a hub that reaches one peer would have n
 **The delete sheet is the design's two buttons and one sentence, and the force path is gone from the app.** A delete
 refused with `409 unsaved_work` keeps the session and its own sentence is drawn in the sheet; `UNSAVED_WORK_NOTICE`,
 `FORCED_DELETE_LABEL` and the second request left with them. The API's `?force=true` is unchanged — the CLI still has
-it — but a screen whose one sentence is "this can't be undone" is not the place to offer it.
+it — but a screen whose one sentence is "this can't be undone" is not the place to offer it. So the sheet draws the
+refusal's sentence without its advice: `copy.ts`'s `unsavedWorkNotice` keeps the machine's own explanation — the work
+could not be snapshotted, so the session was not deleted — and drops the clause that names `?force=true`, because the
+app has no second request while the API's flag stays the CLI's.
 
 ## D5 — Two scaffolds that do nothing, and what the gate measures instead
 

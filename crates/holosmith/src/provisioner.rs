@@ -75,8 +75,9 @@ impl Provisioner {
     /// The same provisioner, settling with `reason`.
     ///
     /// The reconcile is the only caller: a row that was `running` when the process died comes back `idle`
-    /// with `interrupted` as the row's reason, which is the badge the operator reads and the one fact the
-    /// page has about the turn that was cut.
+    /// with `interrupted` as the row's reason, and that is the one fact the page has about the turn that was
+    /// cut. A row's line has room for its machine, its state and its age and nothing else, so the box over the
+    /// session's terminal draws the reason as a sentence (`copy.ts`'s `INTERRUPTED_NOTICE`).
     pub fn with_settle_reason(mut self, reason: Option<&str>) -> Self {
         self.settle_reason = reason.map(str::to_string);
         self
