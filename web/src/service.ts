@@ -6,8 +6,8 @@
 //
 // `main.ts` turns these answers into nodes and decides nothing, and `web/test/service.test.ts` is the only gate that
 // can see a sentence — `npm test`, with no browser, so every branch here is a pure function of plain values. The clock
-// is not read here either: a rule that needs "now" takes it as an argument (`copy.ts`'s `expiryText`), which is what
-// makes a report's dates testable.
+// is not read here either: the two times a rule compares are arguments (`isThisRun`'s `since` and `accepted`), which is
+// what makes a report's dates testable.
 //
 // The screen exists for **one wait**: a press is not a request that answers, it is a job whose progress is a log file,
 // so the page's work is making that wait legible — the candidate the button would send, one status line, the run's own
@@ -108,8 +108,8 @@ export const UPDATE_RUNNING =
 
 // One sentence for a refusal the page has to show, in the API's own words — `no_candidate` and `update_disabled` are
 // a press's answers too, and each names the repair (`holosmith config edit`, the config key and the restart). A code
-// a page has nothing to add to keeps its word in front, as `hostFailure` does: `unreachable` and `internal` are the
-// operator's next question, not a sentence to read twice.
+// a page has nothing to add to keeps its word in front, as `copy.ts`'s `createFailure` does for a create's project
+// codes: `unreachable` and `internal` are the operator's next question, not a sentence to read twice.
 export function refusalSentence(refusal: { code: string; sentence: string }): string {
   const known = refusal.code === "no_candidate" || refusal.code === "update_disabled";
   return known ? refusal.sentence : `${refusal.code}: ${refusal.sentence}`;

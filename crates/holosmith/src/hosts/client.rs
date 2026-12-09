@@ -20,9 +20,10 @@
 //!
 //! # What a refusal is
 //!
-//! ADR-0008's envelope, split exactly where the Computers screen splits it (`hostFailure`, ADR-0076 D6): the CLI
-//! prints the envelope's `message` **verbatim**, and keeps the `code` in front only for the codes that are not about
-//! something the operator just typed. One sentence per refusal, two callers — the fork this story exists to prevent.
+//! ADR-0008's envelope: the CLI prints the envelope's `message` **verbatim**, and keeps the `code` in front only for
+//! the codes that are not about something the operator just typed. The app's screens make the same split in
+//! `copy.ts` (`createFailure` for a project's refusals, `awaySentence` for a machine that did not answer), which is
+//! what keeps one refusal one sentence on both sides of the hop.
 //!
 //! Nothing is invented when nothing answers: a machine whose `serve` is not running has no registry to add to, and
 //! that is one sentence naming the address and the deploy step that waits for `/api/health`.

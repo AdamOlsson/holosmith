@@ -15,14 +15,19 @@ import {
   CLOSE_LABEL,
   DEFAULT_THINKING,
   DELETE_LABEL,
+  DELETE_TITLE,
   DELETING_NOTICE,
   DIRTY_MERGE_REASON,
   DOT_COUNT,
   ERROR_NOTICE,
+  INTERRUPTED_NOTICE,
   KEEP_LABEL,
   LIVE_STATES,
   LOCAL_HOST,
   MODELS,
+  NETWORK_HINT,
+  NEW_SESSION_TITLE,
+  NO_SESSIONS_YET,
   NO_TARGET_REASON,
   NOTHING_COMMITTED,
   PROJECT_REFUSALS,
@@ -84,6 +89,7 @@ import {
   stoppedNotice,
   streamPath,
   targetOptions,
+  unsavedWorkNotice,
   uptimeText,
   type Changes,
   type Kept,
@@ -210,7 +216,7 @@ test("a stopped session with no sentence of its own still says what a stop kept"
   }
 });
 
-test("a failed session's box carries the machine's reason whole, where the badge clips it", () => {
+test("a failed session's box carries the machine's reason whole, where the row's one line cannot", () => {
   // An `error` row's reason is the exit classifier's last few lines or the provisioning step that refused, so it is
   // several lines of the machine's own words — and a row's one line has no room for them. This is the box's: the
   // operator reads the whole tail once.
@@ -242,6 +248,27 @@ test("the two states a container is drawing in have no sentence at all", () => {
   }
 });
 
+test("a live session whose turn was cut says so, and it is not a failure", () => {
+  // The startup reconcile recovers a row that was `running`, re-provisions it and settles it `idle` carrying
+  // `interrupted` as its reason (ADR-0053) — a reason and not a state, and the box is where the page draws it now that
+  // the row has one line. It is the one sentence a live row earns, and it must not read as the failure beside it: the
+  // container is back and only the turn was lost.
+  const cut = paneText({ status: "idle", reason: "interrupted", draining: false });
+  assert.equal(cut.sentence, INTERRUPTED_NOTICE);
+  assert.equal(cut.detail, null, "a cut turn is one sentence, not a tail");
+  assert.equal(cut.resume, false, "the session is back, so there is nothing to resume");
+  assert.doesNotMatch(cut.sentence as string, /failed|error/, INTERRUPTED_NOTICE);
+  assert.match(cut.sentence as string, /kept/, "the sentence does not promise what the cut turn kept");
+  // `running` is the other live state a reason can be drawn on, and every other reason on a live row is still silent.
+  assert.equal(
+    paneText({ status: "running", reason: "interrupted", draining: false }).sentence,
+    INTERRUPTED_NOTICE,
+  );
+  for (const reason of [null, "deleted", "server_restart"]) {
+    assert.equal(paneText({ status: "idle", reason, draining: false }).sentence, null, String(reason));
+  }
+});
+
 test("the box's Resume is the row's rule, in all six states", () => {
   // One predicate decides both buttons: a state that gained or lost a `resume` row in the table would otherwise have a
   // row that offers the way back and a screen that does not.
@@ -256,7 +283,7 @@ test("the box's Resume is the row's rule, in all six states", () => {
 
 test("a draining machine says so on a session's screen, in the app's one drain sentence", () => {
   // The drain is the machine's fact and not the session's, so it is drawn above the box whatever the state is — a
-  // session that is still `idle` on a draining machine is about to stop under the operator. The Service screen stopped
+  // session that is still `idle` on a draining machine is about to stop under the operator. The update screen stopped
   // drawing the line and says the fact in its why-the-button-is-off sentence (ADR-0158); a session's screen still
   // draws `drainText`'s, and this is the same function's answer.
   const draining = paneText({ status: "running", reason: null, draining: true });
@@ -505,6 +532,20 @@ test("a delete's sentence is not a stop's", () => {
   }
 });
 
+// The two sheets' own words: the titles, the hint under the form's checkbox, and what the list says when it is empty.
+// They are assertions rather than a proof of markup — `npm test` has no DOM — and they are here because a sentence the
+// page prints is a sentence this gate can see, which a string built in `main.ts` is not.
+test("the sheets' words and the empty list's are the copy's", () => {
+  assert.equal(NEW_SESSION_TITLE, "New session");
+  // The delete sheet names the act and the session in its title, and its button is the act alone: two sentences, so
+  // neither is the other misspelled.
+  assert.equal(DELETE_TITLE, "Delete this session?");
+  assert.notEqual(DELETE_TITLE, DELETE_LABEL);
+  assert.equal(NETWORK_HINT, "Off means the session has no egress at all.");
+  assert.match(NETWORK_HINT, /no egress/, NETWORK_HINT);
+  assert.equal(NO_SESSIONS_YET, "No sessions yet.");
+});
+
 // The confirmation in front of a row's delete (ADR-0133), in the design's words: the sentence names the session,
 // because the sheet covers the list, and the things it promises to take away are in the order the request does them —
 // the stop, the container, the worktree.
@@ -536,6 +577,21 @@ test("the two buttons are words, and the trash names the row it would delete", (
   const label = deleteSessionLabel("0123456789abcdef");
   assert.equal(label, "Delete session 0123456789abcdef");
   assert.match(label, /\b0123456789abcdef\b/, label);
+});
+
+test("a refused snapshot keeps the machine's explanation and drops its advice", () => {
+  // The envelope's own message ends "repeat the delete with `?force=true` to discard it", and that is the CLI's escape
+  // hatch: the app has no force path, so its sheet offers *Keep session* instead and a sentence naming a query string
+  // would send the operator looking for a URL to edit. The explanation is the machine's and stays.
+  const envelope =
+    "the session's uncommitted work could not be snapshotted, so the session was not deleted; repeat the delete with `?force=true` to discard it";
+  const notice = unsavedWorkNotice(envelope);
+  assert.match(notice, /could not be snapshotted/, notice);
+  assert.match(notice, /was not deleted/, notice);
+  assert.doesNotMatch(notice, /force|\?/, notice);
+  // A message with no advice in it is the message: the rule drops a clause rather than rewriting the machine's words.
+  const plain = "the session's uncommitted work could not be snapshotted, so the session was not deleted";
+  assert.equal(unsavedWorkNotice(plain), plain);
 });
 
 // ---- the row's one line ----------------------------------------------------------------------
@@ -608,7 +664,7 @@ test("the sheet offers three thinking levels and the one model this build knows"
   assert.deepEqual([...MODELS], ["deepseek-v4.1-flash"]);
 });
 
-// --- the Changes sheet's rules ---// --- the Changes sheet's rules ----------------------------------------------------------
+// --- the Changes sheet's rules ----------------------------------------------------------
 //
 // The sheet is the first screen since phase 1 with rules of its own, and `npm test` is the only gate that can see
 // them: no `case_*` may need a browser. Every assertion below is a sentence or a branch the screen shows.

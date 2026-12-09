@@ -62,7 +62,7 @@ export function stoppedNotice(reason: string | null): string | null {
 
 // The machine's drain, or `null` when it is taking work: a draining machine is stopping its sessions and coming back
 // when the restart does. It is here rather than in `service.ts` because a session's screen draws it above the box, and
-// this file is where every sentence a screen shows is a pure function with a test. The Service screen has no line of
+// this file is where every sentence a screen shows is a pure function with a test. The update screen has no line of
 // its own about the drain: that screen's fact is the why-the-button-is-off sentence (ADR-0158).
 export function drainText(draining: boolean): string | null {
   return draining
@@ -78,6 +78,9 @@ export function drainText(draining: boolean): string | null {
 // "the machine opened no pane for this session" — which is wrong twice over: it offers a resume to a session that
 // is already starting, and it says nothing about what actually happened. So the state earns its own sentence, the
 // transition table's resume is its action, and the machine's drain is the third thing the box says.
+//
+// A fifth sentence belongs to a state that *does* have a process behind it: `interrupted` is the reason the startup
+// reconcile leaves on a row whose turn it cut (ADR-0053), and the box is the only place the page draws it.
 
 // What a session being provisioned says. `starting` covers both a create and a resume, and neither has an action:
 // the container is on its way and the next state is the one the page is waiting for.
@@ -102,14 +105,24 @@ export const ERROR_NOTICE =
 export const DELETING_NOTICE =
   "this session is being deleted: its container and its worktree are being removed";
 
+// What a live session says when the turn it was in the middle of was cut.
+//
+// `interrupted` on a live row is the one reason that is news: the process died, the boot's reconcile recovered the row
+// and re-provisioned it, and the session settles `idle` carrying that reason so the operator learns what happened to the
+// turn (ADR-0053). It is **not** an error — the container is back — so this sentence says what was cut and what was
+// kept, and stops there; `ERROR_NOTICE` is the one that reports a failure.
+export const INTERRUPTED_NOTICE =
+  "the machine restarted mid-turn, so that turn was cut — the session is back and its work is kept";
+
 // What the pane's box draws for one state: the sentence, the machine's drain, and whether Resume is offered.
 //
 // `sentence` is `null` for the two states a container is up and drawing in — `idle` and `running` — which is the
 // rule's whole distinction, and it is deliberately not "has no terminal": a `stopped` or `error` session may hold a
 // recorded screen the box draws under the sentence, and one that never launched holds nothing at all. The route
-// answers which, and the box says the sentence either way.
+// answers which, and the box says the sentence either way. The one live row that does earn a sentence is the one
+// whose reason is `interrupted`: a cut turn is drawn nowhere else on the screen.
 export type PaneText = {
-  /** The sentence drawn above the box's screen, or `null` when the box is only a terminal. */
+  /** The sentence drawn above the box's screen, or `null` when the box has nothing to say. */
   sentence: string | null;
   /** The machine's reason in full, for the one state whose reason is the whole story — `error`'s tail. */
   detail: string | null;
@@ -149,7 +162,11 @@ function paneSentence(status: SessionState, reason: string | null): string | nul
   if (status === "deleting") {
     return DELETING_NOTICE;
   }
-  // `idle` and `running`: the box is the terminal, and a sentence over a working agent would be one to read past.
+  // `idle` and `running`: the box is the terminal, and a sentence over a working agent would be one to read past —
+  // except for the one reason that is a fact about the turn rather than the state.
+  if (reason === "interrupted") {
+    return INTERRUPTED_NOTICE;
+  }
   return null;
 }
 
@@ -348,6 +365,22 @@ export function sheetFailure(code: string | null, message: string): string {
   return code === null ? message : `${code}: ${message}`;
 }
 
+// What the delete sheet says for `409 unsaved_work`, where every other refusal is `sheetFailure`'s.
+//
+// The machine's message for this refusal ends "repeat the delete with `?force=true` to discard it", and that advice is
+// the CLI's: the app has no force path, so the sheet's two buttons are *Delete session* — which asks the same question
+// again — and *Keep session*. A phone told to edit a query string is being told to do something the screen cannot do,
+// so the explanation is kept and the advice is dropped: every clause naming a query string or a force is the advice.
+// The `code: ` prefix `sheetFailure` puts in front of a refusal is dropped with it: `unsaved_work` is a word to look up,
+// and this arm has a whole sentence.
+export function unsavedWorkNotice(message: string): string {
+  return message
+    .split(";")
+    .filter((clause) => !/force|\?/.test(clause))
+    .join(";")
+    .trim();
+}
+
 // What a delete's 202 carries about the work it keeps (spec item 9).
 //
 // Three keys, and every one may be `null`. `kept` itself is `null` when the keep-rule had no answer — an
@@ -396,6 +429,10 @@ export function deleteQuestion(project: string): string {
 }
 
 export const DELETE_LABEL = "Delete session";
+
+// The delete sheet's title, which is not the button's word: the sheet covers the list and has no row under it to point
+// at, so the title says which session is about to go rather than naming the action twice.
+export const DELETE_TITLE = "Delete this session?";
 
 export const KEEP_LABEL = "Keep session";
 
@@ -784,6 +821,10 @@ export function rowMeta(host: string, state: SessionState, at: number, now: numb
   return `${host} · ${stateWord(state)} · ${shortAge(at, now)}`;
 }
 
+// What the list says when it holds no sessions at all: a machine nothing has been created on yet, which is a state and
+// not a failure, so it is one sentence in the list rather than an error beside it.
+export const NO_SESSIONS_YET = "No sessions yet.";
+
 // The three thinking levels the form offers, and the one it starts on. The value is what the create's body carries:
 // the agent's own level name, lowercase, because that is what pi reads.
 export type Thinking = { value: string; label: string };
@@ -800,6 +841,14 @@ export const DEFAULT_THINKING = "medium";
 // runs no sessions and its registry names no reachable peer. The sheet still opens — the bar's one button is the
 // affordance — and this is the sentence that stands where the press would.
 export const NO_CREATE_TARGET = "no machine is reachable, so there is nowhere to start a session yet";
+
+// The sheet's title, which is also the name a screen reader announces it by: one constant, because the `<h2>` and the
+// dialog's `aria-label` are the same words and two spellings of one title is how they drift.
+export const NEW_SESSION_TITLE = "New session";
+
+// The hint under the form's one checkbox: a create's network switch decides whether the session reaches the egress
+// allow-list at all, and the label says nothing about what an unticked box means.
+export const NETWORK_HINT = "Off means the session has no egress at all.";
 
 // The models the form offers. One, by the design: the machine stores a DeepSeek key and the product is scaffolding
 // for that pair, so a catalog and a route to fetch one are not in this build.

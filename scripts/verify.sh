@@ -4175,7 +4175,7 @@ case_delete_session() {
 # machine and neither needs a repository: the 202 carries `kept` — three explicit nulls when nothing
 # survived, because a stub session has no repository at all (ADR-0015) and a client must be able to tell
 # "nothing was kept" from `kept: null`, which is "the repository could not answer" — and the page the
-# artifact embeds carries the affordance, the forced-delete button and the sentence that puts the answer's
+# artifact embeds carries the affordance, the sheet's `Keep session` button and the sentence that puts the answer's
 # own command on screen. The keep-rule itself, against a real repository, is `case_delete_keeps_the_work`
 # (daemon and image) and `tests/worktree.rs` (no daemon at all).
 #
@@ -5307,8 +5307,8 @@ PY
 #   2. `GET /api/hosts` lists both machines, the peer `reachable` and the machine that is not there `unreachable`;
 #   3. the peer's **health through the hub's hop** — the role, the version and the uptime, which no registry row
 #      carries (ADR-0076 D1);
-#   4. the peer's **sessions through the hub's hop**, before and after a session is created on it: the list the
-#      group is drawn from, and the row a count folds over;
+#   4. the peer's **sessions through the hub's hop**, before and after a session is created on it: the flat list the
+#      row is appended to, and the row itself;
 #   5. a machine that is not there: its hop answers `502 upstream_unreachable` with a sentence naming it, which is
 #      what the list says rather than an empty one (ADR-0076 D3);
 #   6. the registration's refusals, at the API the form posts to, with the code **and** the sentence the screen
@@ -5610,7 +5610,8 @@ EOF
   done
 
   # ---- 4. the peer's sessions, before and after one exists ---------------------------------------
-  # A machine with no sessions still answers: an empty list is a fact, and the card's counts fold over it.
+  # A machine with no sessions still answers: an empty list is a fact, and a peer with nothing on it contributes no rows
+  # to the flat list rather than a refusal about it.
   fetch "$name-peer-empty" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" ||
     fail "$name/peer_empty" "GET /api/hosts/workshop/sessions did not answer"
   expect_status "$name/peer_empty" "$(answer "$name-peer-empty")" 200
@@ -5620,8 +5621,8 @@ EOF
     *) fail "$name/peer_empty/list" "the peer starts with no sessions: $body" ;;
   esac
 
-  # A session created **on the peer, through the hub**: the group the Sessions screen draws for that machine, and
-  # the row whose `status` the count is a fold over.
+  # A session created **on the peer, through the hub**: the row the flat list appends for that machine, and its
+  # `status` in the answer the peer itself gave.
   fetch_body "$name-create" POST /api/hosts/workshop/sessions \
     '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -5651,7 +5652,7 @@ EOF
     *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
     *) fail "$name/peer_list/idle" "the peer's session never reached idle: $body" ;;
   esac
-  # The machine's own window, not the hub's: the group's rows count down against the answer that carried them.
+  # The machine's own window, not the hub's: the peer's answer carries the window the peer itself measured.
   case "$body" in
     *'"stopped_ttl_days":'*) assertions=$((assertions + 1)) ;;
     *) fail "$name/peer_list/ttl" "the peer's list carries no stopped window: $body" ;;
@@ -5659,7 +5660,8 @@ EOF
 
   # ---- 5. a machine that is not there -------------------------------------------------------------
   # The hub answers for a peer it cannot reach: `502` and a sentence naming the machine and its origin. That is what
-  # the card degrades to — never an empty list, which would read as a machine with nothing on it (ADR-0076 D3).
+  # the page says under the list about a machine that is away — never an empty list, which would read as a machine with
+  # nothing on it (ADR-0076 D3).
   fetch "$name-gone" GET /api/hosts/gone/health "Host: 127.0.0.1" ||
     fail "$name/gone" "GET /api/hosts/gone/health did not answer"
   expect_status "$name/gone" "$(answer "$name-gone")" 502
@@ -5685,7 +5687,7 @@ EOF
   expect_status "$name/bad_name" "$(answer "$name-bad-name")" 422
   expect_code "$name/bad_name" "$(answer "$name-bad-name")" bad_host_name
   # The message is the sentence the form shows verbatim: a code in front of it would be a word to act on that is
-  # not one (`hostFailure`). It names what to change.
+  # not one (`copy.ts`'s `createFailure`, ADR-0076 D6). It names what to change.
   body="$(cat "$WORK/responses/$name-bad-name.body")"
   # The sentence as the body really spells it: the reserved word in quotes, escaped by JSON. A bare `local` would also
   # be satisfied by the word appearing in prose, which is the mistake `case_changes_screen` warns about.
@@ -13412,7 +13414,7 @@ DRIVER
   # stopped on a phase that failed, where `refused` would say nothing was run and `could-not-verify` is the gate's word
   # for a wrapper that reached no verdict. Exit 4 still says which failure it was; the report says what the run came to.
   # A report left at its seed is the one lie it can hold: `web/src/service.ts` reads `running` as "a promotion is under
-  # way" and disables the Promote button, for ever, on exactly the host that did not answer.
+  # way" and disables the Update button, for ever, on exactly the host that did not answer.
   check "$name/fetch/report" "failed" \
     "$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$root/pinned-fetch.report")"
   grep -qF '"step":"images","ending":"failed"' "$root/pinned-fetch.report" ||
