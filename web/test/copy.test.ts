@@ -20,6 +20,7 @@ import {
   DIRTY_MERGE_REASON,
   DOT_COUNT,
   ERROR_NOTICE,
+  FORCED_DELETE_LABEL,
   INTERRUPTED_NOTICE,
   KEEP_LABEL,
   LIVE_STATES,
@@ -569,11 +570,14 @@ test("the delete question names the session and what goes, in the order the dele
   // The session is named, and the last thing the sentence says is that the request cannot be undone.
   assert.match(question, /^auth-refresh will be stopped/, question);
   assert.match(question, /can't be undone\.$/, question);
+  // No word about forcing: the sentence is unchanged by the sheet's third button, which is what a refusal earns
+  // rather than what the question offers (ADR-0163).
+  assert.doesNotMatch(question, /force|\?/, question);
   // A second session's sentence is a different sentence: nothing here is a constant with a name pasted on.
   assert.notEqual(deleteQuestion("hs-loki"), question);
 });
 
-test("the two buttons are words, and the trash names the row it would delete", () => {
+test("the buttons are words, and the trash names the row it would delete", () => {
   assert.equal(DELETE_LABEL, "Delete session");
   assert.equal(KEEP_LABEL, "Keep session");
   assert.notEqual(KEEP_LABEL, DELETE_LABEL);
@@ -584,17 +588,35 @@ test("the two buttons are words, and the trash names the row it would delete", (
   assert.match(label, /\b0123456789abcdef\b/, label);
 });
 
+// The delete sheet's third button, which only a refusal reveals: it is the word ADR-0133 used, and it is what sends
+// the same request with `?force=true` (ADR-0163). A button that discards uncommitted work must not read as the ordinary
+// delete, so it is not the first button's words either.
+test("the forced delete is its own word, and not the ordinary button's", () => {
+  assert.equal(FORCED_DELETE_LABEL, "Delete anyway");
+  assert.notEqual(FORCED_DELETE_LABEL, DELETE_LABEL);
+  assert.notEqual(FORCED_DELETE_LABEL, KEEP_LABEL);
+  assert.match(FORCED_DELETE_LABEL, /anyway/, FORCED_DELETE_LABEL);
+});
+
 test("a refused snapshot keeps the machine's explanation and drops its advice", () => {
-  // The envelope's own message ends "repeat the delete with `?force=true` to discard it", and that is the CLI's escape
-  // hatch: the app has no force path, so its sheet offers *Keep session* instead and a sentence naming a query string
-  // would send the operator looking for a URL to edit. The explanation is the machine's and stays.
+  // The envelope's own message names the snapshot's cause and then ends "repeat the delete with `?force=true` to
+  // discard it". The advice is the sheet's *Delete anyway*, so the notice is the cause alone — and it is cut at the
+  // advice rather than split on `;`, because the cause is git's own words and may hold a semicolon or a path with a
+  // `?` in it.
   const envelope =
-    "the session's uncommitted work could not be snapshotted, so the session was not deleted; repeat the delete with `?force=true` to discard it";
+    "the session's uncommitted work could not be snapshotted, so the session was not deleted: fatal: not a git repository; a path with ? in it; repeat the delete with `?force=true` to discard it";
   const notice = unsavedWorkNotice(envelope);
   assert.match(notice, /could not be snapshotted/, notice);
   assert.match(notice, /was not deleted/, notice);
-  assert.doesNotMatch(notice, /force|\?/, notice);
-  // A message with no advice in it is the message: the rule drops a clause rather than rewriting the machine's words.
+  // The cause survives whole, semicolon and question mark included: the old rule's clause filter ate exactly these.
+  assert.match(notice, /fatal: not a git repository; a path with \? in it/, notice);
+  assert.equal(
+    notice,
+    "the session's uncommitted work could not be snapshotted, so the session was not deleted: fatal: not a git repository; a path with ? in it",
+    notice,
+  );
+  assert.doesNotMatch(notice, /force/, notice);
+  // A message with no advice in it is the message: the rule cuts where the advice starts and rewrites nothing.
   const plain = "the session's uncommitted work could not be snapshotted, so the session was not deleted";
   assert.equal(unsavedWorkNotice(plain), plain);
 });

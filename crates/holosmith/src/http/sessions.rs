@@ -26,7 +26,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::backend::SessionBackend;
+use crate::backend::{BackendError, SessionBackend};
 use crate::backup::Backups;
 use crate::clock;
 use crate::http::app::AppState;
@@ -881,7 +881,8 @@ pub async fn delete(state: &AppState, id: &str, query: RawQuery) -> Response {
 /// 2. **The snapshot**, which is why this endpoint can answer `409 unsaved_work` at all: the row is
 ///    still as step 1 read it, so a refused snapshot leaves nothing half-done. `?force=true`
 ///    forgives the failure but does not skip the attempt — spec item 9 says the snapshot runs before
-///    a delete, and a caller asking to force has already been told it fails.
+///    a delete, and a caller asking to force has already been told it fails. A session with no worktree
+///    at all is not a failure and needs neither (ADR-0163).
 /// 3. **The transition** (`any + delete → deleting`), the answer, and then the removal off the
 ///    request's task. From here the client has a `deleting` row and the 202 never waits for a
 ///    `docker rm`.
@@ -933,10 +934,14 @@ pub(crate) async fn deletion(
 /// policy: [`Trigger::Delete`] admits any row, while [`Trigger::Expire`] admits `stopped` only — so a row the operator resumed in the window
 /// is refused by the table rather than removed under them (ADR-0016, ADR-0070).
 ///
-/// The snapshot's failure is [`ApiError::unsaved_work`] for both: the request answers the `409` that names
-/// `?force=true`, and the job reads the code and treats it as "skip this row and ask again tomorrow".
+/// The snapshot's failure is [`ApiError::unsaved_work`] for both: the request answers the `409` that names the
+/// cause and `?force=true`, and the job reads the code and treats it as "skip this row and ask again tomorrow".
 /// `force` is the request's query and is always `false` for the job: **a policy must not force**, because
 /// "discard the work" is a decision only an operator can make.
+///
+/// **A worktree that is not there is not that failure.** [`BackendError::NothingToSnapshot`] means the path holds no
+/// files, so a delete has nothing to discard and the flow carries on: a session whose provision never made a
+/// worktree, or whose worktree an operator removed, is a session one DELETE removes (ADR-0163).
 pub(crate) async fn complete_deletion(
     state: &AppState,
     current: Session,
@@ -945,18 +950,36 @@ pub(crate) async fn complete_deletion(
     landed: Option<&str>,
 ) -> Result<DeleteAnswer, ApiError> {
     let id = current.id.as_str();
-    if let Err(error) = state.backend.snapshot(&current).await {
-        if !force {
-            return Err(ApiError::unsaved_work());
-        }
-        // Forced: the operator asked for the work to go anyway. The failure is still the log's,
-        // because a snapshot that fails every time is a broken image rather than a decision.
-        tracing::warn!(
+    match state.backend.snapshot(&current).await {
+        Ok(()) => {}
+        Err(BackendError::NothingToSnapshot { detail }) => tracing::info!(
             target: "holosmith::http::sessions",
             session = id,
-            %error,
-            "deleting a session past a failed snapshot because the request forced it"
-        );
+            detail = %detail,
+            "the session has no worktree to snapshot, so the delete had nothing to save"
+        ),
+        Err(error) => {
+            if !force {
+                // Logged as well as answered: the sheet shows one sentence to the operator, and the machine's own
+                // record is what says which session's snapshot failed and why, for the operator who is not in front
+                // of the sheet (a promoted release's log, a refusal the merge route hit after landing).
+                tracing::warn!(
+                    target: "holosmith::http::sessions",
+                    session = id,
+                    %error,
+                    "the WIP snapshot refused the delete; the row is where the operator left it"
+                );
+                return Err(ApiError::unsaved_work(&error.to_string()));
+            }
+            // Forced: the operator asked for the work to go anyway. The failure is still the log's,
+            // because a snapshot that fails every time is a broken image rather than a decision.
+            tracing::warn!(
+                target: "holosmith::http::sessions",
+                session = id,
+                %error,
+                "deleting a session past a failed snapshot because the request forced it"
+            );
+        }
     }
     // *after* the snapshot, because the snapshot is what writes or removes the ref this answers
     // about, and *before* the transition, so a refusal there leaves the row where the operator found it.

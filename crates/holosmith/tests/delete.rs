@@ -1,7 +1,9 @@
 //! Delete: `DELETE /api/sessions/{id}` answers 202 with the row now `deleting`, and the
 //! removal — the backend's resources, the session's key and its row — happens off the request's
 //! task. The snapshot is the request's, because a failed one must answer `409 unsaved_work` and must
-//! leave the row exactly as it was; `?force=true` is the caller saying the work may go anyway.
+//! leave the row exactly as it was; `?force=true` is the caller saying the work may go anyway. A
+//! worktree that is not there is not that failure: there is nothing to save, so the delete carries on
+//! (ADR-0163).
 //!
 //! Two states a delete meets are produced the way the server produces them — `idle` by letting a fast
 //! stub provision, `starting` by a create — and two are driven by hand: `running` (nothing in the API
@@ -384,6 +386,24 @@ async fn a_failing_snapshot_refuses_the_delete_and_leaves_the_row_alone() {
 
     let refused = delete(served.addr, &id, "").await;
     assert_envelope(&refused, 409, UNSAVED_WORK);
+    // The sentence carries the snapshot's own cause, so an operator reading it knows what to go and fix, and it still
+    // names the way past a refusal they do not want to fix.
+    let body: Value = serde_json::from_str(&refused.body).expect("an envelope is JSON");
+    let message = body["message"]
+        .as_str()
+        .expect("the envelope has a message");
+    assert!(
+        message.contains("the stub backend was told to fail its snapshot"),
+        "the refusal does not carry the snapshot's cause: {message}"
+    );
+    assert!(
+        message.contains("?force=true"),
+        "the refusal does not name the way past it: {message}"
+    );
+    assert!(
+        !message.contains('\n'),
+        "the refusal is more than one sentence: {message}"
+    );
 
     // The point of refusing: the row is exactly what it was, so the operator can go and commit the
     // work (or force the delete) and nothing has to be undone.
@@ -425,6 +445,34 @@ async fn a_forced_delete_removes_the_session_past_a_failed_snapshot() {
 
     // `force` forgives the failure; it does not skip the attempt. Spec item 9: the snapshot runs
     // before a delete, and a retry that quietly stopped trying would be a second rule.
+    assert_eq!(lifecycle(&stub), [Call::Snapshot, Call::Delete]);
+}
+
+#[tokio::test]
+async fn a_session_whose_worktree_is_gone_is_removed_by_one_delete() {
+    // A provision that failed before its worktree step, or a worktree an operator removed: the path holds no files,
+    // so a delete has nothing it could discard. One DELETE removes the session, with no refusal and no force
+    // (ADR-0163), and the keep-rule answers as it always does — a stub keeps nothing, so `kept` is three nulls and
+    // not a missing key, which is what makes the row's removal trustworthy rather than an answer that fell over.
+    let dir = TempDir::new("delete-no-worktree");
+    let stub = fast_stub().snapshot_without_worktree();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = created_id(&post_create(served.addr, "delete-no-worktree").await);
+    wait_status(&state, &id, Status::Idle).await;
+
+    let accepted = delete(served.addr, &id, "").await;
+    assert_deleting(&accepted, &id);
+    assert_eq!(
+        kept(&accepted),
+        serde_json::json!({ "branch": null, "wip": null, "recovery": null }),
+        "the answer does not carry the keep-rule's answer: {}",
+        accepted.body
+    );
+    wait_gone(&state, &id).await;
+
+    // The snapshot was still attempted — the flow does not skip the check because it suspects the answer — and the
+    // removal follows it.
     assert_eq!(lifecycle(&stub), [Call::Snapshot, Call::Delete]);
 }
 

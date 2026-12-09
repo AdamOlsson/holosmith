@@ -70,6 +70,9 @@ struct StubState {
     fail_at: Option<Step>,
     /// Whether a `snapshot` fails, which is how a test produces the `409 unsaved_work`.
     fails_snapshot: bool,
+    /// Whether a `snapshot` finds no worktree at all, which the delete flow forgives rather than refuses
+    /// ([`super::BackendError::NothingToSnapshot`]).
+    snapshot_without_worktree: bool,
     /// A scripted process end for [`SessionBackend::supervise`], if a test asked for one.
     exits: Mutex<Option<super::ProcessEnd>>,
     /// Sessions this stub has already handed a watcher for: one process, one exit.
@@ -99,6 +102,7 @@ impl StubBackend {
                 step_delay,
                 fail_at: None,
                 fails_snapshot: false,
+                snapshot_without_worktree: false,
                 exits: Mutex::new(None),
                 supervised: Mutex::new(HashSet::new()),
                 terminals: Mutex::new(None),
@@ -133,6 +137,19 @@ impl StubBackend {
         Arc::get_mut(&mut self.state)
             .expect("a stub that has not been cloned yet is mutable")
             .fails_snapshot = true;
+        self
+    }
+
+    /// The same stub, whose `snapshot` answers [`super::BackendError::NothingToSnapshot`] — the session whose
+    /// worktree is gone, which a delete carries past instead of refusing (ADR-0163).
+    ///
+    /// A second knob rather than a mode of [`Self::failing_snapshot`] because the two are the two halves of the
+    /// delete's snapshot question: one is work that could not be saved, and the other is no work at all. A stub told
+    /// both fails, so a test that sets one is never silently reading the other.
+    pub fn snapshot_without_worktree(mut self) -> Self {
+        Arc::get_mut(&mut self.state)
+            .expect("a stub that has not been cloned yet is mutable")
+            .snapshot_without_worktree = true;
         self
     }
 
@@ -259,6 +276,11 @@ impl StubBackend {
             Call::Snapshot if self.state.fails_snapshot => Err(BackendError::failed(
                 "the stub backend was told to fail its snapshot",
             )),
+            Call::Snapshot if self.state.snapshot_without_worktree => {
+                Err(BackendError::nothing_to_snapshot(
+                    "there is no worktree for this session to snapshot",
+                ))
+            }
             _ => Ok(()),
         })
     }

@@ -59,14 +59,22 @@ impl Stopper {
         // Spec item 9's "a stop never loses uncommitted work": take the snapshot before the flag and the
         // container, because after the stop there may be no process left to write the worktree. A failure is
         // logged and the stop goes ahead — the stop's caller asked for a container to be stopped, not for a
-        // git command to veto it.
-        if let Err(error) = self.backend.snapshot(session).await {
-            tracing::error!(
+        // git command to veto it. A session with no worktree at all has nothing to save, which is an `info` line
+        // and not an `error!` claiming a snapshot failed (ADR-0163).
+        match self.backend.snapshot(session).await {
+            Ok(()) => {}
+            Err(BackendError::NothingToSnapshot { detail }) => tracing::info!(
+                target: "holosmith::stop",
+                session = %session.id,
+                detail = %detail,
+                "the session has no worktree to snapshot, so there is nothing to save before the stop"
+            ),
+            Err(error) => tracing::error!(
                 target: "holosmith::stop",
                 session = %session.id,
                 %error,
                 "the WIP snapshot failed before a stop; the worktree still holds the work"
-            );
+            ),
         }
         self.record(session);
         self.backend.stop(session).await

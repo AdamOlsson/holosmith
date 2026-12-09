@@ -75,11 +75,39 @@ pub enum SnapshotError {
     Git { command: String, detail: String },
 }
 
+/// The longest `brief` keeps of git's own words, in characters. A refusal's envelope is one sentence, and
+/// git's stderr opens with the fact and then explains itself at length.
+const BRIEF_CHARS: usize = 200;
+
 impl SnapshotError {
     fn git(worktree: &Path, args: &[&str], detail: impl Into<String>) -> Self {
         Self::Git {
             command: format!("git -C {} {}", worktree.display(), args.join(" ")),
             detail: detail.into(),
+        }
+    }
+
+    /// The failure as one sentence a person reads: what went wrong, in the shortest true form.
+    ///
+    /// `Display` is the log's — the command, git's whole stderr, every line of it — while this is what a refusal's
+    /// envelope and the line beside it can carry. A worktree that is not there and an index that could not be made
+    /// already say the one thing there is to say, so they answer their whole sentence; git's own answer is its stderr,
+    /// whose first line is the failure and whose rest is advice, capped at [`BRIEF_CHARS`] characters and never
+    /// carrying a newline.
+    ///
+    /// **The command is not in it.** `git -C <worktree> <args>` spends the whole budget on a path the session's own
+    /// row names, and what an operator needs from a refusal is the sentence git answered with (ADR-0163).
+    pub fn brief(&self) -> String {
+        match self {
+            Self::NotAWorktree(_) | Self::Index { .. } => self.to_string(),
+            Self::Git { detail, .. } => {
+                let first = detail.lines().next().unwrap_or_default().trim();
+                let mut brief: String = first.chars().take(BRIEF_CHARS).collect();
+                if first.chars().count() > BRIEF_CHARS {
+                    brief.push('…');
+                }
+                brief
+            }
         }
     }
 }
@@ -201,4 +229,59 @@ fn run(
 /// The ref a session's snapshot lives at. Used by the delete flow's recovery sentence.
 pub fn reference(id: &str) -> String {
     format!("{REF_PREFIX}{id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One git failure, with `detail` as git's own stderr.
+    fn git(detail: &str) -> SnapshotError {
+        SnapshotError::Git {
+            command: "git -C /work add -A".to_string(),
+            detail: detail.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_brief_is_gits_first_line_without_the_command() {
+        // git's stderr is the fact and then advice; a brief is the fact alone, and the command — which carries the
+        // worktree path a session's row already names — is the log's, not the envelope's.
+        let error = git("fatal: not a git repository\nRun 'git help' for more information");
+        assert_eq!(error.brief(), "fatal: not a git repository");
+        assert!(
+            error.to_string().contains("add -A"),
+            "the display lost the command: {error}"
+        );
+    }
+
+    #[test]
+    fn a_long_git_answer_is_capped_and_says_it_was_cut() {
+        let error = git(&"f".repeat(BRIEF_CHARS + 40));
+        let brief = error.brief();
+        assert_eq!(
+            brief.chars().count(),
+            BRIEF_CHARS + 1,
+            "the brief is not the cap plus the ellipsis: {brief}"
+        );
+        assert!(brief.ends_with('…'), "a cut brief does not say so: {brief}");
+        // A brief that fits is answered whole: the ellipsis is evidence of a cut, never decoration.
+        let fits = git(&"f".repeat(BRIEF_CHARS));
+        assert_eq!(fits.brief().chars().count(), BRIEF_CHARS);
+    }
+
+    #[test]
+    fn the_other_two_failures_answer_their_whole_sentence() {
+        // Neither can be long-winded — a path and a filesystem sentence — so both are the brief as they are.
+        let missing = SnapshotError::NotAWorktree(PathBuf::from("/projects/.worktrees/abc"));
+        assert_eq!(
+            missing.brief(),
+            "there is no worktree at /projects/.worktrees/abc to snapshot"
+        );
+        let index = SnapshotError::Index {
+            path: PathBuf::from("/data/sessions/abc/wip-1.index"),
+            detail: "Permission denied".to_string(),
+        };
+        assert_eq!(index.brief(), index.to_string());
+    }
 }

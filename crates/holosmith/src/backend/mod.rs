@@ -105,6 +105,14 @@ pub enum BackendError {
     /// The operation ran and failed, for `reason`. The text reaches the row's `status_reason`
     /// and the `session.status` event, so it is written for the operator.
     Failed { reason: String },
+    /// A snapshot found nothing to save: the session's worktree is not there at all.
+    ///
+    /// Its own variant rather than `Failed` because the delete flow does not treat it as a failure. A path with no
+    /// directory under it holds no files, so removing the session discards nothing — the flow carries on, the
+    /// keep-rule answers about the branch as it always does, and the `info` line says the worktree was already gone
+    /// (ADR-0163). `detail` is the snapshot's one-sentence brief ([`crate::snapshot::SnapshotError::brief`]) because
+    /// the line and any refusal built from it are read by a person.
+    NothingToSnapshot { detail: String },
 }
 
 impl BackendError {
@@ -136,6 +144,13 @@ impl BackendError {
             reason: reason.into(),
         }
     }
+
+    /// A snapshot with no worktree to take it from, described in `detail`.
+    pub fn nothing_to_snapshot(detail: impl Into<String>) -> Self {
+        Self::NothingToSnapshot {
+            detail: detail.into(),
+        }
+    }
 }
 
 impl fmt::Display for BackendError {
@@ -147,6 +162,7 @@ impl fmt::Display for BackendError {
             } => write!(f, "the {step} step: {detail}"),
             Self::Unsupported { step: None, detail } => f.write_str(detail.as_ref()),
             Self::Failed { reason } => f.write_str(reason),
+            Self::NothingToSnapshot { detail } => f.write_str(detail),
         }
     }
 }

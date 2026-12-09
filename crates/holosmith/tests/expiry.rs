@@ -241,6 +241,31 @@ async fn a_failed_snapshot_skips_the_row_and_leaves_it_a_candidate_for_tomorrow(
 }
 
 #[tokio::test]
+async fn a_row_whose_worktree_is_gone_is_expired_by_the_pass() {
+    // The other half of the snapshot question: a worktree that is not there holds no work, so the delete flow
+    // carries on and the pass removes the row rather than skipping it (ADR-0163). A failed provision leaves rows
+    // exactly like this one, and a policy that skipped them for ever would grow a table nothing removes.
+    let dir = TempDir::new("expiry-no-worktree");
+    let stub = stub().snapshot_without_worktree();
+    let state = state(&dir, &stub, Config::default());
+    let now = clock::unix_now();
+    let session = session_at(&state, "expiry-no-worktree", Status::Stopped, now - 8 * DAY);
+
+    state.expiry().sweep().await;
+    wait_gone(&state, &session.id).await;
+
+    let calls = stub.calls();
+    assert!(
+        calls.contains(&Call::Snapshot),
+        "the pass did not attempt the snapshot: {calls:?}"
+    );
+    assert!(
+        calls.contains(&Call::Delete),
+        "a session with no worktree to save was not removed: {calls:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_error_row_is_never_auto_deleted() {
     // Acceptance bullet 4, and item 15's own sentence. The predicate is `status = 'stopped'`, so an `error` row
     // is not a candidate no matter how old its activity is — and it has no `stopped_at` at all, which is the
