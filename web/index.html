@@ -8,14 +8,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Holosmith</title>
     <!-- Installable (ADR-0072): the manifest is what makes this an app, and iOS takes a PNG home-screen
-         icon where every other browser follows the manifest's own list. -->
+         icon where every other browser follows the manifest's own list. iOS picks a candidate by `sizes`, so the
+         link carries the file's real one rather than leaving the choice to a guess. -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png" sizes="180x180" />
     <meta name="theme-color" content="#00021c" />
     <!-- iOS opens an app that declares this without Safari's chrome, which is what "on the home screen" means
-         there and what item 11's third bullet is about. -->
+         there and what item 11's third bullet is about. Android reads the standard spelling beside it, and the
+         manifest's `display` is the one both agree on. -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Holosmith" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>

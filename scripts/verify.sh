@@ -4401,14 +4401,19 @@ PY
 }
 
 # the installable app. "Installable" is a browser's judgement and **no gate may have one** (ADR-0046), so
-# this case measures the three things a browser would otherwise be the only witness of, as bytes:
+# this case measures the five things a browser would otherwise be the only witness of, as bytes:
 #
 #   1. the shell names the manifest and iOS's own PNG link;
 #   2. `/manifest.webmanifest` is this tree's file, served as a manifest, and carries the fields an install needs;
-#   3. every icon the manifest names is the PNG this tree built.
+#   3. `/sw.js` is this tree's worker, served as JavaScript rather than the shell, with the `fetch` listener the check
+#      reads;
+#   4. every icon the manifest names is the PNG this tree built;
+#   5. the shell's script is this tree's bundle, carrying every element the screen is made of and the page's
+#      registration of the worker.
 #
-# There is no service worker and no notification channel: both went with the turn they existed for (ADR-0147), so the
-# app is served with a manifest and nothing registers a worker.
+# The notification channel is still gone with the turn it existed for (ADR-0147). The worker that came back is the
+# install's rather than a push's: it caches nothing and answers no request, and what makes it worth a case is that a
+# browser refuses a page without one and makes a bookmark shortcut whose tile the launcher draws itself (ADR-0163).
 case_pwa() {
   local name=case_pwa root data config response asset
   local icon
@@ -4464,6 +4469,28 @@ case_pwa() {
     assertions=$((assertions + 1))
   done
 
+  # 3. The worker: this tree's `sw.js`, JavaScript, and **not** the shell. The `cmp` against index.html comes first on
+  # purpose: a `/sw.js` answered by the fallback is a 200 with `text/html` — the shell, which no browser will register
+  # as a worker — and a case that only grepped for a sentence would pass over a page (ADR-0163).
+  fetch "${name}_worker" GET /sw.js "Host: 127.0.0.1" ||
+    fail "${name}_worker/no_answer" "GET /sw.js did not answer"
+  response="$(answer "${name}_worker")"
+  expect_status "${name}_worker" "$response" 200
+  expect_header "${name}_worker" "$response" "Content-Type" "text/javascript; charset=utf-8"
+  [ -f web/dist/sw.js ] || fail "${name}_worker/dist" "web/dist/sw.js is missing: run scripts/build.sh"
+  cmp -s "$WORK/responses/${name}_worker.body" web/dist/sw.js ||
+    fail "${name}_worker/bytes" "the served worker is not this tree's web/dist/sw.js"
+  assertions=$((assertions + 1))
+  if cmp -s "$WORK/responses/${name}_worker.body" web/dist/index.html; then
+    fail "${name}_worker/shell" "/sw.js is the app shell, which no browser will register as a worker"
+  fi
+  assertions=$((assertions + 1))
+  # The listener the installability check reads. A worker without one registers and makes no app, which is the defect
+  # this section exists for.
+  grep -qF -- 'addEventListener("fetch"' "$WORK/responses/${name}_worker.body" ||
+    fail "${name}_worker/fetch" "the served worker has no fetch listener"
+  assertions=$((assertions + 1))
+
   # 4. The icons: the manifest's three and iOS's own, each the PNG this tree built.
   for icon in icon-192.png icon-512.png icon-512-maskable.png apple-touch-icon-180.png; do
     fetch "${name}_$icon" GET "/icons/$icon" "Host: 127.0.0.1" ||
@@ -4478,7 +4505,7 @@ case_pwa() {
     assertions=$((assertions + 1))
   done
 
-  # 6. The screen itself, as far as a served bundle can be read: the **bundle** (the `<script src>` the shell
+  # 5. The screen itself, as far as a served bundle can be read: the **bundle** (the `<script src>` the shell
   # names, fetched from the artifact and compared with the file) carries every element the screen is made of and
   # the iOS sentence item 11 asks for. A needle is the assignment's own quotes, so deleting the container element
   # cannot leave a sibling's id matching (`case_changes_screen`'s lesson), and every needle is counted.
@@ -4494,10 +4521,14 @@ case_pwa() {
   # These needles spell `id="…"` while the source spells `element.id = "…"`: they match because Vite minifies the app
   # bundle by default, which strips the spaces. `app-bar` is a **class** and not an id: the bar is drawn by the
   # sessions and update screens alike, and an id two screens share is not an id.
+  #
+  # `serviceWorker.register("/sw.js")` is the page's half of an install: a manifest a phone can install and nothing
+  # registering a worker is a home-screen tile the launcher drew itself (ADR-0163). `serviceWorker` is a property and
+  # `/sw.js` a string, so minification leaves both spellings the source wrote.
   for needle in 'id="session-list"' 'app-bar' 'id="new-session"' 'id="new-project"' 'id="delete-dialog"' \
-    'id="terminal"' 'id="box-screen"'; do
+    'id="terminal"' 'id="box-screen"' 'serviceWorker.register("/sw.js")'; do
     grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
-      fail "${name}_asset/settings" "the served bundle does not carry $needle"
+      fail "${name}_asset/needles" "the served bundle does not carry $needle"
     assertions=$((assertions + 1))
   done
 

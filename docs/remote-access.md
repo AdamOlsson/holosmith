@@ -52,6 +52,17 @@ on **443** on the node's name, so the origin is that name.
 **Headscale issues no certificates**, so `--https` fails there: serve `--http=8080` instead, put the matching `:8080`
 origin and name in `allowed_hosts`, and accept plain HTTP's cost.
 
+## On a phone's home screen
+
+Once the app answers on an `https` origin, the browser's own menu offers to add it to the home screen, and the
+manifest an install reads lists the icons the app ships rather than leaving the tile to the launcher. It then opens
+standalone — no address bar, no tabs — and it is the same app, on the same origin, as the browser tab.
+
+- **Only a secure context can be installed.** That is the tailnet's `https` name or a certificate of your own; the
+  wifi path above (`http://192.168.1.42:8080`) never is, so a browser there offers a plain bookmark and nothing else.
+- **A launcher keeps the icon and the name it read at install time.** Remove the app and add it again after an icon
+  changes: the server is right and the home screen still shows the old tile, because nothing re-reads it.
+
 ## A certificate of your own
 
 The third way is to terminate TLS in front of `127.0.0.1:8080` and point the origins at that name — `docs/config.md`

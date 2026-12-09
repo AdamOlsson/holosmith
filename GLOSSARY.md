@@ -1433,14 +1433,22 @@ _Avoid_: Control socket, IPC
 
 **Installed app**:
 Holosmith running from a home-screen icon rather than a browser tab: `display: standalone` from the **app manifest**,
-or iOS's own `navigator.standalone`. It is not a second build — the same shell, served from the same origin, with no
-service worker and no notification channel behind it (ADR-0147).
+or iOS's own `navigator.standalone`. It is not a second build — the same shell, served from the same origin, and a
+cache-less **service worker** is what Chrome's install check reads before it offers one at all (ADR-0163). There is
+no notification channel behind it (ADR-0147).
 _Avoid_: Native app, wrapper, home-screen shortcut
 
+**Service worker**:
+`/sw.js`, the file a browser must find before it treats the page as an app: a `fetch` listener with an empty body, and
+nothing that answers a request or caches one. A worker that cached would be a second copy of an app a deploy cannot
+move, so every request is the network's (ADR-0017, ADR-0163).
+_Avoid_: Worker script, offline cache, app cache
+
 **App manifest**:
-`/manifest.webmanifest`, shipped in the app and served as `application/manifest+json`: name, `start_url` and `scope`
-`/`, `display: standalone`, the theme and background colours, and the **app icons**. Its shape is a node test's
-(`case_pwa` reads the file's own bytes, because no node test can see a served content type).
+`/manifest.webmanifest`, shipped in the app and served as `application/manifest+json`: the browser's own identity for
+it (`id`), name, `start_url` and `scope` `/`, the words' `lang` and `dir`, `display: standalone`, the theme and
+background colours, and the **app icons**. Its shape is a node test's (`case_pwa` reads the file's own bytes, because
+no node test can see a served content type).
 _Avoid_: PWA config, web app config
 
 **App icons**:

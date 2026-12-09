@@ -1,7 +1,10 @@
 {
+  "id": "/",
   "name": "Holosmith",
   "short_name": "Holosmith",
   "description": "Coding agents in containers on machines you own.",
+  "lang": "en",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
