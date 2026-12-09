@@ -118,7 +118,8 @@
 
 /* The page is the screen: `height` is the *visible* page rather than the layout viewport, because a phone's on-screen
    keyboard shrinks only the former and a terminal under the keyboard is a grid taller than the screen (ADR-0142).
-   `terminal.ts` writes the number and `100dvh` — the dynamic viewport — is the answer for a browser that cannot say. */
+   `terminal.ts` writes the two numbers and `100dvh` — the dynamic viewport — is the answer for a browser that cannot
+   say. */
 html,
 body {
   height: 100%;
@@ -145,10 +146,18 @@ body {
   touch-action: manipulation;
 }
 
-/* The shell: one column, the height of the visible page, with the device's own insets as its padding so neither the
-   notch nor the home indicator sits over a row of text or a button. */
+/* The shell: one column, the visible page's rectangle, with the device's own insets as its padding so neither the
+   notch nor the home indicator sits over a row of text or a button.
+
+   `top` is the second number the pane writes. A phone's keyboard pans the visible page into the layout as well as
+   shrinking it, so a shell that followed only the height sat above the page an operator was looking at: the top of the
+   terminal slid under the status bar, and the bar's own glass showed it as a blur. The shell is offset by the pan
+   instead, so its box is the visible page — with `top` rather than a transform because nothing here may become the
+   containing block of a dialog, and with `100dvh` and a zero offset as the answer for a browser that cannot say. */
 #app {
   box-sizing: border-box;
+  position: relative;
+  top: var(--screen-visible-top, 0px);
   height: var(--screen-visible-height, 100dvh);
   max-width: var(--column);
   margin: 0 auto;

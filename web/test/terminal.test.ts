@@ -15,7 +15,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 import { open } from "../src/terminal.ts";
-import type { Grid, Pane, Seam } from "../src/terminal.ts";
+import type { Grid, Pane, Seam, Visible } from "../src/terminal.ts";
 
 // The ANSI slots, in the order the emulator's theme names them. `ink` and `paper` are the app's own two and are the
 // `foreground` and `background`; the sixteen are the pairs every terminal program writes into.
@@ -86,13 +86,13 @@ type Options = {
  */
 function parts(height: number | null, colours: Map<string, string>) {
   const made: StubTerminal[] = [];
-  const applied: number[] = [];
+  const applied: Visible[] = [];
   let watchers: (() => void)[] = [];
   let schemeWatchers: (() => void)[] = [];
   let cells: Grid = { cols: 80, rows: 24 };
   // The scheme the page is in, which changes while a pane is open and which a styles read answers from.
   let scheme = colours;
-  let visible = height;
+  let visible: Visible | null = height === null ? null : { height, top: 0 };
   // How many times the fit actually resized the emulator, which is what makes "the addon fired nothing" assertable.
   let resizes = 0;
 
@@ -171,9 +171,9 @@ function parts(height: number | null, colours: Map<string, string>) {
       },
     },
     page: {
-      height: () => visible,
-      apply: (value: number) => {
-        applied.push(value);
+      measure: () => visible,
+      apply: (page: Visible) => {
+        applied.push(page);
       },
       watch: (_element: HTMLElement, listener: () => void) => {
         watchers.push(listener);
@@ -199,9 +199,16 @@ function parts(height: number | null, colours: Map<string, string>) {
     resize: (next: Grid) => {
       cells = next;
     },
-    // The visible page's new height.
+    // The visible page's new height, at the pan it already had: a rotation, or a keyboard with the page where it was.
     shrinkTo: (next: number | null) => {
-      visible = next;
+      visible = next === null ? null : { height: next, top: visible?.top ?? 0 };
+    },
+    // The browser pans the visible page into the layout, which is what iOS does for a keyboard and what `offsetTop`
+    // answers: the height stays and the page moves.
+    panTo: (next: number) => {
+      if (visible !== null) {
+        visible = { height: visible.height, top: next };
+      }
     },
     // The operator switches the OS scheme: the sheet re-themes the app, and the pane is told.
     schemeTo: (next: Map<string, string>) => {
@@ -349,21 +356,45 @@ test("a scheme change under a running pane re-reads the sheet", () => {
   }
 });
 
-test("a fit asks the addon and hands the page its visible height", () => {
+test("a fit asks the addon and hands the page its visible rectangle", () => {
   const light = sheet();
-  const { seam, applied, changed, shrinkTo } = parts(640, light);
+  const { seam, applied, changed, shrinkTo, panTo } = parts(640, light);
   const pane = open(BOX, seam);
-  // The number `style.css`'s height rule reads, written once on the way in: a pane that never reports one leaves the
-  // page on its own `100%`, which is the layout viewport a phone's keyboard does not shrink.
-  assert.deepEqual(applied, [640]);
+  // The two numbers `style.css`'s shell reads, written once on the way in: a pane that never reports them leaves the
+  // page on its own `100dvh` at the top of the layout viewport, which a phone's keyboard does not shrink.
+  assert.deepEqual(applied, [{ height: 640, top: 0 }]);
   // The on-screen keyboard is a visual-viewport change and no window resize, so the page is what says so.
   shrinkTo(410);
   changed();
-  assert.deepEqual(applied, [640, 410]);
-  // A browser that cannot say leaves the page's own rule alone rather than reporting a zero height.
+  assert.deepEqual(applied, [
+    { height: 640, top: 0 },
+    { height: 410, top: 0 },
+  ]);
+  // And the keyboard pans the visible page into the layout as well as shrinking it: iOS answers that pan as
+  // `offsetTop`, and the shell is drawn at it so its box is the page an operator is looking at rather than the top of
+  // a layout whose first rows the status bar's glass is blurring (ADR-0142 D5).
+  panTo(120);
+  changed();
+  assert.deepEqual(applied, [
+    { height: 640, top: 0 },
+    { height: 410, top: 0 },
+    { height: 410, top: 120 },
+  ]);
+  // A browser that cannot say leaves the page's own rule alone rather than reporting a rectangle of no size.
   shrinkTo(null);
   pane.fit();
-  assert.deepEqual(applied, [640, 410]);
+  assert.equal(applied.length, 3);
+});
+
+test("the shell is the visible page's rectangle, and not only its height", () => {
+  // The pane writes two properties; the rule that spends them is the shell's. A sheet that read only the height would
+  // leave the terminal under the status bar the moment a phone's keyboard panned the page, and no browser is in the
+  // gate to see it, so the rule itself is what this reads.
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const rule = /\n#app \{([\s\S]*?)\n\}/.exec(css);
+  assert.notEqual(rule, null, "the sheet has no `#app` rule");
+  assert.match(rule[1], /height: var\(--screen-visible-height, 100dvh\);/);
+  assert.match(rule[1], /top: var\(--screen-visible-top, 0px\);/);
 });
 
 test("dispose lets go of the emulator, the page and every listener", () => {
