@@ -128,13 +128,22 @@ export type Scheme = {
   watch(listener: () => void): () => void;
 };
 
+/**
+ * Where the visible page is: its height, and how far the browser has panned it into the layout viewport.
+ *
+ * It is a rectangle rather than a height because a phone's keyboard does both — it shrinks the visible page and it
+ * pushes it down into the layout to keep the focused field on screen. A shell that followed only the height would be
+ * drawn above the page an operator is looking at (ADR-0142 D5).
+ */
+export type Visible = { height: number; top: number };
+
 /** The visible page, which a phone's keyboard shrinks and the layout viewport does not. */
 export type VisiblePage = {
-  /** Its height in CSS pixels, or `null` for a browser that cannot say. */
-  height(): number | null;
-  /** Give the page the height its own rule (`style.css`) should use. */
-  apply(height: number): void;
-  /** Call `listener` when that height, or the pane's box, can have changed; answer with the way to stop. */
+  /** Its rectangle in CSS pixels, or `null` for a browser that cannot say. */
+  measure(): Visible | null;
+  /** Give the page the rectangle its own rule (`style.css`) should use. */
+  apply(page: Visible): void;
+  /** Call `listener` when that rectangle, or the pane's box, can have changed; answer with the way to stop. */
   watch(element: HTMLElement, listener: () => void): () => void;
 };
 
@@ -213,9 +222,20 @@ export function page(): Seam {
       },
     },
     page: {
-      height: () => window.visualViewport?.height ?? null,
-      apply: (height) =>
-        document.documentElement.style.setProperty("--screen-visible-height", `${height}px`),
+      // `offsetTop` is the browser's own pan of the visible page into the layout, which on iOS the keyboard does as
+      // well as the shrink; `offsetLeft` has no such reader, because no phone's keyboard moves the page sideways.
+      measure: () => {
+        const viewport = window.visualViewport;
+        if (!viewport) {
+          return null;
+        }
+        return { height: viewport.height, top: viewport.offsetTop };
+      },
+      apply: ({ height, top }) => {
+        const style = document.documentElement.style;
+        style.setProperty("--screen-visible-height", `${height}px`);
+        style.setProperty("--screen-visible-top", `${top}px`);
+      },
       watch: (element, listener) => {
         const viewport = window.visualViewport;
         window.addEventListener("resize", listener);
@@ -308,9 +328,9 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
   emulator.open(element);
 
   function fit(): void {
-    const height = seam.page.height();
-    if (height !== null) {
-      seam.page.apply(height);
+    const page = seam.page.measure();
+    if (page !== null) {
+      seam.page.apply(page);
     }
     fitter.fit();
     // The addon resizes the emulator only when the grid it proposes differs from the one the emulator already has, so a

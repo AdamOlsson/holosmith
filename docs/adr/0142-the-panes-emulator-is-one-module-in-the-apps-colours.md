@@ -162,6 +162,17 @@ viewport's `resize` and `scroll`, and a `ResizeObserver` on the pane — because
 pane is the same subtraction and no `resize` event announces it. A browser that cannot answer (`height()` returning
 `null`) leaves the page's own `100dvh` alone rather than reporting a zero.
 
+**Amended: the visible page is a rectangle, not a height.** The shell's rule moved from `body` to `#app` when the app
+became one column (ADR-0160), and the number a pane had was only half the fact. A phone's keyboard *pans* the visible
+page into the layout as well as shrinking it, and iOS answers that pan as `visualViewport.offsetTop`; a shell that
+followed only the height was drawn above the page an operator was looking at, so the top of the terminal slid under the
+status bar and the bar's own glass showed it as a blur. `terminal.ts`'s seam therefore measures one rectangle,
+`{height, top}` — `visualViewport.height` with `offsetTop` — writes both (`--screen-visible-height`,
+`--screen-visible-top`), and `#app` reads both, offsetting its box by the pan with `position: relative`'s `top` rather
+than a transform, because a transform would make the shell the containing block of the sheets' dialogs. `offsetLeft`
+has no reader: no phone's keyboard moves the page sideways. A browser that cannot answer (`measure()` returning
+`null`) leaves the sheet's `100dvh` and a zero offset alone, as before.
+
 **The device's insets are the padding's, and the padding is the page's.** `index.html` gains `viewport-fit=cover` and
 `body` pads with `max(1rem, env(safe-area-inset-*))` on all four sides, so neither the notch in landscape nor the home
 indicator in portrait sits over a row of text — and the pane's box, which is what the grid is divided into, excludes
@@ -214,7 +225,8 @@ sentence naming the machine that owns the session, rather than a socket that wou
   leaving a colour to the library's default, the font from the sheet, bytes written unchanged (including `0xff`, which
   is not valid UTF-8), a keystroke back as bytes, the grid reported when it is known and again when it changes, a grid
   reported by a box that fits exactly the emulator's starting 80×24 (where the fit addon emits no resize at all), a
-  scheme change under a running pane re-theming it, a fit that hands the page its visible height, `dispose` letting go
+  scheme change under a running pane re-theming it, a fit that hands the page its visible rectangle — the height and,
+  after a pan, the top — and that the shell's rule spends both, `dispose` letting go
   of the emulator, the page and the scheme listener, the two addons loaded, the one-importer rule, and the interface's
   six keys. They are `npm test`'s, and `scripts/verify.sh` gains nothing: there is no browser in the gate.
 - **The app's bundle grows**: `web/dist`'s JavaScript is 393 kB (104 kB gzipped) with the emulator in it and its CSS
