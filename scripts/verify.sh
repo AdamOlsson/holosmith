@@ -7022,9 +7022,11 @@ unix_socket_fits() {
 # A bind source is resolved by the daemon in the *host's* namespace, and one it cannot reach becomes an empty root-owned
 # directory with no error anywhere (ADR-0035). So a case whose subject needs a container to read a scratch tree has to
 # **measure** that the daemon sees the tree rather than assume it, and the two ways a `mktemp -d` fails this are real:
-# a sandbox can put `/tmp` on a tmpfs, and `scripts/verify-in-container.sh` mounts the gate's work root at
-# `/verify-work`, which is a path on the gate's side of a mount and resolves to nothing on this machine. Both are a
-# machine where the case cannot measure its fact.
+# a sandbox can put `/tmp` on a tmpfs, and a gate run inside a container whose `TMPDIR` is a container-side name — which
+# is what `scripts/verify-in-container.sh` did while it mounted the tree's work root at `/verify-work`, and that name
+# resolves to nothing on this machine (ADR-0169 makes the work root one path both namespaces name, so this guard now
+# passes in there; it stays, because a `TMPDIR` on a tmpfs or a daemon in another namespace is the machine's question
+# and not this wrapper's). Both are a machine where the case cannot measure its fact.
 #
 # The container is built from the artifact's own bytes — `docker import` of a root holding nothing else — so no image of
 # this machine's is assumed, and the question asked of it is one static binary reading a file the mount carries: exit 0
@@ -8994,6 +8996,19 @@ case_docker_preflight() {
     fail "$name/banner" "a refused startup printed a banner: $(cat "$WORK/$name.err")"
   fi
   assertions=$((assertions + 1))
+  # The four lines that depend on nothing the pre-flight decides are printed **before** it (ADR-0168), so this refusal
+  # names the build, the config and the data root it is about, and a capture of it is never empty: the two arms
+  # `wait_for_banner` reads are "nothing at all", which is now a boot that never got past its config, and "lines and no
+  # banner", which names the last line. Ordered, not merely present: the header is the first four lines.
+  local header
+  header="$(sed -n '1,4p' "$WORK/$name.err")"
+  case "$header" in
+    "log "*"holosmith "*"config "*"data_root "*) assertions=$((assertions + 1)) ;;
+    *)
+      fail "$name/header" \
+        "a refused startup did not print the four header lines before the pre-flight: $(cat "$WORK/$name.err")"
+      ;;
+  esac
   # No migration either: the preflight runs before the database is opened, so a machine that cannot run
   # sessions does not get one (the review of this story found the order was the other way round).
   if [ -f "$WORK/data-docker/app.db" ]; then
@@ -11680,11 +11695,13 @@ SHIM
 #
 # **The machine's root is `$WORK` and not the checkout.** A promotion's drain socket is `<--root>/data/run/drain.sock` —
 # `serve` binds it and the script dials `--admin-dir <data>/run` from its own root — and `AF_UNIX` caps a name at 107
-# bytes, which a checkout path of this depth plus `data/run/drain.sock` overruns by twenty. The same root is the smoke
-# run's parent (`<data>/smoke`), a **bind source**, so it also has to be a path the daemon resolves;
-# `daemon_sees_mount` is the guard that measures that rather than assuming it, because a mount source is resolved in the
-# host's namespace (ADR-0035) and this `$WORK` is the host's own `mktemp -d` while `scripts/verify-in-container.sh` maps
-# the gate's work root to `/verify-work`, which is not a path this machine's daemon resolves at all.
+# bytes, which a checkout path of this depth plus `data/run/drain.sock` overruns. The same root is the smoke run's parent
+# (`<data>/smoke`), a **bind source**, so it also has to be a path the daemon resolves, and the product is what hands it
+# over: the candidate's own `scripts/smoke.sh` runs the smoke container, so no translation this gate could apply reaches
+# it. `daemon_sees_mount` is the guard that measures the fact rather than assuming it, because a mount source is
+# resolved in the host's namespace (ADR-0035); `scripts/verify-in-container.sh` gives the gate a work root both
+# namespaces name the same way (ADR-0169), so the guard passes in there and a `TMPDIR` on a tmpfs or a daemon in
+# another namespace is still what it measures.
 #
 # **Both arms promote the same artifact, and no version difference is asserted.** `/api/health`'s `version` is
 # `env!("CARGO_PKG_VERSION")`, a compile-time constant, and both releases this machine holds are one build of one tree —
@@ -11728,8 +11745,9 @@ case_web_update() {
     return 0
   fi
   unix_socket_fits "$name" "$admin/drain.sock" || return 0
-  # The smoke run's parent directory is a bind source, so this is the one place a `mktemp -d` on `/tmp` is measured as the
-  # daemon's rather than assumed to be: a `TMPDIR` on a tmpfs, and the wrapper's `/verify-work`, both fail here.
+  # The smoke run's parent directory is a bind source the **product** hands the daemon, so this is the one place a
+  # `mktemp -d` under `TMPDIR` is measured as the daemon's rather than assumed to be: a `TMPDIR` on a tmpfs fails here,
+  # and so would a gate run whose work root were a name only the container has (ADR-0169).
   daemon_sees_mount "$name" "$data/smoke" || return 0
 
   version="$("$artifact" version | sed -n 's/^version //p')"
@@ -15353,15 +15371,50 @@ banner_ready() {
   grep -q '^control_listen ' "$1" 2>/dev/null && grep -q '^control_origin ' "$1" 2>/dev/null
 }
 
+# banner_next_step <line>: what `serve` does after the startup line it printed last, as one clause a failure can say.
+#
+# The map is `serve.rs`'s own order and its split (ADR-0168): `log`, `holosmith`, `config` and `data_root` are written
+# before the pre-flight, so the step after the last of them is the pre-flight, the backend's start and the self-test a
+# Docker boot runs; `control_listen` and `control_origin` are the pair this wait asks for, so the step after the first
+# is the second. There is no arm for `control_origin`, and none is missing: `banner_ready` asks for `control_listen` too
+# and `banner` writes it first, so a file whose last line is `control_origin` never reaches this helper — and the only
+# line after it is `database … schema …`, which reports a database `serve` opened and migrated **before** it bound.
+#
+# The fallback is therefore reached by a line that is none of the seven, and every line that can reach it is written
+# *inside* the startup sequence rather than past it: a refusal (`holosmith: serve: …`, or the config problems printed
+# before the first line) at the step that refused, or a `tracing` line wherever it fired. So the clause claims no step,
+# and says the line itself is the only word on where the boot stopped.
+banner_next_step() {
+  local step
+  case "$1" in
+    "log "*) step='the rest of that header: the holosmith build line, then config and data_root' ;;
+    "holosmith "*) step='the config line, then data_root' ;;
+    "config "*) step='data_root' ;;
+    "data_root "*)
+      step='the pre-flight (docker, git, the disk), the backend start, and the self-test a Docker boot runs'
+      ;;
+    "control_listen "*) step='control_origin, the other half of the pair this wait asks for' ;;
+    *)
+      step='not a step this map knows, because that line is none of the seven — a refusal or a log line, written inside the startup sequence — so that line is the only word on where the boot stopped'
+      ;;
+  esac
+  printf '%s' "$step"
+}
+
 # wait_for_banner <pid> <file> <assertion> <subject>: wait for the banner lines in `<file>`, and when they do not come,
 # fail in a sentence that says which of the four ways this boot ended it was.
 #
 # The four are different facts about the machine and used to read the same: "printed no control_listen line: " with an
-# **empty** capture is a boot that printed nothing at all, and nothing at all means it never reached its first line —
-# `serve` prints its four header lines (`log`, `holosmith`, `config`, `data_root`) only after the pre-flight (`docker`,
-# `git`, the disk), the backend and the self-test a Docker boot runs — while a boot that printed lines and no banner got
-# past some of that and stopped somewhere else. Reading the first as the second is a claim about the tree where the
-# machine was only busy saying nothing yet.
+# **empty** capture is a boot that printed nothing at all, and nothing at all means it did not get past **reading its
+# config, applying its overrides and creating its data root** — `serve` prints `log`, `holosmith`, `config` and
+# `data_root` first, before the pre-flight (`docker`, `git`, the disk), the backend and the self-test a Docker boot runs
+# (ADR-0168), so no wait by this helper's clock can be in one of those steps with an empty capture — while a boot that
+# printed lines and no banner got past its config and stopped somewhere else. Reading the first as the second is a claim
+# about the tree where the machine was only busy saying nothing yet.
+#
+# **A boot that printed lines gets the step after the line it printed last.** "printed lines …" said nothing about
+# where the boot was, and a refusal at the pre-flight is exactly that boot: `banner_next_step` names what `serve` does
+# after the line it printed last, so the sentence says which step the boot stopped in rather than only that it stopped.
 #
 # **No sentence here may say more than this function measured.** The two arms a wait by the clock produces say `within
 # ${BANNER_WAIT}s`, because the clock is what they measured, and a boot the shell found gone gets its own arms rather
@@ -15370,7 +15423,7 @@ banner_ready() {
 # this shell can see* and never that it is running.
 wait_for_banner() {
   local pid="$1" file="$2" assertion="$3" subject="$4"
-  local deadline=$((SECONDS + BANNER_WAIT)) lines status=0
+  local deadline=$((SECONDS + BANNER_WAIT)) lines status=0 last step
   while [ "$SECONDS" -lt "$deadline" ]; do
     if banner_ready "$file"; then
       break
@@ -15382,6 +15435,10 @@ wait_for_banner() {
     return 0
   fi
   lines="$(cat "$file" 2>/dev/null || true)"
+  if [ -n "$lines" ]; then
+    last="$(printf '%s\n' "$lines" | tail -n 1)"
+    step="$(banner_next_step "$last")"
+  fi
   if ! kill -0 "$pid" 2>/dev/null; then
     # `wait` is what turns "not there as far as this shell can see" into the status these two sentences need, and it
     # reaps the boot here so the shell's own "Killed" line is this silenced `wait`'s rather than the gate's output
@@ -15389,24 +15446,25 @@ wait_for_banner() {
     wait "$pid" 2>/dev/null || status=$?
     if [ -n "$lines" ]; then
       fail "$assertion" \
-        "$subject printed these lines and then exited $status without a control_listen and control_origin pair: \
+        "$subject printed these lines and then exited $status without a control_listen and control_origin pair; the last \
+line it printed was '$last', and what serve does next is $step:
 $lines"
     fi
     fail "$assertion" \
-      "$subject printed nothing at all and exited $status before any banner: it stopped inside what runs before its \
-first line (the pre-flight: docker, git, the disk; the backend's own start; the self-test a Docker boot runs), and said \
+      "$subject printed nothing at all and exited $status before its first line: it did not get past reading its config, \
+applying its overrides and creating its data root — the four lines that come before the pre-flight (ADR-0168) — and said \
 nothing about why"
   fi
   if [ -n "$lines" ]; then
     fail "$assertion" \
-      "$subject printed lines but no control_listen and control_origin pair within ${BANNER_WAIT}s; these are the lines \
-it did print: $lines"
+      "$subject printed lines but no control_listen and control_origin pair within ${BANNER_WAIT}s; the last line it \
+printed was '$last', and what serve does next is $step. These are the lines it did print:
+$lines"
   fi
   fail "$assertion" \
-    "$subject printed nothing at all within ${BANNER_WAIT}s — not one of the lines it prints before its banner — and \
-has not exited as far as this shell can see (pid $pid): what it is in is what runs before its first line (the \
-pre-flight: docker, git, the disk; the backend's own start; the self-test a Docker boot runs), so no banner was written \
-for this gate to fail to read"
+    "$subject printed nothing at all within ${BANNER_WAIT}s — not one of the four header lines it prints before its \
+pre-flight — and has not exited as far as this shell can see (pid $pid): it did not get past reading its config, applying \
+its overrides and creating its data root, so no banner was written for this gate to fail to read"
 }
 
 # start_serve [config] [data dir] [port]: boot the artifact and read the values the cases need from its

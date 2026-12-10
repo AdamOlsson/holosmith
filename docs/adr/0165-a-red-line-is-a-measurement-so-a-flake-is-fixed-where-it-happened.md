@@ -99,6 +99,11 @@ of that and stopped somewhere else, and its sentence quotes the lines it did pri
 no control_listen line: " with an empty capture is a claim about the tree where the machine was only busy saying nothing
 yet, which is what run 2 recorded.
 
+**Amended by ADR-0168:** the four header lines are printed **before** the pre-flight now, so an empty capture is a boot
+that did not get past reading its config and creating its data root, and the "printed lines" arm names the last line it
+printed and the step that follows it. The paragraph above is what was decided here and what the sentences then meant;
+what a red line is, and that a flake is fixed where it happened, is unchanged.
+
 **No sentence claims more than the helper measured**, which is what four arms are for. The two a wait by the clock
 produces say `within ${BANNER_WAIT}s`, because the clock is what those measured — a boot that printed its lines and
 exited in 80 ms is not reported as one that sat out thirty seconds. A boot this shell found gone gets its own two arms,

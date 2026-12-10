@@ -143,11 +143,13 @@ container and a session's container are one artifact on purpose. It mounts the t
 absolute paths, the invoking uid, `--network host`, and the host's `docker` CLI and socket for the run. It parses no
 argument of its own — every argument and every exit status is `scripts/verify.sh`'s, so `--help` there is the gate's
 usage — and it needs no host toolchain, because the image's is the gate's. Its refusals (root, no `docker` CLI, a
-`DOCKER_CONTEXT` with no `DOCKER_HOST`, no daemon, a tree the daemon cannot see) are exit 2 with one sentence naming the
+`DOCKER_CONTEXT` with no `DOCKER_HOST`, no daemon, a tree the daemon cannot see, a work root it cannot create or does not
+own) are exit 2 with one sentence naming the
 fix, and this tree's own image, when it is not on the daemon, is **built** (`scripts/project-image.sh ensure`) rather
-than refused — an image a caller names (`HOLOSMITH_VERIFY_IMAGE`) must already exist. A failed run's work dir is
-under `target/tmp-verify-in-container`, and the gate's own `kept work dir:` line prints the container path
-`/verify-work/tmp.XXXX`, which is that directory's `tmp.XXXX`.
+than refused — an image a caller names (`HOLOSMITH_VERIFY_IMAGE`) must already exist. Its work root is
+`/var/tmp/holosmith-verify-<6 hex of the tree's path>` — one short directory both sides of the container name, so a
+case's own scratch is a bind source the daemon resolves — and the gate's own `work dir kept:` line prints that same
+path, kept after a failed run for a reader to open (ADR-0169).
 
 **Nothing here sources a file outside the tree.** The one prerequisite the gate cannot supply itself is the compiler:
 `scripts/build.sh` refuses a rustc that is not `pins/rust.txt`'s, so a host whose `cargo` is another version fails the
@@ -163,7 +165,8 @@ log — and the honesty about the rest of `target/` is worth stating: `$WORK` is
 only place a failed run's evidence lives, while every scratch tree a *case* makes is
 `target/verify-<case>-$$` and carries the run's pid — except the few that have to be short, the `$WORK` trees a
 case builds its machine under (`case_deploy_with_gate`'s whole machine among them) and the socket gardens, which a
-killed run leaves behind under `/tmp`, where the sweep does not look. So a run that is killed leaves its scratch behind under a pid that is gone, and `target/verify.log` from it
+killed run leaves behind under its own `TMPDIR` — `/tmp` on a host run, the wrapper's `/var/tmp` work root in a
+container — where the sweep does not look. So a run that is killed leaves its scratch behind under a pid that is gone, and `target/verify.log` from it
 stays where a poller would read it: check the file's mtime against the run you started before trusting a sentinel.
 
 A failed case says where its evidence is: the `work dir kept:` line under the `FAIL` names `$WORK`, the tree

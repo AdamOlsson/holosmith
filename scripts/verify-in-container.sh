@@ -51,13 +51,33 @@
 #   the session cases assume the gate's uid is theirs.
 #
 # `scripts/verify.sh`'s work dir is a `mktemp -d` under `TMPDIR`, and a failing run's evidence is that directory, so
-# `TMPDIR` has to outlive the container: it is `<repo_root>/target/tmp-verify-in-container` on this machine — created
-# here, mounted, and never removed here, so a failed run's work survives this script for the next run to clean up.
-# Its **mount point is `/verify-work`**, and that is arithmetic rather than taste: `unix_socket_fits` caps an
-# `AF_UNIX` name at 107 bytes and takes `$WORK` out of that budget, this checkout is 74 bytes, and
-# `<repo_root>/target/tmp-verify-in-container` is 105 with `mktemp -d` adding fifteen more — so a same-path `TMPDIR`
-# under a deep checkout turns fourteen cases into `SKIP`s the host run does not print. The first line below names both
-# paths, which is the mapping a failed run's `kept work dir:` line needs (ADR-0109).
+# `TMPDIR` has to be a directory on this machine that the container mounts. It is **one short directory under
+# `/var/tmp`, named from this tree's path**, and both sides of the container read it the same way
+# (ADR-0169). Three facts decide that, and each was a failure or a `SKIP` before it:
+#
+# * **One path, two namespaces.** A bind source is resolved in the *host's* namespace (ADR-0035), and `case_web_update`
+#   builds `machine/data` and then lets the **product** hand `<data root>/smoke` and `<data root>/run` to the daemon
+#   itself. A container-side name the host does not have — this script used to mount the tree's `target/` root at
+#   `/verify-work` — is a path the daemon resolves to nothing, so that case printed `SKIP … is not a bind source this
+#   machine's daemon resolves` in every promotion, measured in three runs' `data/deploy.log`. No gate-side translation
+#   of a case's own mount source could reach a path the *candidate* hands the daemon, so the work root is one name.
+# * **Short enough for `AF_UNIX`.** `unix_socket_fits` caps a socket name at 107 bytes and takes `$WORK` out of that
+#   budget, and the longest guarded name is `case_deploy_with_gate`'s `machine/tree/data/run/drain.sock` — 55 bytes with
+#   its slash. `<repo_root>/target/tmp-verify-in-container` is 113 bytes in an 82-byte worktree, and `mktemp -d` adds
+#   fifteen, so a path under the checkout cannot be the name the container reads: this one is 32, which makes `$WORK` 47
+#   and the three guarded shapes 102, 91 and 72 — all inside the cap, measured by binding each of them in a container.
+# * **Evidence that survives, at a path a reader is given.** The root is created here and never removed here, so a
+#   failed run's work dir outlives the container — which is what a host run's evidence already does, under its own
+#   `TMPDIR` (`/tmp`). Nothing in this tree clears an old one: it is the machine's temporary space, and the operator —
+#   or `/var/tmp`'s own age rule — is what removes a work dir nobody is reading. The first line below names it.
+#
+# Three shapes were measured and two of them are rejected in ADR-0169: a same-path `TMPDIR` under the checkout, which
+# ADR-0109's D2 measured turning fourteen cases into `SKIP`s; a short **symlink** elsewhere on this machine pointing at
+# a root under `target/`, which the daemon refuses when the link sits directly in a sticky directory (`error while
+# creating mount source path …: mkdir …: file exists`, measured here) and accepts only when it is nested inside a
+# directory this account owns — a difference nothing documents; and a short real directory under `/var/tmp`, which is
+# what this is. Nothing is removed at the end, so `exec docker run` below stays what it is and a signal still reaches
+# the container.
 #
 # `--init` is in because the gate is stopped with signals: without it the container's PID 1 is bash, and bash as PID 1
 # was measured ignoring `docker kill --signal TERM` — still `Up` five seconds later — where tini forwarded it and the
@@ -282,15 +302,33 @@ case "$docker_host" in
     ;;
 esac
 
-work_root="$repo_root/target/tmp-verify-in-container"
-work_mount=/verify-work
-mkdir -p "$work_root"
-# The first line, and on stderr so the gate's own report stays the gate's (ADR-0092). Both paths, because a failed
-# run's evidence is named by the container's path and lives at this machine's.
-printf 'verify-in-container: work dirs under %s on this machine (%s inside the container), kept after a failed run\n' \
-  "$work_root" "$work_mount" >&2
+# The gate's work root, and the one name both sides of the container give it.
+#
+# `scripts/verify.sh` makes its work dir with `mktemp -d` under `TMPDIR`, and every path a case builds from it — its own
+# data root, the sockets its stand-ins bind, and the smoke root a *promotion* hands the daemon — is then a path the
+# daemon on this machine has to resolve (ADR-0035). So `TMPDIR` is one directory both namespaces name the same way, and
+# it is short because `AF_UNIX` caps a socket name at 107 bytes and `unix_socket_fits` takes `$WORK` out of that budget:
+# the longest guarded name is `case_deploy_with_gate`'s 55 bytes with its slash, so a root of 32 leaves `$WORK` at 47
+# and that socket at 102. The head of the comment above says why the tree's own `target/` root is not this name.
+#
+# The name is a fingerprint of the tree rather than of the run: a second run of the same tree keeps its evidence in the
+# same place, two worktrees never share one, and nothing accumulates per run. The root is created here and **never
+# removed here**, so a failed run's work dir outlives the container. What a leaked one costs is that run's work dir and
+# nothing else — the same thing a failed host run leaves under its own `TMPDIR` — and the directory is one per tree, so
+# the next run of this tree puts its own work dirs beside it.
+work_root="/var/tmp/holosmith-verify-$(printf '%s' "$repo_root" | sha256sum | cut -c1-6)"
+# `-m 0700`, and it applies to the directory this call creates: a work root other accounts can write is a bind source
+# they can put a file under. An existing one keeps whatever mode it has, the rule `serve`'s data root follows.
+mkdir -p -m 0700 -- "$work_root" 2>/dev/null ||
+  refuse "the gate's work root $work_root could not be created under /var/tmp: check that /var/tmp exists and that this account can write there"
+[ -O "$work_root" ] ||
+  refuse "$work_root exists and this account does not own it, so a run under it would write another account's directory: remove it, and this script makes its own"
+# The first line, and on stderr so the gate's own report stays the gate's (ADR-0092). One path, because it is the same
+# one inside the container and here — the mapping a failed run's `work dir kept:` line needs (ADR-0169).
+printf 'verify-in-container: work dirs under %s on this machine and inside the container, kept after a failed run\n' \
+  "$work_root" >&2
 
-forward=(--env "TMPDIR=$work_mount")
+forward=(--env "TMPDIR=$work_root")
 if [ -n "${HOLOSMITH_TEST_IMAGE:-}" ]; then
   forward+=(--env "HOLOSMITH_TEST_IMAGE=$HOLOSMITH_TEST_IMAGE")
 fi
@@ -301,7 +339,7 @@ exec docker run --rm --init \
   "${socket_args[@]}" \
   "${mounts[@]}" \
   --volume "$repo_root:$repo_root" \
-  --volume "$work_root:$work_mount" \
+  --volume "$work_root:$work_root" \
   --workdir "$repo_root" \
   "${forward[@]}" \
   "$image" "$repo_root/scripts/verify.sh" "$@"

@@ -351,7 +351,8 @@ fn the_default_backend_is_docker_and_the_log_line_says_so() {
     // ADR-0001: the stub is opt-in, so a machine that says nothing about the backend runs the
     // Docker one — and a Docker run checks the machine first, so this test brings a daemon
     // that answers `_ping` and sets `min_free_gb = 0` so the real `df` on this sandbox's small disk cannot
-    // fail it. That the banner appears at all is therefore half the assertion: the preflight passed.
+    // fail it. The seven lines appearing at all is therefore half the assertion: the first four only say the config
+    // was read (ADR-0168), so what the last three add is that the pre-flight passed and a listener bound.
     let dir = TempDir::new("backend-default");
     let socket = docker_ping_socket(&dir);
     let config = dir.write(
@@ -373,6 +374,60 @@ fn the_default_backend_is_docker_and_the_log_line_says_so() {
         "the default backend is not docker: {said}"
     );
     assert_eq!(server.signal("TERM"), 0);
+}
+
+#[test]
+fn a_refused_preflight_prints_the_four_header_lines_and_then_the_refusal() {
+    let _guard = one_at_a_time();
+    // A Docker boot whose `docker_host` names a socket nothing answers on refuses **in the pre-flight**, which is the
+    // one step before the listener and needs no daemon to arrange. The four startup lines that depend on nothing the
+    // pre-flight decides are printed before it (ADR-0168), so this refusal's capture names the build, the config and
+    // the data root it is about instead of being empty — and the three lines that need a listener and a migrated
+    // database are absent, because neither exists here.
+    let dir = TempDir::new("preflight-refused");
+    let config = dir.write(
+        "config.toml",
+        &format!(
+            "backend = \"docker\"\ncontrol_listen = \"127.0.0.1:0\"\ndata_root = \"{}\"\n\
+             docker_host = \"unix://{}/absent.sock\"\nmin_free_gb = 0\n",
+            dir.file("data").display(),
+            dir.path().display()
+        ),
+    );
+    let data = dir.file("data");
+    let output = holosmith(&["serve", "--config", config.to_str().expect("UTF-8")]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    let version = holosmith::version::VersionInfo::current();
+    let header: Vec<String> = lines.iter().take(4).map(|line| line.to_string()).collect();
+    assert_eq!(
+        header,
+        vec![
+            "log info".to_string(),
+            format!(
+                "holosmith {} target {} role both backend docker",
+                version.version, version.target
+            ),
+            format!("config {}", config.display()),
+            format!("data_root {}", data.display()),
+        ],
+        "the four header lines are not the first four lines of a refused boot: {stderr}"
+    );
+    assert!(
+        lines
+            .get(4)
+            .is_some_and(|line| line.starts_with("holosmith: serve: docker: ")),
+        "the refusal does not follow the header lines: {stderr}"
+    );
+    assert!(
+        !stderr.contains("control_listen "),
+        "a refused boot printed a listener it never bound: {stderr}"
+    );
+    assert!(
+        !data.join("app.db").exists(),
+        "a refused boot opened a database: {stderr}"
+    );
 }
 
 #[test]
