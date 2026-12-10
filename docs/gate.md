@@ -18,13 +18,16 @@ adds the image build.
 
 | Tier | Command | Who runs it | What it is |
 | --- | --- | --- | --- |
-| worker | `scripts/gate-quick.sh <binary>...` | an agent's own turn | `fmt`, `clippy`, `cargo test --lib`, then only the integration binaries it was named |
+| worker | `scripts/gate-quick.sh <binary>...` | an agent's own turn | `fmt`, `clippy`, `web` when `web/dist` is present, `cargo test --lib`, then only the integration binaries it was named |
 | proof | `scripts/verify.sh` | the parent, at the end | the whole thing below, including the artifact |
 
 `scripts/verify-in-container.sh` runs the *same* gate inside this repository's **project** image — `hs-holosmith:<digest>`
 from `docker/Dockerfile`, the same image a session here runs (ADR-0126) — on the host's daemon; every argument and exit
 status is `verify.sh`'s. `verify.sh --no-build` skips the two artifact
-phases (the artifact must already be in `dist/`), `--keep` keeps the work dir of a green run.
+phases (the artifact must already be in `dist/`), `--keep` keeps the work dir of a green run. It skips the `web` phase
+too: that phase writes the `web/dist` a `test` phase would assert against, while the artifact in `dist/` keeps the one it
+was built from, and the serve phase compares the two — so rebuilding the app here would turn that comparison into a
+verdict about the artifact rather than about the tree.
 
 ## Before the first phase
 
@@ -41,9 +44,10 @@ Both run ahead of the phases, and neither is counted as one.
 | --- | --- | --- | --- |
 | `fmt` | `cargo fmt --check` | 1 s | the tree is formatted |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` | 29 s | no lint, and warnings are errors |
+| `web` | `scripts/build-web.sh`, when `web/dist` is present and the run builds, and `SKIP` with the reason when either is not | ~3.4 s warm: the `scripts/build-web.sh` itself — `npm ci` only when its stamp is stale, then `npm test` and Vite | the app the `test` phase asserts was built by **this run** — `web/dist` is git-ignored, so a run that asked only whether one exists asserted whatever a previous run or a checkout someone promoted from left there. What it adds is that one `scripts/build-web.sh` and the `build` phase's own rewrite of `web/dist` moved earlier in the same run, and no recompile: `build.rs` reruns on that directory's mtime, and the `build` phase rewrote it anyway |
 | `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 792 unit tests and 71 integration binaries, against a real daemon where one is there |
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
-| `quick` | `case_gate_quick` | 14 s | the worker gate's contract — its names, refusals, footer — and one real run of it |
+| `quick` | `case_gate_quick` | 14 s, plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one real run of it |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
 | `embed` | `scripts/check-embed.sh` | 45 s | app present, app absent (placeholder), app required and absent (red) |
@@ -53,7 +57,9 @@ A full green run on this host is therefore **1149 s, about nineteen minutes**: 4
 of artifact phases, and 619 s of `serve` — **over half of the gate is the serve phase** — and more than a third of that
 phase is one case, `case_server_images` at 236 s, the one case that builds all three images. After it the phase is one
 fact per case, and the longest of them is the sweeper's whole-minute floor (`case_idle_stop`, 66 s) (ADR-0115,
-ADR-0126).
+ADR-0126). That total is the run recorded above, which predates the `web` phase: that phase is one
+`scripts/build-web.sh` — a few seconds on a warm tree, where its `npm ci` is stamp-guarded — and it leaves the `build`
+phase's own Vite re-run ~1.2 s shorter.
 
 The build phase ends with a check that the artifact's `git_tag` is *this tree's*; on a tree with an uncommitted change
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a

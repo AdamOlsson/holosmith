@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The gate a worker runs, and the only one it runs: fmt, clippy, the unit tests, and the named integration
-# binaries — never the whole suite. `scripts/verify.sh` is the proof and it belongs to the parent, because
-# relinking every test binary costs about a minute and running them about two and a half: a worker that
-# re-runs `cargo test` two or three times spends its turn in the linker instead of on the change.
+# The gate a worker runs, and the only one it runs: fmt, clippy, the app the unit tests assert when the tree carries
+# one, the unit tests, and the named integration binaries — never the whole suite. `scripts/verify.sh` is the proof and
+# it belongs to the parent, because relinking every test binary costs about a minute and running them about two and a
+# half: a worker that re-runs `cargo test` two or three times spends its turn in the linker instead of on the change.
 #
 #   scripts/gate-quick.sh --list                 the names it accepts, one per crates/holosmith/tests/*.rs
-#   scripts/gate-quick.sh <name> [<name>...]      fmt, clippy, lib, then each named binary
-#   scripts/gate-quick.sh --lib-only              fmt, clippy and lib only, no integration binary
+#   scripts/gate-quick.sh <name> [<name>...]      fmt, clippy, web, lib, then each named binary
+#   scripts/gate-quick.sh --lib-only              fmt, clippy, web and lib only, no integration binary
 #
 # Name every binary whose module you touched. A change that names none runs `--lib-only` and says so in its
 # report: the footer counts the binaries that did not run, so an under-named change is visible in the run's own
@@ -201,6 +201,15 @@ phase() {
 
 phase fmt "${GATE_FMT[*]}" "${GATE_FMT[@]}"
 phase clippy "${GATE_CLIPPY[*]}" "${GATE_CLIPPY[@]}"
+# The app the lib phase asserts must be one **this run** built. `gate_web_present` is a presence test over a
+# git-ignored directory, so `web/dist` is the artifact of whatever last wrote it — a change under `web/` that left
+# yesterday's build there had its assertions made against the app from before it. A tree with no `web/dist` prints the
+# SKIP and keeps the placeholder arm: carrying no app is a shape the tree is in on purpose.
+if gate_web_present; then
+  phase web "${GATE_WEB[*]}" "${GATE_WEB[@]}"
+else
+  printf 'SKIP web: no web/dist/index.html, so there is no app to rebuild (a tree without one serves a placeholder on purpose)\n'
+fi
 # The lib tests are the crate's own unit tests, and they are the one place a quick gate can be broad for free:
 # several hundred of them run in seconds, so nothing about them is why the full suite is expensive.
 if gate_web_present; then

@@ -16,8 +16,17 @@
 # (ADR-0007), so the tests cannot assert a real app unless a build says one exists. Setting it for the test phase
 # only, when a build is present, is what makes those assertions bite rather than pass vacuously.
 #
+# **Present is not the same fact as built by the run that asserts.** `web/dist` is git-ignored and is the artifact of
+# whatever last wrote it, so a predicate over its existence answers a question about the checkout's history and not
+# about this run — which is why both callers run a `web` phase, `scripts/build-web.sh`, under this same predicate and
+# ahead of the phase that asserts. That rebuild is what makes the arm hold by construction. A tree with no `web/dist`
+# is the other legal shape: the arm is not set, and the placeholder is what the assertions see.
+#
 # It is **scoped to one invocation** rather than exported: `scripts/check-embed.sh`'s second case builds with
 # `web/dist` removed and *requires* the placeholder, so an exported variable would fail the `embed` phase.
+#
+# And the predicate stays a presence test rather than a freshness one: a freshness test would turn a stale app from a
+# red line into a silent non-measurement, and the `web` phase is what makes presence mean "this run built it".
 gate_web_present() {
   [ -f web/dist/index.html ]
 }
@@ -28,3 +37,6 @@ gate_web_present() {
 GATE_FMT=(cargo fmt --check)
 # shellcheck disable=SC2034
 GATE_CLIPPY=(cargo clippy --all-targets -- -D warnings)
+# The `web` phase, spelled once for the same reason: a command written in each caller is the drift this file stops.
+# shellcheck disable=SC2034
+GATE_WEB=(scripts/build-web.sh)
