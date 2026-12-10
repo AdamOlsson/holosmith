@@ -76,7 +76,10 @@ project image built over a base the cache answered, about 100 s of it the musl c
 image is `FROM` the base, so a rebuilt base is every layer of this tree's recipe above it (ADR-0126).
 Green is its last line: `verify: <n> assertions, ok`.
 A `FAIL case_x/assertion` line above it names the case and the assertion; a case that cannot measure its
-fact prints `SKIP` with the reason instead of passing quietly. The count moves as cases are added, so read
+fact prints `SKIP` with the reason instead of passing quietly. A `FAIL` is a measurement of this tree and never a
+retry's leftover: there is no tolerated list and no known-flaky ledger, a case that fails one run in four is a defect at
+its site (a raced port, an iteration count standing in for a duration), and the one retry the tree allows is a syscall
+that handed back a transient errno and ran nothing (ADR-0165). The count moves as cases are added, so read
 the shape of that line, not its number. It wants a working Docker daemon for the container cases.
 
 The same gate is three commands of its own, cheapest first, when one of them is all you need:

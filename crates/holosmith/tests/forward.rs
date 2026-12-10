@@ -15,7 +15,7 @@
 //! What is **not** here, and is the gate's `case_forward`: two real `serve` processes, a session created through the
 //! hub, an event stream relayed byte for byte, and a peer killed mid-stream.
 
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -541,16 +541,25 @@ async fn a_hub_creates_no_sessions_of_its_own() {
 
 // ---- the two failures -----------------------------------------------------------------------------
 
-/// A port nothing listens on: bound and closed, so the kernel refuses the connection.
-fn closed_port() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port is bindable");
-    listener.local_addr().expect("a bound address")
+/// A peer origin nothing can be listening on: **port 0**.
+///
+/// A port bound here and closed is not one, which is what this used to be: the kernel hands a closed ephemeral port to
+/// a later `bind(…, 0)` on the machine (measured on this host: one in twenty thousand binds of an unrelated socket),
+/// so the dial that has to be refused can land on a listener that is not the peer — another test's stand-in in the same
+/// binary, a gate case's python server, a published container port. That is one defect with two faces: the refusal is
+/// not the process's to give, and a stand-in that is dialled by a stranger records a request its own test then asserts
+/// on (one run failed two of these tests at once, the second saying a forwarded head had lost an encoding it had never
+/// carried — the shape a collision takes, whether or not it was this one). `0` is the port `bind` reads as "choose one
+/// for me", so no listener can ever hold it: the dial is refused by construction, and stays refused however busy the
+/// machine is.
+fn no_listener() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
 #[tokio::test]
 async fn a_peer_that_is_gone_is_a_bad_gateway_with_its_name_in_the_sentence() {
     let dir = TempDir::new("forward-gone");
-    let gone = closed_port();
+    let gone = no_listener();
     let (served, _state) = hub(
         &dir,
         Config::default(),

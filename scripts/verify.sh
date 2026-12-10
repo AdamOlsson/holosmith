@@ -14449,18 +14449,15 @@ case_doctor_full() {
   chmod 0644 "$WORK/config-doctor-full.toml" || fail "$name/chmod" "could not set the config to 0644"
   # Its own boot, **on the config's own ports**: `start_serve` always passes `--port 0`, which would leave the
   # config naming a port nothing listens on and `doctor`'s port check asking about the wrong address. The banner
-  # is what says serve is up (the proxies and the boot's self-test run before it), and the loop gives the
-  # self-test's container the half minute it can take.
+  # is what says serve is up (the proxies and the boot's self-test run before it), and `wait_for_banner` gives the
+  # self-test's container the half minute it can take — the number `BANNER_WAIT` is, read from there rather than
+  # counted as 600 iterations here.
   serve_err="$WORK/$name.serve.err"
   "$artifact" serve --config "$WORK/config-doctor-full.toml" --data-dir "$data" \
     --admin-dir "$WORK/data/run" \
     >"$WORK/$name.serve.out" 2>"$serve_err" &
   serve_pid=$!
-  for _ in $(seq 1 600); do
-    grep -q '^control_listen ' "$serve_err" 2>/dev/null && break
-    kill -0 "$serve_pid" 2>/dev/null || break
-    sleep 0.05
-  done
+  wait_for_banner "$serve_pid" "$serve_err" "$name/serve" serve
   grep -q "^control_listen 127.0.0.1:$control\$" "$serve_err" ||
     fail "$name/serve" "serve did not bind the config's control port: $(cat "$serve_err")"
   assertions=$((assertions + 1))
@@ -14559,11 +14556,7 @@ case_status() {
     --admin-dir "$WORK/data/run" \
     >"$WORK/$name.serve.out" 2>"$serve_err" &
   serve_pid=$!
-  for _ in $(seq 1 400); do
-    grep -q '^control_listen ' "$serve_err" 2>/dev/null && break
-    kill -0 "$serve_pid" 2>/dev/null || break
-    sleep 0.05
-  done
+  wait_for_banner "$serve_pid" "$serve_err" "$name/serve" serve
   grep -q "^control_listen 127.0.0.1:$control\$" "$serve_err" ||
     fail "$name/serve" "serve did not bind the config's control port: $(cat "$serve_err")"
   assertions=$((assertions + 1))
@@ -15046,6 +15039,84 @@ ensure_projects_root() {
   chmod 0644 "$config" || fail "serve/config" "could not set $config to 0644"
 }
 
+# BANNER_WAIT: how long a boot gets to print its banner, in **seconds of wall time**.
+#
+# A duration and not a count of `sleep 0.05`s, which is what these waits used to be: every iteration forks `grep` and
+# `kill -0`, so 200 iterations is not the 10 s it reads as — the budget a boot is actually given is the machine's own
+# process latency times the count, a number nobody wrote and nobody can predict from this script. On a starved host it
+# came up short for a boot whose pre-flight was still running (`case_reconcile_orphans`'s restart after a `kill -9`, a
+# Docker backend, under a daemon busy with other cases' images). Thirty seconds is the half-minute `case_doctor_full`
+# counted as 600 iterations for the container probe a Docker boot runs before its banner, and every boot here that reads
+# a banner now takes that number from this one place. The clock is `SECONDS`, which is whole seconds, so the wait can
+# fall up to a second short of this number and never past it. `scripts/check-static.sh` is a separate script with no
+# access to this one and carries the same number of its own.
+BANNER_WAIT=30
+
+# banner_ready <file>: the two lines every caller of wait_for_banner is about to read, each present.
+#
+# Both, and not just the first: `control_listen` and `control_origin` are two `eprintln!`s, so a boot the machine
+# preempts between them has the first line written and the second not — and a caller that then read the second would be
+# checking a value that races a write, which is one of the three reds ADR-0165 fixes, in that fix's own helper.
+banner_ready() {
+  grep -q '^control_listen ' "$1" 2>/dev/null && grep -q '^control_origin ' "$1" 2>/dev/null
+}
+
+# wait_for_banner <pid> <file> <assertion> <subject>: wait for the banner lines in `<file>`, and when they do not come,
+# fail in a sentence that says which of the four ways this boot ended it was.
+#
+# The four are different facts about the machine and used to read the same: "printed no control_listen line: " with an
+# **empty** capture is a boot that printed nothing at all, and nothing at all means it never reached its first line —
+# `serve` prints its four header lines (`log`, `holosmith`, `config`, `data_root`) only after the pre-flight (`docker`,
+# `git`, the disk), the backend and the self-test a Docker boot runs — while a boot that printed lines and no banner got
+# past some of that and stopped somewhere else. Reading the first as the second is a claim about the tree where the
+# machine was only busy saying nothing yet.
+#
+# **No sentence here may say more than this function measured.** The two arms a wait by the clock produces say `within
+# ${BANNER_WAIT}s`, because the clock is what they measured, and a boot the shell found gone gets its own arms rather
+# than being reported as one that sat out the whole budget. And `kill -0` is the whole of what "not gone" is: a zombie
+# this shell has not reaped answers it too, so the arm for a boot that printed nothing says it has not exited *as far as
+# this shell can see* and never that it is running.
+wait_for_banner() {
+  local pid="$1" file="$2" assertion="$3" subject="$4"
+  local deadline=$((SECONDS + BANNER_WAIT)) lines status=0
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if banner_ready "$file"; then
+      break
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  if banner_ready "$file"; then
+    return 0
+  fi
+  lines="$(cat "$file" 2>/dev/null || true)"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    # `wait` is what turns "not there as far as this shell can see" into the status these two sentences need, and it
+    # reaps the boot here so the shell's own "Killed" line is this silenced `wait`'s rather than the gate's output
+    # (the reason `stop_peer`'s precedent is silenced too).
+    wait "$pid" 2>/dev/null || status=$?
+    if [ -n "$lines" ]; then
+      fail "$assertion" \
+        "$subject printed these lines and then exited $status without a control_listen and control_origin pair: \
+$lines"
+    fi
+    fail "$assertion" \
+      "$subject printed nothing at all and exited $status before any banner: it stopped inside what runs before its \
+first line (the pre-flight: docker, git, the disk; the backend's own start; the self-test a Docker boot runs), and said \
+nothing about why"
+  fi
+  if [ -n "$lines" ]; then
+    fail "$assertion" \
+      "$subject printed lines but no control_listen and control_origin pair within ${BANNER_WAIT}s; these are the lines \
+it did print: $lines"
+  fi
+  fail "$assertion" \
+    "$subject printed nothing at all within ${BANNER_WAIT}s — not one of the lines it prints before its banner — and \
+has not exited as far as this shell can see (pid $pid): what it is in is what runs before its first line (the \
+pre-flight: docker, git, the disk; the backend's own start; the self-test a Docker boot runs), so no banner was written \
+for this gate to fail to read"
+}
+
 # start_serve [config] [data dir] [port]: boot the artifact and read the values the cases need from its
 # banner. Both files (and a pinned port, for a case that has to name this boot in another machine's config) are
 # parameters because many cases boot a machine of their own, and so is the banner those values are read from: a case
@@ -15065,21 +15136,17 @@ start_serve() {
   "$artifact" serve --config "$config" --port "$listen" --data-dir "$data" --admin-dir "$WORK/data/run" \
     >"$WORK/$tag.out" 2>"$serve_err" &
   serve_pid=$!
-  for _ in $(seq 1 200); do
-    grep -q '^control_listen ' "$serve_err" 2>/dev/null && break
-    kill -0 "$serve_pid" 2>/dev/null || break
-    sleep 0.05
-  done
+  wait_for_banner "$serve_pid" "$serve_err" serve/banner serve
 
   # Both read from the banner, never assumed: the port the kernel gave, and the origin the
-  # guard compares.
+  # guard compares. The helper above waited for both lines, so what is left to ask is what they
+  # say — the origin the guard compares is there to compare — and not whether a line written
+  # after `control_listen` has landed yet.
   control_listen="$(sed -n 's/^control_listen //p' "$serve_err" | sed -n '1p')"
-  [ -n "$control_listen" ] ||
-    fail "serve/banner" "serve printed no control_listen line: $(cat "$serve_err")"
   port="${control_listen##*:}"
   control_origin="$(sed -n 's/^control_origin //p' "$serve_err" | sed -n '1p')"
   [ -n "$control_origin" ] ||
-    fail "serve/banner" "serve printed no control_origin line: $(cat "$serve_err")"
+    fail "serve/banner" "the banner's control_origin line names no origin: $(cat "$serve_err")"
   printf 'ok serve/banner: listening on %s, control origin %s\n' \
     "$control_listen" "$control_origin"
 }
@@ -15111,18 +15178,12 @@ start_peer() {
     --admin-dir "$WORK/run/peer/holosmith" \
     >"$WORK/serve-peer.out" 2>"$peer_err" &
   peer_pid=$!
-  for _ in $(seq 1 200); do
-    grep -q '^control_listen ' "$peer_err" 2>/dev/null && break
-    kill -0 "$peer_pid" 2>/dev/null || break
-    sleep 0.05
-  done
+  wait_for_banner "$peer_pid" "$peer_err" peer/banner "the peer"
   peer_control_listen="$(sed -n 's/^control_listen //p' "$peer_err" | sed -n '1p')"
-  [ -n "$peer_control_listen" ] ||
-    fail "peer/banner" "the peer printed no control_listen line: $(cat "$peer_err")"
   peer_port="${peer_control_listen##*:}"
   peer_control_origin="$(sed -n 's/^control_origin //p' "$peer_err" | sed -n '1p')"
   [ -n "$peer_control_origin" ] ||
-    fail "peer/banner" "the peer printed no control_origin line: $(cat "$peer_err")"
+    fail "peer/banner" "the banner's control_origin line names no origin: $(cat "$peer_err")"
   printf 'ok peer/banner: listening on %s, control origin %s\n' \
     "$peer_control_listen" "$peer_control_origin"
 }
