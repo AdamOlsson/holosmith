@@ -1,9 +1,12 @@
 //! `holosmith serve`: the control listener in the foreground (ADR-0006, ADR-0007).
 //!
-//! The order is the contract: read the config, apply the CLI overrides, bind, re-derive the
-//! control origin from the bound port when `--port 0` asked the kernel for one, print the
-//! startup banner, then serve until a signal and the drain deadline. Every failure before the
-//! banner exits 1 with the reason on stderr, and the process never serves half a config.
+//! The order is the contract: read the config, apply the CLI overrides, create the data root, print the four lines
+//! that depend on nothing else, run the pre-flight, open and migrate the database, bind, re-derive the control origin
+//! from the bound port when `--port 0` asked the kernel for one, print the three lines that need the listener and the
+//! database, then serve until a signal and the drain deadline. The pre-flight is where the seven startup lines split:
+//! the four that depend on nothing it decides come before it, so a refusal in it — or a boot still inside it — leaves
+//! a capture that says which build, config and data root it is about (ADR-0168). Every failure before the listener
+//! exits 1 with the reason on stderr, and the process never serves half a config.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -94,6 +97,14 @@ pub fn run(args: ServeArgs) -> ExitCode {
         loaded.config.backend = backend;
     }
     let backend = loaded.config.backend;
+    // The four startup lines that depend on nothing the pre-flight decides are written **here**, before it: the config
+    // is read, its overrides applied, and the data root created with the deploy's mode, so `log`, `holosmith`,
+    // `config` and `data_root` are facts already (ADR-0168). A capture of a boot that refuses in the pre-flight, or
+    // sits in the self-test a Docker boot runs, is therefore never empty — and the reader of that capture has the
+    // lines that say which config, which data root and which build the refusal is about. The three lines that need
+    // the bound listener and the migrated database stay where those exist: [`banner`].
+    let version = VersionInfo::current();
+    header(&filter, &loaded, &version, backend);
     // The preflight, once, before anything is opened or bound: a machine that cannot run a Docker
     // session must fail here rather than mid-turn (spec item 10 §1), and the sentence it fails
     // with is the fix. Every complaint is reported at once — the rule `config validate` follows, because
@@ -250,7 +261,6 @@ pub fn run(args: ServeArgs) -> ExitCode {
     // name a proxied address rather than the local one.
     let ephemeral_origin = args.overrides.port == Some(0);
     let runtime = Runtime::started(backend);
-    let version = VersionInfo::current();
     let listen = loaded.config.control_listen;
     // Read before the async body takes the rest: the admin directory is the run's (`--admin-dir`) or
     // `<data root>/run`, which this process creates when it binds the socket.
@@ -285,7 +295,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
         if ephemeral_origin {
             loaded.config.control_origin = loaded.config.control_origin.with_port(bound.port());
         }
-        banner(&filter, &loaded, &runtime, &version, bound, &database);
+        banner(&loaded, bound, &database);
         // The external programs this run's request paths use, named once: the guards resolve the trust
         // check from the same `Tools` the state carries, so a boot with a shim (a test's, or a machine whose
         // `tailscale` is elsewhere) is one value rather than two spellings of one.
@@ -591,27 +601,32 @@ fn start_mcp_proxy(config: &Config) {
     }
 }
 
-/// The seven startup lines, in this order, on stderr.
+/// The four startup lines that depend on nothing the pre-flight decides, in this order, on stderr.
 ///
-/// They are written directly rather than logged as events so they survive any
-/// `HOLOSMITH_LOG` filter: an operator reading `journalctl` sees the address the process
-/// bound, the origin will compare a browser's `Origin` against, the config it read, and
-/// the database it opened and migrated, even when diagnostics are off.
-fn banner(
-    filter: &str,
-    loaded: &LoadedConfig,
-    runtime: &Runtime,
-    version: &VersionInfo,
-    bound: SocketAddr,
-    database: &Database,
-) {
+/// Written **before** the pre-flight (`docker`, `git`, the disk), the backend's start and the self-test a Docker boot
+/// runs, and directly rather than logged as events, so they survive any `HOLOSMITH_LOG` filter: a boot that refuses
+/// in one of those steps leaves a capture that says which config, which build and which data root it refused, and a
+/// boot that is still in one of them leaves a capture that is not empty (ADR-0168). [`banner`] is the other three.
+fn header(filter: &str, loaded: &LoadedConfig, version: &VersionInfo, backend: Backend) {
     eprintln!("log {filter}");
     eprintln!(
-        "holosmith {} target {} role {} backend {}",
-        version.version, version.target, loaded.config.role, runtime.backend
+        "holosmith {} target {} role {} backend {backend}",
+        version.version, version.target, loaded.config.role
     );
     eprintln!("config {}", loaded.describe());
     eprintln!("data_root {}", loaded.config.data_root.display());
+}
+
+/// The three startup lines that need the bound listener and the migrated database, in this order, on stderr.
+///
+/// They are written directly rather than logged as events so they survive any
+/// `HOLOSMITH_LOG` filter: an operator reading `journalctl` sees the address the process
+/// bound, the origin will compare a browser's `Origin` against, and the database it opened and
+/// migrated, even when diagnostics are off. The seven lines are one banner to a reader and two
+/// moments to this file: [`header`] is printed before the pre-flight and these three after `bind`,
+/// because a `control_listen` line before a listener exists would be a line that is not a
+/// measurement (ADR-0168).
+fn banner(loaded: &LoadedConfig, bound: SocketAddr, database: &Database) {
     eprintln!("control_listen {bound}");
     eprintln!("control_origin {}", loaded.config.control_origin.as_str());
     eprintln!(

@@ -290,18 +290,25 @@ Two measurements keep it honest:
 - **`--with-gate`'s green arm runs no real gate.** The case's stand-in answers the nine statuses and records its argv,
   working directory and environment; a real `scripts/verify.sh` inside a deploy is what `holosmith update` did before
   this change and what a promotion does in production, and it is three quarters of an hour no case pays.
-- **`case_web_update` measures on a host and not in the wrapper's container, and says which.** The case drives the
+- **`case_web_update` measures wherever its two guards pass, and a `SKIP` says which one did not.** The case drives the
   route's promotion end to end — a `POST`, the transient unit, the candidate tree's own `scripts/deploy.sh --with-gate`
   and the report a **restarted** process reads back — and two of the paths that promotion writes are container mount
   sources: the smoke run's root at `<data root>/smoke`, and `<data root>/run/drain.sock`, which `AF_UNIX` caps at 107
   bytes. The root has to be both short enough for the socket and a path the daemon resolves, and off a checkout those
-  cannot hold together: a checkout this deep plus `data/run/drain.sock` is over the cap, while a `mktemp -d` under `/tmp`
-  is the hosting machine's own path and not one its daemon resolves when the gate runs in
-  `scripts/verify-in-container.sh`'s container, where `$WORK` is that container's `/verify-work`. So the case audits both
-  — `unix_socket_fits` for the socket, `daemon_sees_mount` for the mount — and prints a `SKIP` naming the depth or the
-  daemon's own sentence, and `scripts/verify.sh` on a host is where it measures. What covers its subject in the container
-  shape is `case_deploy_with_gate`'s (the script's gate phase, its nine statuses and every ending's report, over a
-  config whose `docker_host` names nothing) and `tests/update_api.rs`'s (the two handlers' own shape).
+  cannot hold together: a checkout this deep plus `data/run/drain.sock` is over the cap, and a `mktemp -d` under `/tmp`
+  names a different directory on each side of `scripts/verify-in-container.sh`'s container — which is why the wrapper
+  names its work root under `/var/tmp` and mounts it at that same path (ADR-0169). So
+  the case audits both — `unix_socket_fits` for the socket, `daemon_sees_mount` for the mount — and prints a `SKIP`
+  naming the depth or the daemon's own sentence. Where both pass it measures, and a host run is the shape both guards
+  were measured passing in when this was written. What covers its subject in the container shape is
+  `case_deploy_with_gate`'s (the script's gate phase, its nine statuses and every ending's report, over a config whose
+  `docker_host` names nothing) and `tests/update_api.rs`'s (the two handlers' own shape).
+  **Amended by ADR-0169:** the work root is now one short name both namespaces share, so the paths this case hands the
+  daemon are paths the daemon resolves in the wrapper's container too; `daemon_sees_mount` is the measurement an
+  in-container run owes, and the two guards stay because they are the measurements that say so. That run was made by the
+  change ADR-0169 records: `scripts/verify-in-container.sh --no-build` printed `ok case_web_update` and ended
+  `verify: 2461 assertions, ok`, so this case now measures on the path that decides a promotion — ADR-0169 D4 has the
+  evidence.
 - **A machine with no checkout has no measured path beyond `--ssh`.** The copy is measured over a stand-in `ssh`; an
   operator's `scp -r scripts dist/ other:` is the same tree by another route and is nobody's case.
 

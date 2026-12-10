@@ -53,7 +53,9 @@ fail() {
 # scripts/verify.sh reads a count of `sleep 0.05` iterations as this number for the same reason (ADR-0165 D3): an
 # iteration forks `grep` and `kill -0`, so a count is the machine's process latency times it — a budget nobody wrote.
 # The number is repeated here and not shared because this is a standalone script a builder runs outside any gate, with
-# no access to that script's helper.
+# no access to that script's helper. What it waits for is `control_listen`, which comes after the artifact's own
+# pre-flight and after the database is opened; the artifact prints four lines before the pre-flight (ADR-0168), so the
+# wait is a bound on the container boot and not on the artifact's first word.
 BANNER_WAIT=30
 
 # What a `fail` — which exits the script, leaving the EXIT trap as the only hook — has to take back: the container a
@@ -150,7 +152,7 @@ check_serve_in_empty_root() {
   local label="$1" image="$2"
   shift 2
   local -a inner=("$@") marker_args=()
-  local dir addr port schema_version
+  local dir addr port schema_version last
   dir="$(mktemp -d "$repo_root/target/check-static-empty-root-XXXXXX")"
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" RETURN
@@ -186,17 +188,23 @@ check_serve_in_empty_root() {
   done
   addr="$(sed -n 's/^control_listen //p' "$dir/serve.err" | head -1)"
   if [ -z "$addr" ]; then
-    # Two sentences, because they are two facts and used to read as one (ADR-0165 D3): a container that printed
-    # nothing at all never got as far as the artifact's first line — `docker run` had not started it, or it cannot
-    # run — while one that printed lines and no banner reached the artifact and stopped inside it. "serve printed no
-    # control_listen line: " with an empty capture claims the second where the first is what happened.
+    # Two sentences, because they are two facts and used to read as one (ADR-0165 D3, ADR-0168): a container that
+    # printed nothing at all never got as far as the artifact's first line — `docker run` had not started it, or it
+    # cannot run, or it refused before it read a config — while one that printed lines and no control_listen reached
+    # the artifact and stopped inside it, and the artifact's four header lines come before its pre-flight, so that
+    # second arm is no longer a boot that said nothing. "serve printed no control_listen line: " with an empty capture
+    # claims the second where the first is what happened. Both name the last line the boot printed, so a refusal at
+    # the pre-flight is read as one and not as a container that never started.
     said="$(cat "$dir/serve.err")"
+    last="$(printf '%s\n' "$said" | tail -n 1)"
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     if [ -n "$said" ]; then
-      fail "$label in an empty root: serve printed lines but no control_listen line within ${BANNER_WAIT}s: $said"
+      fail "$label in an empty root: serve printed lines but no control_listen line within ${BANNER_WAIT}s; the last line \
+it printed was '$last'"
     fi
-    fail "$label in an empty root: serve printed nothing at all within ${BANNER_WAIT}s"
+    fail "$label in an empty root: serve printed nothing at all within ${BANNER_WAIT}s, so the container never got as \
+far as the artifact's first line"
   fi
   port="${addr##*:}"
 

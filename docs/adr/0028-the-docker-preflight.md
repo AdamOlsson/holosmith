@@ -14,6 +14,12 @@ filesystem) and before the database is opened and before the listener binds; a f
 complaint and exits 1. No database, no migration, no banner, no port — and the gate case asserts both the
 exit code and that no `app.db` appeared.
 
+**Amended by ADR-0168:** "no banner" means none of the three lines that follow `bind`. A boot that refuses the
+pre-flight still opens no database and binds no port, but it now prints `log`, `holosmith`, `config` and `data_root`
+**before** the check, so a refusal's capture names the build, the config and the data root it refused for instead of
+being empty. What this section decided — that the check is a startup refusal and that a refusal creates nothing — is
+unchanged.
+
 The one case this does *not* cover is the demo's other half — "creating a session fails with one clear
 message". A server that refuses to start has no create to answer, and a per-create check would ask the same
 question on every tap. The resolution is that both readers get the same sentence: `serve` prints it and
@@ -101,8 +107,10 @@ would be a test of nothing.
 - `crates/holosmith/tests/backend_contract.rs` runs the same generic suite against the stub and Docker
   backends, so "the backend works" has one definition from here on.
 - The gate adds `case_docker_preflight`: the shipped artifact with `docker_host` at a socket that cannot
-  exist exits 1, prints the daemon sentence with its fix, and prints no banner. It is deterministic on a
-  machine that *has* a daemon, which a case that waited for "no docker here" would not be.
+  exist exits 1 and prints the daemon sentence with its fix. It is deterministic on a
+  machine that *has* a daemon, which a case that waited for "no docker here" would not be. **Amended by ADR-0168:**
+  the four header lines come first and the refusal after them, and no `control_listen` line is printed — which is what
+  the case asserts now, in place of the "prints no banner" this bullet recorded.
 
 ## Amended by ADR-0054
 

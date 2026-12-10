@@ -128,7 +128,7 @@ fit, so a same-path `TMPDIR` would make the in-container run print fourteen `SKI
 `/tmp`, `$WORK` 19 bytes) does not print — the one difference the ticket forbids. That longest name leaves `$WORK`
 82 bytes, i.e. `TMPDIR` ≤ 67, and no path under a 74-byte checkout is. Shortening the container-side path is the whole
 fix, and the mapping it costs is one line on screen: the wrapper's first line names both, and a failed run's
-`kept work dir: /verify-work/tmp.XXXX` is `<repo_root>/target/tmp-verify-in-container/tmp.XXXX` here.
+`work dir kept: /verify-work/tmp.XXXX` is `<repo_root>/target/tmp-verify-in-container/tmp.XXXX` here.
 
 **This is not an exception to the same-path rule, and the reason is what the rule is about.** The rule exists because
 a *mount source* is resolved in the host's namespace: the tree, the `target/` scratch repositories a case makes, a
@@ -138,6 +138,14 @@ case's own data root, the smoke and upgrade roots. `$WORK` is never one of them 
 container-side `/verify-work` therefore cannot turn an inner bind into an empty directory: nothing inside ever asks
 the daemon to resolve it. The tree keeps its own absolute path, and the wrapper's refusal for a tree the daemon cannot
 see is about that path — the git dirs and the cleanup's roots below are the other mounts the daemon resolves.
+
+**Amended by ADR-0169, which measured that last claim false.** `case_web_update` does ask: it builds `machine/data` and
+then the **product** — the candidate's own `scripts/deploy.sh` and `scripts/smoke.sh` — hands `<data root>/smoke` and
+`<data root>/run` to the daemon, so a container-side `/verify-work` turned that case's bind source into an empty
+root-owned directory and it printed `SKIP … is not a bind source this machine's daemon resolves` in every promotion
+run. The work root is now one short directory under `/var/tmp` that both namespaces name, the arithmetic above is
+recomputed there, and the paragraphs in this section describe what was decided here: the cap is what decides the work
+root's length, and it still is.
 
 **The tree's git dirs are that rule's second and third paths, and a linked worktree is where it bites.** A worktree's
 `.git` is a 107-byte pointer file, `gitdir: <common>/worktrees/<name>`, so mounting the tree brings the pointer and not
