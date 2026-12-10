@@ -22,10 +22,11 @@
 # be a green run over a build that never happened, and a `FAIL` is what `scripts/deploy.sh --with-gate` records as a candidate the
 # gate refused — in the report and on the app's update screen, about a tree nobody refused.
 #
-# Nine phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
-# cargo test, `cargo test --test schema_previous` (the expand/contract rule), `case_gate_quick` (the worker
-# gate's own contract — its names, its refusals, its footer, and one real run of it), `case_gate_cleanup` (the
-# cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
+# Ten phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
+# scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
+# whichever one last left a dist behind), cargo test, `cargo test --test schema_previous` (the expand/contract rule),
+# `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one real run of it),
+# `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
 # heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
 # scripts/build.sh (which runs scripts/build-web.sh and scripts/check-static.sh),
 # scripts/check-embed.sh, then serve: dist/<host-triple>/holosmith on a random port with a temp
@@ -15153,7 +15154,7 @@ stop_peer() {
 case_gate_quick() {
   local name=case_gate_quick root="$repo_root/target/verify-gate-quick-$$"
   local bin="$root/bin" out="$root/out" err="$root/err" rc expected total footer label file
-  local pinned_rust pinned_line off_version
+  local pinned_rust pinned_line off_version web_line lib_line
   rm -rf "$root"
   mkdir -p "$bin"
 
@@ -15230,13 +15231,26 @@ SHIM
   esac
   assertions=$((assertions + 1))
 
-  # 6. One real run: the four phases are named in the output and the footer counts one binary of `total`.
+  # 6. One real run: the phases are named in the output and the footer counts one binary of `total`. The `web` phase is
+  # asserted by its **order** rather than by its label alone, because the order is the whole fact it exists for: an app
+  # rebuilt after the tests that assert it would leave them staring at whatever `web/dist` was there. Either spelling of
+  # the label is a fact about this tree and both must sit above `ok lib:` — `ok web:` when `web/dist` exists (the run
+  # reconciles the app), `SKIP web:` when it does not (a tree with no app serves a placeholder on purpose, and the
+  # `build` phase later in this run is what produces one; the next run of this gate in a built tree measures the other
+  # half). So the loop below keeps the four unconditional labels and the phase's own line is checked separately.
   rc=0
   "$repo_root/scripts/gate-quick.sh" config_cli >"$out" 2>"$err" || rc=$?
   check "$name/real/exit" 0 "$rc"
   for label in fmt clippy lib config_cli; do
     present "ok $label:" "$out" "$name/real/ok/$label"
   done
+  web_line="$(awk '/^(ok|SKIP) web:/ { print NR; exit }' "$out")"
+  lib_line="$(awk '/^ok lib:/ { print NR; exit }' "$out")"
+  if [ -z "$web_line" ] || [ -z "$lib_line" ] || [ "$web_line" -ge "$lib_line" ]; then
+    fail "$name/real/web-before-lib" \
+      "the web phase is not above the lib phase (web ${web_line:-absent}, lib ${lib_line:-absent}); the run's own output is $out"
+  fi
+  assertions=$((assertions + 1))
   footer="$(tail -n 1 "$out")"
   case "$footer" in
     *", lib + config_cli (1 of $total test binaries run) - the tree is not proven; the parent runs scripts/verify.sh.") ;;
@@ -15763,14 +15777,37 @@ fi
 
 run_phase fmt "${GATE_FMT[@]}"
 run_phase clippy "${GATE_CLIPPY[@]}"
-# The embedded-app assertions in `web.rs` carry a `HOLOSMITH_REQUIRE_WEB=1` arm — a placeholder build is legal
-# (ADR-0007), so the tests cannot assert a real app unless a build says one exists. Setting it for this one phase,
-# when a build is present, is what makes those assertions bite in the gate rather than pass vacuously (`case_pwa` is
-# the measurement that matters, but a test that cannot fail is worse than no test — the gate rule).
+# The app the `test` phase asserts must be one **this run** built. `gate_web_present` is a presence test over a
+# git-ignored directory: `web/dist` is the artifact of whatever last wrote it — a previous run's `build` phase, or a
+# checkout someone promoted from — so a run that asked only "is there an app?" asserted one from before the change under
+# test, and because this phase is ahead of `build` every change under `web/` was refused until something rebuilt
+# `web/dist` by hand. The `web` phase is that rebuild, so the arm below holds by construction rather than by the
+# caller's last build. What it adds to a run is one `scripts/build-web.sh` — a stamp-guarded `npm ci`, `npm test`, then
+# Vite — and moving the rewrite of `web/dist` the `build` phase already did earlier in the same run; it adds no
+# recompile, because `build.rs` reruns on that directory's mtime and the `build` phase rewrote it either way.
+#
+# The `HOLOSMITH_REQUIRE_WEB=1` arm is what makes `web.rs`'s embedded-app assertions bite rather than pass vacuously —
+# a placeholder build is legal (ADR-0007), so the tests cannot assert a real app unless a build says one exists
+# (`case_pwa` is the measurement that matters, but a test that cannot fail is worse than no test — the gate rule).
 #
 # It is **scoped to this invocation** rather than exported: `scripts/check-embed.sh`'s second case builds with
 # `web/dist` removed and *requires* the placeholder, so an exported variable would fail the `embed` phase. The gate
 # found that, which is the reason this comment exists.
+#
+# A tree with no `web/dist` keeps the arm unset and prints the SKIP instead: it serves a placeholder on purpose, and the
+# `build` phase below is what produces the app `embed` and `serve` then measure. `--no-build` does not run this phase:
+# it promises the artifact is already in `dist/`, and the serve phase compares that artifact against the `web/dist` it
+# was built from, so rebuilding the app here would make the comparison red about the artifact and not about the tree.
+#
+# Nothing asserts this script's own phase order — `case_gate_quick` asserts the worker gate's — so `ok web:` above
+# `== test ==` in this run's log is what shows this half.
+if [ "$build" -eq 0 ]; then
+  printf 'SKIP web: --no-build keeps the artifact in dist/, and the app its serve phase compares is the web/dist that artifact was built from, so this phase does not move it\n'
+elif gate_web_present; then
+  run_phase web "${GATE_WEB[@]}"
+else
+  printf 'SKIP web: no web/dist/index.html, so there is no app to rebuild (a tree without one serves a placeholder on purpose)\n'
+fi
 if gate_web_present; then
   HOLOSMITH_REQUIRE_WEB=1 run_phase test cargo test
 else

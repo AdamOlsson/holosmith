@@ -63,10 +63,11 @@ One command proves the tree:
 scripts/verify.sh
 ```
 
-It takes 1149 s, about nineteen minutes, on this host once `target/` is warm — 619 s of it the serve phase, and a
-fifth of it `case_server_images`, which builds the three images — and a cold worktree with an empty `target/` adds the
-compile: the release build alone, from an empty `target/` in this tree, was 2 m 17 s, a second measurement here and not
-part of that run. What the image cases cost is the machine's layer cache, not the tags `case_server_images` removes:
+It takes 1149 s, about nineteen minutes, on this host once `target/` is warm — the run recorded in `docs/gate.md`, which
+predates the `web` phase that adds one `scripts/build-web.sh` and not a second recompile — 619 s of it the serve phase,
+and a fifth of it `case_server_images`, which builds the three images — and a cold worktree with an empty `target/` adds
+the compile: the release build alone, from an empty `target/` in this tree, was 2 m 17 s, a second measurement here and
+not part of that run. What the image cases cost is the machine's layer cache, not the tags `case_server_images` removes:
 a removal leaves the cache intact, and the three label-only build arguments sit below every `RUN` — a changed git tag
 or a rebuilt binary used to bust every one of them, for values nothing above `LABEL` reads (ADR-0115). But a `RUN` the
 cache cannot answer is a `RUN` that runs again, and the run above shows both answers: the base's two `RUN`s re-ran
@@ -87,7 +88,8 @@ cargo test
 ```
 
 A worker runs none of that block. `scripts/gate-quick.sh <test-binary>...` runs `cargo fmt --check`,
-`cargo clippy --all-targets -- -D warnings`, `cargo test --lib`, and only the integration binaries you
+`cargo clippy --all-targets -- -D warnings`, `scripts/build-web.sh` when `web/dist` is present (the `web` phase: the
+app the unit tests assert is one this run built), `cargo test --lib`, and only the integration binaries you
 name; `--list` prints their names. Name every binary whose module you touched, and if your change names
 none, run `--lib-only` and say so in your report. The footer counts the binaries that did not run —
 `<n> of <total> test binaries run` — so an under-named change is visible in the run's own last line.
@@ -115,10 +117,13 @@ could not fetch a source it pins — the case prints `UNREACHABLE <case>` at col
 one is a host that did not answer and not a red tree: a `FAIL` there would make a promotion record a gate refusal
 nobody made, which is why `scripts/deploy.sh`'s images phase answers 4 as well (ADR-0134).
 
-`scripts/verify.sh` runs those three, then `scripts/build.sh` (which builds the web app and checks what
-the artifact ships), `scripts/check-embed.sh`, and a boot of `dist/<host-triple>/holosmith` — the
-artifact the `build` phase just produced, never `target/debug`. What that boot measures about a session's
-terminal is the real thing and not a stub's: a container's pty on this machine's daemon, driven through the pane's own
+`scripts/verify.sh` runs those three — after a `web` phase that runs `scripts/build-web.sh` when `web/dist` is
+present, so the arm asserting the embedded app asserts one this run built and not one a previous run or a promoting
+checkout left behind, and that prints a `SKIP` naming the reason when the tree carries no app — then `scripts/build.sh`
+(which builds the web app again and checks what the artifact ships), `scripts/check-embed.sh`, and a boot of
+`dist/<host-triple>/holosmith` — the artifact the `build` phase just produced, never `target/debug`. What that boot
+measures about a session's terminal is the real thing and not a stub's: a container's pty on this machine's daemon,
+driven through the pane's own
 WebSocket with a stand-in `pi` that runs what is typed at it — a typed command and the answer it computes, a resize
 read back with `stty size` through the pty, a reconnect's replay of the recorded screen, two panes at two widths and
 the grid that follows them, and the screen an evicted session still hands a pane before closing it
