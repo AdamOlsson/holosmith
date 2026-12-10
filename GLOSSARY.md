@@ -1261,11 +1261,11 @@ The ending for a gate that reached **no verdict about the tree** — the report'
 nothing was promoted, and what is wrong is the machine or the run rather than a file to change. The gate's own statuses
 that end it are 2 (the wrapper refused to start), 125 (`docker run` failed), 126 and 127 (a command in the container
 missing or not executable), 137 (the kernel killed it) and any status none of the map names; and beside those, **4**,
-which is a build that could not fetch a source it pins: the two recipes download the musl cross toolchains from
-`musl.cc` while the image builds, so that host being away is an image phase failing with 4, `scripts/verify.sh`
-printing `UNREACHABLE <case>` and exiting 4, and this ending here — the one status the run **forwards** rather than
-folding into 2. A `SKIP` is not it: a skipped case leaves the gate green, and this one measured nothing at all
-(ADR-0111). The other two endings are **verified** (the gate's 0) and **refused** (its 1).
+which is a build that could not fetch a source it pins: `docker/Dockerfile` downloads the musl cross toolchain from
+`musl.cc` and the base recipe installs pi from npm's registry while the image builds, so a host that is away is an image
+phase failing with 4, `scripts/verify.sh` printing `UNREACHABLE <case>` and exiting 4, and this ending here — the one
+status the run **forwards** rather than folding into 2. A `SKIP` is not it: a skipped case leaves the gate green, and
+this one measured nothing at all (ADR-0111, ADR-0167). The other two endings are **verified** (the gate's 0) and **refused** (its 1).
 _Avoid_: Refused (a verdict about the tree), failed, skipped, unverified (the adjective this noun is not)
 
 **Prune**:

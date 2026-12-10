@@ -17,10 +17,11 @@
 # set when it does not, and **3 is its answer, not a phase's** — no phase ran.
 #
 # A case that cannot measure what it is about stops the run with **4** and a `UNREACHABLE <case>` line, never with a
-# `FAIL` and never with a `SKIP`: the source a build fetches did not answer (`https://musl.cc/`, for the pinned
-# cross toolchains), so the images were never built and nothing about the tree was measured (ADR-0111). A `SKIP` would
-# be a green run over a build that never happened, and a `FAIL` is what `scripts/deploy.sh --with-gate` records as a candidate the
-# gate refused — in the report and on the app's update screen, about a tree nobody refused.
+# `FAIL` and never with a `SKIP`: the source a build fetches did not answer — the musl cross toolchain at
+# `https://musl.cc/`, or the base recipe's pi install at npm's registry — so the images were never built and nothing
+# about the tree was measured (ADR-0111). A `SKIP` would be a green run over a build that never happened, and a `FAIL`
+# is what `scripts/deploy.sh --with-gate` records as a candidate the gate refused — in the report and on the app's
+# update screen, about a tree nobody refused.
 #
 # Ten phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
 # scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
@@ -92,9 +93,11 @@
 # does finish stops the idle sessions with reason `server_restart`; `case_drain_restart`: the row an expired drain
 # and a `kill -9` left `running` comes back `idle · interrupted`, and the new process is not draining), the two
 # product images' own build against the daemon and — with no daemon and no network at all — the one failure that is
-# not a verdict about the tree
+# not a verdict about the tree, once per pinned fetch
 # (`case_server_images`; `case_image_fetch`: a `docker` stand-in whose `build` prints musl.cc gone, so the deploy must
-# answer 4, name the fetch and tag nothing), the smoke run in five arms and with
+# answer 4, name the fetch and tag nothing; `case_base_image_fetch`: the base recipe's own npm install against a
+# registry that does not answer, which must answer 4 and name **that** host, and the same install rejected with
+# `ETARGET`, which must stay 1), the smoke run in five arms and with
 # no skip (`case_smoke`: the artifact's own `container fake-pi --version` answering the pin, a `docker` stand-in that
 # refuses the smoke image and must be exit 1 with the smoke config on disk, a `--binary` that is not this machine's
 # build and must be exit 2 before anything is started, the script's judgement over three synthetic session logs, and
@@ -340,6 +343,11 @@ fail() {
   exit 1
 }
 
+# The code an image build answers when a **pinned fetch did not answer**, and so the code a case whose build could not
+# fetch ends the run with. 0 is a pass, 1 a tree nobody passed, 2 a gate invoked wrongly, 3
+# `scripts/check-crate-set.sh`'s stale image (`images::FETCH_UNANSWERED`).
+fetch_unanswered=4
+
 # unreachable <case> [detail]: a case that could not measure because a source a build fetches did not answer.
 #
 # **4, not 1 and not a `SKIP`.** `fail` would exit 1, which every caller reads as "the tree is not proven" — and
@@ -353,7 +361,27 @@ unreachable() {
   local name="$1" detail="${2:-}"
   printf 'UNREACHABLE %s\n' "$name" >&2
   [ -z "$detail" ] || printf '            %s\n' "$detail" >&2
-  exit 4
+  exit "$fetch_unanswered"
+}
+
+# run_build <case> <log> <command ...>: run a command whose ending a case is about to judge, with the one ending that
+# is not the case's.
+#
+# The status is the command's own and the case still fails on it — **except 4**, which is an image build whose pinned
+# fetch did not answer: nothing was built, so the case measured nothing, and `unreachable` says that in the run's own
+# words and exits 4. That rule lives here rather than in each case because every case that builds an image meets the same
+# fact, and a case that forgot the arm would record a host that was away as a tree that failed — which is the defect
+# ADR-0111 exists for, one recipe further in (ADR-0167). The last two lines of <log> are the marker's detail; the whole
+# log stays where the case put it.
+run_build() {
+  local case_name="$1" log="$2"
+  shift 2
+  local status=0
+  "$@" >"$log" 2>&1 || status=$?
+  if [ "$status" -eq "$fetch_unanswered" ]; then
+    unreachable "$case_name" "$(tail -2 "$log")"
+  fi
+  return "$status"
 }
 
 # A phase, named in the assertion it fails under, so a broken build says FAIL build/failed.
@@ -628,6 +656,7 @@ serve_cases=(
   case_disk_floor
   case_disk_quota
   case_image_fetch
+  case_base_image_fetch
   case_server_images
   case_project_image
   case_project_image_failure
@@ -7173,6 +7202,70 @@ SHIM
   chmod 0755 "$dir/docker"
 }
 
+# fake_pinned_package_fetch <bin dir>: the `docker` the base recipe's **pinned npm install** is measured through — the
+# architecture question answered, every `image inspect` refused so a `--force` build is the one measured, and a `build`
+# whose output is the shape BuildKit prints when that recipe's pi install fails.
+#
+# `HS_FETCH_ARM` is which failure, and `HS_PIN_PI` is the version the printed instruction names, so the log carries the
+# version the build was handed rather than a copy of `pins/pi.txt` typed into this script:
+#
+#   registry  npm's own code for a request that never got an answer (`EAI_AGAIN`), which is a host that is away.
+#   version   npm answering for the pinned version with `ETARGET`, which is a recipe or a pin that is wrong.
+#
+# Both end at exit 1, which is why the signature cannot be the status: npm answers 1 for every failure it reports.
+fake_pinned_package_fetch() {
+  local dir="$1"
+  mkdir -p "$dir" || fail "fake_pinned_package_fetch/mkdir" "could not create $dir"
+  cat >"$dir/docker" <<'SHIM'
+#!/bin/sh
+if [ "${1:-}" = "-H" ]; then shift 2; fi
+case "${1:-} ${2:-}" in
+  "version --format")
+    case "$(uname -m)" in
+      aarch64 | arm64) printf 'arm64\n' ;;
+      *) printf 'amd64\n' ;;
+    esac
+    ;;
+  "image inspect") exit 1 ;;
+  "build -t")
+    cat >/dev/null
+    install="npm install -g --omit=dev \"@earendil-works/pi-coding-agent@${HS_PIN_PI}\" && npm cache clean --force"
+    escaped="npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@${HS_PIN_PI}\\\" && npm cache clean --force"
+    case "${HS_FETCH_ARM:-registry}" in
+      version)
+        code=ETARGET
+        detail="npm error notarget No matching version found for @earendil-works/pi-coding-agent@${HS_PIN_PI}."
+        ;;
+      *)
+        code=EAI_AGAIN
+        detail="npm error network request to https://registry.npmjs.org/@earendil-works%2fpi-coding-agent failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org"
+        ;;
+    esac
+    printf '%s\n' \
+      "#4 [4/7] RUN ${install}" \
+      "#4 0.412 npm error code ${code}" \
+      "#4 0.412 ${detail}" \
+      '#4 0.412 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-01-01T00_00_00_000Z-debug-0.log' \
+      "#4 ERROR: process \"/bin/sh -c ${escaped}\" did not complete successfully: exit code: 1" \
+      '------' \
+      " > [4/7] RUN ${install}:" \
+      "0.412 npm error code ${code}" \
+      '------' \
+      'Dockerfile:73' \
+      '--------------------' \
+      '  72 |     # pi from npm at the pinned version, and then the npm cache cleaned away' \
+      '  73 | >>> RUN npm install -g --omit=dev "@earendil-works/pi-coding-agent@${HOLOSMITH_PI_VERSION}" \\' \
+      '  74 |       && npm cache clean --force' \
+      '--------------------' \
+      "ERROR: failed to build: failed to solve: process \"/bin/sh -c ${escaped}\" did not complete successfully: exit code: 1"
+    exit 1
+    ;;
+  *) exit 1 ;;
+esac
+SHIM
+  chmod 0755 "$dir/docker"
+}
+
 # the proof from the artifact: the worktree step is host git, so a create makes `.worktrees/<id>` on
 # branch `agent/<id>` from the repository's HEAD, records both on the row, and — because the *next* step is
 # the session's network, which runs `docker network create` against the socket this case answers
@@ -9874,14 +9967,15 @@ case_disk_quota() {
   start_serve
 }
 
-# The one image-build failure that is not a verdict about the tree, measured with **no daemon and no network**.
+# An image-build failure that is not a verdict about the tree, measured with **no daemon and no network**.
 #
-# Both recipes fetch their pinned musl cross toolchains from musl.cc while the image builds, so a minute of that host being
-# away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 — and `scripts/deploy.sh` turns
+# `docker/Dockerfile` fetches its pinned musl cross toolchain from musl.cc while the image builds, so a minute of that host
+# being away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 — and `scripts/deploy.sh` turns
 # exit 1 into a run that failed, so the report and the app's update screen say the gate refused a candidate nobody
-# refused. The classification lives where the build's log is (`images::fetch_did_not_answer`), the code is an image
-# build's (`images::FETCH_UNANSWERED`, 4), and this case measures the facts that make them worth having through a
-# `docker` stand-in whose `build` prints musl.cc gone:
+# refused. The classification lives where the build's log is (`images::unanswered_fetch`, one signature per pinned
+# download), the code is an image build's (`images::FETCH_UNANSWERED`, 4), and this case measures the facts that make them
+# worth having through a `docker` stand-in whose `build` prints musl.cc gone (ADR-0111; the base recipe's npm install is
+# `case_base_image_fetch`, ADR-0167):
 #
 #   exit      the run answers 4, not 1 — the code `unreachable` above and a promotion's `could not verify` are about.
 #   sentence  the image phase's line names the fetch, says the tree is not what failed, and says no new image was
@@ -9986,6 +10080,104 @@ case_image_fetch() {
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
+  rm -rf "$root"
+}
+
+# The base recipe's own pinned install, one recipe further in: `npm install -g --omit=dev
+# "@earendil-works/pi-coding-agent@<pins/pi.txt>"` reaches npm's registry while the image builds, so a registry that is
+# away is a build that never happened — `images::FETCH_UNANSWERED` again, the gate's own line again, and the sentence
+# naming **that** host and what it serves rather than musl.cc and a toolchain (ADR-0167).
+#
+# No daemon and no network: a `docker` stand-in answers the architecture question, refuses every `image inspect` so the
+# `--force` build is the one measured, and prints the shape BuildKit prints when that install fails. Two arms, and the
+# second is what keeps the first from excusing a broken recipe:
+#
+#   registry  the request never got an answer (`EAI_AGAIN`), so the verb answers **4**, the sentence names
+#             `registry.npmjs.org` and the pinned pi package and says the tree is not what is wrong, and the
+#             toolchain's host is nowhere in it — the signature is per fetch, and the wrong host in the sentence is
+#             what one signature for every fetch would produce.
+#   version   the registry answering for a pinned version it does not have (`ETARGET`): this tree's pin is wrong, so
+#             the same command answers **1** and its sentence is an ordinary failed build — the exit 4 above must never
+#             be an excuse for it.
+#
+# Nothing here needs python3 or a daemon, so nothing can skip it but a missing artifact.
+case_base_image_fetch() {
+  local name=case_base_image_fetch root="$repo_root/target/verify-base-fetch-$$"
+  local bin="$root/bin" pin version status said
+  rm -rf "$root"
+  mkdir -p "$bin" "$root/data" "$root/projects" || fail "$name/mkdir" "could not create $root"
+  pin="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
+  [ -n "$pin" ] || fail "$name/pin" "pins/pi.txt holds no version, so the stand-in's install names none"
+  version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
+  [ -n "$version" ] || fail "$name/version" "the artifact does not report a version"
+  # 0644, for `deploy_config`'s reason: a config a redirect writes under this shell's umask is 0664, which is not the
+  # file `scripts/deploy.sh` installs. `data_root` is this case's own, so the build's log and lock land under it.
+  printf 'owner = "%s"\nbackend = "stub"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "holosmith-base:%s"\nmin_free_gb = 1\n' \
+    "$owner" "$root/projects" "$root/data" "$version" >"$WORK/config-base-fetch.toml"
+  chmod 0644 "$WORK/config-base-fetch.toml"
+  fake_pinned_package_fetch "$bin"
+  export HS_PIN_PI="$pin"
+
+  # 1. A registry that did not answer: the code, and the sentence naming the right host.
+  export HS_FETCH_ARM=registry
+  status=0
+  PATH="$bin:$PATH" "$artifact" --config "$WORK/config-base-fetch.toml" image build --base --force \
+    >"$WORK/$name.registry.log" 2>&1 || status=$?
+  check "$name/registry/exit" 4 "$status"
+  said="$(cat "$WORK/$name.registry.log")"
+  for needle in 'registry.npmjs.org' 'the pinned pi package' 'did not answer' \
+    'not a recipe or a tree that is wrong' "no new image was tagged holosmith-base:$version"; do
+    case "$said" in
+      *"$needle"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/registry/sentence" "the failure does not name '$needle': $said" ;;
+    esac
+  done
+  # The other fetch's host is not named: a sentence carrying both would be one signature for every fetch, and an
+  # operator reading a failed base build would be pointed at a host that recipe never reaches.
+  case "$said" in
+    *musl.cc*) fail "$name/registry/host" "the registry's failure names the toolchain's host: $said" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  # The build kept its log under the data root this case's config names, which is where the sentence points, and the
+  # log carries npm's own classification — the fact the signature is anchored on, and the one the sentence has no room
+  # for: its tail is the build's last line.
+  [ -f "$root/data/images/holosmith-base.log" ] ||
+    fail "$name/registry/log" "the build kept no log under $root/data/images: $said"
+  assertions=$((assertions + 1))
+  grep -q 'npm error code EAI_AGAIN' "$root/data/images/holosmith-base.log" ||
+    fail "$name/registry/code" \
+      "the build's log does not carry npm's own code for the request: $(tail -5 "$root/data/images/holosmith-base.log")"
+  assertions=$((assertions + 1))
+
+  # 2. The registry answering for a version it does not have: the tree's own pin, and the same command answers 1.
+  export HS_FETCH_ARM=version
+  status=0
+  PATH="$bin:$PATH" "$artifact" --config "$WORK/config-base-fetch.toml" image build --base --force \
+    >"$WORK/$name.version.log" 2>&1 || status=$?
+  check "$name/version/exit" 1 "$status"
+  said="$(cat "$WORK/$name.version.log")"
+  for needle in 'no new image was tagged' "holosmith-base:$version"; do
+    case "$said" in
+      *"$needle"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/version/sentence" "the failure does not name '$needle': $said" ;;
+    esac
+  done
+  grep -q 'npm error code ETARGET' "$root/data/images/holosmith-base.log" ||
+    fail "$name/version/code" \
+      "the build's log does not carry npm's own code for the rejection: $(tail -5 "$root/data/images/holosmith-base.log")"
+  assertions=$((assertions + 1))
+  case "$said" in
+    *'did not answer'*)
+      fail "$name/version/excused" \
+        "a version the registry does not have is reported as a host that did not answer: $said"
+      ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+
+  printf '%s: exit 4 for a registry that did not answer, exit 1 for a pin it does not have, no daemon and no network\n' \
+    "$name"
+
+  unset HS_FETCH_ARM HS_PIN_PI
   rm -rf "$root"
 }
 
@@ -10095,15 +10287,12 @@ case_server_images() {
   images_config "$WORK/config-images.toml" "$control" "$version" "$root/data"
 
   # ---- the build half: `image build --product`, the verb `scripts/deploy.sh`'s images phase runs ----------------
+  # A `4` — a pinned fetch that did not answer, so nothing was built — is the run's answer rather than this case's, and
+  # `run_build` is where that arm is for every case that builds an image. The classification itself is measured with no
+  # daemon and no network by `case_image_fetch` and `case_base_image_fetch`.
   status=0
-  "$artifact" --config "$WORK/config-images.toml" image build --product \
-    >"$WORK/$name.build.out" 2>&1 || status=$?
-  # `4` is the build's own answer for a pinned musl.cc fetch that did not answer: nothing was built, so this case
-  # measured nothing and says so with its own marker and code instead of failing a tree that is not at fault. The
-  # classification itself is measured with no daemon and no network by `case_image_fetch`.
-  if [ "$status" -eq 4 ]; then
-    unreachable "$name" "the image build could not fetch the musl toolchains (exit 4), so no image was built: $(tail -2 "$WORK/$name.build.out")"
-  fi
+  run_build "$name" "$WORK/$name.build.out" \
+    "$artifact" --config "$WORK/config-images.toml" image build --product || status=$?
   [ "$status" -eq 0 ] ||
     fail "$name/build/exit" "image build --product exited $status: $(tail -20 "$WORK/$name.build.out")"
   assertions=$((assertions + 1))
@@ -10615,24 +10804,24 @@ SHIM
   # without `data_root` in that file it would lock and log under the machine's real data root instead.
   rm -f "$data/images/hs-recipe.log"
   status=0
-  "$artifact" image build recipe --config "$WORK/config-project-image.toml" \
-    >"$WORK/$name.verb.out" 2>"$WORK/$name.verb.err" || status=$?
+  run_build "$name/verb" "$WORK/$name.verb.log" \
+    "$artifact" image build recipe --config "$WORK/config-project-image.toml" || status=$?
   [ "$status" -eq 0 ] ||
-    fail "$name/verb/exit" "image build exited $status: $(cat "$WORK/$name.verb.err")"
+    fail "$name/verb/exit" "image build exited $status: $(cat "$WORK/$name.verb.log")"
   assertions=$((assertions + 1))
-  grep -q 'already there' "$WORK/$name.verb.out" ||
-    fail "$name/verb/idempotent" "image build did not say the tag was already there: $(cat "$WORK/$name.verb.out")"
+  grep -q 'already there' "$WORK/$name.verb.log" ||
+    fail "$name/verb/idempotent" "image build did not say the tag was already there: $(cat "$WORK/$name.verb.log")"
   assertions=$((assertions + 1))
   [ "$(docker image inspect --format '{{.Created}}' "$(project_image_tag)" 2>/dev/null)" = "$created" ] ||
     fail "$name/verb/rebuilt" "image build rebuilt a tag the digest says is current"
   assertions=$((assertions + 1))
   status=0
-  "$artifact" image build recipe --force --config "$WORK/config-project-image.toml" \
-    >"$WORK/$name.force.out" 2>"$WORK/$name.force.err" || status=$?
+  run_build "$name/force" "$WORK/$name.force.log" \
+    "$artifact" image build recipe --force --config "$WORK/config-project-image.toml" || status=$?
   [ "$status" -eq 0 ] ||
-    fail "$name/force/exit" "image build --force exited $status: $(cat "$WORK/$name.force.err")"
-  grep -q '^built hs-recipe:' "$WORK/$name.force.out" ||
-    fail "$name/force/sentence" "--force did not build the project's image: $(cat "$WORK/$name.force.out")"
+    fail "$name/force/exit" "image build --force exited $status: $(cat "$WORK/$name.force.log")"
+  grep -q '^built hs-recipe:' "$WORK/$name.force.log" ||
+    fail "$name/force/sentence" "--force did not build the project's image: $(cat "$WORK/$name.force.log")"
   assertions=$((assertions + 1))
   [ -f "$data/images/hs-recipe.log" ] ||
     fail "$name/verb/log" \
@@ -10847,28 +11036,31 @@ case_base_image_lazy() {
   # proves the verb read `data_root` out of the config it was handed rather than the machine's default.
   created="$(docker image inspect --format '{{.Created}}' "$base" 2>/dev/null)"
   [ -n "$created" ] || fail "$name/base/inspect" "$base could not be inspected"
+  # Both verb arms go through `run_build`: a base whose own `RUN`s could not be answered — the apt line and pi's npm
+  # install are this recipe's network work — is a run that measured nothing rather than this case's failure, and the
+  # reported shape of that defect was exactly the `--force` arm below answering 4 and being read as a tree (ADR-0167).
   status=0
-  "$artifact" image build --base --config "$WORK/config-base-lazy.toml" \
-    >"$WORK/$name.base.out" 2>"$WORK/$name.base.err" || status=$?
+  run_build "$name/base" "$WORK/$name.base.log" \
+    "$artifact" image build --base --config "$WORK/config-base-lazy.toml" || status=$?
   [ "$status" -eq 0 ] ||
-    fail "$name/base/exit" "image build --base exited $status: $(cat "$WORK/$name.base.err")"
+    fail "$name/base/exit" "image build --base exited $status: $(cat "$WORK/$name.base.log")"
   assertions=$((assertions + 1))
-  grep -q 'already there' "$WORK/$name.base.out" ||
+  grep -q 'already there' "$WORK/$name.base.log" ||
     fail "$name/base/idempotent" \
-      "image build --base did not say the tag was already there: $(cat "$WORK/$name.base.out")"
+      "image build --base did not say the tag was already there: $(cat "$WORK/$name.base.log")"
   assertions=$((assertions + 1))
   [ "$(docker image inspect --format '{{.Created}}' "$base" 2>/dev/null)" = "$created" ] ||
     fail "$name/base/rebuilt" "image build --base rebuilt a tag the existence check says is current"
   assertions=$((assertions + 1))
   rm -f "$data/images/holosmith-base.log"
   status=0
-  "$artifact" image build --base --force --config "$WORK/config-base-lazy.toml" \
-    >"$WORK/$name.base-force.out" 2>"$WORK/$name.base-force.err" || status=$?
+  run_build "$name/base/force" "$WORK/$name.base-force.log" \
+    "$artifact" image build --base --force --config "$WORK/config-base-lazy.toml" || status=$?
   [ "$status" -eq 0 ] ||
-    fail "$name/base/force/exit" "image build --base --force exited $status: $(cat "$WORK/$name.base-force.err")"
-  grep -q '^built holosmith-base:' "$WORK/$name.base-force.out" ||
+    fail "$name/base/force/exit" "image build --base --force exited $status: $(cat "$WORK/$name.base-force.log")"
+  grep -q '^built holosmith-base:' "$WORK/$name.base-force.log" ||
     fail "$name/base/force/sentence" \
-      "--force did not build the base image: $(cat "$WORK/$name.base-force.out")"
+      "--force did not build the base image: $(cat "$WORK/$name.base-force.log")"
   assertions=$((assertions + 1))
   forced="$(docker image inspect --format '{{.Created}}' "$base" 2>/dev/null)"
   [ "$forced" != "$created" ] ||

@@ -18,8 +18,9 @@
 //! nothing was built; `run`'s answer is the command's own stdout, so the `docker run` line it used goes to stderr
 //! beside the build's progress. A failed build exits 1 with the sentence on stderr — the tail of what the daemon said,
 //! and the path of the whole log — except a build whose pinned fetch did not answer, which exits 4: that one is a host
-//! that could not reach musl.cc rather than a recipe that will not build, and the code is what a deploy's image
-//! step and `scripts/verify.sh`'s `UNREACHABLE` already answer (ADR-0111). Every other refusal is exit 2 and one
+//! that could not reach a pinned source — the musl cross toolchain at `musl.cc`, or the base recipe's pi install at npm's
+//! registry — rather than a recipe that will not build, and the code is what a deploy's image step and
+//! `scripts/verify.sh`'s `UNREACHABLE` already answer (ADR-0111). Every other refusal is exit 2 and one
 //! sentence — the code every verb uses for "this cannot run here" — and `run` exits with its command's own status.
 
 use std::path::PathBuf;
@@ -296,7 +297,7 @@ fn exit_of(status: std::process::ExitStatus) -> ExitCode {
 /// A build that failed is neither verb's refusal — nothing about the invocation was wrong — so it keeps `build`'s
 /// two codes rather than becoming 2.
 fn build_failed(verb: &str, error: &BuildError) -> ExitCode {
-    if error.fetch_did_not_answer {
+    if error.fetch.is_some() {
         // The tree was never judged: a pinned fetch that did not answer is the same fact `scripts/deploy.sh`'s
         // images phase forwards as 4, and a caller that read it as 1 would record a refusal nobody made (ADR-0111).
         eprintln!("holosmith: image {verb}: {}", error.sentence);
@@ -483,7 +484,7 @@ mod products {
     }
 
     /// A build whose **pinned fetch did not answer** keeps `deploy`'s exit 4 rather than `build`'s 1: that one is a
-    /// host that could not reach the toolchain's mirror, not a recipe that will not build, and a caller that read it
+    /// host that could not reach a pinned source, not a recipe that will not build, and a caller that read it
     /// as 1 would record a refusal nobody made (ADR-0111). The classification is [`images::BuildError`]'s and the code
     /// is this verb's shared with `image build`, so one test pins the pair together.
     #[test]
@@ -503,12 +504,20 @@ mod products {
                 _args: &[String],
                 _log: Option<&Path>,
             ) -> Result<Log, String> {
-                // The two facts a fetch that did not answer leaves: the host's name, and BuildKit's last line naming
-                // curl's status (28 is its timeout).
+                // The three facts a fetch that did not answer leaves: the host's name, the instruction the build
+                // stopped at, and BuildKit's last line naming curl's status (28 is its timeout). The classification
+                // reads all three — the host and the instruction are what tie the log to *this* download (ADR-0167).
                 Ok(Log {
                     success: false,
-                    text: "#4 [2/6] RUN curl -fsSL https://musl.cc/toolchain.tgz\n#4 ERROR: process did not \
-                           complete successfully: exit code: 28"
+                    text: "#4 [2/6] RUN curl -fsSL https://musl.cc/x86_64-linux-musl-cross.tgz\n\
+                           #4 ERROR: process \"/bin/sh -c curl -fsSL https://musl.cc/x86_64-linux-musl-cross.tgz\" did \
+                           not complete successfully: exit code: 28\n\
+                           --------\n\
+                            > [2/6] RUN curl -fsSL https://musl.cc/x86_64-linux-musl-cross.tgz:\n\
+                           0.512 curl: (28) Connection timed out after 300000 milliseconds\n\
+                           --------\n\
+                           ERROR: failed to build: failed to solve: process \"/bin/sh -c curl -fsSL \
+                           https://musl.cc/x86_64-linux-musl-cross.tgz\" did not complete successfully: exit code: 28"
                         .to_string(),
                 })
             }

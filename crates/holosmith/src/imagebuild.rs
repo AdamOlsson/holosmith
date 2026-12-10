@@ -348,7 +348,7 @@ fn project_image(
                 images::failure(tag, &text),
                 images::log_clause(Some(&log))
             ),
-            fetch_did_not_answer: images::fetch_did_not_answer(&text),
+            fetch: images::unanswered_fetch(&text),
         }),
     }
 }

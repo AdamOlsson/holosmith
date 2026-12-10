@@ -41,8 +41,9 @@ use crate::docker::Docker;
 use crate::progress::Progress;
 use crate::version::VersionInfo;
 
-/// The exit code a build answers when a **pinned fetch did not answer** — musl.cc unreachable while an image is
-/// built — rather than a recipe that will not build.
+/// The exit code a build answers when a **pinned fetch did not answer** — the musl cross toolchain unreachable at
+/// `musl.cc`, or the base recipe's pi install unreachable at npm's registry, while an image is built — rather than a
+/// recipe that will not build.
 ///
 /// `4`, because 0, 1, 2 and 3 are spoken for: 1 is a build that failed, 2 is a gate invoked wrongly, and 3 is
 /// `scripts/check-crate-set.sh`'s stale image. The code exists so that a caller can tell an outage from a verdict:
@@ -84,6 +85,13 @@ pub const BINARY_IN_IMAGE: &str = "/usr/local/bin/holosmith";
 /// [`crate::projectimage::Build::arguments`]. The product recipes declare no such argument; the one argument a
 /// **product** build carries that no label writes is [`SUBAGENTS_ARG`].
 pub const RUST_IMAGE_ARG: &str = "HOLOSMITH_RUST_IMAGE";
+
+/// The pi version, as the base recipe's install step reads it and as an [`Expectation`] sends it.
+///
+/// One constant because two places spell it — the recipe's `ARG` line and the `--build-arg` pair — and a third spelling
+/// is a build handed an argument no instruction reads, or an instruction reading one nothing sent. Its value is
+/// [`crate::pins::pi_version`]'s, so `pins/pi.txt` stays the one copy of the version itself.
+pub const PI_ARG: &str = "HOLOSMITH_PI_VERSION";
 
 /// The delegation extension's version, as the base recipe's install step reads it.
 ///
@@ -334,7 +342,7 @@ impl Expectation {
         let mut arguments: Vec<(String, String)> = vec![
             ("HOLOSMITH_VERSION".to_string(), self.version.clone()),
             ("HOLOSMITH_GIT_TAG".to_string(), self.git_tag.clone()),
-            ("HOLOSMITH_PI_VERSION".to_string(), self.pi_version.clone()),
+            (PI_ARG.to_string(), self.pi_version.clone()),
             ("HOLOSMITH_BINARY_SHA256".to_string(), self.binary.clone()),
         ];
         if self.kind == Kind::Base {
@@ -792,22 +800,12 @@ pub fn log_clause(log: Option<&Path>) -> String {
 /// Empty input still answers usefully: a daemon that said nothing is a build that failed without a reason, and
 /// the sentence says so rather than starting with a colon.
 ///
-/// A log [`fetch_did_not_answer`] reads as a pinned download that never arrived gets its own sentence, with the host's
-/// name and the fact that the tree is not what failed — the words the images phase's exit 4 and the gate's own line are
-/// about (ADR-0111).
+/// A log [`unanswered_fetch`] reads as a pinned download that never arrived gets its own sentence, naming the host that
+/// download reaches and the fact that the tree is not what failed — the words the images phase's exit 4 and the gate's
+/// own line are about (ADR-0111).
 pub fn failure(image: &str, text: &str) -> String {
-    let layer = text
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("> "))
-        .map(|rest| rest.trim().trim_end_matches(':').to_string())
-        .filter(|layer| !layer.is_empty());
-    let instruction = text
-        .lines()
-        .find_map(|line| {
-            line.split_once(">>> ")
-                .map(|(_, rest)| rest.trim().to_string())
-        })
-        .filter(|instruction| !instruction.is_empty());
+    let layer = failing_layer(text).map(str::to_string);
+    let instruction = marked_instruction(text).map(str::to_string);
     let last = text
         .lines()
         .rev()
@@ -826,28 +824,171 @@ pub fn failure(image: &str, text: &str) -> String {
             "the build of {image} failed{at} and printed nothing, so no new image was tagged {image}"
         );
     }
-    if fetch_did_not_answer(text) {
+    if let Some(fetch) = unanswered_fetch(text) {
         return format!(
-            "the build of {image} failed{at} because a download it makes did not answer ({MUSL_HOST} serves the two \
-             pinned cross toolchains): this is a machine that could not reach that host and not a recipe or a tree \
-             that is wrong, and no new image was tagged {image} — run it again when that host answers: {last}"
+            "the build of {image} failed{at} because a download it makes did not answer ({} serves {}): this is a \
+             machine that could not reach that host and not a recipe or a tree that is wrong, and no new image was \
+             tagged {image} — run it again when that host answers: {last}",
+            fetch.host(),
+            fetch.serves()
         );
     }
     format!("the build of {image} failed{at}, and no new image was tagged {image}: {last}")
 }
 
-/// The host the recipes fetch their pinned toolchains from.
+/// The layer a failed build stopped in, from BuildKit's ` > [2/2] RUN …:` header and without its trailing colon.
+fn failing_layer(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("> "))
+        .map(|rest| rest.trim().trim_end_matches(':'))
+        .filter(|layer| !layer.is_empty())
+}
+
+/// The Dockerfile instruction BuildKit echoes for the step that failed, from its `   2 | >>> RUN …` line.
 ///
-/// It is what ties a build's log to *this* build's pinned downloads: an image whose own `curl` could not reach its
-/// own host is that image's failure, and reading it as this one's would excuse a broken recipe as an outage.
-const MUSL_HOST: &str = "musl.cc";
+/// A build's log carries one instruction twice — this line and the `process "/bin/sh -c …"` line beside it — and a build
+/// argument is its name in one of them and its value in the other. A signature reads this instruction, so what it matches
+/// on has to be a piece of text both spellings keep — see [`Fetch::instruction`].
+fn marked_instruction(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.split_once(">>> ").map(|(_, rest)| rest.trim()))
+        .filter(|instruction| !instruction.is_empty())
+}
+
+/// The instruction a failed build's log says it stopped at: the `>>>` line, else the layer header, else the process the
+/// daemon could not finish.
+///
+/// One function because [`failure`] prints it and [`unanswered_fetch`] reads it: a signature naming a different
+/// instruction than the sentence shows would be two readings of one log.
+fn failing_instruction(text: &str) -> Option<&str> {
+    marked_instruction(text)
+        .or_else(|| failing_layer(text))
+        .or_else(|| {
+            text.lines().rev().find_map(|line| {
+                line.split_once("process \"")
+                    .map(|(_, rest)| rest.trim())
+                    .filter(|process| !process.is_empty())
+            })
+        })
+}
+
+/// The pinned download an image build makes, one value per download.
+///
+/// A signature rather than a `bool`, because the facts that make a failed build *a host that did not answer* rather than
+/// *a tree nobody passed* are the download's own: the host it reaches, what that host serves — which is what a failure's
+/// sentence has to say, so one answer for every fetch would name the wrong host on half of them — and the instruction
+/// that spends it, which is what keeps a failure in another `RUN` from being excused as this one's (ADR-0111).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetch {
+    /// The musl cross toolchain `docker/Dockerfile` fetches while this repository's project image builds: `curl`,
+    /// retried, piped into `sha256sum -c -` (ADR-0120).
+    CrossToolchain,
+    /// pi, the base recipe's `npm install -g --omit=dev` of `@earendil-works/pi-coding-agent` at `pins/pi.txt`'s
+    /// version, which is the first `RUN` a registry that is away fails (ADR-0167).
+    Pi,
+}
+
+impl Fetch {
+    /// The host the download reaches, which a build's log has to name.
+    pub fn host(self) -> &'static str {
+        match self {
+            Fetch::CrossToolchain => "musl.cc",
+            Fetch::Pi => "registry.npmjs.org",
+        }
+    }
+
+    /// What that host serves, in the words a failed build's sentence says it in.
+    pub fn serves(self) -> &'static str {
+        match self {
+            Fetch::CrossToolchain => "the pinned musl cross toolchain",
+            Fetch::Pi => "the pinned pi package",
+        }
+    }
+
+    /// The words the instruction that spends the download carries in a build's log, and the half of the signature that
+    /// ties a failure to *this* download rather than to any other one that reached the same host.
+    ///
+    /// **The package's name and not its version**, because a build prints the install two ways: the echoed source line
+    /// keeps the recipe's `${HOLOSMITH_PI_VERSION}`, and the process line carries the version the daemon resolved. Both
+    /// keep the package's name, so the version is `pins/pi.txt`'s business ([`PI_ARG`] is how it arrives) and this is
+    /// what a signature can hold. `curl` is the same kind of marker for the toolchain's fetch: an image whose own
+    /// `curl` could not reach its own host is that image's failure, and its instruction is not this download's.
+    pub fn instruction(self) -> &'static str {
+        match self {
+            Fetch::CrossToolchain => "curl",
+            Fetch::Pi => PI_PACKAGE,
+        }
+    }
+
+    /// Every pinned download, in the order a failed log is read for one.
+    pub const ALL: [Fetch; 2] = [Fetch::CrossToolchain, Fetch::Pi];
+
+    /// Whether `text` is **this** download's signature: the host, the instruction that spends it, and the ending.
+    fn did_not_answer(self, text: &str) -> bool {
+        if !text.contains(self.host()) {
+            return false;
+        }
+        if !failing_instruction(text)
+            .is_some_and(|instruction| instruction.contains(self.instruction()))
+        {
+            return false;
+        }
+        match self {
+            Fetch::CrossToolchain => match final_exit_code(text) {
+                Some(code) => {
+                    CURL_DID_NOT_ANSWER.contains(&code)
+                        || (code == CURL_HTTP_ERROR && text.contains(CURL_DECLINED))
+                }
+                None => false,
+            },
+            // npm's status says only that npm failed — 1 is every failure it reports, a broken recipe's included — so
+            // the ending it classifies is its own `code` line. The status is still read, because the build's own ending
+            // is what ADR-0111 makes the anchor and never a diagnostic anywhere in the log.
+            Fetch::Pi => {
+                final_exit_code(text) == Some(NPM_FAILED)
+                    && npm_error_code(text).is_some_and(|code| NPM_DID_NOT_ANSWER.contains(&code))
+            }
+        }
+    }
+}
+
+/// The npm package pi's install names, and the one segment of the instruction both spellings a build prints keep.
+///
+/// The version is `pins/pi.txt`'s and is never written here — `tests/pin_single_source.rs` fails on a second copy of it
+/// — so the package's name is what a signature can hold; `tests/images.rs` holds it to the recipe and to the pin.
+const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent@";
+
+/// The exit status npm answers for every failure it reports: a broken recipe's, a version the registry does not have,
+/// and a registry that did not answer alike.
+///
+/// It is the anchor rather than the classification, which is why [`Fetch::Pi`]'s signature needs both it and npm's own
+/// code: `1` on its own is exactly what ADR-0111 refuses to read as an outage.
+const NPM_FAILED: u8 = 1;
+
+/// npm's own codes for a request that never got an answer: the name that did not resolve (`EAI_AGAIN`, `ENOTFOUND`),
+/// the wait that ran out (`ETIMEDOUT`), the connection that broke or was refused (`ECONNRESET`, `ECONNREFUSED`), and the
+/// registry declining (`E503`, npm's spelling of an HTTP 5xx).
+///
+/// These are **text** where curl's are statuses, and that is npm's shape rather than a choice: every npm failure ends the
+/// child at [`NPM_FAILED`]. The allowlist is also the exclusion list, and that is the point of it — `E404` and `ETARGET`
+/// (a package or version the registry does not have), `EUNSUPPORTEDPROTOCOL` and `EINTEGRITY` (a tarball that did not
+/// match its digest) are the tree's defects, and a caller that read them as an outage would excuse a broken recipe as a
+/// host being away.
+const NPM_DID_NOT_ANSWER: [&str; 6] = [
+    "EAI_AGAIN",
+    "ENOTFOUND",
+    "ETIMEDOUT",
+    "ECONNRESET",
+    "ECONNREFUSED",
+    "E503",
+];
 
 /// curl's own exit statuses for a transfer that never arrived: 6 the name, 7 the connection, 28 the wait, 35 the TLS
 /// handshake, 52 an empty reply, 56 a broken one.
 ///
-/// These are *statuses* rather than log text because [`fetch_did_not_answer`] reads the failing child's own code, which
-/// is the one fact in a build's log that cannot also be a retried attempt's: [`MUSL_HOST`]'s away time makes curl print
-/// a diagnostic and then carry on, so a fetch that retried and succeeded leaves `curl: (7) …` behind. A proxy refusal
+/// These are *statuses* rather than log text because [`unanswered_fetch`] reads the failing child's own code, which is
+/// the one fact in a build's log that cannot also be a retried attempt's: a host's away time makes curl print a
+/// diagnostic and then carry on, so a fetch that retried and succeeded leaves `curl: (7) …` behind. A proxy refusal
 /// (`5`) is absent: an image build here sets no proxy, so that ending cannot occur, and a fixture for it would invent a
 /// log shape.
 const CURL_DID_NOT_ANSWER: [u8; 6] = [6, 7, 28, 35, 52, 56];
@@ -864,36 +1005,54 @@ const CURL_HTTP_ERROR: u8 = 22;
 /// opposed to the recipe's.
 const CURL_DECLINED: &str = "returned error: 5";
 
-/// Whether a failed build's log says the **pinned fetch did not answer**, rather than that the tarball it got was not
-/// the one the recipe pinned or that anything the recipe compiles is wrong.
+/// Which pinned download a failed build's log says **did not answer**, if any.
 ///
-/// The recipes fetch both musl cross toolchains from musl.cc while the image builds (ADR-0111), so an image build is
-/// only as available as that host: a minute of it being away is a build that failed, and a gate that read that as a
-/// tree nobody passed would record a refusal nobody made. Two things have to be in the log at once — the host's name,
-/// and a final status that is [`CURL_DID_NOT_ANSWER`] — because either alone is a false positive: a compile error can
-/// quote a URL, and `curl` failing in an image is that image's own question.
+/// The builds this classifies reach two hosts while an image builds: `docker/Dockerfile` — this repository's own project
+/// recipe — fetches the musl cross toolchain from musl.cc, and the base product recipe installs pi from npm's registry
+/// (ADR-0167). An image build is only as available as those hosts, so a minute of either being away is a build that
+/// failed — and a gate that read that as a tree nobody passed would record a refusal nobody made (ADR-0111).
 ///
-/// **The status is the build's own, read from its last line, and never a diagnostic anywhere in the log.**
-/// `Docker::run_captured` hands over every layer's stdout and stderr in one text, and `--retry-all-errors` makes a
-/// fetch that retried and then *succeeded* leave curl's diagnostics in it: a later layer that fails for a reason the
-/// tree owns — a compile error, a `COPY` of a file the archive does not carry, a crate the vendored set does not hold —
-/// would otherwise be excused as an outage, and a reproducible tree defect would go unreported while the host is flaky.
-/// A log whose final status is `exit code: 1` is the tree's, whatever a retried attempt printed earlier.
+/// **Three facts, and the last two are the fetch's own.** The log has to name the host the download reaches; the
+/// instruction the build stopped at has to be the one that spends that download; and the ending has to be that fetch's
+/// kind of ending. The first alone is a false positive — a compile error can quote a URL, and a project's own `npm ci`
+/// reaches the same registry — and the second alone is text any recipe carries.
 ///
-/// A **digest that did not match is a real defect** and is excluded even when a retried attempt printed a connection
+/// **A diagnostic anywhere in the log is never read.** Every layer's output arrives in one text, and both children print
+/// their away-diagnostics for attempts that then **succeeded**: curl's `--retry-all-errors` retries, and npm retries a
+/// request it could not complete. A later layer that fails for a reason the tree owns — a compile error, a `COPY` of a
+/// file the archive does not carry, a crate the vendored set does not hold — would otherwise be excused as an outage, and
+/// a reproducible tree defect would go unreported while a host is flaky. So the ending is read from the build's last
+/// status ([`final_exit_code`]) and, for npm, from the last `npm error code <CODE>` line, which is npm's own
+/// classification of the failure it reported.
+///
+/// **A digest that did not match is a real defect** and is excluded even when a retried attempt printed a connection
 /// error first: the bytes arrived and were not the pinned ones, which is what the pin is for.
-pub fn fetch_did_not_answer(text: &str) -> bool {
+pub fn unanswered_fetch(text: &str) -> Option<Fetch> {
     if text.contains("did NOT match") {
-        return false;
+        return None;
     }
-    if !text.contains(MUSL_HOST) {
-        return false;
-    }
-    match final_exit_code(text) {
-        Some(code) if CURL_DID_NOT_ANSWER.contains(&code) => true,
-        Some(CURL_HTTP_ERROR) => text.contains(CURL_DECLINED),
-        _ => false,
-    }
+    Fetch::ALL
+        .into_iter()
+        .find(|fetch| fetch.did_not_answer(text))
+}
+
+/// npm's own classification of the failure it reported: the `<CODE>` of the **last** `npm error code <CODE>` line, or
+/// its `npm ERR! code <CODE>` spelling before npm 9, with BuildKit's `#8 0.512 ` prefix read off first.
+///
+/// The last, for [`final_exit_code`]'s reason: a log is every layer's, so an earlier npm error in another layer is not
+/// what this build ended on. npm's retries are a `warn` and never a code, so an attempt npm performed and then survived
+/// leaves none behind.
+fn npm_error_code(text: &str) -> Option<&str> {
+    text.lines()
+        .filter_map(|line| {
+            let line = without_layer_prefix(line).unwrap_or(line).trim();
+            let rest = line
+                .strip_prefix("npm error code ")
+                .or_else(|| line.strip_prefix("npm ERR! code "))?;
+            let code = rest.trim();
+            (!code.is_empty()).then_some(code)
+        })
+        .next_back()
 }
 
 /// The marker both recipes print on stderr when a pinned fetch's certificate could not be verified, and the one phrase
@@ -981,13 +1140,14 @@ fn final_exit_code(text: &str) -> Option<u8> {
 /// **pinned fetch that did not answer** rather than the recipe or the tree.
 ///
 /// The second field is what an image build turns into [`FETCH_UNANSWERED`] — the deploy script's image phase and
-/// `holosmith image build` alike — and `scripts/verify.sh` into a line that measured nothing (ADR-0111). It is `false` for every failure that is the tree's — a compile error, a
-/// `COPY` of a file the context does not carry, a tarball that failed its digest, a daemon that would not build —
-/// because those are exit 1's, and a caller that could not tell them apart would excuse a broken recipe as an outage.
+/// `holosmith image build` alike — and `scripts/verify.sh` into a line that measured nothing (ADR-0111). It is `None`
+/// for every failure that is the tree's — a compile error, a `COPY` of a file the context does not carry, a tarball
+/// that failed its digest, a daemon that would not build — because those are exit 1's, and a caller that could not
+/// tell them apart would excuse a broken recipe as an outage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildError {
     pub sentence: String,
-    pub fetch_did_not_answer: bool,
+    pub fetch: Option<Fetch>,
 }
 
 impl BuildError {
@@ -995,7 +1155,7 @@ impl BuildError {
     fn of(sentence: String) -> Self {
         Self {
             sentence,
-            fetch_did_not_answer: false,
+            fetch: None,
         }
     }
 }
@@ -1160,9 +1320,9 @@ pub fn architecture(images: &dyn Images, target: &str) -> Result<String, String>
 /// run and this module is handed it for the length of a step — which is also what takes this signature past the count
 /// clippy wants.
 ///
-/// `Err` is a [`BuildError`]: the sentence, and whether a pin's host did not answer — the one failure here that is the
-/// machine's network rather than the tree's ([`fetch_did_not_answer`] reads it out of the log, and
-/// the image phase is where it becomes an exit code).
+/// `Err` is a [`BuildError`]: the sentence, and which pinned download did not answer when one did — the one failure here
+/// that is the machine's network rather than the tree's ([`unanswered_fetch`] reads it out of the log, and the image
+/// phase is where it becomes an exit code).
 ///
 /// The sentence also carries a `; …` clause when a build's log carried a certificate warning ([`CERTIFICATE_CLAUSE`]):
 /// the sink is `install`'s, and a verb that passes [`crate::progress::Silent`] has no other way to say it (ADR-0116 D3).
@@ -1229,7 +1389,7 @@ pub fn ensure(
             } => {
                 return Err(BuildError {
                     sentence: format!("{}{}", failure(&tag, &text), log_clause(log)),
-                    fetch_did_not_answer: fetch_did_not_answer(&text),
+                    fetch: unanswered_fetch(&text),
                 });
             }
         }
@@ -1364,7 +1524,7 @@ mod tests {
         ] {
             let log = format!("{warned}{tail}");
             assert!(
-                !fetch_did_not_answer(&log),
+                unanswered_fetch(&log).is_none(),
                 "{said} reads as a fetch that did not answer: {log}"
             );
             assert!(
