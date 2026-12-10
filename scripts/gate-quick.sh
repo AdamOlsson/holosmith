@@ -125,9 +125,9 @@ fi
 # reference — tag and digest — so the version is the part before the first `-`, and the major.minor line is that
 # version's first two fields. A literal here would be a second copy of the compiler's minor, and a second copy is what
 # a bump leaves behind: the gate would then refuse the toolchain the pin names, or accept one it does not. Two lines
-# rather than a shared reader because `scripts/gates.sh` is the commands and the predicate, so a pin reader there
-# would widen that file's charter; the other copy of the derivation is `scripts/verify.sh`'s `case_gate_quick`, a case
-# that exists to agree with this script rather than a script of its own.
+# rather than a shared reader because `scripts/gates.sh` is the commands, the predicate and the gate's last line, so a
+# pin reader there would widen that file's charter; the other copy of the derivation is `scripts/verify.sh`'s
+# `case_gate_quick`, a case that exists to agree with this script rather than a script of its own.
 [ -r "$repo_root/pins/rust.txt" ] || {
   printf 'gate-quick: pins/rust.txt is unreadable, so there is no pinned toolchain to compare against.\n' >&2
   exit 2

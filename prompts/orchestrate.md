@@ -72,9 +72,10 @@ Then, in this order:
    waiting or poll it.
 
 4. **Run the full verification yourself**, in the worktree, detached with the output going to `target/verify.log`
-   and poll that file for the sentinel (`verify: <n> assertions, ok` on the last line; a `FAIL case/assertion`
-   line names the failure, and the `work dir kept:` line under it names the tree holding that case's evidence).
-   Check the log's mtime against the run you started before trusting the sentinel.
+   and poll that file for the sentinel (`verify: <n> assertions, ok` on the last line is a host's, where that host holds
+   the daemon; a session's run ends by naming what it could not measure and says the tree is not proven. A
+   `FAIL case/assertion` line names the failure, and the `work dir kept:` line under it names the tree holding that
+   case's evidence). Check the log's mtime against the run you started before trusting the sentinel.
 
    The proof is `scripts/verify.sh` where a daemon answers and this run is the one that holds it; in a session it
    is `scripts/gate-quick.sh` over every binary the change touched — `--lib-only`, and said out loud, when it

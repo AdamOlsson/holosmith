@@ -23,10 +23,12 @@
 # is what `scripts/deploy.sh --with-gate` records as a candidate the gate refused — in the report and on the app's
 # update screen, about a tree nobody refused.
 #
-# Ten phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
+# Eleven phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
 # scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
 # whichever one last left a dist behind), cargo test, `cargo test --test schema_previous` (the expand/contract rule),
 # `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one real run of it),
+# `case_gate_summary` (this run's own last line in the two shapes there are: a host's `verify: <n> assertions, ok`
+# byte for byte, and a session's, which withholds `ok` and names how many checks it could not measure, ADR-0171),
 # `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
 # heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
 # scripts/build.sh (which runs scripts/build-web.sh and scripts/check-static.sh),
@@ -205,6 +207,9 @@ holder_pid=""
 serve_err="$WORK/serve.err"
 created_id=""
 assertions=0
+# Where a case's `skip` writes its one line: the file the run's last line counts, and the reason it is a file rather
+# than a counter is in `skip`'s own comment below.
+skip_log="$WORK/skips"
 
 # The only cleanup path: the work dir is removed on success, kept on failure (and with --keep),
 # and a server a failure left running is stopped here rather than outliving the run.
@@ -391,6 +396,45 @@ run_phase() {
   printf '== %s ==\n' "$phase"
   "$@" || fail "$phase/failed" "$* exited non-zero"
   printf 'ok %s: %s\n' "$phase" "$*"
+}
+
+# skip <format> [args...]: a case that could not measure its fact, printed exactly as the caller spelled it and counted
+# once for the run's last line.
+#
+# **A file and not a counter**, and that is the whole reason this is a function rather than the `printf` it replaces: an
+# append lands in a command substitution, a pipeline and a backgrounded case, where an increment dies with the shell that
+# made it and the gate would name fewer checks as unmeasurable than the `SKIP` lines it had just printed. Most of this
+# script's cases run in the current shell today — `phase_serve` calls each one with its output redirected, not in a
+# subshell — so a counter would serve every skip the tree has; the file is what stays right for one that does not
+# (ADR-0171).
+#
+# It never fails the gate. A write that does not land reads as one check fewer, which is a number that errs toward
+# claiming too much and is still honest; a run stopped under `set -e` because a bookkeeping file would not open would
+# be this script failing on the shape of its own log rather than on the tree. The stderr redirect is on the **group** and
+# not on the `printf` for that reason: a `>>` that cannot open is the shell's own complaint, written before the command's
+# own redirections apply, and a raw `bash: …: No such file or directory` in a gate's log reads like a defect.
+#
+# The line itself is the caller's, byte for byte: two readers take this script's word from its own text — `phase_serve`
+# greps `^SKIP` out of a case's output to withhold its `ok`, and `scripts/deploy.sh --with-gate` counts the log's
+# `SKIP ` lines into a promotion's report — and the documents quote `SKIP <case>: <why>`.
+#
+# `printf "$@"` takes the caller's line as the *format* on purpose: a fixed format with the caller's text as an argument
+# would be a second spelling of every skip's line, which is the one thing this function may not have.
+skip() {
+  # shellcheck disable=SC2059 # the caller's line is the format: this prints it exactly as the case spelled it.
+  printf "$@"
+  if [ -n "${skip_log:-}" ]; then
+    { printf 'not measured\n' >>"$skip_log"; } 2>/dev/null || true
+  fi
+}
+
+# skip_phase <format> [args...]: a skip that is the run's rather than a case's — `--no-build`, a tree with no
+# `web/dist` — printed exactly as the caller spelled it and **not** counted, because the last line's `<k>` is what this
+# gate's own cases could not measure and a phase is not one (ADR-0171 D2). Same text and same exit status as `skip`: the
+# two readers (`phase_serve`'s `^SKIP` grep, `scripts/deploy.sh`'s `SKIP ` count) read the line, not the call.
+skip_phase() {
+  # shellcheck disable=SC2059 # the caller's line is the format, as in `skip`.
+  printf "$@"
 }
 
 # check <name> <expected> <actual>
@@ -717,15 +761,15 @@ case_container_mounts() {
   # The guards come first: a machine without a daemon is a supported machine (a hub), and this case is
   # the shipped gate's share of V1 only because it is cheap here.
   if ! command -v docker >/dev/null 2>&1; then
-    printf 'SKIP %s: no docker CLI (tests/container.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no docker CLI (tests/container.rs is the same check)\n' "$name"
     return 0
   fi
   if ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/container.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/container.rs is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
 
@@ -852,11 +896,11 @@ case_agent_launch() {
   local home log extension words delegation
   local golden subagent_timeout subagent_checkpoint
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -1106,15 +1150,15 @@ case_terminal_chunks() {
   data="$root/data"
   image="hs-verify-terminal:$$"
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
   fi
   if ! docker image inspect "$base" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to build the stand-in pi from (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
+    skip 'SKIP %s: no image %s to build the stand-in pi from (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read app.db\n' "$name"
+    skip 'SKIP %s: no python3 to read app.db\n' "$name"
     return 0
   fi
   stop_serve
@@ -1427,15 +1471,15 @@ case_terminal_pane() {
   # fact — a SKIP naming the bytes and the cap, not a FAIL naming a missing socket.
   unix_socket_fits "$name" "$WORK/data/run/drain.sock" || return 0
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
   fi
   if ! docker image inspect "$base" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to build the stand-in pi from (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
+    skip 'SKIP %s: no image %s to build the stand-in pi from (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak the pane'"'"'s WebSocket (tests/terminal.rs speaks it against the real App)\n' \
+    skip 'SKIP %s: no python3 to speak the pane'"'"'s WebSocket (tests/terminal.rs speaks it against the real App)\n' \
       "$name"
     return 0
   fi
@@ -1651,11 +1695,11 @@ case_docker_resume() {
   local repo="$repo_root/target/verify-resume-$$/projects/holosmith"
   local data="$repo_root/target/verify-resume-$$/data"
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -1780,11 +1824,11 @@ case_delete_keeps_the_work() {
   local data="$repo_root/target/verify-keeps-$$/data"
   local worktree branch ref
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/worktree.rs proves the rule without one)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/worktree.rs proves the rule without one)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -1882,7 +1926,7 @@ case_reconcile() {
   # more, ADR-0147), the crash's two facts are read out of the dead process's own file, and the seq half is read the
   # way `case_exit_classification` reads `expected_stop`. `tests/reconcile.rs` covers all three without it.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to plant the running row and read the database (tests/reconcile.rs covers the rows and the counter)\n' "$name"
+    skip 'SKIP %s: no python3 to plant the running row and read the database (tests/reconcile.rs covers the rows and the counter)\n' "$name"
     return 0
   fi
   stop_serve
@@ -2539,11 +2583,11 @@ case_reconcile_orphans() {
   local projects="$root/projects" repo="$root/projects/holosmith" data="$root/data"
   local before after branch wip
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/reconcile.rs and the reconcile itself are the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/reconcile.rs and the reconcile itself are the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -2683,11 +2727,11 @@ case_network_selftest() {
   # is the spec's (`egress`), and the case fails loudly if the binary ever picks another.
   local egress=egress
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/selftest.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/selftest.rs is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -2795,7 +2839,7 @@ case_key_proxy() {
   local name=case_key_proxy root="$WORK/key-proxy-$$" config="$WORK/config-key-proxy.toml"
   local key='sk-ant-verify-secret' port statuses keyproxy_pid="" mode
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak HTTP to the key proxy (tests/key_proxy.rs covers the wire)\n' "$name"
+    skip 'SKIP %s: no python3 to speak HTTP to the key proxy (tests/key_proxy.rs covers the wire)\n' "$name"
     return 0
   fi
   rm -rf "$root"
@@ -2890,7 +2934,7 @@ case_key_proxy_request() {
   local port keyproxy_pid answered
   local body='{"model":"claude-haiku-5-5","max_tokens":8}'
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak HTTP to the key proxy (tests/key_proxy.rs covers the wire)\n' "$name"
+    skip 'SKIP %s: no python3 to speak HTTP to the key proxy (tests/key_proxy.rs covers the wire)\n' "$name"
     return 0
   fi
   rm -rf "$root"
@@ -3033,7 +3077,7 @@ case_mcp_proxy() {
   local name=case_mcp_proxy root="$WORK/mcp-proxy-$$" config="$WORK/config-mcp-proxy.toml"
   local port proxy_pid="" statuses answered
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak HTTP to the MCP proxy (tests/key_proxy.rs covers the wire)\n' "$name"
+    skip 'SKIP %s: no python3 to speak HTTP to the MCP proxy (tests/key_proxy.rs covers the wire)\n' "$name"
     return 0
   fi
   rm -rf "$root"
@@ -3158,7 +3202,7 @@ case_mcp_proxy_request() {
   local port proxy_pid answered
   local body='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak HTTP to the MCP proxy (src/mcpproxy.rs covers the bytes)\n' "$name"
+    skip 'SKIP %s: no python3 to speak HTTP to the MCP proxy (src/mcpproxy.rs covers the bytes)\n' "$name"
     return 0
   fi
   rm -rf "$root"
@@ -3304,7 +3348,7 @@ PYASK_READONLY
 case_egress_proxy() {
   local name=case_egress_proxy log="$WORK/egress.log" statuses port proxy_pid
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak HTTP to the proxy (src/egress.rs covers the wire)\n' "$name"
+    skip 'SKIP %s: no python3 to speak HTTP to the proxy (src/egress.rs covers the wire)\n' "$name"
     return 0
   fi
   # A port the kernel gives us, then released: the proxy binds it a moment later, which is the same bet
@@ -3429,11 +3473,11 @@ case_internet_toggle() {
   # an unbound variable, because the node constants live inside the heredoc where the shell cannot see them.
   local not_listed="HTTP/1.1 403 Forbidden"
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/selftest.rs and tests/container.rs are the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/selftest.rs and tests/container.rs are the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -3678,7 +3722,7 @@ PROBE
             why="$(grep -i 'MCP proxy' "$serve_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
               fail "${name}_off_mcp" "the MCP proxy is not running and the boot said nothing about it: $verdicts"
-            printf 'SKIP %s/off: the MCP proxy is not running, so the off half cannot be measured (the boot said: %s)\n' \
+            skip 'SKIP %s/off: the MCP proxy is not running, so the off half cannot be measured (the boot said: %s)\n' \
               "$name" "$why"
           else
             fail "${name}_off_mcp" \
@@ -3704,7 +3748,7 @@ PROBE
             why="$(grep -i 'MCP proxy' "$serve_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
               fail "${name}_on_mcp" "the MCP proxy is not running and the boot said nothing about it: $verdicts"
-            printf 'SKIP %s/on: the MCP proxy is not running, so the on half cannot be measured (the boot said: %s)\n' \
+            skip 'SKIP %s/on: the MCP proxy is not running, so the on half cannot be measured (the boot said: %s)\n' \
               "$name" "$why"
           else
             fail "${name}_on_mcp" \
@@ -3728,7 +3772,7 @@ PROBE
             why="$(grep -i 'egress proxy' "$serve_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
               fail "${name}_on_proxy" "the egress proxy is not running and the boot said nothing about it: $verdicts"
-            printf 'SKIP %s/on: the egress proxy is not running, so the on half cannot be measured (the boot said: %s)\n' \
+            skip 'SKIP %s/on: the egress proxy is not running, so the on half cannot be measured (the boot said: %s)\n' \
               "$name" "$why"
           else
             fail "${name}_on_proxy" \
@@ -3923,7 +3967,7 @@ case_schema_newer() {
   local name=case_schema_newer root="$repo_root/target/verify-schema-newer-$$"
   local line status
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to write a newer schema_version (tests/schema_previous.rs covers the verdict)\n' "$name"
+    skip 'SKIP %s: no python3 to write a newer schema_version (tests/schema_previous.rs covers the verdict)\n' "$name"
     return 0
   fi
   stop_serve
@@ -4275,15 +4319,15 @@ case_stopped_expiry() {
   local database="$root/data/app.db"
   local response body id other head branch ref wt stale needle
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/expiry.rs covers the policy, tests/worktree.rs the keep-rules)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/expiry.rs covers the policy, tests/worktree.rs the keep-rules)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to backdate the row (tests/expiry.rs covers the policy)\n' "$name"
+    skip 'SKIP %s: no python3 to backdate the row (tests/expiry.rs covers the policy)\n' "$name"
     return 0
   fi
   stop_serve
@@ -4602,11 +4646,11 @@ case_hosts() {
   # The guards are first, before `stop_serve`: a case that skipped after stopping the run's server would leave
   # `phase_serve`'s own `stop_serve` with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to bind a port and stand three hosts in (tests/hosts.rs covers the registry as a client meets it)\n' "$name"
+    skip 'SKIP %s: no python3 to bind a port and stand three hosts in (tests/hosts.rs covers the registry as a client meets it)\n' "$name"
     return 0
   fi
   if ! command -v openssl >/dev/null 2>&1; then
-    printf 'SKIP %s: no openssl to make the CA the two https stand-ins need (tests/hosts.rs covers the probe over http)\n' "$name"
+    skip 'SKIP %s: no openssl to make the CA the two https stand-ins need (tests/hosts.rs covers the probe over http)\n' "$name"
     return 0
   fi
   stop_serve
@@ -5220,7 +5264,7 @@ print("frames %d" % len(frames))
 print("first_id %s" % (ids[0].decode().split(" ", 1)[1] if ids else "-"))
 PY
   if [ "$have_python3" -eq 0 ]; then
-    printf 'SKIP %s/stream: no python3 to decode the two streams and their chunk framing (tests/forward.rs compares one stream'"'"'s event bytes)\n' "$name"
+    skip 'SKIP %s/stream: no python3 to decode the two streams and their chunk framing (tests/forward.rs compares one stream'"'"'s event bytes)\n' "$name"
   else
   python3 "$root/stream.py" "$peer_port" "/api/sessions/$id/events" "$WORK/forward-peer.events" "" \
     >"$WORK/forward-peer.txt" 2>&1 || fail "$name/stream" "the peer's own stream failed: $(cat "$WORK/forward-peer.txt")"
@@ -5269,7 +5313,7 @@ PY
   # The forwarding timeout: five seconds against a peer that took the request and never answers. This is the one
   # wait in the case, and it is the rule's own number rather than a shortened stand-in.
   if [ "$have_python3" -eq 0 ]; then
-    printf 'SKIP %s/timeout: no python3 to stand a peer in that accepts and never answers\n' "$name"
+    skip 'SKIP %s/timeout: no python3 to stand a peer in that accepts and never answers\n' "$name"
   else
     label="$name-timeout"
     fetch "$label" GET /api/hosts/silent/sessions "Host: 127.0.0.1" || fail "$label" "did not answer"
@@ -5412,7 +5456,7 @@ case_cross_machine() {
   local response body id rows try
 
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to ask for two ports and read an app.db\n' "$name"
+    skip 'SKIP %s: no python3 to ask for two ports and read an app.db\n' "$name"
     return 0
   fi
 
@@ -5555,7 +5599,7 @@ case_computers() {
   # teardown with no pid to signal. `free_port` is `python3`'s, and pinned ports are the whole reason this case can
   # name one machine from another machine's config.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to ask the kernel for the four pinned ports this case needs (web/test/copy.test.ts covers the screen'"'"'s rules)\n' "$name"
+    skip 'SKIP %s: no python3 to ask the kernel for the four pinned ports this case needs (web/test/copy.test.ts covers the screen'"'"'s rules)\n' "$name"
     return 0
   fi
 
@@ -5905,7 +5949,7 @@ case_machine_trust() {
   local have_python3=1
   command -v python3 >/dev/null 2>&1 || have_python3=0
   if [ "$have_python3" -eq 0 ]; then
-    printf 'SKIP %s: no python3 to bind a client to 127.0.0.2, which is the only way to be a peer on one box (tests/trust.rs drives every arm)\n' "$name"
+    skip 'SKIP %s: no python3 to bind a client to 127.0.0.2, which is the only way to be a peer on one box (tests/trust.rs drives every arm)\n' "$name"
     return 0
   fi
 
@@ -6241,7 +6285,7 @@ case_drain() {
   admin="$WORK/data/run"
 
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read the rows back (tests/drain.rs covers the rows)\n' "$name"
+    skip 'SKIP %s: no python3 to read the rows back (tests/drain.rs covers the rows)\n' "$name"
     return 0
   fi
   if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
@@ -6484,7 +6528,7 @@ case_drain_restart() {
   admin="$WORK/data/run"
 
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read the crashed row back (tests/drain.rs covers the sequence)\n' "$name"
+    skip 'SKIP %s: no python3 to read the crashed row back (tests/drain.rs covers the sequence)\n' "$name"
     return 0
   fi
   if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
@@ -6792,7 +6836,7 @@ case_exit_classification() {
   local database="$WORK/data/app.db"
 
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read the flag back (tests/exit.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to read the flag back (tests/exit.rs covers this)\n' "$name"
     return 0
   fi
 
@@ -7011,7 +7055,7 @@ unix_socket_fits() {
   if [ "${#path}" -le 107 ]; then
     return 0
   fi
-  printf 'SKIP %s: the socket path is %d bytes and AF_UNIX caps one at 107 (%s)\n' \
+  skip 'SKIP %s: the socket path is %d bytes and AF_UNIX caps one at 107 (%s)\n' \
     "$case_name" "${#path}" "$path"
   return 1
 }
@@ -7046,7 +7090,7 @@ daemon_sees_mount() {
   if [ "$status" = 0 ]; then
     return 0
   fi
-  printf 'SKIP %s: %s is not a bind source this machine'"'"'s daemon resolves, so a container started from under it reads an empty directory instead (%s)\n' \
+  skip 'SKIP %s: %s is not a bind source this machine'"'"'s daemon resolves, so a container started from under it reads an empty directory instead (%s)\n' \
     "$case_name" "$path" "$(printf '%s\n' "$said" | tail -1)"
   return 1
 }
@@ -7286,7 +7330,7 @@ case_worktree() {
   # socket's length — the helper prints the SKIP naming the depth, where the wait below would otherwise fail
   # as "the fake daemon socket never appeared".
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/worktree.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/worktree.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker.sock" || return 0
@@ -7393,7 +7437,7 @@ case_changes() {
   # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives: a skipped case that
   # stopped the server leaves the phase's own teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/changes.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/changes.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-changes.sock" || return 0
@@ -7577,7 +7621,7 @@ case_changes_screen() {
   # The guard comes first, before `stop_serve`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (web/test/copy.test.ts covers the rules)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (web/test/copy.test.ts covers the rules)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-screen.sock" || return 0
@@ -7727,7 +7771,7 @@ case_changes_diff() {
   # The guards come first, before `stop_serve`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/changes.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/changes.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-diff.sock" || return 0
@@ -7925,7 +7969,7 @@ case_merge() {
   # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives: a skipped case that
   # stopped the server leaves the phase's own teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/merge.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/merge.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-merge.sock" || return 0
@@ -8143,7 +8187,7 @@ case_merge_strategies() {
   merge_dir="$data/merge"
   # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/merge.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/merge.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-strategies.sock" || return 0
@@ -8343,7 +8387,7 @@ case_merge_guards() {
   local db="$data/app.db"
   # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 for the `_ping` socket and the row write (tests/merge.rs covers both guards)\n' "$name"
+    skip 'SKIP %s: no python3 for the `_ping` socket and the row write (tests/merge.rs covers both guards)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-guards.sock" || return 0
@@ -8670,7 +8714,7 @@ case_publish() {
   local config="$WORK/config-publish.toml"
   # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 for the `_ping` socket (tests/publish.rs covers the push and every refusal)\n' "$name"
+    skip 'SKIP %s: no python3 for the `_ping` socket (tests/publish.rs covers the push and every refusal)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-publish.sock" || return 0
@@ -8903,7 +8947,7 @@ case_worktree_refusal() {
   # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives: a skipped case that
   # stopped the server leaves the phase's own teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/worktree.rs covers this)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/worktree.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-refusal.sock" || return 0
@@ -9289,7 +9333,7 @@ case_doctor_quick() {
   local control status word line
   # The guard is first, and before anything else that could fail: python3 is optional on a hub-class machine.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick ports and answer `_ping` (tests/doctor.rs covers every check)\n' "$name"
+    skip 'SKIP %s: no python3 to pick ports and answer `_ping` (tests/doctor.rs covers every check)\n' "$name"
     return 0
   fi
   # Second for the same reason, and before the tree is made: a path the kernel will not take is a SKIP here (the
@@ -9650,7 +9694,7 @@ case_disk_floor() {
   # The guard comes first and before `stop_serve`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal (`case_changes`' note).
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer the docker preflight (tests/disk.rs covers both paths)\n' "$name"
+    skip 'SKIP %s: no python3 to answer the docker preflight (tests/disk.rs covers both paths)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$root/docker.sock" || return 0
@@ -9845,11 +9889,11 @@ case_disk_quota() {
   local repo="$root/projects/holosmith" data="$root/data" saved_path
   local response body id worktree
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/quota.rs covers both arms without one)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/quota.rs covers both arms without one)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   stop_serve
@@ -10008,7 +10052,7 @@ case_image_fetch() {
   local sock="$WORK/docker-fetch.sock"
   local bin="$root/bin" control status line asked version
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to answer `_ping` and pick a port\n' "$name"
+    skip 'SKIP %s: no python3 to answer `_ping` and pick a port\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
@@ -10258,11 +10302,11 @@ case_server_images() {
   local base_uid probe_uid invoking_uid image_uid package absent code
   local egress_ip key_ip binds container control
   if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag and reads it back)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag and reads it back)\n' "$name"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to speak HTTP to the proxies in the image (tests/images.rs covers the build)\n' "$name"
+    skip 'SKIP %s: no python3 to speak HTTP to the proxies in the image (tests/images.rs covers the build)\n' "$name"
     return 0
   fi
   plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
@@ -10638,7 +10682,7 @@ case_project_image() {
   local version base first second third fourth fifth created again forced body status image image_id
   local plain which id real saved_path builds
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
     return 0
   fi
   plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
@@ -10646,7 +10690,7 @@ case_project_image() {
   base="holosmith-base:$version"
   [ -n "$version" ] || fail "$name/version" "the artifact's version report is incomplete: $plain"
   if ! docker image inspect "$base" >/dev/null 2>&1; then
-    printf 'SKIP %s: no %s (case_server_images builds it and runs first)\n' "$name" "$base"
+    skip 'SKIP %s: no %s (case_server_images builds it and runs first)\n' "$name" "$base"
     return 0
   fi
   stop_serve
@@ -10875,14 +10919,14 @@ case_project_image_failure() {
   local version base id body log saw
   local plain
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
   fi
   plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
   version="$(sed -n 's/^version //p' <<<"$plain")"
   base="holosmith-base:$version"
   if ! docker image inspect "$base" >/dev/null 2>&1; then
-    printf 'SKIP %s: no %s (case_server_images builds it and runs first)\n' "$name" "$base"
+    skip 'SKIP %s: no %s (case_server_images builds it and runs first)\n' "$name" "$base"
     return 0
   fi
   stop_serve
@@ -10991,7 +11035,7 @@ case_base_image_lazy() {
   local version base id body container_image forced status created
   local plain
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
   fi
   plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
@@ -11165,7 +11209,7 @@ case_session_build() {
   local version base
   local plain
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
   fi
   plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
@@ -11347,7 +11391,7 @@ case_image_run() {
   local projects="$root/projects" repo="$root/projects/tagged" data="$root/data"
   local version base plain code line image work
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
     return 0
   fi
   plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
@@ -11727,20 +11771,20 @@ case_web_update() {
   # The guards, before anything is written: a machine without one of these cannot measure what this case is about, and a
   # `SKIP` that left a tree behind would be the next run's problem.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick a free port, and the promotion polls the port its config names (free_port)\n' "$name"
+    skip 'SKIP %s: no python3 to pick a free port, and the promotion polls the port its config names (free_port)\n' "$name"
     return 0
   fi
   if ! command -v git >/dev/null 2>&1; then
-    printf 'SKIP %s: no git, and `[update] source` has to be a checkout whose `master` the promotion is about\n' "$name"
+    skip 'SKIP %s: no git, and `[update] source` has to be a checkout whose `master` the promotion is about\n' "$name"
     return 0
   fi
   if ! command -v docker >/dev/null 2>&1 || ! timeout 60 docker version >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers, and a promotion'"'"'s smoke run is `failed` rather than skipped when the machine has one and the candidate does not run\n' \
+    skip 'SKIP %s: no Docker daemon answers, and a promotion'"'"'s smoke run is `failed` rather than skipped when the machine has one and the candidate does not run\n' \
       "$name"
     return 0
   fi
   if ! command -v setsid >/dev/null 2>&1; then
-    printf 'SKIP %s: no setsid to start the job outside the service it restarts, which is the whole of what the stand-in launcher measures\n' \
+    skip 'SKIP %s: no setsid to start the job outside the service it restarts, which is the whole of what the stand-in launcher measures\n' \
       "$name"
     return 0
   fi
@@ -12397,7 +12441,7 @@ case_deploy_ssh() {
   local socket_pid=""
   local digest short hostarch other other_machine corrupt downloader copied script_digest
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port, answer `_ping` and hold the control port\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port, answer `_ping` and hold the control port\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
@@ -13023,15 +13067,15 @@ case_deploy_install() {
   # The guards are the harness's, not the command's: a machine with no daemon is a supported machine (AGENTS.md), and
   # the image and python3 are what hand the run a home of its own and pick the port its config names.
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13198,15 +13242,15 @@ case_deploy_repair() {
   local installed="hs_install_$$_${name}_install" again="hs_install_$$_${name}_again"
   local tag before paths arm health_line
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13350,15 +13394,15 @@ case_deploy_upgrade() {
   local container="hs_install_$$_${name}"
   local tag version digest line after needles inode_count samples gone kept
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13689,15 +13733,15 @@ case_deploy_rollback() {
   local container="hs_install_$$_${name}"
   local before after paths rel arm sentence
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -13889,15 +13933,15 @@ case_deploy_dry_run() {
   local container="hs_install_$$_${name}"
   local before after paths plan logs tag digest
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
+    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
     return 0
   fi
 
@@ -14078,11 +14122,11 @@ case_deploy_with_gate() {
   # The guards, before anything is written. python3 is not a convenience here: the report is JSON, the recorder is a
   # unix socket, and the port is the kernel's — a case that could not run any of them would measure nothing.
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to read update.json, to hold the drain socket or to ask for a port\n' "$name"
+    skip 'SKIP %s: no python3 to read update.json, to hold the drain socket or to ask for a port\n' "$name"
     return 0
   fi
   if ! command -v git >/dev/null 2>&1; then
-    printf 'SKIP %s: no git, and `[update] source` has to be a checkout whose master the gate is about\n' "$name"
+    skip 'SKIP %s: no git, and `[update] source` has to be a checkout whose master the gate is about\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$drain_socket" || return 0
@@ -14679,11 +14723,11 @@ SHIM
 case_root_refusal() {
   local name=case_root_refusal root="$repo_root/target/verify-root-refusal-$$" status answer
   if ! command -v docker >/dev/null 2>&1; then
-    printf 'SKIP %s: no docker CLI (tests/root_refusal.rs covers the decision for every verb)\n' "$name"
+    skip 'SKIP %s: no docker CLI (tests/root_refusal.rs covers the decision for every verb)\n' "$name"
     return 0
   fi
   if ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/root_refusal.rs covers the decision for every verb)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/root_refusal.rs covers the decision for every verb)\n' "$name"
     return 0
   fi
   rm -rf "$root"
@@ -14729,15 +14773,15 @@ case_doctor_full() {
   local root="$repo_root/target/verify-doctor-full-$$"
   local data="$root/data" control status=0 pinned networks proxy
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers (tests/doctor.rs drives the same checks over a fake machine)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/doctor.rs drives the same checks over a fake machine)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
   if ! command -v python3 >/dev/null 2>&1; then
-    printf 'SKIP %s: no python3 to pick the port doctor must find held (tests/doctor.rs covers the arms)\n' "$name"
+    skip 'SKIP %s: no python3 to pick the port doctor must find held (tests/doctor.rs covers the arms)\n' "$name"
     return 0
   fi
   stop_serve
@@ -15126,7 +15170,7 @@ case_uninstall() {
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
 
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    printf 'SKIP %s: no Docker daemon answers, and this command removes the machine network (tests/uninstall.rs covers the words)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers, and this command removes the machine network (tests/uninstall.rs covers the words)\n' "$name"
     return 0
   fi
   rm -rf "$root"
@@ -15238,7 +15282,7 @@ SHIM
 
   # ---- 2. the proxies: `rm --force` by the names the machine's install gave them -------------------
   if ! docker image inspect "$image" >/dev/null 2>&1; then
-    printf 'SKIP %s/proxies: no %s image to stand in for the proxies (tests/uninstall.rs covers the removal)\n' \
+    skip 'SKIP %s/proxies: no %s image to stand in for the proxies (tests/uninstall.rs covers the removal)\n' \
       "$name" "$image"
   else
     timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
@@ -15714,6 +15758,124 @@ SHIM
   HOLOSMITH_CRATE_SET="$root/stale-marker" "$repo_root/scripts/gate-quick.sh" --lib-only >"$out" 2>"$err" || rc=$?
   check "$name/crateset/preflight/exit" 3 "$rc"
   present 'rebuild this project image on this host' "$err" "$name/crateset/preflight/sentence"
+}
+
+# The gate's own last line (`gate_summary`, in `scripts/gates.sh`), in both shapes, and the count it is built from.
+#
+# It is a phase rather than three lines of `case_gate_quick` because the sentence is the thing this change is about: a
+# session's run must not end `ok`, and a line nobody asserts is a line a later edit can turn back into one. It needs no
+# daemon, no cargo and no artifact — every arm below is a function call, a `tail` and a few `grep`s over this tree's own
+# script — so it costs milliseconds in every run, on every machine, which is why it sits beside the worker gate's
+# contract rather than in the serve phase.
+#
+# What it cannot measure: that a **real** session's run prints that line, because a case cannot be a run of the gate it
+# is a phase of. The parent's full run in a session is that measurement, and the sentence it ends with is the one this
+# case pins. What it does measure is both shapes word for word, the call the script actually makes and the counts it
+# passes, the signal the mode is read from, and the count's honesty: `skip` really counts (measured on a log of this
+# case's own), and the sites left spelling a skip's own line past the helper are exactly the ones that are not a case's
+# skip.
+case_gate_summary() {
+  local name=case_gate_summary script="$repo_root/scripts/verify.sh" root="$repo_root/target/verify-gate-summary-$$"
+  local host_line="verify: 7 assertions, ok" line others sites existed=0 before after
+  local session_line="verify: 7 assertions, 3 checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven"
+
+  # shows <snippet> <text> <assertion>: the text carries the snippet, and it is one assertion.
+  shows() {
+    case "$2" in
+      *"$1"*) ;;
+      *) fail "$3" "'$1' is not in: $2" ;;
+    esac
+    assertions=$((assertions + 1))
+  }
+  # has <snippet> <assertion>: the script carries the snippet, and it is one assertion.
+  has() {
+    grep -qF -- "$1" "$script" || fail "$2" "'$1' is not in $script"
+    assertions=$((assertions + 1))
+  }
+
+  # 1. A host's line is today's line, byte for byte, and it does not move when the host skipped: the sentinel
+  # `prompts/orchestrate.md` polls for and `docs/gate.md` records green runs by is not a function of this machine's
+  # daemon (ADR-0171 D1).
+  check "$name/host" "$host_line" "$(gate_summary 7 0 0)"
+  check "$name/host/after-skips" "$host_line" "$(gate_summary 7 3 0)"
+
+  # 2. A session's line, in full: the count, whose skips it counts, the reason and the half it is. Comparing the whole
+  # sentence is what makes a word moved a red line here rather than a sentence nobody reads — and `by this gate's own
+  # cases` is asserted with it, because the count is this script's own `skip` calls and not the log's every `SKIP` line
+  # (`cargo test`'s daemon-shaped binaries and the build print ones this run never counts, ADR-0171 D2).
+  check "$name/session" "$session_line" "$(gate_summary 7 3 1)"
+  shows "3 checks named above as not measurable here by this gate's own cases: " "$(gate_summary 7 3 1)" \
+    "$name/session/count"
+
+  # 3. And `ok` is absent however the count reads: a session that measured every fact it can measure has still not
+  # proven the tree a host's run proves, so the word is not a function of the number either.
+  line="$(gate_summary 7 3 1)"
+  case "$line" in
+    *ok) fail "$name/session/withholds-ok" "the session line still says ok: $line" ;;
+  esac
+  assertions=$((assertions + 1))
+  shows 'the tree is not proven' "$line" "$name/session/not-proven"
+  case "$(gate_summary 7 0 1)" in
+    *ok) fail "$name/session/no-skips/withholds-ok" "the session line with no skips still says ok: $(gate_summary 7 0 1)" ;;
+  esac
+  assertions=$((assertions + 1))
+
+  # 4. The script really ends with that call, with those counts, in both shapes, and the mode is the product's own
+  # signal. A second variable or a `--session` flag would have to be set by hand in an image that already knows its
+  # session id, and the last line would then be a thing the tree can disagree about (ADR-0156 D1).
+  check "$name/last-line" \
+    'gate_summary "$assertions" "$checks_not_measured" "$in_session"' "$(tail -n 1 "$script")"
+  has 'in_session=0' "$name/signal/default"
+  has '[ -z "${HS_SESSION_ID:-}" ] || in_session=1' "$name/signal/read"
+  has 'checks_not_measured="$(wc -l <"$skip_log"' "$name/count/source"
+
+  # 5. The count is real. Measured on a log of this case's own — a `local` that shadows the run's, because `skip` reads
+  # the name dynamically — so proving the helper cannot move the number the run ends with: `skip` prints the caller's
+  # line unchanged and adds exactly one line to the count.
+  rm -rf "$root"
+  mkdir -p "$root"
+  local skip_log="$root/skips"
+  [ ! -f "$skip_log" ] || existed=1
+  check "$name/count/absent" 0 "$existed"
+  check "$name/skip/prints" "SKIP $name: a stand-in for one skip" \
+    "$(skip 'SKIP %s: a stand-in for one skip\n' "$name")"
+  before=0
+  [ ! -f "$skip_log" ] || before="$(wc -l <"$skip_log" | tr -d '[:space:]')"
+  skip 'SKIP %s: a second one\n' "$name" >/dev/null
+  after="$(wc -l <"$skip_log" | tr -d '[:space:]')"
+  check "$name/count/increments" 2 "$after"
+  check "$name/count/first" 1 "$before"
+  # A phase's own skip prints the same line and does not touch that count: `<k>` is what this gate's own **cases** could
+  # not measure, and a caller's `--no-build` is not a case's (ADR-0171 D2).
+  check "$name/skip-phase/prints" "SKIP $name: a phase's stand-in" \
+    "$(skip_phase "SKIP %s: a phase's stand-in\n" "$name")"
+  check "$name/skip-phase/not-counted" 2 "$(wc -l <"$skip_log" | tr -d '[:space:]')"
+  has "skip_phase 'SKIP build and embed:" "$name/skip-phase/used"
+
+  # 6. The count's honesty, as the script stands: a statement that prints a skip's own line itself — the spelling every
+  # skip has, `printf` then a quote then `SKIP ` with the space — is a skip the count would lose, and the assertion is
+  # that the only such statements are the ones that are not a case's skip: the serve phase's own tally, which counts
+  # cases and is not one, and the two `SKIP ` lines of the stand-in gate `case_deploy_with_gate` writes, whose `SKIP `
+  # count that case asserts as 2 and where a `skip` call would be a call to a function the stand-in does not have. That
+  # stand-in writes four lines; the padded `  SKIP indented:` and the `SKIPPED:` one are exactly the two shapes this
+  # needle is built not to match, which is why the count is two here and not four. Anchored to the start of a statement,
+  # so this case's own patterns below are not mistaken for sites, and both quote spellings are in the needle because a
+  # conversion is not done while one site is spelled the other way.
+  others="$(grep -nE "^[[:space:]]*printf ['\"]SKIP " "$script" |
+    grep -vF -e "printf 'SKIP case_fixture:" -e "printf 'SKIP case_fixture_again:" \
+      -e "printf 'SKIP %d of %d cases measured nothing" || true)"
+  check "$name/skips/others" "" "$others"
+  has 'printf '\''SKIP %d of %d cases measured nothing' "$name/skips/tally"
+  # And the conversion is a fact rather than a claim: a **floor** on the sites that go through `skip`, not their exact
+  # number, because a new case's skip must cost nothing here while a wholesale move of them to a spelling the needle
+  # above cannot see — an `echo`, a `printf` whose format is a variable — has to be red in the run that carries it. 90 is
+  # the floor and not the count for that first reason: this script's sites are more than a hundred and a case's arrival
+  # adds to them. `|| true` because `grep -c` answers 1 on no match, which would be a shell's exit rather than a `FAIL`.
+  sites="$(grep -cE "^[[:space:]]*skip ['\"]SKIP " "$script" || true)"
+  [ "$sites" -gt 90 ] ||
+    fail "$name/skips/converted" "only $sites skip sites go through skip, so the conversion is not done"
+  assertions=$((assertions + 1))
+  rm -rf "$root"
 }
 
 # The gate's own hygiene (`scripts/gate-cleanup.sh`): the record a run claims, the pass that kills only what a
@@ -16213,11 +16375,11 @@ run_phase clippy "${GATE_CLIPPY[@]}"
 # Nothing asserts this script's own phase order — `case_gate_quick` asserts the worker gate's — so `ok web:` above
 # `== test ==` in this run's log is what shows this half.
 if [ "$build" -eq 0 ]; then
-  printf 'SKIP web: --no-build keeps the artifact in dist/, and the app its serve phase compares is the web/dist that artifact was built from, so this phase does not move it\n'
+  skip_phase 'SKIP web: --no-build keeps the artifact in dist/, and the app its serve phase compares is the web/dist that artifact was built from, so this phase does not move it\n'
 elif gate_web_present; then
   run_phase web "${GATE_WEB[@]}"
 else
-  printf 'SKIP web: no web/dist/index.html, so there is no app to rebuild (a tree without one serves a placeholder on purpose)\n'
+  skip_phase 'SKIP web: no web/dist/index.html, so there is no app to rebuild (a tree without one serves a placeholder on purpose)\n'
 fi
 if gate_web_present; then
   HOLOSMITH_REQUIRE_WEB=1 run_phase test cargo test
@@ -16233,6 +16395,10 @@ run_phase migrations cargo test --test schema_previous
 # cargo, not the artifact, and it is cheap enough (one named binary) that a broken script fails the run in
 # seconds rather than after the musl build.
 run_phase quick case_gate_quick
+# The run's own last line, next to that contract and for the same reason: it is what a reader takes a verdict from, and
+# both shapes are asserted here in milliseconds, with neither a daemon nor cargo involved. Its place among the phases is
+# only its cost — the line itself is printed last, by `gate_summary` at the end of this script.
+run_phase summary case_gate_summary
 # The cleanup script's own contract, next to the worker gate's: it is a script the gate calls before its first phase, so a
 # broken one fails here in seconds rather than as a mystery on the next run's boot.
 run_phase cleanup case_gate_cleanup
@@ -16242,8 +16408,31 @@ if [ "$build" -eq 1 ]; then
   run_phase build scripts/build.sh
   run_phase embed scripts/check-embed.sh
 else
-  printf 'SKIP build and embed: --no-build (the artifact must be in dist/ already)\n'
+  skip_phase 'SKIP build and embed: --no-build (the artifact must be in dist/ already)\n'
 fi
 phase_serve
 
-printf 'verify: %d assertions, ok\n' "$assertions"
+# The run's last line, in the two shapes `scripts/gates.sh` spells (ADR-0171).
+#
+# The mode is read **once**, from `HS_SESSION_ID` and nothing else: the product writes that variable into the session's
+# container (`container::SESSION_ID_ENV`, pushed by `SessionContainer::run_args`; `holosmith image run` deliberately
+# carries none, so a project's own CI keeps the host shape), it is the same signal `prompts/orchestrate.md` tells a
+# session from a host by (ADR-0156 D1), and a flag or a second variable would be a second spelling of one fact. A host
+# has the variable unset and keeps its line byte for byte.
+#
+# The count is the lines `skip` wrote — this gate's own cases' skips — read from the file it appends to rather than from a
+# variable, because an append survives a `$( )`, a pipeline and a backgrounded case where an increment does not (see
+# `skip`'s comment). A phase's own skip (`--no-build`, no `web/dist`) prints through `skip_phase` and is not counted,
+# because a phase is not a case. The count is deliberately not every `SKIP` line above: `cargo test`'s daemon-shaped
+# binaries, `scripts/build.sh` and `phase_serve`'s own tally print lines of their own, and this run keeps no log of its
+# output to count them from — so the sentence names whose checks its number counts (ADR-0171 D2).
+#
+# The exit status stays 0 in both shapes: a `SKIP` measures nothing and is never a red gate, so a session's run is a
+# smaller proof and not a failed one.
+in_session=0
+[ -z "${HS_SESSION_ID:-}" ] || in_session=1
+checks_not_measured=0
+if [ -s "$skip_log" ]; then
+  checks_not_measured="$(wc -l <"$skip_log" | tr -d '[:space:]')"
+fi
+gate_summary "$assertions" "$checks_not_measured" "$in_session"
