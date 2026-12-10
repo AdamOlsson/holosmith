@@ -48,6 +48,14 @@ fail() {
   exit 1
 }
 
+# BANNER_WAIT: how long the empty-root run's container gets to print its banner, in **seconds of wall time**.
+#
+# scripts/verify.sh reads a count of `sleep 0.05` iterations as this number for the same reason (ADR-0165 D3): an
+# iteration forks `grep` and `kill -0`, so a count is the machine's process latency times it — a budget nobody wrote.
+# The number is repeated here and not shared because this is a standalone script a builder runs outside any gate, with
+# no access to that script's helper.
+BANNER_WAIT=30
+
 # What a `fail` — which exits the script, leaving the EXIT trap as the only hook — has to take back: the container a
 # serve run holds while it runs, the image the empty-root check built, and the directory that image was built from. The
 # last two are also removed where that check ends, so a run that passes leaves the machine as it found it (ADR-0108).
@@ -170,17 +178,25 @@ check_serve_in_empty_root() {
   docker run --rm --name "$empty_root_container" --network host \
     --user "$(id -u):$(id -g)" "${marker_args[@]}" --volume "$dir/data:/data" "$image" "${inner[@]}" \
     serve --backend stub --port 0 --data-dir /data >"$dir/serve.log" 2>"$dir/serve.err" &
-  local pid=$!
-  for _ in $(seq 1 200); do
+  local pid=$! deadline=$((SECONDS + BANNER_WAIT)) said
+  while [ "$SECONDS" -lt "$deadline" ]; do
     grep -q '^control_listen ' "$dir/serve.err" 2>/dev/null && break
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.05
   done
   addr="$(sed -n 's/^control_listen //p' "$dir/serve.err" | head -1)"
   if [ -z "$addr" ]; then
+    # Two sentences, because they are two facts and used to read as one (ADR-0165 D3): a container that printed
+    # nothing at all never got as far as the artifact's first line — `docker run` had not started it, or it cannot
+    # run — while one that printed lines and no banner reached the artifact and stopped inside it. "serve printed no
+    # control_listen line: " with an empty capture claims the second where the first is what happened.
+    said="$(cat "$dir/serve.err")"
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    fail "$label in an empty root: serve printed no control_listen line: $(cat "$dir/serve.err")"
+    if [ -n "$said" ]; then
+      fail "$label in an empty root: serve printed lines but no control_listen line within ${BANNER_WAIT}s: $said"
+    fi
+    fail "$label in an empty root: serve printed nothing at all within ${BANNER_WAIT}s"
   fi
   port="${addr##*:}"
 

@@ -155,6 +155,48 @@ pub fn log_path(data_root: &Path) -> PathBuf {
     data_root.join(LOG)
 }
 
+/// How many times one spawn is asked again after `ETXTBSY`, and how long each ask waits first: about half a second in
+/// all, which is orders of magnitude above the window that errno describes ([`output_of`]).
+const BUSY_ATTEMPTS: u32 = 20;
+const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// One child, run to its end — and asked again while the kernel answers `ETXTBSY`, which is the one failure here that
+/// measured nothing.
+///
+/// `exec` refuses with `ETXTBSY` while the program is open for writing in **any** process, and a program's own writer
+/// is not the usual case: every `fork` copies every thread's descriptors, so a thread writing a file while another
+/// thread starts a child hands that child a descriptor the write outlives. That is what this module's tests do — write
+/// a stand-in, then run it — inside a library-test binary of some hundreds of tests that spawn children from many
+/// threads at once, and it is how a whole unit-test run answered
+/// `… systemd-run --user … could not be run (Text file busy (os error 26))` for a stand-in written a moment before.
+///
+/// **So this retry is not a retried measurement.** The program never ran: there is nothing that was measured once and
+/// would be measured twice. And the window is small for a stated reason — `std::fs` opens its files `O_CLOEXEC`, so the
+/// descriptor a competing `fork` duplicated is closed by that child's `exec`, which leaves one `fork`→`exec` of
+/// another thread's child and not the child's lifetime. CPython's `subprocess` retries the same errno for the same
+/// reason, and the bound is the count above rather than an open-ended wait.
+///
+/// **A lock among this module's tests would not do instead**, which is worth saying because six integration binaries do
+/// have one (`tests/quota.rs`, `tests/disk.rs`, `tests/preflight.rs`, `tests/doctor.rs`, `tests/uninstall.rs`,
+/// `tests/serve_cli.rs`): there, nothing else in the binary forks, so one mutex covers every writer of an executable.
+/// Here the writers are the rest of the crate's tests, and the descriptor a foreign `fork` inherited is the whole
+/// mechanism — a seventh lock would cover only its own holders.
+fn output_of(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    let mut attempt = 0;
+    loop {
+        match command.output() {
+            // `ETXTBSY` is 26 on every unix this builds for, and `libc` is the crate's own spelling of it.
+            Err(error)
+                if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < BUSY_ATTEMPTS =>
+            {
+                attempt += 1;
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            answer => return answer,
+        }
+    }
+}
+
 /// The user manager's version, asked of the one child that answers it without the bus.
 ///
 /// `systemctl --version`'s first line is `systemd 255 (255.4-1ubuntu8.18)`, and the version is the field after the
@@ -167,11 +209,12 @@ pub fn log_path(data_root: &Path) -> PathBuf {
 /// first line is not `systemd <number> …`. Nothing measured a version there, and [`below_floor`] refuses nothing on
 /// it.
 fn version(tools: &Tools) -> Option<u32> {
-    let output = std::process::Command::new(&tools.systemctl)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let mut command = std::process::Command::new(&tools.systemctl);
+    command.arg("--version").stdin(std::process::Stdio::null());
+    // Through [`output_of`] and not `.output()`: a `systemctl` that could not be run is a version nobody measured, and
+    // this function answers that the same way for an `ETXTBSY` as for a missing program — which is a silent wrong
+    // answer rather than a loud one, so the transient errno is taken out of it.
+    let output = output_of(&mut command).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -230,10 +273,9 @@ pub fn below_floor(tools: &Tools) -> Option<String> {
 pub fn start(tools: &Tools, data_root: &Path, job: &Job<'_>) -> Result<Answer, String> {
     let log = log_path(data_root);
     let argv = argv(&log, job);
-    let output = std::process::Command::new(&tools.systemd_run)
-        .args(&argv)
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut launcher = std::process::Command::new(&tools.systemd_run);
+    launcher.args(&argv).stdin(std::process::Stdio::null());
+    let output = output_of(&mut launcher)
         .map_err(|error| {
             format!(
                 "`{} {}` could not be run ({error}): a promotion is a transient unit of the operator's own user \
@@ -252,10 +294,11 @@ pub fn start(tools: &Tools, data_root: &Path, job: &Job<'_>) -> Result<Answer, S
     }
     // Not success is not by itself "already running": systemd says many things with a non-zero exit. The question is
     // put to the manager, and only a unit it reports live is the answer a route may call a conflict.
-    let active = std::process::Command::new(&tools.systemctl)
+    let mut question = std::process::Command::new(&tools.systemctl);
+    question
         .args(["--user", "is-active", "--quiet", UNIT_NAME])
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(std::process::Stdio::null());
+    let active = output_of(&mut question)
         .map_err(|error| {
             format!(
                 "`{} --user is-active --quiet {}` could not be run ({error}), so this machine cannot say whether a \
@@ -377,6 +420,11 @@ mod tests {
     }
 
     /// The same stand-in, with one line on its standard output: what a manager asked `--version` prints.
+    ///
+    /// Written and then run, in a binary of hundreds of tests that spawn children: the write's descriptor is copied
+    /// into whatever another thread forks in between, and the exec that follows can be answered `ETXTBSY`. That is
+    /// dealt with where it happens — [`output_of`] asks the spawn again — and not here, because the alternative is a
+    /// recorder in process, and a recorder is not a child: what these tests assert is what a **child** was given.
     fn answering(
         dir: &Path,
         name: &str,
@@ -765,6 +813,66 @@ mod tests {
             vec!["--version".to_string()],
             "the version question is not `systemctl --version`, and nothing else"
         );
+    }
+
+    /// A stand-in another process holds open for writing is `ETXTBSY` — the errno a spawn is asked again over, and the
+    /// one a whole-suite run hit. The writer is a child of this test that keeps the file open until this test closes
+    /// its stdin, so the first spawn cannot succeed and an answer at all can only come from a later one: `None` is what
+    /// a version that could not be run answers, and a stand-in that was never re-spawned would leave that.
+    ///
+    /// **This is a timed measurement, in both directions**, and ADR-0165 D2 says both: the close lands a fifth of the
+    /// way into the retry's budget, so the child that has to act on the EOF has the other four fifths of it — and a
+    /// machine that does not schedule the asking thread inside that fifth lets the first spawn land after the close,
+    /// which is a green that measured no retry.
+    #[test]
+    fn a_stand_in_another_process_is_writing_is_spawned_once_the_writer_is_gone() {
+        use std::io::Read;
+
+        let dir = scratch("busy");
+        let (manager, asked) = answering(&dir, "systemctl", 0, "systemd 239 (239-1)", "");
+        // `3>>` is a write descriptor on the stand-in without truncating it, and `read` holds it open until this test
+        // closes the writer's stdin.
+        let mut writer = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "exec 3>>\"$1\" || exit 1; printf 'open\\n'; read held",
+                "sh",
+            ])
+            .arg(&manager)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("a writer child runs");
+        // The child says when the descriptor is open, so the spawn below is one the kernel refuses and not one that
+        // races the writer's own start-up.
+        let mut open = [0u8; 5];
+        writer
+            .stdout
+            .as_mut()
+            .expect("the writer's stdout is a pipe")
+            .read_exact(&mut open)
+            .expect("the writer names the moment the stand-in is open for writing");
+        let tools = Tools {
+            systemctl: manager,
+            ..Tools::default()
+        };
+        let asked_below_floor = std::thread::spawn(move || below_floor(&tools));
+        // 100 ms of the `BUSY_ATTEMPTS` budget (20 x 25 ms): the writer keeps 400 ms to act on the EOF this hands it.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(writer.stdin.take());
+        let said = asked_below_floor
+            .join()
+            .expect("the version question answers whether or not it was retried")
+            .expect(
+                "the manager below the floor was run: a spawn that was not retried answers `None`",
+            );
+        assert!(said.contains("version 239"), "{said}");
+        assert_eq!(
+            recorded(&asked),
+            vec!["--version".to_string()],
+            "the stand-in was finally run, and with the version question"
+        );
+        let _ = writer.wait();
     }
 
     /// The floor is inclusive: a 240 has both `truncate:` properties, so it is met and not refused, and a later
