@@ -48,6 +48,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 792 unit tests and 71 integration binaries, against a real daemon where one is there |
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
 | `quick` | `case_gate_quick` | 14 s, plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one real run of it |
+| `summary` | `case_gate_summary` | under 1 s | this run's own last line in both shapes, the counts it is built from, the signal the mode is read from, and the honesty of the `SKIP` count — no daemon, no cargo, no artifact |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
 | `embed` | `scripts/check-embed.sh` | 45 s | app present, app absent (placeholder), app required and absent (red) |
@@ -64,6 +65,39 @@ phase's own Vite re-run ~1.2 s shorter.
 The build phase ends with a check that the artifact's `git_tag` is *this tree's*; on a tree with an uncommitted change
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
 commit, and that is where it says so.
+
+## Two shapes of run, and one of them says less
+
+A session's container carries no Docker daemon (ADR-0105 D6, ADR-0106), so the same script measures less there — and
+the last line is where it now says so. The mode is `HS_SESSION_ID`, the product's own signal for which session a
+container is and the one `prompts/orchestrate.md` tells a session from a host by (ADR-0156 D1); a host has it unset.
+
+| The run | Its last line |
+| --- | --- |
+| host | `verify: <n> assertions, ok` — byte for byte, whatever the counts are |
+| session | `verify: <n> assertions, <k> checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven` |
+
+`<k>` is the number of `skip` calls this run made: the checks **this gate's own cases** named as not measurable, which is
+what the sentence says — a phase's own skip (`--no-build`, a tree with no `web/dist`) prints its line through `skip_phase`
+and is not counted, because a phase is not a case. Every case's skip is `skip` in `scripts/verify.sh`, which prints the
+case's own line and appends one to a file in the work dir — a file because an append survives a command substitution, a
+pipeline or a backgrounded case, where an increment would be lost. It is deliberately **not** every `SKIP` line in the
+log: `cargo test`'s daemon-shaped binaries, `scripts/build.sh` and `phase_serve`'s own tally of its cases print lines of
+their own, and this run keeps no log of its output to count them from — so the sentence names whose skips its number is,
+rather than claiming the lines above it. The clause after the colon is a claim about the run, not a cause claimed for
+each line: a counted skip is a case's whatever stopped it — no daemon, no python3, a socket path too long. The **exit
+status is 0 in both shapes**: a `SKIP` measures nothing and is never a red gate. The `summary` phase asserts both
+sentences word for word, that a session's withholds `ok` however its count reads, and that no case spells its skip with
+the `printf` the helper replaced, apart from the three statements that are not a case's skip (ADR-0171 D2, D4).
+
+What a session's run can **never** measure is the 26 serve-phase cases whose subject is a container, a session
+network, an image, or a machine deployed in one; ADR-0171 D3 lists them by name with the guard each one skips at, and
+says why handing a session a daemon stays refused. The rest of the phase depends on what its image carries: a case that
+needs python3, `openssl`, `git` or `setsid` prints its own `SKIP` where the image has none of it — this repository's own
+project recipe installs python3 for that reason, so a session here skips these 26 and a project whose image carries less
+skips more. The same facts are also what
+`cargo test`'s daemon-shaped integration binaries skip there, so the gap is at both layers. A session's proof of the
+tree is therefore still `scripts/gate-quick.sh` over the binaries a change touched, plus the host's run of this gate.
 
 ## The serve phase: one booted artifact, 98 cases
 

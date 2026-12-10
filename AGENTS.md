@@ -74,7 +74,10 @@ cache cannot answer is a `RUN` that runs again, and the run above shows both ans
 in `case_base_image_lazy` — about 11 s of its 45 s — while `case_server_images`'s 236 s is this repository's
 project image built over a base the cache answered, about 100 s of it the musl cross-toolchain fetch. A project's
 image is `FROM` the base, so a rebuilt base is every layer of this tree's recipe above it (ADR-0126).
-Green is its last line: `verify: <n> assertions, ok`.
+Green is its last line: `verify: <n> assertions, ok` — on a host, which is where the whole tree is measured when that
+host holds the daemon. The line keys on where the run is, not on what it measured: a host with no daemon prints that same
+`ok` over a run that measured the daemon-free half, and a session's run ends by naming the checks it could not measure
+instead. What that green does and does not cover is stated below.
 A `FAIL case_x/assertion` line above it names the case and the assertion; a case that cannot measure its
 fact prints `SKIP` with the reason instead of passing quietly. A `FAIL` is a measurement of this tree and never a
 retry's leftover: there is no tolerated list and no known-flaky ledger, a case that fails one run in four is a defect at
@@ -108,6 +111,20 @@ full, on the machine that holds the daemon, and the merge that follows it. What 
 `scripts/gate-quick.sh` over the binaries its change touched, and that gate's own last line says the tree is not
 proven. The same split is what `prompts/orchestrate.md` states at its gate step and again where it closes, and those
 two sentences are the only place that flow branches: one flow, one invocation, and the branch is about where it stops.
+
+**A session's `scripts/verify.sh` is the daemon-free half, and its last line now says so.** The same script runs in a
+session's container — `HS_SESSION_ID` is set there and is the only thing that tells it — and **only its last line
+changes**: a host's is byte for byte `verify: <n> assertions, ok`, while a session's ends `verify: <n> assertions, <k>
+checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this
+run is the daemon-free half and the tree is not proven`. Every case's skip goes through `skip`, which appends to a file in
+the work dir — an append survives a command substitution or a backgrounded case, where an increment would be lost — and
+`<k>` is that file's lines, so it counts this gate's own cases (a phase's own skip prints and is not counted) and not the
+`SKIP` lines `cargo test`'s daemon-shaped binaries and the build print beside them.
+Both shapes exit **0** — a `SKIP` measures nothing and is never a red gate — and the `summary` phase
+(`case_gate_summary`) is what holds both sentences. The 26 cases a session's run can never measure are named, with the
+guard each one skips at, in ADR-0171 D3, which `docs/gate.md`'s "Two shapes of run" points at. A session's proof of the
+tree is unchanged: `scripts/gate-quick.sh` over the binaries its change touched, plus the host's run.
+
 Both gates also exit 3 when this project's image vendors a crate set from another `Cargo.lock` or an npm cache from
 another `web/package-lock.json` (`scripts/check-crate-set.sh`, which both run as a precondition before their first
 phase): a stale project image, and an image rebuild rather than a code fix. **That check is this repository's own, not a
