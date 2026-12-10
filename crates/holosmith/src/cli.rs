@@ -235,9 +235,9 @@ pub enum ImageAction {
     /// the container joins an internal network. A recipe that runs `apt-get` works here and nowhere else.
     ///
     /// Exit 1 is a build that failed, with the tail of what the daemon said on stderr and the path of the whole log
-    /// beside it. Exit 4 is a build whose pinned fetch did not answer — musl.cc unreachable while the image builds —
-    /// which is this machine's network rather than the recipe, and the same code `scripts/deploy.sh`'s image phase
-    /// forwards.
+    /// beside it. Exit 4 is a build whose pinned fetch did not answer — the musl cross toolchain unreachable at
+    /// `musl.cc`, or the base recipe's pi install unreachable at npm's registry, while the image builds — which is this
+    /// machine's network rather than the recipe, and the same code `scripts/deploy.sh`'s image phase forwards.
     Build {
         /// The project whose image to build. Absent with `--base` or `--product`.
         #[arg(

@@ -116,7 +116,10 @@ and this project's script compares each with the tree's own file, naming which s
 no other project's image — it reads no project's lock, writes no label for one, and a session's start compares nothing
 (ADR-0127). A project that vendors content copies the recipe's two `sha256sum` clauses and writes a script of its own.
 `scripts/verify.sh` also exits 4 when a case could not measure because a build
-could not fetch a source it pins — the case prints `UNREACHABLE <case>` at column 0 and stops the run (ADR-0111). That
+could not fetch a source it pins — the case prints `UNREACHABLE <case>` at column 0 and stops the run (ADR-0111). The
+classification is per pinned download — the musl cross toolchain from `musl.cc`, and the base recipe's pi install from
+npm's registry — so `run_build` is the gate's one place for a command whose 4 is the run's rather than the case's
+(ADR-0167). That
 one is a host that did not answer and not a red tree: a `FAIL` there would make a promotion record a gate refusal
 nobody made, which is why `scripts/deploy.sh`'s images phase answers 4 as well (ADR-0134).
 

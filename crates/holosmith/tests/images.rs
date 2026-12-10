@@ -71,9 +71,11 @@ ERROR: failed to build: failed to solve: failed to compute cache key: failed to 
 /// opened and its retry warning, the instruction with the whole `RUN` around it, and the exit status.
 ///
 /// **Recorded before the recipes grew their certificate fallback, and left exactly as it was recorded.** The
-/// instruction it echoes is `RUN curl -fsSL …` where a build of the current recipes prints `RUN if curl …`. That is
-/// drift in the recording, not in the rule: `images::fetch_did_not_answer` reads the host's name and the build's last
-/// exit status, and never the instruction's text, so what this measures is the shape a *pinned fetch* takes.
+/// instruction it echoes is `RUN curl -fsSL …` where a build of the current recipes prints `RUN if curl …`.
+/// `images::unanswered_fetch` reads it for the host's name, the `>>>` line's `curl` — the instruction is half of the
+/// signature, because it is what ties a log to *this* download — and the build's last exit status: a `>>>` line
+/// reading `RUN curl …` classifies, and a fixture whose instruction named no `curl` would not, which is the drift this
+/// recording is one edit away from.
 const MUSL_FETCH_FAILURE: &str = "#8 [4/9] RUN curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o /tmp/musl.tgz https://musl.cc/x86_64-linux-musl-cross.tgz
 #8 0.512 curl: (7) Failed to connect to musl.cc port 443 after 0 ms: Couldn't connect to server
 #8 0.512 Warning: Transient problem: connection refused Will retry in 2 seconds. 4 retries left.
@@ -192,6 +194,85 @@ Dockerfile:2
    2 | >>> RUN curl -fsSL https://registry.example/thing.json
 --------------------
 ERROR: failed to build: failed to solve: process \"/bin/sh -c curl -fsSL https://registry.example/thing.json\" did not complete successfully: exit code: 6";
+
+/// The shape a base-image build takes when npm's registry does not answer: the layer, npm's own code for a request that
+/// never completed, the echoed instruction with the whole `RUN` around it, and the status npm answers for every failure
+/// it reports.
+///
+/// **The version is a stand-in.** A fixture spelling the pinned one would be the second copy of it that
+/// `tests/pin_single_source.rs` refuses, and the signature reads the package's name rather than the version: a build
+/// prints the echoed instruction with `${HOLOSMITH_PI_VERSION}` in it and the process line with the value it resolved
+/// (ADR-0167).
+const NPM_REGISTRY_UNREACHABLE: &str = "#4 [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force
+#4 0.412 npm error code EAI_AGAIN
+#4 0.412 npm error syscall getaddrinfo
+#4 0.412 npm error errno EAI_AGAIN
+#4 0.412 npm error network request to https://registry.npmjs.org/@earendil-works%2fpi-coding-agent failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org
+#4 0.412 npm error A complete log of this run can be found in: /tmp/npm-logs/2026-01-01T00_00_00_000Z-debug-0.log
+#4 ERROR: process \"/bin/sh -c npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@9.9.9\\\" && npm cache clean --force\" did not complete successfully: exit code: 1
+------
+ > [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force:
+0.412 npm error code EAI_AGAIN
+------
+Dockerfile:73
+--------------------
+  72 |     # the pinned pi install, at the version the build argument carries
+  73 | >>> RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@${HOLOSMITH_PI_VERSION}\" \\
+  74 |       && npm cache clean --force
+--------------------
+ERROR: failed to build: failed to solve: process \"/bin/sh -c npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@9.9.9\\\" && npm cache clean --force\" did not complete successfully: exit code: 1";
+
+/// The same install with the registry **answering** for a version it does not have: npm's own rejection of the package a
+/// recipe pins, which is this tree's defect and must never read as a host that was away.
+const NPM_NO_SUCH_VERSION: &str = "#4 [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force
+#4 1.204 npm error code ETARGET
+#4 1.204 npm error notarget No matching version found for @earendil-works/pi-coding-agent@9.9.9.
+#4 1.204 npm error A complete log of this run can be found in: /tmp/npm-logs/2026-01-01T00_00_00_000Z-debug-0.log
+#4 ERROR: process \"/bin/sh -c npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@9.9.9\\\" && npm cache clean --force\" did not complete successfully: exit code: 1
+------
+ > [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force:
+1.204 npm error code ETARGET
+------
+Dockerfile:73
+--------------------
+  73 | >>> RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@${HOLOSMITH_PI_VERSION}\" \\
+  74 |       && npm cache clean --force
+--------------------
+ERROR: failed to build: failed to solve: process \"/bin/sh -c npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@9.9.9\\\" && npm cache clean --force\" did not complete successfully: exit code: 1";
+
+/// npm failing at the same registry from a **different** `RUN`: the host and the away-code are both in this log, and
+/// the instruction is not the pinned install — a project's recipe runs `npm ci`, and its own outage is its own failure.
+const NPM_FAILURE_IN_ANOTHER_RUN: &str = "#5 [2/2] RUN npm ci
+#5 3.412 npm error code ECONNRESET
+#5 3.412 npm error network request to https://registry.npmjs.org/inherits failed, reason: read ECONNRESET
+#5 ERROR: process \"/bin/sh -c npm ci\" did not complete successfully: exit code: 1
+------
+ > [2/2] RUN npm ci:
+3.412 npm error code ECONNRESET
+------
+Dockerfile:5
+--------------------
+   5 | >>> RUN npm ci
+--------------------
+ERROR: failed to build: failed to solve: process \"/bin/sh -c npm ci\" did not complete successfully: exit code: 1";
+
+/// The same rule's `--retry-all-errors` shape, in npm's vocabulary: the pinned install retried a request it could not
+/// complete, printed npm's warnings about it and **got its package**, and then a layer whose rustc error is the defect.
+const NPM_RETRIED_THEN_COMPILE_FAILURE: &str = "#4 [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force
+#4 1.204 npm warn fetch-retry GET https://registry.npmjs.org/@earendil-works%2fpi-coding-agent failed, reason: read ECONNRESET
+#4 DONE 20.1s
+#5 [5/7] RUN cargo build --release --locked
+#5 1.204 error[E0425]: cannot find value `missing` in this scope
+#5 ERROR: process \"/bin/sh -c cargo build --release --locked\" did not complete successfully: exit code: 1
+------
+ > [5/7] RUN cargo build --release --locked:
+1.204 error[E0425]: cannot find value `missing` in this scope
+------
+Dockerfile:82
+--------------------
+  82 | >>> RUN cargo build --release --locked
+--------------------
+ERROR: failed to build: failed to solve: process \"/bin/sh -c cargo build --release --locked\" did not complete successfully: exit code: 1";
 
 // ---- the three files, and the names built from them ------------------------------------------
 
@@ -1490,11 +1571,36 @@ fn the_failure_sentence_names_the_instruction_the_layer_and_what_the_child_said(
     assert!(nothing.contains("no new image was tagged"), "{nothing}");
 }
 
+/// One npm failure of the pinned install with `code` as npm's own classification: the lines a build prints that
+/// [`images::unanswered_fetch`] reads, reduced to the ones the signature is about.
+///
+/// The version is a stand-in for `pins/pi.txt`'s, which may not appear in a second tracked file, and the echoed
+/// instruction keeps `${HOLOSMITH_PI_VERSION}` the way BuildKit's source line does.
+fn npm_log(code: &str) -> String {
+    format!(
+        "#4 [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force\n\
+         #4 0.412 npm error code {code}\n\
+         #4 0.412 npm error network request to https://registry.npmjs.org/@earendil-works%2fpi-coding-agent failed\n\
+         #4 ERROR: process \"/bin/sh -c npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@9.9.9\\\" && npm cache clean --force\" did not complete successfully: exit code: 1\n\
+         ------\n\
+          > [4/7] RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@9.9.9\" && npm cache clean --force:\n\
+         0.412 npm error code {code}\n\
+         ------\n\
+         Dockerfile:73\n\
+         --------------------\n\
+           73 | >>> RUN npm install -g --omit=dev \"@earendil-works/pi-coding-agent@${{HOLOSMITH_PI_VERSION}}\" \\\\\n\
+         --------------------\n\
+         ERROR: failed to build: failed to solve: process \"/bin/sh -c npm install -g --omit=dev \\\"@earendil-works/pi-coding-agent@9.9.9\\\" && npm cache clean --force\" did not complete successfully: exit code: 1"
+    )
+}
+
 #[test]
-fn a_build_whose_pinned_fetch_did_not_answer_is_not_a_verdict_about_the_tree() {
-    // The recipes fetch both musl cross toolchains while the image builds, so musl.cc being away is a build that never
-    // started. `server deploy` exits 4 for it and the gate prints a line that measured nothing (ADR-0111), and both of
-    // those rest on this classification: one log read for two facts — was it a fetch, and what does the sentence say.
+fn a_pinned_fetch_that_did_not_answer_names_which_fetch_it_was() {
+    // An image build reaches two pinned sources, and the signature is per source: `docker/Dockerfile` fetches the musl
+    // cross toolchain from musl.cc, and the base recipe installs pi from npm's registry. A build that could not reach
+    // either is a build that never ran — `server deploy` and `image build` exit 4 for it and the gate prints a line that
+    // measured nothing (ADR-0111, ADR-0167) — and both of those rest on this classification answering **which** download
+    // was away, because the sentence it writes has to name that host and not the other one.
     //
     // The endings curl itself can produce for a transfer that never arrived: the wait that timed out, the name that did
     // not resolve (the shape ADR-0111 D1 quotes from a real build), and an HTTP 5xx, which is the host declining rather
@@ -1504,15 +1610,17 @@ fn a_build_whose_pinned_fetch_did_not_answer_is_not_a_verdict_about_the_tree() {
         ("a name that did not resolve", MUSL_NAME_UNRESOLVED),
         ("an HTTP 503 from the host", MUSL_HTTP_DECLINED),
     ] {
-        assert!(
-            images::fetch_did_not_answer(log),
-            "{said} is not a fetch that did not answer"
+        assert_eq!(
+            images::unanswered_fetch(log),
+            Some(images::Fetch::CrossToolchain),
+            "{said} is not the toolchain's fetch that did not answer"
         );
     }
     let sentence = images::failure("holosmith-proxy:0.1.0", MUSL_FETCH_FAILURE);
     for fact in [
         "holosmith-proxy:0.1.0",
         "musl.cc",
+        "the pinned musl cross toolchain",
         "did not answer",
         "not a recipe or a tree that is wrong",
         "no new image was tagged",
@@ -1528,10 +1636,77 @@ fn a_build_whose_pinned_fetch_did_not_answer_is_not_a_verdict_about_the_tree() {
         "the sentence is more than a sentence: {sentence}"
     );
 
+    // pi, whose failure is npm's: the registry's name, npm's own away-code, and the same sentence shape, naming the
+    // registry and what it serves rather than musl.cc and a toolchain.
+    assert_eq!(
+        images::unanswered_fetch(NPM_REGISTRY_UNREACHABLE),
+        Some(images::Fetch::Pi),
+        "npm failing to reach its registry is not the pinned install's fetch that did not answer"
+    );
+    let npm = images::failure("holosmith-base:0.1.0", NPM_REGISTRY_UNREACHABLE);
+    for fact in [
+        "holosmith-base:0.1.0",
+        "registry.npmjs.org",
+        "the pinned pi package",
+        "did not answer",
+        "not a recipe or a tree that is wrong",
+        "no new image was tagged holosmith-base:0.1.0",
+        // The tail is the build's last line rather than npm's code line: the sentence carries the ending, and the code
+        // is a fact in the log the sentence points at.
+        "did not complete successfully: exit code: 1",
+    ] {
+        assert!(
+            npm.contains(fact),
+            "the sentence does not name {fact}: {npm}"
+        );
+    }
+    assert!(
+        !npm.contains("musl.cc"),
+        "the registry's failure is reported as the toolchain host's: {npm}"
+    );
+    assert!(
+        npm.lines().count() <= 3,
+        "the sentence is more than a sentence: {npm}"
+    );
+
+    // Every code npm reports for a request that never got an answer, since npm's status is `1` for all of them and this
+    // list is the whole of how the signature tells an outage from a rejection.
+    for code in [
+        "EAI_AGAIN",
+        "ENOTFOUND",
+        "ETIMEDOUT",
+        "ECONNRESET",
+        "ECONNREFUSED",
+        "E503",
+    ] {
+        assert_eq!(
+            images::unanswered_fetch(&npm_log(code)),
+            Some(images::Fetch::Pi),
+            "npm's {code} is not read as a request that did not answer"
+        );
+    }
+
+    // And the codes that are the **tree's**: a package or a version the registry does not have, a protocol it does not
+    // support, and a tarball that did not match its digest. Each is a broken recipe or a broken pin, which is exactly
+    // what this classification exists not to excuse.
+    for code in ["E404", "ETARGET", "EUNSUPPORTEDPROTOCOL", "EINTEGRITY"] {
+        let log = npm_log(code);
+        assert_eq!(
+            images::unanswered_fetch(&log),
+            None,
+            "npm's {code} reads as a host that did not answer: {log}"
+        );
+        assert!(
+            !images::failure("holosmith-base:0.1.0", &log).contains("did not answer"),
+            "npm's {code} is reported as a host that did not answer: {}",
+            images::failure("holosmith-base:0.1.0", &log)
+        );
+    }
+
     // The failures that are the tree's own, each of which must stay a plain exit 1: a package that is not there, a
     // `COPY` of a file the context does not carry, a tarball that arrived and was not the pinned one (the one this
     // classification exists **not** to excuse, because a digest mismatch is what the pin is for), a 404 behind curl's
-    // 22, and — the log this rule is anchored for — a fetch that retried, printed curl's diagnostics and **got its
+    // 22, and — the log this rule is anchored for — a fetch that retried, printed its child's diagnostics and **got its
     // bytes**, followed by a layer whose rustc error is the defect.
     for (said, log) in [
         ("a missing package", RUN_FAILURE),
@@ -1542,9 +1717,19 @@ fn a_build_whose_pinned_fetch_did_not_answer_is_not_a_verdict_about_the_tree() {
             "a retried fetch and then a compile error",
             MUSL_RETRIED_THEN_COMPILE_FAILURE,
         ),
+        (
+            "the pinned pi version the registry does not have",
+            NPM_NO_SUCH_VERSION,
+        ),
+        (
+            "a retried npm install and then a compile error",
+            NPM_RETRIED_THEN_COMPILE_FAILURE,
+        ),
+        ("npm failing in another RUN", NPM_FAILURE_IN_ANOTHER_RUN),
     ] {
-        assert!(
-            !images::fetch_did_not_answer(log),
+        assert_eq!(
+            images::unanswered_fetch(log),
+            None,
             "{said} reads as a fetch that did not answer"
         );
         assert!(
@@ -1558,23 +1743,56 @@ fn a_build_whose_pinned_fetch_did_not_answer_is_not_a_verdict_about_the_tree() {
     // build fails after a fetch that retried. BuildKit's status for that one names no exit code at all, so the log has
     // no final status to find: a build the recipe failed is not a fetch.
     let after_copy = format!("{MUSL_RETRY_THEN_SUCCEEDED}\n{COPY_FAILURE}");
-    assert!(
-        !images::fetch_did_not_answer(&after_copy),
+    assert_eq!(
+        images::unanswered_fetch(&after_copy),
+        None,
         "a retried fetch excused a COPY of a file the context does not carry: {after_copy}"
     );
 
     // And `curl` failing inside an image that fetches something of its own is that image's failure: the host's name has
     // to be in the log as well as the status, or every network failure anywhere would be excused here.
-    assert!(
-        !images::fetch_did_not_answer(OTHER_CURL_FAILURE),
+    assert_eq!(
+        images::unanswered_fetch(OTHER_CURL_FAILURE),
+        None,
         "a fetch of another host reads as this build's pinned toolchain download"
     );
     // A build whose fetch succeeded is not a fetch that did not answer, whatever it printed on the way.
-    assert!(
-        !images::fetch_did_not_answer(MUSL_RETRY_THEN_SUCCEEDED),
+    assert_eq!(
+        images::unanswered_fetch(MUSL_RETRY_THEN_SUCCEEDED),
+        None,
         "a retried fetch that got its bytes reads as one that did not answer"
     );
-    assert!(!images::fetch_did_not_answer(""));
+    assert_eq!(images::unanswered_fetch(""), None);
+}
+
+#[test]
+fn each_pinned_fetch_names_the_instruction_its_recipe_carries() {
+    // The signature's instruction and the recipe's `RUN` are one fact stated twice, so they are held together here: the
+    // base recipe installs the package `Fetch::Pi` matches on, and hands it the argument `PI_ARG` names — which is how
+    // `pins/pi.txt`'s version reaches the instruction without a second copy of it (`tests/pin_single_source.rs`).
+    let pi = images::Fetch::Pi;
+    assert_eq!(pi.host(), "registry.npmjs.org");
+    let install = format!("{}${{{}}}", pi.instruction(), images::PI_ARG);
+    assert!(
+        images::BASE_DOCKERFILE.contains(&install),
+        "the base recipe does not install `{install}` as one instruction, so the signature names an instruction no \
+         recipe carries"
+    );
+    // The toolchain's recipe is this repository's own project recipe, which this binary does not embed: `imagebuild`
+    // builds it from the project root, so the file is read from the tree rather than from a constant.
+    let toolchain = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/Dockerfile"),
+    )
+    .expect("docker/Dockerfile is the tree's own project recipe");
+    let cross = images::Fetch::CrossToolchain;
+    assert!(
+        toolchain.contains(cross.host()) && toolchain.contains(cross.instruction()),
+        "the project recipe does not fetch `{}` with `{}`, so the signature names an instruction no recipe carries",
+        cross.host(),
+        cross.instruction()
+    );
+    // Two downloads, two hosts: one sentence over both would name the wrong one on half of the failures.
+    assert_ne!(images::Fetch::CrossToolchain.host(), pi.host());
 }
 
 // ---- the read, over a fake -----------------------------------------------------------------

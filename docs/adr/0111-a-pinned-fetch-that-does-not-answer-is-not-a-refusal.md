@@ -11,6 +11,10 @@ tree was wrong. Both recipes fetch their two musl cross toolchains **at build ti
 (`crates/holosmith/images/agent.Dockerfile`, `builder.Dockerfile`), so every image build is only as available as the one
 server.
 
+**Superseded in part by ADR-0167:** npm's registry is now a second signature, and a build that cannot reach it answers 4
+— the base recipe installs pi from that host while the image builds, so the boundary this decision drew at the two musl
+`RUN`s is no longer the whole of the classification.
+
 **Why that is a defect rather than a slow retry.** The gate is the acknowledgement for a promotion the browser starts
 (ADR-0110 D2), so a gate run that exits 1 for a network fetch is recorded as `pass::Verdict::Refused` →
 `State::Refused`: the report a caller reads, and the app's **Service** screen, say the gate **refused the tree** about a
@@ -212,11 +216,12 @@ screen that renders it, cannot tell an operator the gate refused a candidate whe
   with the same shape, not by a case: it takes a build that cannot fetch to reach it, and no case can be made to fail
   that way on demand.
 - **Every other way an image build can fail to reach a host.** The classification covers curl-level failures of the two
-  musl `RUN`s and nothing else: a build that ran past `images::BUILD_TIMEOUT`, one that could not pull either base image,
-  and one that could not reach cargo's or npm's registry all still answer 1 and are recorded as a refusal. That is why the
-  boundary is curl's own exit codes rather than "the network was involved": the timeout's own sentence already says it is
-  the machine rather than the recipe (`images.rs`, `BUILD_TIMEOUT`), and widening the code to every network failure would
-  move the very refusal this ADR exists to keep.
+  musl `RUN`s and, since ADR-0167, npm's own away-diagnostics for the base recipe's pi install — and nothing else: a
+  build that ran past `images::BUILD_TIMEOUT`, one that could not pull either base image, and one that could not reach
+  cargo's registry (or npm's for any install but the pinned pi one, a project's own `npm ci` included) all still answer
+  1 and are recorded as a refusal. That is why the musl arms' boundary is curl's own exit codes rather than "the network
+  was involved": the timeout's own sentence already says it is the machine rather than the recipe (`images.rs`,
+  `BUILD_TIMEOUT`), and widening the code to every network failure would move the very refusal this ADR exists to keep.
 
 ## Consequences
 
