@@ -3,8 +3,9 @@
 #
 # Usage: scripts/verify-in-container.sh [<scripts/verify.sh argument>...]
 #
-# Every argument and every status is the gate's own: `--keep`, `--no-build`, `--help` and an unknown flag all reach
-# `scripts/verify.sh` verbatim, so `--help` prints the gate's usage and this script parses nothing. Exit 0 is a green
+# Every argument and every status is the gate's own: `--keep`, `--no-build`, `--case`, `--phase`, `--list`, `--help` and
+# an unknown flag all reach `scripts/verify.sh` verbatim, so `--help` prints the gate's usage, `--list` prints the cases
+# `--case` accepts, and this script parses nothing. Exit 0 is a green
 # gate, 1 a red one, and 2 is a misuse: this script refusing to start (root, no `docker` CLI, no daemon, a project image
 # that could not be built, an image a caller named and the daemon does not have, a tree the daemon cannot see), or
 # `scripts/verify.sh`'s own unknown argument. No operator may read a 2 as a red tree, and **a recipe no daemon could

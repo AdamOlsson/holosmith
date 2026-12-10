@@ -1332,7 +1332,7 @@ phase_gate() {
 
   # 4. The verdict.
   report_gate_exit="$status"
-  gate_verdict "$status"
+  gate_verdict "$status" "$source_tree"
   report_gate_ending="$gate_ending"
   if [ "$gate_ending" = verified ]; then
     say gate ok "the gate ended verified (exit $status)$(skips_clause "$report_gate_skips"): the tree is proven, and the artifact its build phase wrote is the one this run promotes"
@@ -1355,6 +1355,74 @@ gate_refuse() {
   exit 1
 }
 
+# The clause a refused promotion owes a reader: what to run to learn whether a repair worked, without spending the
+# gate's whole cost again (ADR-0173).
+#
+# The gate's own red line is `FAIL <name>/<assertion>` with its detail after it, so the name is the line's words up to
+# the slash — the same line the report carries verbatim as `gate.failure` (ADR-0166), which is why nothing is derived
+# twice.
+#
+# **`<name>` is a case or a phase, and which one is the gate's answer rather than a list kept here.** `--list` prints
+# one `<phase> <case>` line per case and exits before a run exists, so its second column is a name `--case` accepts and
+# its first a phase `--phase` accepts. The phases that are a command and not a case — `fmt`, `clippy`, `web`, `test`,
+# `migrations`, `build`, `embed` — appear in no `--list` line, so the second ask is the phase refusal, which names all
+# twelve and answers to the same rule: both of them are bash that reads no toolchain, claims no run record and sweeps
+# nothing, so they cost milliseconds in a failure path.
+#
+# A name that is neither gets the sentence that says so rather than an invented one — the shape
+# `FAIL <case>-<label>/no_cors` has, where the gate spells an assertion that belongs to no case name — and so does a
+# `--list` that cannot be read, which is why neither ask leaves a guess behind it. An empty field gets nothing at all:
+# the sentence above it already points a reader at the log.
+#
+# **`scripts/verify-in-container.sh` in the candidate tree** is what the clause names, because that is the script the
+# promotion ran: `scripts/verify.sh`'s `build` phase refuses a rustc that is not `pins/rust.txt`'s, which is the reason
+# the wrapper exists, and the wrapper parses no argument of its own — its header says so — so the flag reaches the gate
+# unchanged and this clause needs no second parse. The tree is quoted, so a checkout whose path holds a space prints a
+# command that can be pasted and not a command that splits into two words.
+gate_replay_clause() {
+  local tree="$1" rest="" name="" listed="" cases="" phase_column="" phases="" verb="" noun="case"
+  case "$report_gate_failure" in
+    'FAIL '*)
+      rest="${report_gate_failure#FAIL }"
+      case "$rest" in
+        */*) name="${rest%%/*}" ;;
+      esac
+      ;;
+  esac
+  if [ -n "$name" ]; then
+    # The two asks, both of them ending before the gate's run exists, and both of them handled rather than left to
+    # `set -e`: this is a refusal's failure path, and a probe that cannot run must cost the clause its name and not turn
+    # the refusal into a crash.
+    listed="$("$tree/scripts/verify.sh" --list 2>/dev/null)" || listed=""
+    phase_column="$(printf '%s\n' "$listed" | awk '{ print $1 }')"
+    cases="$(printf '%s\n' "$listed" | awk '{ print $2 }')"
+    if grep -qxF -- "$name" <<<"$phase_column"; then
+      verb=--phase
+      noun=phase
+    elif grep -qxF -- "$name" <<<"$cases"; then
+      verb=--case
+    fi
+    if [ -z "$verb" ]; then
+      # The phase refusal, whose own sentence is what `case_gate_selection` asserts word for word, so a gate that moved
+      # it is a red line in this tree rather than a replay that quietly stops naming phases.
+      phases="$({ "$tree/scripts/verify.sh" --phase nosuch 2>&1 || true; } |
+        sed -n 's/^verify\.sh: these are the phases, cheapest first: //p')"
+      if grep -qwF -- "$name" <<<"$phases"; then
+        verb=--phase
+        noun=phase
+      fi
+    fi
+    if [ -n "$verb" ]; then
+      printf "To re-run just that %s, in the candidate tree: cd '%s' && scripts/verify-in-container.sh %s %s" \
+        "$noun" "$tree" "$verb" "$name"
+      return 0
+    fi
+  fi
+  if [ -n "$report_gate_failure" ]; then
+    printf "That line names no case, so this run cannot say which case to re-run: the gate's log is the account of what failed"
+  fi
+}
+
 # The wrapper's status in the three values a caller needs: the verdict's own word, the run's exit code, and the sentence
 # the report carries.
 #
@@ -1369,8 +1437,13 @@ gate_refuse() {
 # as a verdict. Everything else is **2** — this run could not happen here — because a gate that reached no verdict
 # measured nothing: 3 is a host act, 2 is the wrapper refusing to start, and 125, 126, 127 and 137 are `docker run`'s
 # own.
+#
+# The exit-1 sentence carries the replay: the gate's `FAIL <case|phase>/<assertion>` line names the case or the phase,
+# and re-running that one thing in the candidate tree is how a reader learns whether a repair worked without spending
+# the gate's whole cost again (ADR-0173). `gate_replay_clause` derives it from the line itself and from the gate's own
+# vocabulary, so the sentence cannot name a case the gate did not and cannot name a phase the gate would refuse.
 gate_verdict() {
-  local code="$1" reason=""
+  local code="$1" tree="${2:-}" reason="" replay=""
   case "$code" in
     0)
       gate_ending=verified
@@ -1384,6 +1457,12 @@ gate_verdict() {
       gate_said="the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke run, no drain, nothing switched. Its \`FAIL\` line and the rest of what it printed are this run's log"
       if [ -n "$report_gate_failure" ]; then
         gate_said="the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke run, no drain, nothing switched. The gate's own line is: $report_gate_failure"
+      fi
+      # The one field a reader acts on. Empty when there is nothing to replay: no red line at all, or one whose name is
+      # neither a case nor a phase — `gate_replay_clause` says which, in a sentence, rather than inventing a name.
+      replay="$(gate_replay_clause "$tree")"
+      if [ -n "$replay" ]; then
+        gate_said="$gate_said. $replay"
       fi
       return 0
       ;;

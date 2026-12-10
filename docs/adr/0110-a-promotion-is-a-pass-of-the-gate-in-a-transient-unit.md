@@ -182,7 +182,9 @@ already has, and it is written here because a reader will reach for the owner ch
 in a container on the machine's daemon, **full and not `--no-build`**. The reason for that last part is the whole of
 the decision: the artifact the gate's `build` phase produces is the artifact that gets promoted, so a gate that skipped
 the build phase would either promote nothing or promote bytes no phase measured. `scripts/verify.sh`'s own usage line
-is where the flag comes from — `Usage: scripts/verify.sh [--keep] [--no-build]` — and its `build` phase is
+is where the flag comes from — `Usage: scripts/verify.sh [--keep] [--no-build]`, the line as it stood when this was
+written; that usage line has since grown a selection, `--case`, `--phase` and `--list` (ADR-0173), and `--no-build` is
+still the flag this decision is about — and its `build` phase is
 `run_phase build scripts/build.sh` followed by `run_phase embed scripts/check-embed.sh`, with `scripts/check-static.sh`
 as `scripts/build.sh`'s last step.
 
