@@ -562,6 +562,78 @@ fn edit_reports_a_non_zero_editor_exit_as_its_own_failure() {
     }
 }
 
+/// An editor another process holds open for writing is `ETXTBSY`, and `config edit` asks the spawn again once that
+/// writer is gone — so the editor's own status is what is reported, not the kernel's errno.
+///
+/// **The shape here is odd because the race it is about is a sibling thread's `fork`.** `exec` refuses a program that
+/// any process holds open for writing, and in this binary a test that spawns `holosmith` while another thread is midway
+/// through `fs::write` of an executable hands that child a writable descriptor the write outlives — which is how the
+/// test that was reddened once answered `cannot run … Text file busy (os error 26)` at random. A sibling thread's fork
+/// cannot be arranged from inside a test, so the writer is a child of this one that names the moment the descriptor is
+/// open, the spawn runs on a thread, and the writer is closed a fifth of the way into the retry's half second.
+///
+/// **This is a timed measurement in both directions**, as [`holosmith::update`]'s stand-in test says about itself: with
+/// the retry's attempts set to zero the answer is the `cannot run` sentence, and that failure — one measurement and not
+/// a property of this test — is the retry's proof. On a machine that does not schedule the asking thread inside those
+/// hundred milliseconds, the first spawn lands after the close and the test passes without the retry ever being asked
+/// for.
+#[test]
+fn edit_spawns_an_editor_another_process_held_open_when_it_started() {
+    use std::io::Read;
+
+    let directory = TempDir::new("edit-busy-editor");
+    let config = directory.write("config.toml", "role = \"hub\"\n");
+    let editor = directory.editor("editor.sh", "exit 7");
+    // `3>>` is a write descriptor on the editor without truncating it, and `read` holds it open until this test closes
+    // the writer's stdin.
+    let mut writer = Command::new("sh")
+        .args([
+            "-c",
+            "exec 3>>\"$1\" || exit 1; printf 'open\\n'; read held",
+            "sh",
+        ])
+        .arg(&editor)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("a writer child runs");
+    // The child says when the descriptor is open, so the spawn below is one the kernel refuses and not one that races
+    // the writer's own start-up.
+    let mut open = [0u8; 5];
+    writer
+        .stdout
+        .as_mut()
+        .expect("the writer's stdout is a pipe")
+        .read_exact(&mut open)
+        .expect("the writer names the moment the editor is open for writing");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_holosmith"));
+    command
+        .args([
+            "config",
+            "edit",
+            "--config",
+            config.to_str().expect("UTF-8"),
+        ])
+        .env_remove("VISUAL")
+        .env("EDITOR", &editor);
+    let asked = std::thread::spawn(move || command.output().expect("the test binary runs"));
+    // 100 ms of the retry's half second: the writer keeps 400 ms to act on the EOF this hands it.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    drop(writer.stdin.take());
+
+    let output = asked
+        .join()
+        .expect("config edit answers whether or not the spawn was asked again");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
+    assert_eq!(
+        stderr_of(&output),
+        "holosmith: config edit: editor exited with status 7\n",
+        "the editor was not run once the writer was gone"
+    );
+    let _ = writer.wait();
+}
+
 #[test]
 fn edit_refuses_a_missing_directory() {
     let directory = TempDir::new("edit-missing-directory");
