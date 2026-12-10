@@ -26,7 +26,8 @@
 # Eleven phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
 # scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
 # whichever one last left a dist behind), cargo test, `cargo test --test schema_previous` (the expand/contract rule),
-# `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one real run of it),
+# `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one end-to-end
+# run of it whose engine is a stand-in),
 # `case_gate_summary` (this run's own last line in the two shapes there are: a host's `verify: <n> assertions, ok`
 # byte for byte, and a session's, which withholds `ok` and names how many checks it could not measure, ADR-0171),
 # `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
@@ -15595,20 +15596,23 @@ stop_peer() {
 }
 
 # The worker gate's own contract (`scripts/gate-quick.sh`): the names it accepts, the invocations it refuses, the
-# toolchain it demands, the crate set it refuses to run a stale image against, and — in one real run — the footer.
-# That footer is the whole contract with a worker: it counts the test binaries that did **not** run, so an
-# under-named change is visible in the run's own last line instead of hidden behind a green. `--list` is compared
-# against the directory rather than against a literal list, so a renamed or added test binary lands here instead of
-# drifting past.
+# toolchain it demands, the crate set it refuses to run a stale image against, and — in one end-to-end run of it whose
+# engine is a stand-in — the footer. That footer is the whole contract with a worker: it counts the test binaries that
+# did **not** run, so an under-named change is visible in the run's own last line instead of hidden behind a green.
+# `--list` is compared against the directory rather than against a literal list, so a renamed or added test binary
+# lands here instead of drifting past.
 #
-# The middle arms are answered by a `cargo` stand-in on `PATH`: the toolchain refusal and the `--lib-only` footer
-# must not cost two more real builds inside a half-hour gate, and neither arm is about what cargo does. The crate
-# set's arms move the marker with `HOLOSMITH_CRATE_SET` for the same reason — `/opt` is not writable and a case
-# cannot build an image — and they cost nothing, because the check runs before the first phase. The last arm is a
-# real run, because the script's whole claim is that it runs the gate's own commands.
+# Every arm that runs a phase is answered by a `cargo` stand-in on `PATH`, and the arms that reach phases need two of
+# them for two different reasons. The toolchain refusal and the `--lib-only` footer name the wrong compiler and agree
+# with everything else, because neither arm is about what cargo does and two more real builds inside a half-hour gate
+# are what they must not cost. The arm that runs the script end to end gets one that records what each phase asked it,
+# so what that arm measures stays the script's own phases and their order; what the record adds is at that arm
+# (ADR-0172). The crate set's arms move the marker with `HOLOSMITH_CRATE_SET` for the same reason — `/opt` is not
+# writable and a case cannot build an image — and they cost nothing, because the check runs before the first phase.
 case_gate_quick() {
   local name=case_gate_quick root="$repo_root/target/verify-gate-quick-$$"
-  local bin="$root/bin" out="$root/out" err="$root/err" rc expected total footer label file
+  local bin="$root/bin" engine="$root/engine" argv_log="$root/cargo-argv"
+  local out="$root/out" err="$root/err" rc expected total footer label file expected_cargo
   local pinned_rust pinned_line off_version web_line lib_line
   rm -rf "$root"
   mkdir -p "$bin"
@@ -15648,10 +15652,11 @@ case_gate_quick() {
   "$repo_root/scripts/gate-quick.sh" --list config_cli >"$out" 2>"$err" || rc=$?
   check "$name/list/named/exit" 2 "$rc"
 
-  # The stand-in: a cargo that answers the version question with the wrong line and agrees with everything else. Its
-  # version is the pin's minor with one added, read from `pins/rust.txt` exactly as `gate-quick.sh` reads it, so the
-  # next rust bump moves the stand-in and the footer expectation below with it — a literal here would be a compiler
-  # the gate had started accepting, and arm 5 would then measure a run that should have passed.
+  # The wrong-compiler stand-in (the first of this case's two): a cargo that answers the version question with the wrong
+  # line and agrees with everything else. Its version is the pin's minor with one added, read from `pins/rust.txt`
+  # exactly as `gate-quick.sh` reads it, so the next rust bump moves the stand-in and the footer expectation below with
+  # it — a literal here would be a compiler the gate had started accepting, and arm 5 would then measure a run that
+  # should have passed.
   pinned_rust="$(tr -d '[:space:]' <"$repo_root/pins/rust.txt")"
   pinned_rust="${pinned_rust%%-*}"
   pinned_line="${pinned_rust%.*}"
@@ -15686,15 +15691,61 @@ SHIM
   esac
   assertions=$((assertions + 1))
 
-  # 6. One real run: the phases are named in the output and the footer counts one binary of `total`. The `web` phase is
-  # asserted by its **order** rather than by its label alone, because the order is the whole fact it exists for: an app
-  # rebuilt after the tests that assert it would leave them staring at whatever `web/dist` was there. Either spelling of
-  # the label is a fact about this tree and both must sit above `ok lib:` — `ok web:` when `web/dist` exists (the run
-  # reconciles the app), `SKIP web:` when it does not (a tree with no app serves a placeholder on purpose, and the
-  # `build` phase later in this run is what produces one; the next run of this gate in a built tree measures the other
-  # half). So the loop below keeps the four unconditional labels and the phase's own line is checked separately.
+  # The engine stand-in (the second of this case's two): the compiler it answers for is the **pin's**, so that arm is an
+  # ordinary run rather than one behind `GATE_QUICK_ALLOW_TOOLCHAIN=1`, and every argv it is asked for is appended to
+  # `$argv_log` before it answers. It is **strict**: `--version`, the two lint phases, the lib phase and a named test
+  # binary are the whole of what `scripts/gate-quick.sh` asks cargo for, and an argv outside that set is recorded and
+  # answered 1, so a phase added to that script is a red line in arm 6 rather than a phase the arm never noticed. The
+  # `test result: ok` blocks are cargo's shape and not a count of anything: this stand-in runs no test, which is the
+  # point of it.
+  mkdir -p "$engine"
+  : >"$argv_log"
+  cat >"$engine/cargo" <<SHIM
+#!/bin/sh
+printf '%s\n' "\$*" >>"$argv_log"
+case "\$*" in
+  --version) printf 'cargo $pinned_rust (stand-in)\n' ;;
+  'fmt --check' | 'clippy --all-targets -- -D warnings') ;;
+  'test --lib' | 'test --test '*)
+    printf 'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'
+    ;;
+  *)
+    printf 'cargo (stand-in): unexpected argv: %s\n' "\$*" >&2
+    exit 1
+    ;;
+  esac
+exit 0
+SHIM
+  chmod +x "$engine/cargo"
+
+  # 6. One end-to-end run: the script runs for real, and the engine behind its phases is the stand-in above. The phases
+  # are named in the output and the footer counts one binary of `total`. The `web` phase is asserted by its **order**
+  # rather than by its label alone, because the order is the whole fact it exists for: an app rebuilt after the tests
+  # that assert it would leave them staring at whatever `web/dist` was there. Either spelling of the label is a fact
+  # about this tree and both must sit above `ok lib:` — `ok web:` when `web/dist` exists (the run reconciles the app),
+  # `SKIP web:` when it does not (a tree with no app serves a placeholder on purpose, and the `build` phase later in
+  # this run is what produces one; the next run of this gate in a built tree measures the other half). So the loop below
+  # keeps the four unconditional labels and the phase's own line is checked separately.
+  #
+  # **What the stand-in buys, and what it costs.** This arm reaches the suite no longer: `cargo test --lib` here would be
+  # the whole lib suite's second run in one gate, and this case is about a script's phase order, so a race in a unit
+  # test could refuse a promotion through it (ADR-0172). What replaces that is the record below — the five argvs the run
+  # asked for, in order, with **one** `test --lib` and **one** `test --test config_cli` among them — which is also the
+  # shape of the fact this arm cannot make directly: a full run has no log of its own output to grep (`scripts/verify.sh`
+  # keeps none, which its summary site says), so "one real `cargo test --lib` per run" is the gate's own `test` phase
+  # plus no case reaching cargo for a test, and the second half is this record. The record is asserted before the exit
+  # status on purpose: a phase added to `gate-quick.sh` shows up there as the argv that is not in the five, where the
+  # status alone would say only that the run was not green.
   rc=0
-  "$repo_root/scripts/gate-quick.sh" config_cli >"$out" 2>"$err" || rc=$?
+  PATH="$engine:$PATH" "$repo_root/scripts/gate-quick.sh" config_cli >"$out" 2>"$err" || rc=$?
+  expected_cargo="$(printf '%s\n' '--version' 'fmt --check' 'clippy --all-targets -- -D warnings' 'test --lib' \
+    'test --test config_cli')"
+  # Compared as **one line**: `fail` prints a detail once under a five-space indent and `scripts/deploy.sh` keeps exactly
+  # one indented line after a `FAIL ` line (ADR-0166), so a record compared as written would reach a promotion's report
+  # and the app's update screen truncated at its first line. `|` rather than a space, because an argv carries spaces of
+  # its own; the shim and this `printf` both end the last line with a break, so the trailing `|` is compared too and a
+  # record that merely stops early still differs.
+  check "$name/real/cargo" "$(printf '%s\n' "$expected_cargo" | tr '\n' '|')" "$(tr '\n' '|' <"$argv_log")"
   check "$name/real/exit" 0 "$rc"
   for label in fmt clippy lib config_cli; do
     present "ok $label:" "$out" "$name/real/ok/$label"

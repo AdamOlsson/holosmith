@@ -17,6 +17,11 @@ so nothing about the tree was wrong: the test writes `editor.sh`, makes it execu
 in the same binary copies the write descriptor in the microseconds before `std::fs` closes it, so the product's
 `exec` of `$EDITOR` is refused with an errno no editor caused.
 
+**Amended by ADR-0172:** the case still runs `scripts/gate-quick.sh config_cli`, and it no longer runs the suite behind
+it — its phases are the script's own and its `cargo` is a stand-in that records what each phase asked it. So the red run
+above is history rather than a shape this case can still be red in, and the arm is the fast half of the worker gate's
+contract instead of its slowest.
+
 ADR-0165 D2 had already answered exactly this errno, for exactly this reason, inside `update.rs`: `output_of` asks one
 spawn again while the kernel answers `ETXTBSY`, twenty-five milliseconds apart, at most twenty times. That helper was
 private to the module whose tests happened to hit it first, so the second site — `config edit`'s one `$EDITOR` spawn —
@@ -75,7 +80,9 @@ child is not the thing the product runs, and the question here is what the produ
   asserted on were never the only children on the machine.
 - **`scripts/gate-quick.sh config_cli`**: green, twice — the second run after a comment-only edit to `update.rs`, and
   `update_api`'s eight tests green beside it. That is the arm that reddened. ADR-0165 D5's split holds: `case_gate_quick`
-  under a full `scripts/verify.sh` is the parent's run.
+  under a full `scripts/verify.sh` is the parent's run. ADR-0172 has since taken the suite out of that case, so what a
+  full run measures here is the script's phases and footer and not this binary's 22 tests — those are measured where
+  they were run above.
 - **What the measurement cannot say**: that it exercised the retry on a given machine. It is a timed shape in both
   directions, as ADR-0165 D2 says of its own: a machine that does not schedule the asking thread inside those hundred
   milliseconds lets the first spawn land after the close, and the test passes without the retry ever being asked for.
