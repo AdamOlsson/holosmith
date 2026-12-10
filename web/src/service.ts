@@ -53,11 +53,12 @@ export type CandidateFacts =
   | { found: false; code: string; sentence: string };
 
 // One job, as `GET /api/update` answers it: the report file's own object plus the log's last lines. Only the fields
-// this screen draws are declared — the report has more (`candidate`, `gate`, `artifact`, `steps`), and a type that
-// named them would be a second spelling of a shape the file owns. The one that matters to this screen and is not
-// here is `gate`: `scripts/deploy.sh` composes `detail` from this run's own facts and never quotes a child's output
-// into it, so the gate's own lines — its `FAIL` and its `SKIP` count included — are the log's, and a record field
-// would be the second telling of them.
+// this screen draws are declared — the report has more (`candidate`, `artifact`, `steps` and the rest of `gate`), and a
+// type that named them would be a second spelling of a shape the file owns. The one field of `gate` that is here is
+// `failure`: the gate's own red line — the assertion, or the test whose block panicked — which `scripts/deploy.sh`
+// copies out of the gate's output into the report because it is the line a refusal's reader would otherwise open a
+// log of fourteen thousand lines to find, and draws above the status line (ADR-0166). The log keeps that line, and
+// everything else the gate printed is still the log's.
 //
 // `since` is `number | null` because a report the **previous** release's job wrote carries no `since` at all: that
 // run's start is unknown to this page, and a client that defaulted it would render the previous run as this one.
@@ -65,6 +66,7 @@ export type Report = {
   state: string;
   since?: number | null;
   detail: string | null;
+  gate?: { failure: string | null } | null;
   log?: { path: string; lines: string[] };
 };
 
@@ -226,8 +228,9 @@ export function jobLines(report: Report | null): string[] {
 
 // The report's `detail`: the sentence the run wrote for its own ending — this run's own facts, composed by
 // `scripts/deploy.sh`, and never a tail of a child's output. It is the one place that says what to do next: a refused
-// gate's sentence names the exit status and the repair, and sends the reader to the log for the lines themselves.
-// `null` when the report has none, which is every `live` ending.
+// gate's sentence names the exit status and quotes the gate's own failing line, and a refusal whose gate printed no
+// recognisable line keeps the older sentence, which sends the reader to the log instead. The log's path is not this
+// sentence's: `detailBlockText` adds it under this one. `null` when the report has none, which is every `live` ending.
 export function detailText(report: Report | null): string | null {
   const detail = report?.detail ?? null;
   return detail === null || detail.trim() === "" ? null : detail;
@@ -240,24 +243,32 @@ export function failedEnding(report: Report | null): boolean {
   return statusLine(false, report)?.text === STATUS_FAILED;
 }
 
-// What the detail block draws: the run's own sentence (`detailText`) and, for a failure, the path of the log the status
-// line sends the reader to. `detail` is composed and never a child's tail, so the gate's `FAIL` is the log's — and the
-// screen draws no lines for a finished run (`jobLines`), which makes the filename the one fact about the log the page
-// can still give. The block is `white-space: pre-wrap`, so the two facts are two lines, and the sentence's own breaks
-// are never collapsed.
+// The gate's failing line, as the report carries it: the case that failed and the line that says why, which
+// `scripts/deploy.sh` keeps from the gate's own output. `null` when there is none — a verified gate, a run that asked no
+// gate, and a report an older release's job wrote all answer nothing here, and nothing is drawn for them.
+export function failureText(report: Report | null): string | null {
+  const failure = report?.gate?.failure ?? null;
+  return failure === null || failure.trim() === "" ? null : failure;
+}
+
+// What the detail block draws, top to bottom: the gate's failing line, the run's own sentence (`detailText`) and, for a
+// failure, the path of the log the status line sends the reader to. **The failure is drawn first** because it is the
+// answer to the reader's first question — which case broke — and it is one composition here rather than a second node in
+// `main.ts`, which turns this answer into text and decides nothing. The log's path is the last line, and `detail` is
+// composed, so the block never ends in a tail.
 //
-// The empty shapes, each answered rather than dropped: a failure with no `detail` draws the path alone, because the log
-// is still where to look; a failure whose report names no path draws its `detail` alone; and a failure with neither
-// draws nothing, which is what the block is before any run. A `live` ending and a `running` one name no path either
-// way — one has nothing to look up and the other has not ended.
+// The empty shapes, each answered rather than dropped: a failure with no `detail` draws the gate's line and the path; a
+// failure with no failure line draws its `detail` and the path, which is every report an older release's job wrote; a
+// failure whose report names no path draws what it has; and a failure with none of the three draws nothing, which is
+// what the block is before any run. A `live` ending and a `running` one name no path either way — one has nothing to
+// look up and the other has not ended — and the block is `white-space: pre-wrap`, so its lines stay lines.
 export function detailBlockText(report: Report | null): string | null {
+  const failure = failureText(report);
   const detail = detailText(report);
   const path = report?.log?.path ?? "";
-  if (!failedEnding(report) || path.trim() === "") {
-    return detail;
-  }
-  const log = `The run's log is ${path}`;
-  return detail === null ? log : `${detail}\n${log}`;
+  const log = failedEnding(report) && path.trim() !== "" ? `The run's log is ${path}` : null;
+  const parts = [failure, detail, log].filter((part): part is string => part !== null);
+  return parts.length === 0 ? null : parts.join("\n");
 }
 
 // What the page asks for the candidate, from the route's answer — the two halves of one value, so a refusal cannot be

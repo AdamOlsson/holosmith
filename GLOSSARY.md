@@ -100,8 +100,11 @@ adds to it)
 The JSON object `scripts/deploy.sh --report PATH` writes and `GET /api/update` answers: `state`, `since`, `candidate`,
 `gate`, `artifact`, `steps` and `detail`. It is seeded `running` before the run's first phase and ended with `live`,
 `refused` or `could-not-verify`, written whole to a temporary name and `mv`ed into place, and written on **every**
-ending — because the caller is a page polling a file across a restart and not a terminal. The route relays the file's
-bytes rather than re-typing it, so a report an older release's job wrote stays readable.
+ending — because the caller is a page polling a file across a restart and not a terminal. `gate` is `command`, `image`,
+`exit_code`, `ending`, `skips` and `failure`, and `failure` is the gate's own red line — the failing `<case>/<assertion>`
+with its detail, or a test's first panic — which a refused run's `detail` quotes, because that line is what the log
+would otherwise be opened for (ADR-0166). The route relays the file's bytes rather than re-typing it, so a report an
+older release's job wrote stays readable.
 _Avoid_: Report (the old per-step terminal report is gone), run record (that is the gate's), output, log, summary
 
 **Phase line**:

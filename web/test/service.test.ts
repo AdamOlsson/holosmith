@@ -3,9 +3,9 @@
 // `npm test` is the only gate that can see a sentence, and no gate may need a browser, so everything the screen
 // decides is a pure function in `web/src/service.ts` and is asserted here: the four reasons the button is withheld,
 // the three states the one status line has, the rule that a **finished** run draws no lines at all (so a fresh visit
-// draws none), the rule that a failure's block names the log it sends the reader to, the rule that an accepted press
-// takes the previous run's ending back rather than rendering it as this one, the body a press sends, and the candidate
-// line the press is about.
+// draws none), the rule that a failure's block names the gate's failing line and the log it sends the reader to, the
+// rule that an accepted press takes the previous run's ending back rather than rendering it as this one, the body a
+// press sends, and the candidate line the press is about.
 //
 // Run with `npm test` in `web/`: node 24's own runner, which strips the types. Like the other suites this file sits
 // outside `src`, so `tsc --noEmit` does not typecheck it — but the gate runs it, and the extension in the
@@ -37,6 +37,7 @@ import {
   detailText,
   drawnReport,
   failedEnding,
+  failureText,
   isThisRun,
   jobLines,
   jobRunning,
@@ -247,18 +248,61 @@ test("a failed promotion's ending is the run's own sentence, kept whole", () => 
 });
 
 // The sentence `scripts/deploy.sh` composes for a gate that did not verify — this run's own facts, with the gate's own
-// output left in the log. `detail` is that composed sentence and never a tail: the script's header says so twice, and
-// the `refused` ending sends the reader to the log rather than quoting it.
+// output left in the log. `detail` is that composed sentence and never a tail: the script's header says so twice. This is
+// the arm a gate that printed no recognisable red line still answers, and a report an older release's job wrote carries
+// it too.
 const GATE_REFUSED =
   "the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke " +
   "run, no drain, nothing switched. Its `FAIL` line and the rest of what it printed are this run's log";
 
+// The gate's own failing line — the field `scripts/deploy.sh` keeps from the gate's output — and the sentence a refusal
+// quotes it in, which is the other arm of the same ending.
+const GATE_FAILED_LINE = "FAIL case_gate_quick/real/exit expected '0', got '1'";
+const GATE_REFUSED_QUOTING =
+  "the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke " +
+  `run, no drain, nothing switched. The gate's own line is: ${GATE_FAILED_LINE}`;
+
 const LOG_PATH = "/home/operator/.local/share/holosmith/update.log";
 
+test("a refused gate's failing line is drawn above the run's sentence and the log's path", () => {
+  // The reader's first question is which case broke, so the gate's own line is the block's first line — above the
+  // sentence, which says what the refusal cost and where the rest of the gate's output is. One composition, in
+  // `detailBlockText`, and `pre-wrap` keeps the three facts three lines.
+  const report = ended("refused", {
+    detail: GATE_REFUSED_QUOTING,
+    gate: { failure: GATE_FAILED_LINE },
+    log: { path: LOG_PATH, lines: [] },
+  });
+  assert.equal(failureText(report), GATE_FAILED_LINE);
+  assert.equal(
+    detailBlockText(report),
+    `${GATE_FAILED_LINE}\n${GATE_REFUSED_QUOTING}\nThe run's log is ${LOG_PATH}`,
+  );
+  // A report with no failing line — a verified gate's `null`, an older release's absent `gate`, a blank string — draws
+  // exactly the block it drew before the field existed, and never an empty first line.
+  assert.equal(failureText(ended("refused")), null);
+  assert.equal(failureText(ended("refused", { gate: { failure: null } })), null);
+  assert.equal(failureText(ended("refused", { gate: { failure: "   " } })), null);
+  assert.equal(
+    detailBlockText(ended("refused", { detail: GATE_REFUSED, gate: { failure: null }, log: { path: LOG_PATH } })),
+    `${GATE_REFUSED}\nThe run's log is ${LOG_PATH}`,
+  );
+  assert.equal(
+    detailBlockText(ended("refused", { gate: { failure: "" }, log: { path: LOG_PATH } })),
+    `The run's log is ${LOG_PATH}`,
+  );
+  // A failed run that is not a gate's refusal is the same block: the gate printed a line, so the phone reads it.
+  assert.equal(
+    detailBlockText(ended("failed", { gate: { failure: GATE_FAILED_LINE }, log: { path: LOG_PATH } })),
+    `${GATE_FAILED_LINE}\nThe run's log is ${LOG_PATH}`,
+  );
+});
+
 test("a refused gate's detail is drawn as its own block, with the log's path under it", () => {
-  // The status line says "see the log", and the block is what makes that sentence point somewhere: the gate's `FAIL`
-  // is the log's, and a finished run draws no lines (`jobLines`), so the path is the one fact about the log the page
-  // can still give. The block is `pre-wrap`, so the two are two lines and nothing is collapsed into one sentence.
+  // The status line says "see the log", and the block is what makes that sentence point somewhere: a finished run draws
+  // no lines (`jobLines`), so the path is the one fact about the log the page can still give. This report carries no
+  // `gate.failure` — the shape an older release's job wrote and the one a gate that printed no red line leaves — so the
+  // block is the two lines it has always been. The block is `pre-wrap`, and nothing is collapsed into one sentence.
   const report = ended("refused", { detail: GATE_REFUSED, log: { path: LOG_PATH, lines: [] } });
   assert.equal(detailText(report), GATE_REFUSED);
   assert.equal(detailBlockText(report), `${GATE_REFUSED}\nThe run's log is ${LOG_PATH}`);
