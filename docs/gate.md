@@ -47,7 +47,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `web` | `scripts/build-web.sh`, when `web/dist` is present and the run builds, and `SKIP` with the reason when either is not | ~3.4 s warm: the `scripts/build-web.sh` itself — `npm ci` only when its stamp is stale, then `npm test` and Vite | the app the `test` phase asserts was built by **this run** — `web/dist` is git-ignored, so a run that asked only whether one exists asserted whatever a previous run or a checkout someone promoted from left there. What it adds is that one `scripts/build-web.sh` and the `build` phase's own rewrite of `web/dist` moved earlier in the same run, and no recompile: `build.rs` reruns on that directory's mtime, and the `build` phase rewrote it anyway |
 | `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 792 unit tests and 71 integration binaries, against a real daemon where one is there |
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
-| `quick` | `case_gate_quick` | 14 s, plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one real run of it |
+| `quick` | `case_gate_quick` | under 1 s — measured by hand on this host after ADR-0172, not by the run above, which recorded 14 s for the version of this case that ran the suite — plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one end-to-end run of it whose engine is a stand-in that records what each phase asked it (ADR-0172) |
 | `summary` | `case_gate_summary` | under 1 s | this run's own last line in both shapes, the counts it is built from, the signal the mode is read from, and the honesty of the `SKIP` count — no daemon, no cargo, no artifact |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
@@ -60,7 +60,10 @@ phase is one case, `case_server_images` at 236 s, the one case that builds all t
 fact per case, and the longest of them is the sweeper's whole-minute floor (`case_idle_stop`, 66 s) (ADR-0115,
 ADR-0126). That total is the run recorded above, which predates the `web` phase: that phase is one
 `scripts/build-web.sh` — a few seconds on a warm tree, where its `npm ci` is stamp-guarded — and it leaves the `build`
-phase's own Vite re-run ~1.2 s shorter.
+phase's own Vite re-run ~1.2 s shorter. The 405 s of source-level phases is that run's too, and it includes the 14 s
+`quick` spent in it running the lib suite; the `quick` row carries the hand measurement that replaced that spend, so a
+timed run of this tree would land under that sum by about the difference and this page states no second total, because
+no timed run has produced one.
 
 The build phase ends with a check that the artifact's `git_tag` is *this tree's*; on a tree with an uncommitted change
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
