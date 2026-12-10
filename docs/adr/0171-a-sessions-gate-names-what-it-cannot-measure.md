@@ -22,6 +22,14 @@ the split is **recorded**, in the run's own last line and here.
 | a host (`in_session` = 0) | `verify: <n> assertions, ok` — byte for byte the line this gate has always printed, whatever the counts are |
 | a session (`in_session` = 1) | `verify: <n> assertions, <k> checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven` |
 
+**Amended by ADR-0173.** The call is `gate_summary <assertions> <checks_not_measured> <in_session> <selection>
+<cases_run> <cases_total>` and there is a third shape, for a run that was **selected** with `--case` or `--phase`: a
+host's says `verify: <n> assertions over <k> of <m> cases, ok` and prints `gate_not_run`'s sentence above it, and a
+session's adds that same `over <k> of <m> cases` clause to the sentence in the row above and keeps withholding `ok`.
+So a session's run is refused the word for two independent reasons now, and only one of them is this ADR's; what this
+ADR settles — that the mode is `HS_SESSION_ID`, that the exit status stays 0, and that a host's `verify: <n>
+assertions, ok` is byte for byte unchanged — is unchanged.
+
 **The mode is `HS_SESSION_ID` and nothing else.** The product already writes it into the session's container
 (`container::SESSION_ID_ENV`, pushed by `SessionContainer::run_args`), it is the signal the ticket flow reads a session
 by (ADR-0156 D1), and a flag, a second variable or a config key would be a second spelling of a fact the image already

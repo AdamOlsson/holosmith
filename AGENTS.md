@@ -85,6 +85,13 @@ its site (a raced port, an iteration count standing in for a duration), and the 
 that handed back a transient errno and ran nothing (ADR-0165). The count moves as cases are added, so read
 the shape of that line, not its number. It wants a working Docker daemon for the container cases.
 
+`scripts/verify.sh` can also re-run just what failed: `--case <name>` (repeatable) or `--phase <name>`, `--list`
+printing the names, and every phase the selection does not reach saying so in one `SKIP <phase>:` line. That run is a
+smaller one and is never the proof — its last line counts the cases it ran (`verify: <n> assertions over <k> of <m>
+cases, ok`) and the sentence above it says what it did not run. It exists to learn whether a repair worked without
+spending the nineteen minutes again, and a refused promotion's report prints the command that re-runs what its `FAIL`
+line names — one case, or the one phase whose own command failed (`docs/gate.md`, ADR-0173).
+
 The same gate is three commands of its own, cheapest first, when one of them is all you need:
 
 ```bash
@@ -120,9 +127,9 @@ run is the daemon-free half and the tree is not proven`. Every case's skip goes 
 the work dir — an append survives a command substitution or a backgrounded case, where an increment would be lost — and
 `<k>` is that file's lines, so it counts this gate's own cases (a phase's own skip prints and is not counted) and not the
 `SKIP` lines `cargo test`'s daemon-shaped binaries and the build print beside them.
-Both shapes exit **0** — a `SKIP` measures nothing and is never a red gate — and the `summary` phase
-(`case_gate_summary`) is what holds both sentences. The 26 cases a session's run can never measure are named, with the
-guard each one skips at, in ADR-0171 D3, which `docs/gate.md`'s "Two shapes of run" points at. A session's proof of the
+Every shape exits **0** — a `SKIP` measures nothing and is never a red gate — and the `summary` phase
+(`case_gate_summary`) is what holds the sentences. The 26 cases a session's run can never measure are named, with the
+guard each one skips at, in ADR-0171 D3, which `docs/gate.md`'s "Three shapes of run" points at. A session's proof of the
 tree is unchanged: `scripts/gate-quick.sh` over the binaries its change touched, plus the host's run.
 
 Both gates also exit 3 when this project's image vendors a crate set from another `Cargo.lock` or an npm cache from

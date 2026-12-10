@@ -29,6 +29,13 @@ too: that phase writes the `web/dist` a `test` phase would assert against, while
 was built from, and the serve phase compares the two — so rebuilding the app here would turn that comparison into a
 verdict about the artifact rather than about the tree.
 
+`--case <name>` (repeatable) and `--phase <name>` run a **selection** instead: the phases those cases belong to, plus
+the two artifact phases when one of them is a serve case, with every phase the selection does not reach printing one
+`SKIP <phase>:` line that names it rather than a phase mark. `--list` prints the selection's vocabulary — one
+`<phase> <case>` line per case — and a name that is neither a case nor a phase exits 2 with the names, before the run
+claims anything. A selected run is a smaller run and its two last lines say so; "Three shapes of run" below is what
+that means, and why it is never the proof.
+
 ## Before the first phase
 
 | Item | Cost | What it is |
@@ -48,8 +55,9 @@ Both run ahead of the phases, and neither is counted as one.
 | `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 792 unit tests and 71 integration binaries, against a real daemon where one is there |
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
 | `quick` | `case_gate_quick` | under 1 s — measured by hand on this host after ADR-0172, not by the run above, which recorded 14 s for the version of this case that ran the suite — plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one end-to-end run of it whose engine is a stand-in that records what each phase asked it (ADR-0172) |
-| `summary` | `case_gate_summary` | under 1 s | this run's own last line in both shapes, the counts it is built from, the signal the mode is read from, and the honesty of the `SKIP` count — no daemon, no cargo, no artifact |
+| `summary` | `case_gate_summary` | under 1 s | this run's own last line in every shape, the sentence a selected run prints above it, the counts it is built from, the signal the mode is read from, and the honesty of the `SKIP` count — no daemon, no cargo, no artifact |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
+| `selection` | `case_gate_selection` | about 11 s — measured by hand on this host, not by the run above | the selection itself (ADR-0173): `--list` against the script's own `case_*` functions, the three refusals that name what it accepts, and the two lines a selected run ends with — measured by running this script's own cases through it, which is why a filtered run's footer and its `SKIP <phase>:` lines are facts rather than text |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
 | `embed` | `scripts/check-embed.sh` | 45 s | app present, app absent (placeholder), app required and absent (red) |
 | `serve` | every case in `serve_cases` against `dist/<host-triple>/holosmith` | 619 s | the shipped artifact serves: the boot, the API, the event log, the container paths, every proxy, the deploy script's four modes |
@@ -61,26 +69,36 @@ fact per case, and the longest of them is the sweeper's whole-minute floor (`cas
 ADR-0126). That total is the run recorded above, which predates the `web` phase: that phase is one
 `scripts/build-web.sh` — a few seconds on a warm tree, where its `npm ci` is stamp-guarded — and it leaves the `build`
 phase's own Vite re-run ~1.2 s shorter. The 405 s of source-level phases is that run's too, and it includes the 14 s
-`quick` spent in it running the lib suite; the `quick` row carries the hand measurement that replaced that spend, so a
-timed run of this tree would land under that sum by about the difference and this page states no second total, because
-no timed run has produced one.
+`quick` spent in it running the lib suite. Two of the rows are hand measurements of phases that run did not have in the
+shape they have now — `quick`'s, which replaced the suite it used to run, and `selection`'s eleven seconds — so a timed
+run of this tree would land within a couple of seconds of that sum, one phase's spend removed and another's added, and
+this page states no second total, because no timed run has produced one.
 
 The build phase ends with a check that the artifact's `git_tag` is *this tree's*; on a tree with an uncommitted change
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
 commit, and that is where it says so.
 
-## Two shapes of run, and one of them says less
+## Three shapes of run, and two of them say less
 
-A session's container carries no Docker daemon (ADR-0105 D6, ADR-0106), so the same script measures less there — and
-the last line is where it now says so. The mode is `HS_SESSION_ID`, the product's own signal for which session a
-container is and the one `prompts/orchestrate.md` tells a session from a host by (ADR-0156 D1); a host has it unset.
+Three shapes of **claim** — every phase, a session's, and a selection's, which is smaller than both — and **four last
+lines**, because a selected run ends in the host's shape or in the session's. A run's last line is the field a reader, a
+poller and `case_gate_summary` take the verdict from, and it is a function of **two independent facts**: where the run is
+(ADR-0171) and whether it was selected (ADR-0173). One sentence per dimension, and never a second way to say "partially
+proven".
 
 | The run | Its last line |
 | --- | --- |
-| host | `verify: <n> assertions, ok` — byte for byte, whatever the counts are |
-| session | `verify: <n> assertions, <k> checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven` |
+| host, every phase | `verify: <n> assertions, ok` — byte for byte, whatever the counts are |
+| session, every phase | `verify: <n> assertions, <u> checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven` |
+| host, selected | `verify: <n> assertions over <k> of <m> cases, ok` |
+| session, selected | `verify: <n> assertions over <k> of <m> cases, <u> checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven` |
 
-`<k>` is the number of `skip` calls this run made: the checks **this gate's own cases** named as not measurable, which is
+The daemon is ADR-0171's dimension. A session's container carries no Docker daemon (ADR-0105 D6, ADR-0106), so the same
+script measures less there — and the last line is where it says so. The mode is `HS_SESSION_ID`, the product's own
+signal for which session a container is and the one `prompts/orchestrate.md` tells a session from a host by (ADR-0156
+D1); a host has it unset.
+
+`<u>` is the number of `skip` calls this run made: the checks **this gate's own cases** named as not measurable, which is
 what the sentence says — a phase's own skip (`--no-build`, a tree with no `web/dist`) prints its line through `skip_phase`
 and is not counted, because a phase is not a case. Every case's skip is `skip` in `scripts/verify.sh`, which prints the
 case's own line and appends one to a file in the work dir — a file because an append survives a command substitution, a
@@ -89,8 +107,8 @@ log: `cargo test`'s daemon-shaped binaries, `scripts/build.sh` and `phase_serve`
 their own, and this run keeps no log of its output to count them from — so the sentence names whose skips its number is,
 rather than claiming the lines above it. The clause after the colon is a claim about the run, not a cause claimed for
 each line: a counted skip is a case's whatever stopped it — no daemon, no python3, a socket path too long. The **exit
-status is 0 in both shapes**: a `SKIP` measures nothing and is never a red gate. The `summary` phase asserts both
-sentences word for word, that a session's withholds `ok` however its count reads, and that no case spells its skip with
+status is 0 in every shape**: a `SKIP` measures nothing and is never a red gate. The `summary` phase asserts every
+sentence word for word, that a session's withholds `ok` however its count reads, and that no case spells its skip with
 the `printf` the helper replaced, apart from the three statements that are not a case's skip (ADR-0171 D2, D4).
 
 What a session's run can **never** measure is the 26 serve-phase cases whose subject is a container, a session
@@ -101,6 +119,73 @@ project recipe installs python3 for that reason, so a session here skips these 2
 skips more. The same facts are also what
 `cargo test`'s daemon-shaped integration binaries skip there, so the gap is at both layers. A session's proof of the
 tree is therefore still `scripts/gate-quick.sh` over the binaries a change touched, plus the host's run of this gate.
+
+### The selected shape, and what it may never claim
+
+`--case <name>` (repeatable) and `--phase <name>` make a run that is not every phase and not every case. It is a smaller
+run, `ok` on it is a true claim about what it ran, and it is never the proof — so it spends **two** lines, and the last
+one still fits `case_gate_summary` and `tail -n 1`:
+
+```text
+verify: --case case_health selected 1 of <m> cases, and every phase printed as SKIP above did not run
+verify: <n> assertions over 1 of <m> cases, ok
+```
+
+The sentence above the last line is `gate_not_run`'s, and only a selected run prints it: the selection's own words, the
+cases it dispatched, and the cases the gate has — `<m>` derived from the same list `--list` prints, never a number
+written down in a document or a comment. `verify: <n> assertions, ok` and `verify: <n> assertions over <k> of <m> cases,
+ok` cannot be confused, so the sentinel `prompts/orchestrate.md` polls for still answers only a run that measured every
+phase of the tree a host can measure. A session's selected run adds the same `over <k> of <m> cases` clause to the
+sentence it already had and stays without `ok`: a selection never turns that word on.
+
+What a selection reaches is one rule per kind, and the gate's own case asserts both arms:
+
+* a **case**-shaped selection reaches the phases its cases belong to, plus the two artifact phases when one of them is a
+  serve case — those cases are facts about `dist/<host-triple>/holosmith`, so they are worthless against an artifact this
+  tree did not build. Every other phase prints one `SKIP <phase>: --case <name> names cases and not this phase, so this
+  phase did not run`, in the shape `--no-build` already used;
+* a **phase**-shaped selection reaches the phase it names and what that phase needs first: `test` asserts the app the
+  `web` phase built, and `serve` is facts about the artifact the two artifact phases write. Its `SKIP` lines say
+  `--phase <name> names one phase and what that phase needs first`.
+
+`fmt` and `clippy` are reached by neither: they are tree-wide, and a case re-run because it failed is not a fact about
+the tree's formatting. A caller who wants them alone says `--phase fmt`. Naming a case and a phase in one run is misuse
+(exit 2), as is `--list` with a selection, `--phase` twice, and a flag whose name is missing.
+
+**One case alone measures only what it can set up itself.** The serve phase's cases were written as one sequence — a
+later case reads the session, the worktree or the row an earlier one left — so a selection replays them in the order
+`serve_cases` lists them, not in the order the flags were typed, and a case that depends on an earlier one needs both
+named. That is why a refused promotion's replay names **one** thing — the case that failed, or the phase whose own
+command did — re-run where the state it needs is whatever the gate rebuilds.
+
+### Where a selection came from
+
+A refused promotion used to cost the whole gate twice: nineteen minutes to learn the name of one assertion out of a log
+of fourteen thousand lines, and nineteen more to believe the fix. The report is where the cheap half of the answer
+belongs. `scripts/deploy.sh`'s gate phase derives the case from the gate's own `FAIL <case>/<assertion>` line and
+appends one sentence to the refusal it records — the report's `detail`, which is what the app's update screen polls
+(ADR-0166, ADR-0173):
+
+```text
+… The gate's own line is: FAIL case_health/status expected '200', got '404'. To re-run just that case, in the
+candidate tree: cd '/srv/holosmith-src' && scripts/verify-in-container.sh --case case_health
+```
+
+The clause names `scripts/verify-in-container.sh`, because that is the script the promotion ran: `scripts/verify.sh`'s
+`build` phase refuses a rustc that is not `pins/rust.txt`'s, and the wrapper is what runs the gate in this repository's
+project image. It parses no argument of its own, so the flag reaches the gate unchanged. Two spellings come out of it,
+because the gate's own red line names one of two things: a case, and `--case`'s replay of it; or a **phase**, which is the
+shape a `cargo test` that failed writes — `FAIL test/failed cargo test exited non-zero` — and which is re-run by
+`--phase test`, since `--case test` would be a command the gate refuses. Which of the two a line's first word is, is the
+gate's answer and not a list kept in `scripts/deploy.sh`: `--list` prints the phase of every case it prints, and the
+phases that are a command and no case (`fmt`, `clippy`, `web`, `test`, `migrations`, `build`, `embed`) are the ones the
+gate's own phase refusal names.
+
+A red line that names neither — a test's panic, which is what a gate that printed no `FAIL` line still says, and a
+`FAIL <label>/no_cors` line, whose label is the answer's rather than a case's — gets the sentence that says so instead of
+an invented name, and so does a line whose vocabulary the candidate tree cannot answer for; a gate that printed no red
+line at all gets neither, because the refusal it records already points at the log. `gate.failure` stays the gate's line
+verbatim: the replay is this run's prose, and the field a phone reads beside it is the gate's.
 
 ## The serve phase: one booted artifact, 98 cases
 
@@ -137,7 +222,7 @@ above are the list `scripts/verify.sh` runs today. Every unmarked cell is the ru
 | `case_idle_stop` | 66 s | `idle_stop_min` is whole minutes, so the sweeper is measured at its one-minute floor rather than behind a knob |
 | `case_base_image_lazy` | 45 s | `holosmith-base` removed, then put back by a session in a project with no recipe: the base's own two `RUN`s are network work whenever the cache cannot answer them, and in this run they re-ran — about 11 s of it — and the create that asked for the image is the rest |
 | `case_deploy_upgrade` | a container boot, the script's fixed 20 s poll, and three runs | a machine serving in a container, a candidate whose first start never answers so `current` goes back after exactly one switch-back and one more poll; then a real promotion and its prune, a re-tag with different bytes refused, and an image build that cannot reach musl.cc answering 4 |
-| `case_deploy_with_gate` | seventeen runs on one machine, no container | the gate as a phase: the nine statuses answered by a stand-in that records its argv, cwd and environment, the two red lines a refused report names — a failing assertion with its detail, and a test's panic in a log with no `FAIL ` line (ADR-0166) — `df` below the floor and a stale `--commit` refusing before the gate runs, every ending's report parsed by python3, and the report sampled while it is written |
+| `case_deploy_with_gate` | nineteen runs on one machine, no container | the gate as a phase: the nine statuses answered by a stand-in that records its argv, cwd and environment, the red lines a refused report names — a failing assertion with its detail, a test's panic in a log with no `FAIL ` line (ADR-0166), a phase's line and the replay each one earns, and a line naming neither a case nor a phase — `df` below the floor and a stale `--commit` refusing before the gate runs, every ending's report parsed by python3, and the report sampled while it is written |
 | `case_forward` | 17 s | two boots: a hub forwarding to a server |
 | `case_disk_quota` | 15 s | the soft limit measured on a real worktree |
 | `case_project_image` | 14 s | a project's first session builds `hs-<project>:<digest>`, and the next two find it current |

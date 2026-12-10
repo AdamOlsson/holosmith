@@ -2,7 +2,17 @@
 # The one command that proves this tree builds, that its code passes, and that the artifact it
 # ships serves (ADR-0003).
 #
-# Usage: scripts/verify.sh [--keep] [--no-build]
+# Usage: scripts/verify.sh [--keep] [--no-build] [--case <name>]... [--phase <name>] [--list]
+#
+# A run with no selection is every phase and every case, and its last line is the verdict a host records. A run asked
+# for something smaller — `--case` one or more cases, or `--phase` one phase, both of them `--list`'s own names — is a
+# smaller run and says so: every phase the selection does not reach prints one `SKIP <phase>:` line instead of a mark,
+# the sentence above the last line is `gate_not_run`'s, and the last line carries the cases it measured, `verify: <n>
+# assertions over <k> of <m> cases, ok` — which is not the sentinel `verify: <n> assertions, ok` and is not read as one
+# (ADR-0171, ADR-0173). A case selected on its own measures only what it can set up itself: a later case reads what an
+# earlier one left, so naming both replays them in the order this script reaches them, not in the order they were typed.
+# `--list` prints one `<phase> <case>` line per case and exits; a name that is not a case or a phase exits 2 and prints
+# the names.
 #
 # Before the first phase it cleans up what killed runs left behind (`scripts/gate-cleanup.sh`, ADR-0089), and claims
 # the record that names this run: a run that is killed does not run its trap, so its descendants — a `serve`, a
@@ -23,15 +33,18 @@
 # is what `scripts/deploy.sh --with-gate` records as a candidate the gate refused — in the report and on the app's
 # update screen, about a tree nobody refused.
 #
-# Eleven phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
+# Twelve phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
 # scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
 # whichever one last left a dist behind), cargo test, `cargo test --test schema_previous` (the expand/contract rule),
 # `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one end-to-end
 # run of it whose engine is a stand-in),
-# `case_gate_summary` (this run's own last line in the two shapes there are: a host's `verify: <n> assertions, ok`
-# byte for byte, and a session's, which withholds `ok` and names how many checks it could not measure, ADR-0171),
+# `case_gate_summary` (this run's own last line in the shapes there are: a host's `verify: <n> assertions, ok` byte for
+# byte, a session's, which withholds `ok` and names how many checks it could not measure, and a selected run's, which
+# carries the cases it measured; ADR-0171, ADR-0173),
 # `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
 # heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
+# `case_gate_selection` (the selection itself — `--list`, the refusals that name what it accepts, and the two lines a
+# selected run ends with, measured by running this script's own cases through it),
 # scripts/build.sh (which runs scripts/build-web.sh and scripts/check-static.sh),
 # scripts/check-embed.sh, then serve: dist/<host-triple>/holosmith on a random port with a temp
 # config and a temp data dir, answering /api/health, the schema version, the app shell, the 404
@@ -71,13 +84,14 @@
 # whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
 # byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
 # container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
-# seventeen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
+# nineteen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
 # eight in a table) answered by a stand-in that records its argv, its
 # working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
 # answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
 # runs at all, every ending's `update.json` parsed by
 # python3 (seven keys, the state, the gate's six fields, the `SKIP ` count at column 0, the steps against the run's own
-# phase lines, a detail that is one sentence, and the failing line three of the arms put in that field), a drain socket
+# phase lines, a detail that is one sentence, and the failing line five of the arms put in that field, the last two of
+# them the replay a phase's line earns and the sentence a line naming neither a case nor a phase earns), a drain socket
 # the case itself probes and then never sees a connection on
 # until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
 # never half-written, `--report` without a gate writing a repair's and a rollback's steps, and the one arm whose tree
@@ -137,8 +151,150 @@ cd "$repo_root"
 # shellcheck source=scripts/gates.sh
 . "$repo_root/scripts/gates.sh"
 
+# Every answer a browser gets from the booted artifact: one function per case, in the order `phase_serve` runs
+# them. Adding a case is one case_* function and one line in serve_cases, and every later story adds at least one
+# (AGENTS.md).
+#
+# "No CORS header, ever" is deliberately *not* one of them: `case_no_cors_header` sweeps every answer the cases
+# above saved, so it runs after the loop instead of being a member of it. That way a case appended by a later story
+# is covered without anyone having to remember to place it before this one.
+#
+# The list sits here rather than beside the phase that iterates it because three things read it **before this run
+# exists**: `--list`, the refusal that names what `--case` accepts, and the last line's count of cases. A run that
+# ends on a typo with 2 must not have claimed a run record or swept the machine's leftovers first, so everything the
+# argument parser needs is above it.
+serve_cases=(
+  case_health
+  case_schema_version
+  case_sessions_table
+  case_events_table
+  case_app_shell
+  case_api_not_found
+  case_guard_bad_host
+  case_guard_bad_origin
+  case_guard_bad_client
+  case_guard_bad_owner
+  case_guard_passes
+  case_guard_loopback_origin
+  case_health_is_exempt
+  case_create_session
+  case_create_is_idempotent
+  case_create_bad_project
+  case_events_stream
+  case_backend_from_config
+  case_provisioning_steps
+  case_state_transition_payload
+  case_sessions_list
+  case_session_detail
+  case_session_screen
+  case_resume_on_an_idle_session
+  case_resume_unknown_session
+  case_delete_without_the_client_header
+  case_delete_session
+  case_delete_keeps
+  case_stopped_expiry
+  case_pwa
+  case_hosts
+  case_forward
+  case_machine_trust
+  case_computers
+  case_cross_machine
+  case_idle_stop
+  case_drain
+  case_drain_restart
+  case_delete_unknown_session
+  case_create_at_cap_evicts
+  case_resume_at_cap_evicts
+  case_exit_classification
+  case_create_at_cap_refused
+  case_backup
+  case_worktree
+  case_changes
+  case_changes_diff
+  case_changes_screen
+  case_merge
+  case_merge_strategies
+  case_merge_guards
+  case_publish
+  case_docker_preflight
+  case_doctor_quick
+  case_doctor_tool_key
+  case_disk_floor
+  case_disk_quota
+  case_image_fetch
+  case_base_image_fetch
+  case_server_images
+  case_project_image
+  case_project_image_failure
+  case_base_image_lazy
+  case_session_build
+  case_image_run
+  case_smoke
+  case_web_update
+  case_releases
+  case_root_refusal
+  case_deploy_ssh
+  case_deploy_install
+  case_deploy_repair
+  case_deploy_upgrade
+  case_deploy_rollback
+  case_deploy_dry_run
+  case_deploy_with_gate
+  case_status
+  case_logs
+  case_uninstall
+  case_worktree_refusal
+  case_container_mounts
+  case_agent_launch
+  case_terminal_chunks
+  case_terminal_pane
+  case_docker_resume
+  case_delete_keeps_the_work
+  case_reconcile
+  case_reconcile_orphans
+  case_network_selftest
+  case_key_proxy
+  case_key_proxy_request
+  case_mcp_proxy
+  case_mcp_proxy_request
+  case_snapshot
+  case_egress_proxy
+  case_internet_toggle
+  case_schema_newer
+  case_doctor_full
+)
+
+# Every case this gate counts, as one `<phase> <case>` line each, in the order the run reaches them: the phases that
+# are one case, then the serve phase's list. One derivation, read four times — `--list` prints these lines, `--case`
+# is checked against their second column, the last line's `<m>` counts them, and a selected run's `SKIP` lines name
+# the phases they belong to — so a new case is one line in one of the two lists above and nothing here.
+listed_cases() {
+  printf '%s\n' 'quick case_gate_quick' 'summary case_gate_summary' 'cleanup case_gate_cleanup' \
+    'selection case_gate_selection'
+  local name
+  for name in "${serve_cases[@]}"; do
+    printf 'serve %s\n' "$name"
+  done
+}
+
 keep=0
 build=1
+list=0
+# The selection: what the caller asked this run to be, and the words that asked for it. `selection` is empty for a run
+# of every phase and every case — the gate — and non-empty for a smaller run (ADR-0173). It is the display spelling too,
+# because a replay copies it: `--case case_health`, `--phase test`.
+selection=""
+selected_phase=""
+selected_cases=()
+
+# misuse <sentence>: exit 2, before this run exists — no run record claimed, no leftovers swept, no phase reached. The
+# names come with the sentence for `scripts/gate-quick.sh`'s reason: they are the part a caller does not remember, and
+# looking them up by failing twice is the turn this is trying to give back.
+misuse() {
+  printf 'verify.sh: %s\n' "$1" >&2
+  exit 2
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep)
@@ -147,6 +303,24 @@ while [ $# -gt 0 ]; do
       ;;
     --no-build)
       build=0
+      shift
+      ;;
+    --case)
+      [ $# -ge 2 ] || misuse "--case needs a case name: --list prints them, one 'phase case' line each"
+      selected_cases+=("$2")
+      selection="${selection:+$selection }--case $2"
+      shift 2
+      ;;
+    --phase)
+      [ $# -ge 2 ] || misuse "--phase needs a phase name: --help names them"
+      [ -z "$selected_phase" ] ||
+        misuse "--phase names one phase: this run already has --phase $selected_phase, and a second would be a selection this script cannot read"
+      selected_phase="$2"
+      selection="${selection:+$selection }--phase $2"
+      shift 2
+      ;;
+    --list)
+      list=1
       shift
       ;;
     -h|--help)
@@ -159,6 +333,56 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# `--list` after the loop rather than in it: it takes no selection, and a flag's own position must not decide
+# whether `--list --case x` is refused. It prints and exits before the run exists, as `--help` does.
+if [ "$list" -eq 1 ]; then
+  [ "${#selected_cases[@]}" -eq 0 ] && [ -z "$selected_phase" ] ||
+    misuse "--list takes no selection: it prints the cases and the phase each runs in, to choose from"
+  listed_cases
+  exit 0
+fi
+
+# The selection, checked against the gate's own lists rather than a copy of them: every name here is one `listed_cases`
+# prints, so `--list`, `--case`, `--phase` and the run's count cannot disagree about what this gate has. The twelve
+# phases are one array read by both arms below — the word each name is checked against and the sentence a refusal prints
+# — so a phase added here is a phase `--phase` accepts and the one the refusal names.
+phases=(fmt clippy web test migrations quick summary cleanup selection build embed serve)
+if [ -n "$selection" ]; then
+  [ -z "$selected_phase" ] || [ "${#selected_cases[@]}" -eq 0 ] ||
+    misuse "--phase and --case are two selections: name the phase, or name the cases in it"
+  if [ -n "$selected_phase" ]; then
+    phase_known=0
+    for each in "${phases[@]}"; do
+      if [ "$selected_phase" = "$each" ]; then
+        phase_known=1
+        break
+      fi
+    done
+    if [ "$phase_known" -eq 0 ]; then
+      printf 'verify.sh: no phase named %s\n' "$selected_phase" >&2
+      printf 'verify.sh: these are the phases, cheapest first: %s\n' "${phases[*]}" >&2
+      exit 2
+    fi
+  fi
+  if [ "${#selected_cases[@]}" -gt 0 ]; then
+    known_cases="$(listed_cases | sed 's/^[a-z]* //')"
+    for asked in ${selected_cases[@]+"${selected_cases[@]}"}; do
+      # A here-string rather than a pipe, for `scripts/gate-quick.sh`'s reason: `grep -q` closes early, and under
+      # `pipefail` the writer's SIGPIPE would turn a match into a 141.
+      #
+      # **`-F` is load-bearing**, and so is the `--`: this is a lookup of one whole name and not a pattern, so
+      # `--case 'case_healt.'` is refused here instead of matching `case_health` and then dispatching nothing — a run of
+      # 0 cases that would otherwise end `ok`. And a name spelled `-e` is a name and not an option.
+      if ! grep -qxF -- "$asked" <<<"$known_cases"; then
+        printf 'verify.sh: no case named %s\n' "$asked" >&2
+        printf 'verify.sh: these are the cases, one <phase> <case> line each (scripts/verify.sh --list prints them too):\n' >&2
+        listed_cases | sed 's/^/  /' >&2
+        exit 2
+      fi
+    done
+  fi
+fi
 
 # ---- child hygiene, before anything of this run exists -------------------------------------------------
 # One call does both halves, in this order: clean up what a *killed* run left (its trap never ran, so its children are
@@ -633,115 +857,6 @@ expect_header() {
 unit_for() {
   printf '%s/systemd/user/holosmith.service' "$(dirname "$1")"
 }
-
-# Every answer a browser gets from the booted artifact: one function per case, run in this
-# order. Adding a case is one case_* function and one line in serve_cases, and every later
-# story adds at least one (AGENTS.md).
-#
-# "No CORS header, ever" is deliberately *not* one of them: it sweeps every answer the cases
-# above saved, so it runs after the loop instead of being a member of it. That way a case
-# appended by a later story is covered without anyone having to remember to place it before
-# this one.
-serve_cases=(
-  case_health
-  case_schema_version
-  case_sessions_table
-  case_events_table
-  case_app_shell
-  case_api_not_found
-  case_guard_bad_host
-  case_guard_bad_origin
-  case_guard_bad_client
-  case_guard_bad_owner
-  case_guard_passes
-  case_guard_loopback_origin
-  case_health_is_exempt
-  case_create_session
-  case_create_is_idempotent
-  case_create_bad_project
-  case_events_stream
-  case_backend_from_config
-  case_provisioning_steps
-  case_state_transition_payload
-  case_sessions_list
-  case_session_detail
-  case_session_screen
-  case_resume_on_an_idle_session
-  case_resume_unknown_session
-  case_delete_without_the_client_header
-  case_delete_session
-  case_delete_keeps
-  case_stopped_expiry
-  case_pwa
-  case_hosts
-  case_forward
-  case_machine_trust
-  case_computers
-  case_cross_machine
-  case_idle_stop
-  case_drain
-  case_drain_restart
-  case_delete_unknown_session
-  case_create_at_cap_evicts
-  case_resume_at_cap_evicts
-  case_exit_classification
-  case_create_at_cap_refused
-  case_backup
-  case_worktree
-  case_changes
-  case_changes_diff
-  case_changes_screen
-  case_merge
-  case_merge_strategies
-  case_merge_guards
-  case_publish
-  case_docker_preflight
-  case_doctor_quick
-  case_doctor_tool_key
-  case_disk_floor
-  case_disk_quota
-  case_image_fetch
-  case_base_image_fetch
-  case_server_images
-  case_project_image
-  case_project_image_failure
-  case_base_image_lazy
-  case_session_build
-  case_image_run
-  case_smoke
-  case_web_update
-  case_releases
-  case_root_refusal
-  case_deploy_ssh
-  case_deploy_install
-  case_deploy_repair
-  case_deploy_upgrade
-  case_deploy_rollback
-  case_deploy_dry_run
-  case_deploy_with_gate
-  case_status
-  case_logs
-  case_uninstall
-  case_worktree_refusal
-  case_container_mounts
-  case_agent_launch
-  case_terminal_chunks
-  case_terminal_pane
-  case_docker_resume
-  case_delete_keeps_the_work
-  case_reconcile
-  case_reconcile_orphans
-  case_network_selftest
-  case_key_proxy
-  case_key_proxy_request
-  case_mcp_proxy
-  case_mcp_proxy_request
-  case_snapshot
-  case_egress_proxy
-  case_internet_toggle
-  case_schema_newer
-  case_doctor_full
-)
 
 # V1: the hardened `.git` mounts, measured on a real daemon. Three writes must fail, three git
 # commands must work, the process must not be root and the container must not be able to remount or
@@ -14170,6 +14285,23 @@ code=0
 exit "\$code"
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
+  # The candidate tree's **vocabulary**, which is the only thing `gate_replay_clause` asks it: `--list` prints the
+  # `<phase> <case>` lines the gate prints, and the phase refusal prints the twelve in the gate's own sentence. Both
+  # answer before a run exists and need no toolchain, so a stand-in this small is the right size — the arms below are
+  # about the clause a red line earns, not about the gate.
+  cat >"$source/scripts/verify.sh" <<SHIM
+#!/bin/sh
+case "\$1" in
+  --list) printf '%s\n' 'quick case_gate_quick' 'serve case_x' ;;
+  --phase)
+    printf 'verify.sh: no phase named %s\n' "\$2" >&2
+    printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
+      'fmt clippy web test migrations quick summary cleanup selection build embed serve' >&2
+    exit 2
+    ;;
+esac
+SHIM
+  chmod 0755 "$source/scripts/verify.sh"
   # A repository whose `master` is the commit the gate is about, with the two directories a build writes ignored so the
   # tree a real gate leaves cannot make this one dirty.
   printf 'dist/\ntarget/\n' >"$source/.gitignore"
@@ -14446,6 +14578,10 @@ not-executable|126|could not verify|2|could-not-verify
 not-command|127|could not verify|2|could-not-verify
 killed|137|could not verify|2|could-not-verify
 ROWS
+  # An arm whose gate printed no red line at all hands a reader nothing to re-run: the sentence points at the log, and no
+  # replay clause is printed for a name nobody gave.
+  check "$name/no-failure/no-replay" 0 \
+    "$(grep -c -- 'To re-run just that' "$machine/gate-refused.out" || true)"
 
   # ---- 3b. the failing line: a refusal that names the case ---------------------------------------------
   #
@@ -14481,6 +14617,19 @@ BODY
   check "$name/failure-assertion/drain" 1 "$(connections)"
   check "$name/failure-assertion/current" "releases/old" "$(readlink "$tree/current")"
   check "$name/failure-assertion/phases" "gate failed" "$(phase_steps "$machine/failure-assertion.out")"
+  # And the case its line names is the case a reader re-runs: `scripts/verify-in-container.sh --case <case>` in the
+  # candidate tree — the command that turns "does the repair work?" from the gate's whole spend into one case's
+  # (ADR-0173), and the wrapper rather than `scripts/verify.sh` because the wrapper is what the promotion ran and it
+  # parses no argument of its own, so this clause needs no second parse. The tree is quoted, so a path with a space in it
+  # prints a command that can be pasted. It is derived from the gate's own line and the gate's own vocabulary, so it
+  # names the case the gate named and no other, and it is in the report's `detail` too because that is the field a phone
+  # polls.
+  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_x" \
+    "$machine/failure-assertion.out" ||
+    fail "$name/failure-assertion/replay" "the refusal does not name the replay: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
+  assertions=$((assertions + 1))
+  check "$name/failure-assertion/replay/detail" 1 \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "scripts/verify-in-container.sh --case case_x" || true)"
 
   # The second is a red line that is a test's and **no `FAIL ` line at all**, which is the shape a log has when the gate
   # dies inside a test binary: the field is the **first** panic of the **last** `---- <test> stdout ----` block, so the
@@ -14510,6 +14659,13 @@ BODY
   check "$name/failure-test/drain" 1 "$(connections)"
   check "$name/failure-test/current" "releases/old" "$(readlink "$tree/current")"
   check "$name/failure-test/phases" "gate failed" "$(phase_steps "$machine/failure-test.out")"
+  # A red line that names a test and no case says so, and invents nothing: there is no case name in a panic, so the
+  # sentence that would carry the replay says it cannot name one (ADR-0173).
+  grep -qF "names no case, so this run cannot say which case to re-run" "$machine/failure-test.out" ||
+    fail "$name/failure-test/replay" "the refusal does not say it cannot name a case: $(grep '^deploy: gate:' "$machine/failure-test.out")"
+  assertions=$((assertions + 1))
+  check "$name/failure-test/replay/case" 0 \
+    "$(grep -c -- 'To re-run just that' "$machine/failure-test.out" || true)"
 
   # The third is the shape a real red gate log has most often: **both** — a test's block with its panic, and then the
   # `FAIL ` line for the failure itself, printed after the test output it summarizes. The rule D1 states as a cost is
@@ -14531,10 +14687,58 @@ BODY
   check "$name/failure-precedence/drain" 1 "$(connections)"
   check "$name/failure-precedence/current" "releases/old" "$(readlink "$tree/current")"
   check "$name/failure-precedence/phases" "gate failed" "$(phase_steps "$machine/failure-precedence.out")"
-  # The fourth arm of the field is the green one below, whose report carries `failure: null` — `assert_report`'s default.
+  # The fourth is the shape the gate's **commonest** red line has, and the reason the clause asks the gate's vocabulary
+  # at all: a phase that failed prints `FAIL <phase>/failed <command> exited non-zero` (`run_phase`'s own spelling, and
+  # the shape a `cargo test` that failed writes), so the name is a phase and not a case — the replay is `--phase test`,
+  # where `--case test` is a command the gate answers with exit 2 and a hundred names. The name is the gate's own line
+  # and the phase is the vocabulary `--phase` accepts, which is why the fixture's `scripts/verify.sh` stands in for it;
+  # `gate.failure` is still the gate's line verbatim and the replay is what this run adds beside it (ADR-0166, ADR-0173).
+  cat >"$bodyfile" <<'BODY'
+FAIL test/failed
+     cargo test exited non-zero
+BODY
+  run_arm failure-phase "${gate_args[@]}"
+  check "$name/failure-phase/exit" 1 "$(cat "$machine/failure-phase.status")"
+  check "$name/failure-phase/word" "refused (exit 1)" \
+    "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-phase.out")"
+  assert_report failure-phase "$report" refused refused 1 2 "text:FAIL test/failed cargo test exited non-zero"
+  grep -qF "To re-run just that phase, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --phase test" \
+    "$machine/failure-phase.out" ||
+    fail "$name/failure-phase/replay" "the refusal does not name the phase's replay: $(grep '^deploy: gate:' "$machine/failure-phase.out")"
+  assertions=$((assertions + 1))
+  check "$name/failure-phase/replay/detail" 1 \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "scripts/verify-in-container.sh --phase test" || true)"
+  # A phase's line is not a case's: nothing here may be replayed through `--case`, which is the flag that would answer
+  # `no case named test`.
+  check "$name/failure-phase/not-a-case" 0 \
+    "$(grep -c -- '--case ' "$machine/failure-phase.out" || true)"
+  check "$name/failure-phase/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-phase/phases" "gate failed" "$(phase_steps "$machine/failure-phase.out")"
+
+  # The fifth is a name the gate prints for an assertion that belongs to no case: `expect_no_cors` takes the answer's
+  # label, not the case's, so its refusal is `FAIL case_health-health/no_cors` — a word `--case` does not accept and
+  # `--phase` does not either. The clause says it cannot name one rather than inventing `case_health` out of it, which is
+  # the half of ADR-0173 D4 that a list would break rather than a heuristic.
+  cat >"$bodyfile" <<'BODY'
+FAIL case_health-health/no_cors
+     the answer carried a CORS header: access-control-allow-origin: *
+BODY
+  run_arm failure-unnameable "${gate_args[@]}"
+  check "$name/failure-unnameable/exit" 1 "$(cat "$machine/failure-unnameable.status")"
+  assert_report failure-unnameable "$report" refused refused 1 2 \
+    "text:FAIL case_health-health/no_cors the answer carried a CORS header: access-control-allow-origin: *"
+  grep -qF "names no case, so this run cannot say which case to re-run" "$machine/failure-unnameable.out" ||
+    fail "$name/failure-unnameable/replay" "the refusal does not say it cannot name one: $(grep '^deploy: gate:' "$machine/failure-unnameable.out")"
+  assertions=$((assertions + 1))
+  check "$name/failure-unnameable/replay/clause" 0 \
+    "$(grep -c -- 'To re-run just that' "$machine/failure-unnameable.out" || true)"
+  check "$name/failure-unnameable/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-unnameable/phases" "gate failed" "$(phase_steps "$machine/failure-unnameable.out")"
+
+  # The last arm of the field is the green one below, whose report carries `failure: null` — `assert_report`'s default.
   rm -f "$bodyfile"
 
-  # How the stand-in was called, across the eleven arms: no argument (a full gate, never `--no-build`), the checkout as
+  # How the stand-in was called, across the thirteen arms: no argument (a full gate, never `--no-build`), the checkout as
   # the working directory, and no image named — the value the caller exported never reached it.
   check "$name/gate/argv" "" \
     "$(sed -n 's/^argv //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
@@ -14542,7 +14746,7 @@ BODY
     "$(sed -n 's/^cwd //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
   check "$name/gate/image" "<unset>" \
     "$(sed -n 's/^image //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/gate/runs" 11 "$(gate_runs)"
+  check "$name/gate/runs" 13 "$(gate_runs)"
   # And nothing was asked of the account's manager programs: this tree's unit is not the one that manager loads, so the
   # run says so and commands nothing.
   check "$name/manager" "" "$(cat "$machine/manager.argv" 2>/dev/null || true)"
@@ -14578,7 +14782,7 @@ BODY
   : >"$machine/watch.stop"
   wait "$watcher" 2>/dev/null || true
   check "$name/verified/exit" 0 "$(cat "$machine/verified.status")"
-  check "$name/verified/gate-runs" $((11 + 1)) "$(gate_runs)"
+  check "$name/verified/gate-runs" $((13 + 1)) "$(gate_runs)"
   check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
     "$(phase_steps "$machine/verified.out")"
   assert_report verified "$report" live verified 0 2
@@ -15811,7 +16015,13 @@ SHIM
   present 'rebuild this project image on this host' "$err" "$name/crateset/preflight/sentence"
 }
 
-# The gate's own last line (`gate_summary`, in `scripts/gates.sh`), in both shapes, and the count it is built from.
+# The gate's own last line (`gate_summary`, in `scripts/gates.sh`) in its four spellings, and the count it is built
+# from.
+#
+# Four last lines, three claims: a run of every phase claims the tree and ends `verify: <n> assertions, ok`; a session's
+# run claims the daemon-free half, adds the clause that says so and withholds `ok` whatever it selected (ADR-0171); and a
+# selected run claims what it dispatched, adds the sentence above the line and counts its cases — which is a host's shape
+# or a session's, so the fourth line is the second one with the cases clause in it (ADR-0173).
 #
 # It is a phase rather than three lines of `case_gate_quick` because the sentence is the thing this change is about: a
 # session's run must not end `ok`, and a line nobody asserts is a line a later edit can turn back into one. It needs no
@@ -15828,7 +16038,9 @@ SHIM
 case_gate_summary() {
   local name=case_gate_summary script="$repo_root/scripts/verify.sh" root="$repo_root/target/verify-gate-summary-$$"
   local host_line="verify: 7 assertions, ok" line others sites existed=0 before after
-  local session_line="verify: 7 assertions, 3 checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven"
+  local total session_line="verify: 7 assertions, 3 checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven"
+  # The cases this gate has, from the list itself: a literal here would be a second count to keep true.
+  total="$(listed_cases | wc -l | tr -d '[:space:]')"
 
   # shows <snippet> <text> <assertion>: the text carries the snippet, and it is one assertion.
   shows() {
@@ -15871,11 +16083,9 @@ case_gate_summary() {
   esac
   assertions=$((assertions + 1))
 
-  # 4. The script really ends with that call, with those counts, in both shapes, and the mode is the product's own
-  # signal. A second variable or a `--session` flag would have to be set by hand in an image that already knows its
-  # session id, and the last line would then be a thing the tree can disagree about (ADR-0156 D1).
-  check "$name/last-line" \
-    'gate_summary "$assertions" "$checks_not_measured" "$in_session"' "$(tail -n 1 "$script")"
+  # 4. The mode is the product's own signal, not a flag: a second variable or a `--session` flag would have to be set by
+  # hand in an image that already knows its session id, and the last line would then be a thing the tree can disagree
+  # about (ADR-0156 D1). The call the script ends with is asserted in 7, with the selection's two counts in it.
   has 'in_session=0' "$name/signal/default"
   has '[ -z "${HS_SESSION_ID:-}" ] || in_session=1' "$name/signal/read"
   has 'checks_not_measured="$(wc -l <"$skip_log"' "$name/count/source"
@@ -15926,6 +16136,262 @@ case_gate_summary() {
   [ "$sites" -gt 90 ] ||
     fail "$name/skips/converted" "only $sites skip sites go through skip, so the conversion is not done"
   assertions=$((assertions + 1))
+
+  # 7. The third shape: a run that was **selected** is a smaller run, and its two lines say so (ADR-0173). The counter
+  # is the cases it dispatched, the total is every case the gate has, and the selection's own words are what decides — a
+  # selection that happens to name every case still reads as a selection, because the phases it skipped are in no case
+  # count.
+  check "$name/host/selected" "verify: 7 assertions over 1 of $total cases, ok" \
+    "$(gate_summary 7 0 0 '--case case_health' 1 "$total")"
+  check "$name/host/selected/all-cases" "verify: 7 assertions over $total of $total cases, ok" \
+    "$(gate_summary 7 0 0 '--phase fmt' "$total" "$total")"
+  check "$name/selected/not-run" \
+    "verify: --case case_health selected 1 of $total cases, and every phase printed as SKIP above did not run" \
+    "$(gate_not_run '--case case_health' 1 "$total")"
+  # A session's selected run keeps the sentence that stops a container's run reading as the proof, gains only the
+  # count of cases, and still withholds `ok` — a selection never turns the word on in a session.
+  check "$name/session/selected" \
+    "verify: 7 assertions over 1 of $total cases, 3 checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven" \
+    "$(gate_summary 7 3 1 '--phase test' 1 "$total")"
+  shows 'over 1 of ' "$(gate_summary 7 3 1 '--phase test' 1 "$total")" "$name/session/selected/count"
+  case "$(gate_summary 7 3 1 '--phase test' 1 "$total")" in
+    *ok) fail "$name/session/selected/withholds-ok" "the session's selected line still says ok: $(gate_summary 7 3 1 '--phase test' 1 "$total")" ;;
+  esac
+  assertions=$((assertions + 1))
+  # And the last line's shape is the one the script really ends with, in the call that passes the selection and both
+  # counts — a second call site would be a line no case reads.
+  check "$name/last-line" \
+    'gate_summary "$assertions" "$checks_not_measured" "$in_session" "$selection" "$cases_run" "$cases_total"' \
+    "$(tail -n 1 "$script")"
+  has 'gate_not_run "$selection" "$cases_run" "$cases_total"' "$name/not-run/called"
+  rm -rf "$root"
+}
+
+# The gate's own selection: `--list`, `--case`, `--phase`, the two lines a selected run ends with, and the refusals that
+# keep a name from being guessed at (ADR-0173).
+#
+# The subject is this script's parser and its plan, and the runs are real invocations of `scripts/verify.sh` — this
+# gate's own cases, whole — which cost seconds because the cases they name need no artifact: a claim, the crate-set
+# precheck, then a case of greps. Nothing here is cargo's, npm's, a daemon's or the artifact's.
+#
+# What it cannot measure, and does not pretend to: a selected run of a phase that **builds**. `--case case_health` is
+# `build`, `embed` and the serve phase around one case, and this case runs inside the run whose `dist/` those phases
+# write. So the artifact half of the plan is asserted where it is decided, and the executed half is the cases that need
+# nothing.
+#
+# The nested runs claim a record each under `target/verify-run-<pid>/`, which their own traps leave behind for the next
+# run's sweep. This case takes back the ones its children made: a record is the child's, and a case's children are the
+# case's business — the outer run's record is the only one a gate run leaves standing.
+case_gate_selection() {
+  local name=case_gate_selection root="$repo_root/target/verify-gate-selection-$$"
+  local script="$repo_root/scripts/verify.sh" out="$root/out" err="$root/err" rc=0
+  local listed names total before after record last phases_count asked owner phase case_name
+
+  # carries <snippet> <assertion>: the script carries the snippet, and it is one assertion — the shape
+  # `case_gate_summary` uses for the footer, and the only measurement a plan that builds can have here.
+  carries() {
+    grep -qF -- "$1" "$script" || fail "$2" "'$1' is not in $script"
+    assertions=$((assertions + 1))
+  }
+  # says <snippet> <text> <assertion>: the text carries the snippet, and it is one assertion.
+  says() {
+    case "$2" in
+      *"$1"*) ;;
+      *) fail "$3" "'$1' is not in: $2" ;;
+    esac
+    assertions=$((assertions + 1))
+  }
+  # records: the run records this tree holds, one path a line.
+  records() { ls -d "$repo_root"/target/verify-run-* 2>/dev/null | sort || true; }
+
+  rm -rf "$root"
+  mkdir -p "$root"
+  before="$(records)"
+
+  # 1. `--list` is every case this gate counts, one `<phase> <case>` line each — the shape a ticket, a report and the
+  # app can all name — and it exits before the run exists: no record claimed, nothing swept.
+  rc=0
+  "$script" --list >"$out" 2>"$err" || rc=$?
+  check "$name/list/exit" 0 "$rc"
+  check "$name/list/stderr" "" "$(cat "$err")"
+  check "$name/list/record" "$before" "$(records)"
+  listed="$(wc -l <"$out" | tr -d '[:space:]')"
+  # Every line is a phase this gate runs and a case name, and nothing else: a header, a count or a warning fails here.
+  check "$name/list/shape" 0 "$(grep -cvE '^(quick|summary|cleanup|selection|serve) case_[a-z0-9_]+$' "$out" || true)"
+  # The names are the ones the script's own `case_*` functions are, less the sweep — which is the serve phase's last act
+  # rather than a case. One list, read by all four readers of it: a case function added and not listed is red here, and
+  # so is a name listed twice.
+  names="$(grep -oE '^case_[a-z0-9_]+\(\) \{' "$script" | sed 's/() {//' | grep -vx case_no_cors_header | sort)"
+  check "$name/list/names" "$names" "$(sed 's/^[a-z]* //' "$out" | sort)"
+  check "$name/list/count" "$(printf '%s\n' "$names" | wc -l | tr -d '[:space:]')" "$listed"
+  # And every phase that is one case is listed with its own phase: `--case` and `--phase` have to agree about which
+  # phase a case belongs to, and this is the one place the two spellings are compared.
+  last="$(cat "$out")"
+  for record in 'quick case_gate_quick' 'summary case_gate_summary' 'cleanup case_gate_cleanup' \
+    'selection case_gate_selection'; do
+    says "$record" "$last" "$name/list/phase-case"
+  done
+  total="$listed"
+
+  # 2. A name that is not a case is misuse: 2, the name, the list, and nothing else — before this run exists, so a typo
+  # costs a millisecond and leaves no record, no swept leftover and no phase mark. And **one name and not a pattern**:
+  # a metacharacter name is a name the gate does not have, so it is refused rather than matched against a name it does
+  # — a lookup spelled as a regular expression would accept `case_healt.`, dispatch no case, and end `ok` over a run
+  # that measured nothing, which is the shape the guard below the phase sequence refuses too.
+  for record in 'plain|nosuch' 'dot|case_healt.' 'bracket|case_gate_summ[a]ry' 'anchor|case_health$'; do
+    last="${record%%|*}"
+    asked="${record#*|}"
+    rc=0
+    "$script" --case "$asked" >"$out" 2>"$err" || rc=$?
+    check "$name/no-case/$last/exit" 2 "$rc"
+    check "$name/no-case/$last/stdout" "" "$(cat "$out")"
+    says "verify.sh: no case named $asked" "$(cat "$err")" "$name/no-case/$last/sentence"
+    says '  serve case_health' "$(cat "$err")" "$name/no-case/$last/names"
+    check "$name/no-case/$last/record" "$before" "$(records)"
+  done
+
+  # 3. A phase that is not one is misuse too, and its refusal is the phase vocabulary itself — read back below to count
+  # the `SKIP` lines a selected run prints, rather than writing the number down twice.
+  rc=0
+  "$script" --phase nosuch >"$out" 2>"$err" || rc=$?
+  check "$name/no-phase/exit" 2 "$rc"
+  check "$name/no-phase/stdout" "" "$(cat "$out")"
+  says 'verify.sh: these are the phases, cheapest first: fmt clippy web test migrations quick summary cleanup selection build embed serve' \
+    "$(cat "$err")" "$name/no-phase/names"
+  phases_count="$(sed -n 's/.*cheapest first: //p' "$err" | wc -w | tr -d '[:space:]')"
+
+  # 4. And the selections that cannot be read: `--list` with a selection, two kinds of selection at once, and a flag
+  # whose name is missing. Each is 2 with one sentence, and none of them reaches a phase.
+  rc=0
+  "$script" --list --case case_health >"$out" 2>"$err" || rc=$?
+  check "$name/list/selected/exit" 2 "$rc"
+  says 'verify.sh: --list takes no selection' "$(cat "$err")" "$name/list/selected/sentence"
+  rc=0
+  "$script" --phase test --case case_health >"$out" 2>"$err" || rc=$?
+  check "$name/two-selections/exit" 2 "$rc"
+  says 'verify.sh: --phase and --case are two selections' "$(cat "$err")" "$name/two-selections/sentence"
+  rc=0
+  "$script" --case >"$out" 2>"$err" || rc=$?
+  check "$name/no-name/exit" 2 "$rc"
+  says 'verify.sh: --case needs a case name' "$(cat "$err")" "$name/no-name/sentence"
+
+  # 5. A selected run, whole: one case of this gate, every other phase printing one `SKIP <phase>:` line instead of a
+  # mark, and two lines at the end that say which case and how many of how many. `case_gate_summary` is the case rather
+  # than `case_health` because the artifact phases are not this case's subject — it is the run that measures them.
+  rc=0
+  "$script" --case case_gate_summary >"$out" 2>"$err" || rc=$?
+  check "$name/one-case/exit" 0 "$rc"
+  last="$(tail -n 1 "$out")"
+  # The last line's shape is the one this run's mode implies, and a nested run inherits the mode with the variable: a
+  # host's says `ok` over the cases it measured, a session's carries the same clause and withholds that word.
+  if [ -n "${HS_SESSION_ID:-}" ]; then
+    check "$name/one-case/last-line" 1 \
+      "$(grep -cE "^verify: [0-9]+ assertions over 1 of $total cases, [0-9]+ checks named above as not measurable here by this gate's own cases: .*the tree is not proven\$" <<<"$last" || true)"
+  else
+    check "$name/one-case/last-line" 1 \
+      "$(grep -cE "^verify: [0-9]+ assertions over 1 of $total cases, ok\$" <<<"$last" || true)"
+  fi
+  says "verify: --case case_gate_summary selected 1 of $total cases, and every phase printed as SKIP above did not run" \
+    "$(tail -n 2 "$out" | head -n 1)" "$name/one-case/not-run"
+  # The phases it ran, in order, are the one it selected — read back from the marks rather than from a count, so a
+  # phase that ran without being selected is a red line here.
+  check "$name/one-case/marks" "summary" "$(grep -E '^== ' "$out" | sed 's/^== \(.*\) ==$/\1/' | tr '\n' ' ' | sed 's/ $//')"
+  says 'ok summary: case_gate_summary' "$(cat "$out")" "$name/one-case/phase"
+  # Every other phase said why it did not run, in the shape `--no-build` already used, at column 0 where the deploy
+  # script counts `SKIP ` lines.
+  check "$name/one-case/skips" "$((phases_count - 1))" "$(grep -cE '^SKIP [a-z]+: ' "$out" || true)"
+  says 'SKIP fmt: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
+    "$name/one-case/skip/fmt"
+  says 'SKIP serve: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
+    "$name/one-case/skip/serve"
+  # A case that is not a serve case reaches neither artifact phase, which is the half of the plan this case can execute.
+  says 'SKIP build: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
+    "$name/one-case/skip/build"
+  says 'SKIP embed: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
+    "$name/one-case/skip/embed"
+
+  # 6. A selected phase: the one it names, and the clause says that rather than naming cases.
+  rc=0
+  "$script" --phase summary >"$out" 2>"$err" || rc=$?
+  check "$name/one-phase/exit" 0 "$rc"
+  says "verify: --phase summary selected 1 of $total cases, and every phase printed as SKIP above did not run" \
+    "$(tail -n 2 "$out" | head -n 1)" "$name/one-phase/not-run"
+  says 'SKIP test: --phase summary names one phase and what that phase needs first, so this phase did not run' \
+    "$(cat "$out")" "$name/one-phase/skip/test"
+  check "$name/one-phase/marks" "summary" "$(grep -E '^== ' "$out" | sed 's/^== \(.*\) ==$/\1/' | tr '\n' ' ' | sed 's/ $//')"
+
+  # 7. `--case` repeats: two cases from two phases in one run, counted as two, in the order the gate reaches them rather
+  # than in the order they were typed. The second is the cleanup script's own contract, which is a real case and not a
+  # stand-in — that is what makes this a fact about selection rather than about a fixture.
+  rc=0
+  "$script" --case case_gate_cleanup --case case_gate_summary >"$out" 2>"$err" || rc=$?
+  check "$name/two-cases/exit" 0 "$rc"
+  says "verify: --case case_gate_cleanup --case case_gate_summary selected 2 of $total cases" \
+    "$(tail -n 2 "$out" | head -n 1)" "$name/two-cases/not-run"
+  check "$name/two-cases/marks" "summary cleanup" \
+    "$(grep -E '^== ' "$out" | sed 's/^== \(.*\) ==$/\1/' | tr '\n' ' ' | sed 's/ $//')"
+  says 'ok summary: case_gate_summary' "$(cat "$out")" "$name/two-cases/summary"
+  says 'ok cleanup: case_gate_cleanup' "$(cat "$out")" "$name/two-cases/cleanup"
+
+  # 8. The half of the plan this case cannot execute — what a selection of a serve case reaches — asserted where it is
+  # decided. A serve case is facts about the artifact, so the two artifact phases run; `test` needs the app the `web`
+  # phase built, so a phase-shaped `test` reaches it; and `serve` needs the artifact too. Each is one line of the plan,
+  # and a plan moved without this case is a red line here rather than a selected run that measured an old artifact.
+  carries 'build | embed | serve) selected_serve_case ;;' "$name/plan/serve-case"
+  carries 'web) [ "$selected_phase" = test ] && return 0 ;;' "$name/plan/test-needs-web"
+  carries 'build | embed) [ "$selected_phase" = serve ] && return 0 ;;' "$name/plan/serve-needs-artifact"
+  carries 'phase_or_skip fmt "${GATE_FMT[@]}"' "$name/plan/fmt"
+
+  # 9. And the half of the mapping a `grep` cannot see: **every** `<phase> <case>` line `--list` prints is a line `--case`
+  # dispatches. `reaches` is a third place a case's phase is spelled — the list, the phase sequence and this mapping — and a
+  # case added to the first two and forgotten in the third would print `ok` over `0 of <m> cases` with no red line
+  # anywhere. Measured by setting the three globals the parser sets and asking `reaches` itself in a subshell, so this
+  # run's own selection is untouched and the answer is the gate's rather than a copy of its plan.
+  rc=0
+  "$script" --list >"$out" 2>"$err" || rc=$?
+  check "$name/reaches/list" 0 "$rc"
+  while read -r phase case_name; do
+    [ -n "$phase" ] || continue
+    ( selection="--case $case_name"; selected_cases=("$case_name"); selected_phase="";
+      reaches "$phase" ) ||
+      fail "$name/reaches/$case_name" "--list prints '$phase $case_name' and --case $case_name reaches no phase $phase"
+    assertions=$((assertions + 1))
+  done <"$out"
+  # The serve half is the same rule one step out: a serve case is a fact about the artifact, so a selection of one reaches
+  # the two phases that write it and the phase that dispatches it — and nothing else does.
+  ( selection="--case case_health"; selected_cases=(case_health); selected_phase="";
+    reaches build && reaches embed && reaches serve && ! reaches test && ! reaches fmt ) ||
+    fail "$name/reaches/serve-case" "--case case_health does not reach exactly build, embed and serve"
+  assertions=$((assertions + 1))
+
+  # The nested runs' records, taken back — **only the ones whose run is over**. A record is named for the pid that owned
+  # the run, so a pid that is gone is the rule `scripts/gate-cleanup.sh` calls a stale record, and it is the only rule
+  # this case may apply to a record it did not claim: a second `scripts/verify.sh` started in this worktree while this
+  # case ran owns a **live** record, and removing it would destroy the marker its own children are found by — the one leak
+  # the marker exists to prevent (`--claim` spares a live record and the next run's sweep reports the stale ones). The
+  # starttime half of the same test is `case_gate_cleanup`'s subject; a host with no readable /proc is the one shape this
+  # arm shares with the sweep, and it reads every record as dead either way.
+  after="$(records)"
+  for record in $after; do
+    if printf '%s\n' "$before" | grep -qxF "$record"; then
+      continue
+    fi
+    owner="$(cut -d' ' -f1 "$record/owner" 2>/dev/null || true)"
+    case "$owner" in
+      '' | *[!0-9]*) continue ;;
+    esac
+    if [ ! -d "/proc/$owner" ]; then
+      rm -rf "$record"
+    fi
+  done
+  after=""
+  for record in $(records); do
+    if printf '%s\n' "$before" | grep -qxF "$record"; then
+      continue
+    fi
+    after="$after $record"
+  done
+  check "$name/records/taken-back" "" "$(echo $after)"
   rm -rf "$root"
 }
 
@@ -16345,7 +16811,21 @@ phase_serve() {
 
   start_serve
   local case_fn case_out skipped=0
-  for case_fn in "${serve_cases[@]}"; do
+  # The cases this run dispatches, in `serve_cases` order rather than in the order the flags were typed: a later case
+  # reads what an earlier one left — a session, a worktree, a row — so a selection naming two of them replays the
+  # sequence they were written to run in, and a case selected on its own measures only what it can set up itself.
+  local -a running=()
+  if [ -z "$selection" ] || [ -n "$selected_phase" ]; then
+    # Every phase, or `--phase serve`: in both, this phase is all of its cases.
+    running=("${serve_cases[@]}")
+  else
+    for case_fn in "${serve_cases[@]}"; do
+      if selected_case "$case_fn"; then
+        running+=("$case_fn")
+      fi
+    done
+  fi
+  for case_fn in "${running[@]}"; do
     # A case's own standard output is captured so the loop can tell a case that measured something from one
     # that printed SKIP and returned. An `ok` for a case that skipped would log a pass for a check that never
     # ran, which is the one shape this gate may not have; nothing is swallowed, the lines are
@@ -16364,6 +16844,7 @@ phase_serve() {
     case_out="$WORK/case.out"
     "$case_fn" >"$case_out" || fail "${case_fn}/status" "$case_fn exited non-zero without a FAIL or SKIP line"
     cat "$case_out"
+    cases_run=$((cases_run + 1))
     if grep -q '^SKIP' "$case_out"; then
       skipped=$((skipped + 1))
     else
@@ -16373,13 +16854,14 @@ phase_serve() {
   done
   if [ "$skipped" -gt 0 ]; then
     printf 'SKIP %d of %d cases measured nothing: their `ok` line is withheld, and the SKIP lines above say why\n' \
-      "$skipped" "${#serve_cases[@]}"
+      "$skipped" "${#running[@]}"
   fi
-  # After every case, so the sweep covers all of them and any case a later story appends.
+  # After every case, so the sweep covers all of them and any case a later story appends. A selected run's sweep still
+  # covers every answer the cases it ran saved; there are fewer of them, which is what the case below prints.
   case_no_cors_header
   stop_serve
   printf 'ok serve: %d cases + the CORS sweep against dist/%s/holosmith, stopped on SIGTERM with exit 0\n' \
-    "${#serve_cases[@]}" "$host_target"
+    "${#running[@]}" "$host_target"
 }
 
 command -v cargo >/dev/null 2>&1 ||
@@ -16399,8 +16881,108 @@ if [ "$crate_set_rc" -ne 0 ]; then
   exit "$crate_set_rc"
 fi
 
-run_phase fmt "${GATE_FMT[@]}"
-run_phase clippy "${GATE_CLIPPY[@]}"
+# ---- the phases this run reaches ---------------------------------------------------------------------------------
+#
+# A run is every phase, unless the caller selected: `--case` and `--phase` make a smaller run (ADR-0173), and a phase
+# that selection does not reach says why in one line instead of leaving a gap between two `== ` marks. The shape is
+# `--no-build`'s, which already prints `SKIP build and embed:` rather than a mark, so a partial run's log names what it
+# did not run and its last line can count what it did.
+#
+# Two rules, one per kind of selection:
+#
+# * a **case**-shaped selection reaches the phases its cases belong to, plus the two artifact phases when one of them is
+#   a serve case — those cases are facts about the artifact, so they are worthless against one this tree did not build;
+# * a **phase**-shaped selection reaches the phase it names and what that phase needs first: `test` asserts the app the
+#   `web` phase built, and `serve` is facts about the artifact the two artifact phases write.
+#
+# `fmt` and `clippy` are reached by neither: they are tree-wide, and a case re-run because it failed is not a fact about
+# the tree's formatting. A caller who wants them alone says `--phase fmt`.
+reaches() {
+  local phase="$1"
+  # No selection is the gate: every phase, exactly as before selection existed.
+  [ -n "$selection" ] || return 0
+  if [ -n "$selected_phase" ]; then
+    case "$phase" in
+      "$selected_phase") return 0 ;;
+      web) [ "$selected_phase" = test ] && return 0 ;;
+      build | embed) [ "$selected_phase" = serve ] && return 0 ;;
+    esac
+    return 1
+  fi
+  case "$phase" in
+    quick) selected_case case_gate_quick ;;
+    summary) selected_case case_gate_summary ;;
+    cleanup) selected_case case_gate_cleanup ;;
+    selection) selected_case case_gate_selection ;;
+    build | embed | serve) selected_serve_case ;;
+    *) return 1 ;;
+  esac
+}
+
+# selected_case <case>: whether a case-shaped selection named it.
+selected_case() {
+  local asked
+  for asked in ${selected_cases[@]+"${selected_cases[@]}"}; do
+    if [ "$asked" = "$1" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# selected_serve_case: whether a case-shaped selection names any case of the serve phase, which is what decides whether
+# the two artifact phases run.
+selected_serve_case() {
+  local name
+  for name in "${serve_cases[@]}"; do
+    if selected_case "$name"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The one clause every phase the selection did not reach prints. `<selection>` is the caller's own words, so the log's
+# `SKIP` lines and the sentence above the last line name the same thing — and a replay copies it.
+selection_skip=""
+if [ -n "$selected_phase" ]; then
+  selection_skip="$selection names one phase and what that phase needs first, so this phase did not run"
+elif [ -n "$selection" ]; then
+  selection_skip="$selection names cases and not this phase, so this phase did not run"
+fi
+
+# skip_selected <phase>: the line a phase prints when the selection did not reach it, in the shape `--no-build` uses.
+skip_selected() {
+  skip_phase 'SKIP %s: %s\n' "$1" "$selection_skip"
+}
+
+# phase_or_skip <phase> <command...>: the phase when the selection reaches it, and its `SKIP` line when it does not.
+phase_or_skip() {
+  local phase="$1"
+  shift
+  if reaches "$phase"; then
+    run_phase "$phase" "$@"
+  else
+    skip_selected "$phase"
+  fi
+}
+
+# run_case_phase <phase> <case>: a phase that is one case, counted into the run's own case count — a selected run's
+# `<k>` is the cases it dispatched, and a phase that is one case dispatched one.
+run_case_phase() {
+  local phase="$1"
+  shift
+  run_phase "$phase" "$@"
+  cases_run=$((cases_run + 1))
+}
+
+# The cases this gate has, from `listed_cases` rather than from arithmetic on the two lists: the lines `--list` prints are
+# the ones `<m>` counts, so a case added to either list is counted by both without anything here changing.
+cases_total="$(listed_cases | wc -l | tr -d '[:space:]')"
+cases_run=0
+
+phase_or_skip fmt "${GATE_FMT[@]}"
+phase_or_skip clippy "${GATE_CLIPPY[@]}"
 # The app the `test` phase asserts must be one **this run** built. `gate_web_present` is a presence test over a
 # git-ignored directory: `web/dist` is the artifact of whatever last wrote it — a previous run's `build` phase, or a
 # checkout someone promoted from — so a run that asked only "is there an app?" asserted one from before the change under
@@ -16427,12 +17009,16 @@ run_phase clippy "${GATE_CLIPPY[@]}"
 # `== test ==` in this run's log is what shows this half.
 if [ "$build" -eq 0 ]; then
   skip_phase 'SKIP web: --no-build keeps the artifact in dist/, and the app its serve phase compares is the web/dist that artifact was built from, so this phase does not move it\n'
+elif ! reaches web; then
+  skip_selected web
 elif gate_web_present; then
   run_phase web "${GATE_WEB[@]}"
 else
   skip_phase 'SKIP web: no web/dist/index.html, so there is no app to rebuild (a tree without one serves a placeholder on purpose)\n'
 fi
-if gate_web_present; then
+if ! reaches test; then
+  skip_selected test
+elif gate_web_present; then
   HOLOSMITH_REQUIRE_WEB=1 run_phase test cargo test
 else
   run_phase test cargo test
@@ -16441,29 +17027,65 @@ fi
 # written (`schema::contract_violations`, which `cargo test` already runs); this is the other half — the previous
 # release's schema checked against this build's — given a phase of its own so a migration author sees the rule
 # named in the output instead of buried in a test list (ADR-0047).
-run_phase migrations cargo test --test schema_previous
+phase_or_skip migrations cargo test --test schema_previous
 # The worker gate is asserted here, next to the other source-level phases and before the artifact ones: it runs
 # cargo, not the artifact, and it is cheap enough (one named binary) that a broken script fails the run in
 # seconds rather than after the musl build.
-run_phase quick case_gate_quick
+if reaches quick; then
+  run_case_phase quick case_gate_quick
+else
+  skip_selected quick
+fi
 # The run's own last line, next to that contract and for the same reason: it is what a reader takes a verdict from, and
-# both shapes are asserted here in milliseconds, with neither a daemon nor cargo involved. Its place among the phases is
+# every shape is asserted here in milliseconds, with neither a daemon nor cargo involved. Its place among the phases is
 # only its cost — the line itself is printed last, by `gate_summary` at the end of this script.
-run_phase summary case_gate_summary
+if reaches summary; then
+  run_case_phase summary case_gate_summary
+else
+  skip_selected summary
+fi
 # The cleanup script's own contract, next to the worker gate's: it is a script the gate calls before its first phase, so a
 # broken one fails here in seconds rather than as a mystery on the next run's boot.
-run_phase cleanup case_gate_cleanup
+if reaches cleanup; then
+  run_case_phase cleanup case_gate_cleanup
+else
+  skip_selected cleanup
+fi
+# The selection itself, next to those three and for the same reason: `--list`, the refusal that names what `--case`
+# accepts, and the two lines a selected run ends with are all facts a reader acts on before anything is built. A run
+# that cannot say what it selected is a smaller answer nobody can read, which is the one shape this phase may not let
+# through.
+if reaches selection; then
+  run_case_phase selection case_gate_selection
+else
+  skip_selected selection
+fi
 if [ "$build" -eq 1 ]; then
   # scripts/build.sh runs scripts/build-web.sh first and scripts/check-static.sh last, so this
   # calls it once rather than running npm twice.
-  run_phase build scripts/build.sh
-  run_phase embed scripts/check-embed.sh
+  phase_or_skip build scripts/build.sh
+  phase_or_skip embed scripts/check-embed.sh
 else
   skip_phase 'SKIP build and embed: --no-build (the artifact must be in dist/ already)\n'
 fi
-phase_serve
+if reaches serve; then
+  phase_serve
+else
+  skip_selected serve
+fi
 
-# The run's last line, in the two shapes `scripts/gates.sh` spells (ADR-0171).
+# A case-shaped selection that dispatched no case measured nothing, and `verify: <n> assertions over 0 of <m> cases, ok`
+# is the one shape this gate may not print: an `ok` over a run that ran nothing. The selection has been checked against
+# `--list` by now, so this is the belt to that braces — a case the lists carry and the phase sequence no longer dispatches
+# is exactly the mismatch no other arm can see. It keys on `--case` having been given and not on the count alone, because
+# a **phase**-shaped selection counts zero by design: `--phase test` runs the suite and dispatches no case, and `--phase
+# fmt` dispatches none either, so a guard reading `cases_run` alone would refuse the two cheapest replays there are.
+if [ "${#selected_cases[@]}" -gt 0 ] && [ "$cases_run" -eq 0 ]; then
+  fail "selection/no-cases" "$selection dispatched no case, so this run measured nothing: the lists and the phase sequence disagree about what this gate has"
+fi
+
+# The run's last line, in the three shapes `scripts/gates.sh` spells (ADR-0171, ADR-0173), and the sentence above it when
+# the run was selected.
 #
 # The mode is read **once**, from `HS_SESSION_ID` and nothing else: the product writes that variable into the session's
 # container (`container::SESSION_ID_ENV`, pushed by `SessionContainer::run_args`; `holosmith image run` deliberately
@@ -16478,12 +17100,19 @@ phase_serve
 # binaries, `scripts/build.sh` and `phase_serve`'s own tally print lines of their own, and this run keeps no log of its
 # output to count them from — so the sentence names whose checks its number counts (ADR-0171 D2).
 #
-# The exit status stays 0 in both shapes: a `SKIP` measures nothing and is never a red gate, so a session's run is a
-# smaller proof and not a failed one.
+# The exit status stays 0 in every shape: a `SKIP` measures nothing and is never a red gate, so a session's run is a
+# smaller proof and not a failed one, and a selected run is the same — it is a smaller proof whose line says so.
+#
+# A selected run's sentence goes **above** that line rather than into it, and `gate_not_run` spells it: the last line is
+# what a reader and a poller take the verdict from, and it has to stay one counting line. `<m>` is every case this gate
+# has and `<k>` the cases this run dispatched, both of them counts rather than anything written down here.
 in_session=0
 [ -z "${HS_SESSION_ID:-}" ] || in_session=1
 checks_not_measured=0
 if [ -s "$skip_log" ]; then
   checks_not_measured="$(wc -l <"$skip_log" | tr -d '[:space:]')"
 fi
-gate_summary "$assertions" "$checks_not_measured" "$in_session"
+if [ -n "$selection" ]; then
+  gate_not_run "$selection" "$cases_run" "$cases_total"
+fi
+gate_summary "$assertions" "$checks_not_measured" "$in_session" "$selection" "$cases_run" "$cases_total"
