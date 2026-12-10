@@ -1222,7 +1222,7 @@ impl SessionBackend for DockerBackend {
             // The failure is the snapshot's brief, not its whole display: one sentence is what an `info` line and a
             // refusal's envelope can carry, and git's stderr after its first line is advice nobody asked for. A
             // worktree that is not there is not a failure at all — a session with no worktree has nothing a delete
-            // could discard — so it answers the delete flow's own variant (ADR-0163).
+            // could discard — so it answers the delete flow's own variant (ADR-0164).
             .map_err(|error| match error {
                 snapshot::SnapshotError::NotAWorktree(_) => {
                     BackendError::nothing_to_snapshot(error.brief())

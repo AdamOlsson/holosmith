@@ -96,7 +96,7 @@ impl SnapshotError {
     /// carrying a newline.
     ///
     /// **The command is not in it.** `git -C <worktree> <args>` spends the whole budget on a path the session's own
-    /// row names, and what an operator needs from a refusal is the sentence git answered with (ADR-0163).
+    /// row names, and what an operator needs from a refusal is the sentence git answered with (ADR-0164).
     pub fn brief(&self) -> String {
         match self {
             Self::NotAWorktree(_) | Self::Index { .. } => self.to_string(),

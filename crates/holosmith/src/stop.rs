@@ -60,7 +60,7 @@ impl Stopper {
         // container, because after the stop there may be no process left to write the worktree. A failure is
         // logged and the stop goes ahead — the stop's caller asked for a container to be stopped, not for a
         // git command to veto it. A session with no worktree at all has nothing to save, which is an `info` line
-        // and not an `error!` claiming a snapshot failed (ADR-0163).
+        // and not an `error!` claiming a snapshot failed (ADR-0164).
         match self.backend.snapshot(session).await {
             Ok(()) => {}
             Err(BackendError::NothingToSnapshot { detail }) => tracing::info!(

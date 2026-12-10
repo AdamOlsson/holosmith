@@ -430,7 +430,7 @@ export function deletedNotice(kept: Kept | null): string {
 // The sentence names the session, because a sheet that covers the list has no row under it to point at. The order is
 // the request's own — the stop, the container, the worktree — and the second button is what a refusal has to earn: a
 // delete refused for uncommitted work is answered with the machine's own sentence and *Delete anyway*, which is the
-// same request with `?force=true` (ADR-0163). The sentence needs no word about forcing, because "this can't be
+// same request with `?force=true` (ADR-0164). The sentence needs no word about forcing, because "this can't be
 // undone" is already true of the forced delete too.
 export function deleteQuestion(project: string): string {
   return `${project} will be stopped, its container removed and its worktree deleted. This can't be undone.`;

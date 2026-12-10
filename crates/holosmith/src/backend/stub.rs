@@ -141,7 +141,7 @@ impl StubBackend {
     }
 
     /// The same stub, whose `snapshot` answers [`super::BackendError::NothingToSnapshot`] — the session whose
-    /// worktree is gone, which a delete carries past instead of refusing (ADR-0163).
+    /// worktree is gone, which a delete carries past instead of refusing (ADR-0164).
     ///
     /// A second knob rather than a mode of [`Self::failing_snapshot`] because the two are the two halves of the
     /// delete's snapshot question: one is work that could not be saved, and the other is no work at all. A stub told

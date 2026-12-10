@@ -4,7 +4,7 @@
 delete has no turn to end and no grace to wait out; it reads the row and snapshots it. The paragraph below is kept because
 it is the reason the wait existed, not because it is the flow.
 
-**Amended by ADR-0163:** the snapshot's refusal now carries its cause, is logged where it is answered, and has a way
+**Amended by ADR-0164:** the snapshot's refusal now carries its cause, is logged where it is answered, and has a way
 past it in the app; and a worktree that is not there at all is not that refusal — a path with no directory under it
 holds no work, so that delete carries on. Everything below about the order and about `?force=true` being a literal is
 unchanged.

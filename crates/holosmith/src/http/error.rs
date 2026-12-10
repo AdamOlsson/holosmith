@@ -637,7 +637,7 @@ impl ApiError {
     /// **`detail` is the cause**, which is the snapshot's own words and nothing this module spells: a worktree git
     /// cannot read refuses a delete for a reason an operator can act on, and "the snapshot failed" alone leaves them
     /// with nothing to do but force it. It is already one sentence — [`crate::snapshot::SnapshotError::brief`] caps
-    /// it — so the envelope's prose stays one sentence with a cause in the middle (ADR-0163).
+    /// it — so the envelope's prose stays one sentence with a cause in the middle (ADR-0164).
     ///
     /// **The advice's opening words are a literal `web/src/copy.ts` splits on**, and nothing but this comment ties the
     /// two: that file's `FORCE_ADVICE` is `repeat the delete with`, and `unsavedWorkNotice` cuts the message there so

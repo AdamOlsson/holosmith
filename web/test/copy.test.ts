@@ -571,7 +571,7 @@ test("the delete question names the session and what goes, in the order the dele
   assert.match(question, /^auth-refresh will be stopped/, question);
   assert.match(question, /can't be undone\.$/, question);
   // No word about forcing: the sentence is unchanged by the sheet's third button, which is what a refusal earns
-  // rather than what the question offers (ADR-0163).
+  // rather than what the question offers (ADR-0164).
   assert.doesNotMatch(question, /force|\?/, question);
   // A second session's sentence is a different sentence: nothing here is a constant with a name pasted on.
   assert.notEqual(deleteQuestion("hs-loki"), question);
@@ -589,7 +589,7 @@ test("the buttons are words, and the trash names the row it would delete", () =>
 });
 
 // The delete sheet's third button, which only a refusal reveals: it is the word ADR-0133 used, and it is what sends
-// the same request with `?force=true` (ADR-0163). A button that discards uncommitted work must not read as the ordinary
+// the same request with `?force=true` (ADR-0164). A button that discards uncommitted work must not read as the ordinary
 // delete, so it is not the first button's words either.
 test("the forced delete is its own word, and not the ordinary button's", () => {
   assert.equal(FORCED_DELETE_LABEL, "Delete anyway");

@@ -46,7 +46,7 @@ new commit. A ref that was never there is already the right answer.
 `SnapshotError` carries git's own last words and the command, so the log line names what failed; the
 backend wraps it with the operation, the way every other backend failure is named.
 
-*Amended by ADR-0163.* Two things here grew a shape of their own. `SnapshotError::brief()` is the one sentence a
+*Amended by ADR-0164.* Two things here grew a shape of their own. `SnapshotError::brief()` is the one sentence a
 refusal's envelope and its log line carry — git's first line, capped, with no command — while `Display` keeps the whole
 of it for the places that print one (`holosmith container snapshot`), and a worktree that is not there at all answers
 `BackendError::NothingToSnapshot` rather than a failure, because a path with no directory under it holds nothing a

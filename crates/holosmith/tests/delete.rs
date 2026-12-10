@@ -3,7 +3,7 @@
 //! task. The snapshot is the request's, because a failed one must answer `409 unsaved_work` and must
 //! leave the row exactly as it was; `?force=true` is the caller saying the work may go anyway. A
 //! worktree that is not there is not that failure: there is nothing to save, so the delete carries on
-//! (ADR-0163).
+//! (ADR-0164).
 //!
 //! Two states a delete meets are produced the way the server produces them — `idle` by letting a fast
 //! stub provision, `starting` by a create — and two are driven by hand: `running` (nothing in the API
@@ -452,7 +452,7 @@ async fn a_forced_delete_removes_the_session_past_a_failed_snapshot() {
 async fn a_session_whose_worktree_is_gone_is_removed_by_one_delete() {
     // A provision that failed before its worktree step, or a worktree an operator removed: the path holds no files,
     // so a delete has nothing it could discard. One DELETE removes the session, with no refusal and no force
-    // (ADR-0163), and the keep-rule answers as it always does — a stub keeps nothing, so `kept` is three nulls and
+    // (ADR-0164), and the keep-rule answers as it always does — a stub keeps nothing, so `kept` is three nulls and
     // not a missing key, which is what makes the row's removal trustworthy rather than an answer that fell over.
     let dir = TempDir::new("delete-no-worktree");
     let stub = fast_stub().snapshot_without_worktree();

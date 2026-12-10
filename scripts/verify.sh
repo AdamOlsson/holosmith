@@ -4216,7 +4216,7 @@ case_delete_keeps() {
   # The page in bytes. `case_app_shell` proves the served page is `web/dist`; these are the story's own
   # strings: the affordance, the answer the sheet's second button gives, the sentence that renders the
   # answer's command, the notice for a delete that kept nothing, and the third button a refusal reveals
-  # (ADR-0163). A page without them is the gap this story closes, whatever the API answers.
+  # (ADR-0164). A page without them is the gap this story closes, whatever the API answers.
   for needle in "Delete session" "Keep session" "recover it with" "nothing was kept" "Delete anyway"; do
     grep -qF -- "$needle" web/dist/assets/*.js ||
       fail "${name}/page" "the shipped page does not carry \"$needle\" in web/dist/assets/*.js"

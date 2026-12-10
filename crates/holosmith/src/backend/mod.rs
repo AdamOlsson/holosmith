@@ -110,7 +110,7 @@ pub enum BackendError {
     /// Its own variant rather than `Failed` because the delete flow does not treat it as a failure. A path with no
     /// directory under it holds no files, so removing the session discards nothing — the flow carries on, the
     /// keep-rule answers about the branch as it always does, and the `info` line says the worktree was already gone
-    /// (ADR-0163). `detail` is the snapshot's one-sentence brief ([`crate::snapshot::SnapshotError::brief`]) because
+    /// (ADR-0164). `detail` is the snapshot's one-sentence brief ([`crate::snapshot::SnapshotError::brief`]) because
     /// the line and any refusal built from it are read by a person.
     NothingToSnapshot { detail: String },
 }

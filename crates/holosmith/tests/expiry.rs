@@ -243,7 +243,7 @@ async fn a_failed_snapshot_skips_the_row_and_leaves_it_a_candidate_for_tomorrow(
 #[tokio::test]
 async fn a_row_whose_worktree_is_gone_is_expired_by_the_pass() {
     // The other half of the snapshot question: a worktree that is not there holds no work, so the delete flow
-    // carries on and the pass removes the row rather than skipping it (ADR-0163). A failed provision leaves rows
+    // carries on and the pass removes the row rather than skipping it (ADR-0164). A failed provision leaves rows
     // exactly like this one, and a policy that skipped them for ever would grow a table nothing removes.
     let dir = TempDir::new("expiry-no-worktree");
     let stub = stub().snapshot_without_worktree();

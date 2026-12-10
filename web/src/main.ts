@@ -957,7 +957,7 @@ type DeleteButtons = { yes: HTMLButtonElement; keep: HTMLButtonElement; anyway: 
 // *Keep session*, Escape or a tap on the backdrop leave the session exactly as it was.
 //
 // The third button is the refusal's answer: a delete the machine refuses for uncommitted work draws its own sentence
-// in the sheet and reveals *Delete anyway*, which is the same request with `?force=true` (ADR-0163). It is hidden
+// in the sheet and reveals *Delete anyway*, which is the same request with `?force=true` (ADR-0164). It is hidden
 // until then, because a button that discards work must not be the one a thumb finds first.
 function openDeleteSheet(row: HTMLLIElement): void {
   const id = row.dataset.session;
@@ -1022,7 +1022,7 @@ function openDeleteSheet(row: HTMLLIElement): void {
 //
 // `force` is the operator's second answer rather than a first guess, so it is the *Delete anyway* press's argument and
 // the only place the query is spelled: the first press sends none, the machine refuses, and the button that appears is
-// the request with `?force=true` (ADR-0163).
+// the request with `?force=true` (ADR-0164).
 async function sendDelete(
   row: HTMLLIElement,
   host: string,

@@ -882,7 +882,7 @@ pub async fn delete(state: &AppState, id: &str, query: RawQuery) -> Response {
 ///    still as step 1 read it, so a refused snapshot leaves nothing half-done. `?force=true`
 ///    forgives the failure but does not skip the attempt — spec item 9 says the snapshot runs before
 ///    a delete, and a caller asking to force has already been told it fails. A session with no worktree
-///    at all is not a failure and needs neither (ADR-0163).
+///    at all is not a failure and needs neither (ADR-0164).
 /// 3. **The transition** (`any + delete → deleting`), the answer, and then the removal off the
 ///    request's task. From here the client has a `deleting` row and the 202 never waits for a
 ///    `docker rm`.
@@ -941,7 +941,7 @@ pub(crate) async fn deletion(
 ///
 /// **A worktree that is not there is not that failure.** [`BackendError::NothingToSnapshot`] means the path holds no
 /// files, so a delete has nothing to discard and the flow carries on: a session whose provision never made a
-/// worktree, or whose worktree an operator removed, is a session one DELETE removes (ADR-0163).
+/// worktree, or whose worktree an operator removed, is a session one DELETE removes (ADR-0164).
 pub(crate) async fn complete_deletion(
     state: &AppState,
     current: Session,
