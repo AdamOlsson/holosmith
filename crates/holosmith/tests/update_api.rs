@@ -740,6 +740,10 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
             "exit_code": 3,
             "ending": "stale crate set",
             "skips": 1,
+            // The gate's failing line, which this gate could not have printed: it answered 3 before any case ran, so its
+            // own `failure` is `null`. This is a value on purpose — a `null` the route dropped and a `null` the file
+            // wrote answer the same `GET`, so only a value says the field is relayed rather than parsed away.
+            "failure": "FAIL case_x/y expected '0', got '1'",
         },
         "artifact": Value::Null,
         "steps": [{"step": "gate", "ending": "failed"}],
@@ -792,6 +796,10 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
     assert_eq!(
         body["gate"]["skips"], 1,
         "the gate printed one `SKIP ` line and the report does not carry the count: {body}"
+    );
+    assert_eq!(
+        body["gate"]["failure"], "FAIL case_x/y expected '0', got '1'",
+        "the report's failing line is not relayed with the rest of the gate's fields: {body}"
     );
     assert!(
         body["artifact"].is_null(),

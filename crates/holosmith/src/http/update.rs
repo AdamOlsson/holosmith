@@ -145,8 +145,9 @@ pub const REPORT: &str = "update.json";
 
 /// How many of the log's last lines the `GET` answers.
 ///
-/// The report's `detail` already carries the gate's last few lines for an ending; this is what a run **under way** has
-/// to show, and an hour of a gate's output is not something a phone should pull to find the line it wants.
+/// The report's own fields already carry the line that ended the run — `detail` is the sentence and `gate.failure` the
+/// gate's failing case — this is what a run **under way** has to show, and an hour of a gate's output is not something a
+/// phone should pull to find the line it wants.
 pub const LOG_LINES: usize = 100;
 
 /// How far before the end of the log the `GET` reads to find those lines.

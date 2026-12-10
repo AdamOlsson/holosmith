@@ -67,13 +67,14 @@
 # whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
 # byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
 # container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
-# fourteen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
+# seventeen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
 # eight in a table) answered by a stand-in that records its argv, its
 # working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
 # answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
 # runs at all, every ending's `update.json` parsed by
-# python3 (seven keys, the state, the gate's five fields, the `SKIP ` count at column 0, the steps against the run's own
-# phase lines, a detail that is one sentence), a drain socket the case itself probes and then never sees a connection on
+# python3 (seven keys, the state, the gate's six fields, the `SKIP ` count at column 0, the steps against the run's own
+# phase lines, a detail that is one sentence, and the failing line three of the arms put in that field), a drain socket
+# the case itself probes and then never sees a connection on
 # until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
 # never half-written, `--report` without a gate writing a repair's and a rollback's steps, and the one arm whose tree
 # builds: a `dist/` holding the *previous* build's bytes — a press of a checkout that moved since the last deploy —
@@ -13831,13 +13832,15 @@ DRIVER
 # closes — and it is probed **once by the case itself**, so "the drain never ran" is a fact about the run and not about a
 # recorder that never worked.
 #
-# Eleven runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
+# Seventeen runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
 # `<machine>/gate.exit`, so no arm can be a different gate, and its recorder logs the argv, the cwd and whether
 # `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
-# value that was there. Every arm's report is parsed by python3: the seven keys, the state, `since`, the gate's own five
-# fields, the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one `SKIPPED:` that
-# must not count, so pass.rs's marker rule is measured through the report), the steps against the phase lines the run
-# printed, and the detail as a sentence or `null`.
+# value that was there. Its body is a second file, `<machine>/gate.body`, so the three arms whose subject is the *line*
+# the gate printed are the same stand-in printing something else. Every arm's report is parsed by python3: the seven keys,
+# the state, `since`, the gate's own six fields — `failure` among them, the field a refused promotion names its case in
+# (ADR-0166) — the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one
+# `SKIPPED:` that must not count, so pass.rs's marker rule is measured through the report), the steps against the phase
+# lines the run printed, and the detail as a sentence or `null`.
 #
 # The two facts a promotion must not touch are measured after every refusal — the socket's connection count and what
 # `current` names — and the verified arm is their control: it is the one arm that **does** connect and **does** move the
@@ -13847,7 +13850,7 @@ DRIVER
 # reads off the `current` swap.
 case_deploy_with_gate() {
   local name=case_deploy_with_gate root
-  local machine source tree config recorder codefile drainlog drain_socket
+  local machine source tree config recorder codefile bodyfile drainlog drain_socket
   local report repair_report port digest watcher arm_path seen
   local -a gate_args
   root="$WORK/$name"
@@ -13857,6 +13860,7 @@ case_deploy_with_gate() {
   config="$machine/config.toml"
   recorder="$machine/gate.argv"
   codefile="$machine/gate.exit"
+  bodyfile="$machine/gate.body"
   drainlog="$machine/drain.log"
   drain_socket="$tree/data/run/drain.sock"
   report="$machine/update.json"
@@ -13887,9 +13891,11 @@ case_deploy_with_gate() {
     >"$tree/releases/old/holosmith.sha256"
   ln -s releases/old "$tree/current"
 
-  # The stand-in gate: it records how it was called, prints the three shapes a `SKIP ` count has to tell apart, and
-  # answers whatever status the fixture's file names — with an optional sleep, which is what gives the seed a window wide
-  # enough for the watcher below to sample it.
+  # The stand-in gate: it records how it was called, prints the three shapes a `SKIP ` count has to tell apart, prints
+  # the body `<machine>/gate.body` holds when an arm wrote one, and answers whatever status the fixture's file names —
+  # with an optional sleep, which is what gives the seed a window wide enough for the watcher below to sample it. The
+  # body is a second file rather than a second stand-in: the statuses and the red lines are the same gate printing
+  # something else, which is what makes "the report names the line this gate printed" a fact about the script.
   cat >"$source/scripts/verify-in-container.sh" <<SHIM
 #!/bin/bash
 {
@@ -13902,6 +13908,7 @@ printf 'SKIP case_fixture: the fixture gate measured nothing\n'
 printf '  SKIP indented: a case output that quotes the marker\n'
 printf 'SKIPPED: a word that starts with it\n'
 printf 'SKIP case_fixture_again: a second skip, at column 0\n'
+[ ! -f "$bodyfile" ] || cat -- "$bodyfile"
 code=0
 [ ! -f "$codefile" ] || code="\$(cat -- "$codefile")"
 [ -z "\${HS_GATE_SLEEP:-}" ] || sleep "\$HS_GATE_SLEEP"
@@ -13958,9 +13965,10 @@ while True:
     conn.sendall(b"result: drained\n")
     conn.close()
 PY
-  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's five fields,
-  # the steps as `step ending` pairs and the detail as a sentence or `null`. A file that is not one object is this
-  # program's raised exception, which is the arm's own failure line.
+  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's six fields,
+  # the steps as `step ending` pairs and the detail as a sentence or `null`. `gate.failure` is printed as `null` or as
+  # `text:` and the gate's own line, so an arm can name the line it made the gate print. A file that is not one object
+  # is this program's raised exception, which is the arm's own failure line.
   cat >"$machine/read_report.py" <<'PY'
 import json, sys
 
@@ -13979,6 +13987,7 @@ else:
     print("gate.exit_code=%s" % gate["exit_code"])
     print("gate.ending=" + gate["ending"])
     print("gate.skips=%d" % gate["skips"])
+    print("gate.failure=" + ("null" if gate["failure"] is None else "text:" + gate["failure"]))
 for key in ("candidate", "artifact"):
     value = report[key]
     print("%s=%s" % (key, "null" if value is None else ",".join(sorted(value.keys()))))
@@ -14066,7 +14075,9 @@ PY
   phase_steps() {
     sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1 \2/p' "$1" 2>/dev/null | paste -sd'|' -
   }
-  # assert_report <label> <path> <state> <gate-ending|null> <exit-code> <skips>: the shape every arm shares.
+  # assert_report <label> <path> <state> <gate-ending|null> <exit-code> <skips> [<failure|null>]: the shape every arm
+  # shares. `failure` is the line the gate printed — `text:` and the line itself, or `null` — and it is `null` unless an
+  # arm names another, because every status but `1` is a gate that printed no red line of its own.
   assert_report() {
     local label="$1" path="$2" state="$3" ending="$4" exit_code="$5" skips="$6" facts
     [ -f "$path" ] || fail "$name/$label/report" "the run wrote no report at $path: $(cat "$machine/$label.err")"
@@ -14088,11 +14099,12 @@ PY
       check "$name/$label/gate" null "$(fact "$facts" gate)"
       return 0
     fi
-    check "$name/$label/gate/keys" "command,ending,exit_code,image,skips" "$(fact "$facts" gate.keys)"
+    check "$name/$label/gate/keys" "command,ending,exit_code,failure,image,skips" "$(fact "$facts" gate.keys)"
     check "$name/$label/gate/command" "$source/scripts/verify-in-container.sh" "$(fact "$facts" gate.command)"
     check "$name/$label/gate/exit" "$exit_code" "$(fact "$facts" gate.exit_code)"
     check "$name/$label/gate/ending" "$ending" "$(fact "$facts" gate.ending)"
     check "$name/$label/gate/skips" "$skips" "$(fact "$facts" gate.skips)"
+    check "$name/$label/gate/failure" "${7-null}" "$(fact "$facts" gate.failure)"
   }
   # assert_detail <label> <path> <null|sentence>
   assert_detail() {
@@ -14179,15 +14191,103 @@ not-executable|126|could not verify|2|could-not-verify
 not-command|127|could not verify|2|could-not-verify
 killed|137|could not verify|2|could-not-verify
 ROWS
-  # How the stand-in was called, across the eight arms: no argument (a full gate, never `--no-build`), the checkout as the
-  # working directory, and no image named — the value the caller exported never reached it.
+
+  # ---- 3b. the failing line: a refusal that names the case ---------------------------------------------
+  #
+  # The field a refused promotion carries so a reader learns what broke without opening a log of fourteen thousand
+  # lines (ADR-0166). One stand-in and one file for the body, as for the status: `<machine>/gate.body` is printed before
+  # the exit, so the three arms below are the same gate printing a different red line.
+  #
+  # The first is `scripts/verify.sh`'s own shape — the assertion at column 0 and the detail `fail` prints five columns
+  # in — and the report is the two of them on one line, because `json_string` flattens a break and the sentence is read
+  # on a phone. The sentence the run prints and the report's `detail` quote it, and the half of the sentence that says
+  # nothing was asked of the machine survives it: that is what a promotion refused at the gate has to say.
+  cat >"$bodyfile" <<'BODY'
+FAIL case_x/y
+     expected '0', got '1'
+BODY
+  printf '1\n' >"$codefile"
+  run_arm failure-assertion "${gate_args[@]}"
+  check "$name/failure-assertion/exit" 1 "$(cat "$machine/failure-assertion.status")"
+  check "$name/failure-assertion/word" "refused (exit 1)" \
+    "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-assertion.out")"
+  assert_report failure-assertion "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
+  grep -qF "The gate's own line is: FAIL case_x/y expected '0', got '1'" "$machine/failure-assertion.out" ||
+    fail "$name/failure-assertion/line" "the run's line does not quote the failing assertion: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
+  assertions=$((assertions + 1))
+  grep -qF 'nothing was asked of the machine — no smoke run, no drain, nothing switched' \
+    "$machine/failure-assertion.out" ||
+    fail "$name/failure-assertion/sentence" "the refusal no longer says the machine was asked nothing: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
+  assertions=$((assertions + 1))
+  # The report's own `detail` is what a phone polls, so it is read back from the file and not only from the run's stderr
+  # — the `detail=` line alone, because the field above it carries the same line.
+  check "$name/failure-assertion/detail" 1 \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "The gate's own line is: FAIL case_x/y expected '0', got '1'" || true)"
+  check "$name/failure-assertion/drain" 1 "$(connections)"
+  check "$name/failure-assertion/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-assertion/phases" "gate failed" "$(phase_steps "$machine/failure-assertion.out")"
+
+  # The second is a red line that is a test's and **no `FAIL ` line at all**, which is the shape a log has when the gate
+  # dies inside a test binary: the field is the **first** panic of the **last** `---- <test> stdout ----` block, so the
+  # case that broke is named and not the last line the block happened to print.
+  cat >"$bodyfile" <<'BODY'
+---- first_test stdout ----
+thread 'first_test' panicked at src/one.rs:1:1:
+assertion `left == right` failed
+
+---- second_test stdout ----
+thread 'second_test' panicked at src/two.rs:2:2:
+assertion `left == right` failed
+thread 'second_test' panicked at src/two.rs:3:3:
+error: test failed, to rerun pass `--test lib`
+BODY
+  run_arm failure-test "${gate_args[@]}"
+  check "$name/failure-test/exit" 1 "$(cat "$machine/failure-test.status")"
+  check "$name/failure-test/word" "refused (exit 1)" \
+    "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-test.out")"
+  assert_report failure-test "$report" refused refused 1 2 "text:thread 'second_test' panicked at src/two.rs:2:2:"
+  grep -qF 'nothing was asked of the machine — no smoke run, no drain, nothing switched' \
+    "$machine/failure-test.out" ||
+    fail "$name/failure-test/sentence" "the refusal no longer says the machine was asked nothing: $(grep '^deploy: gate:' "$machine/failure-test.out")"
+  assertions=$((assertions + 1))
+  check "$name/failure-test/detail" 1 \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "thread 'second_test' panicked at src/two.rs:2:2:" || true)"
+  check "$name/failure-test/drain" 1 "$(connections)"
+  check "$name/failure-test/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-test/phases" "gate failed" "$(phase_steps "$machine/failure-test.out")"
+
+  # The third is the shape a real red gate log has most often: **both** — a test's block with its panic, and then the
+  # `FAIL ` line for the failure itself, printed after the test output it summarizes. The rule D1 states as a cost is
+  # measured here rather than asserted: the `FAIL ` line wins, with its detail joined on, even though a panic was there
+  # to be read.
+  cat >"$bodyfile" <<'BODY'
+---- second_test stdout ----
+thread 'second_test' panicked at src/two.rs:2:2:
+assertion `left == right` failed
+
+FAIL case_x/y
+     expected '0', got '1'
+BODY
+  run_arm failure-precedence "${gate_args[@]}"
+  check "$name/failure-precedence/exit" 1 "$(cat "$machine/failure-precedence.status")"
+  assert_report failure-precedence "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
+  check "$name/failure-precedence/detail" 1 \
+    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "The gate's own line is: FAIL case_x/y expected '0', got '1'" || true)"
+  check "$name/failure-precedence/drain" 1 "$(connections)"
+  check "$name/failure-precedence/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-precedence/phases" "gate failed" "$(phase_steps "$machine/failure-precedence.out")"
+  # The fourth arm of the field is the green one below, whose report carries `failure: null` — `assert_report`'s default.
+  rm -f "$bodyfile"
+
+  # How the stand-in was called, across the eleven arms: no argument (a full gate, never `--no-build`), the checkout as
+  # the working directory, and no image named — the value the caller exported never reached it.
   check "$name/gate/argv" "" \
     "$(sed -n 's/^argv //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
   check "$name/gate/cwd" "$source" \
     "$(sed -n 's/^cwd //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
   check "$name/gate/image" "<unset>" \
     "$(sed -n 's/^image //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/gate/runs" 8 "$(gate_runs)"
+  check "$name/gate/runs" 11 "$(gate_runs)"
   # And nothing was asked of the account's manager programs: this tree's unit is not the one that manager loads, so the
   # run says so and commands nothing.
   check "$name/manager" "" "$(cat "$machine/manager.argv" 2>/dev/null || true)"
@@ -14223,7 +14323,7 @@ ROWS
   : >"$machine/watch.stop"
   wait "$watcher" 2>/dev/null || true
   check "$name/verified/exit" 0 "$(cat "$machine/verified.status")"
-  check "$name/verified/gate-runs" $((8 + 1)) "$(gate_runs)"
+  check "$name/verified/gate-runs" $((11 + 1)) "$(gate_runs)"
   check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
     "$(phase_steps "$machine/verified.out")"
   assert_report verified "$report" live verified 0 2

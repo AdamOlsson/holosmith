@@ -350,6 +350,12 @@ last_line() {
   printf '%s\n' "$1" | awk 'NF { line = $0 } END { print line }'
 }
 
+# One line of a child's output as a report field carries it: the blanks off both ends. `scripts/verify.sh`'s `fail`
+# indents its detail five columns under the `FAIL ` line, and a field that is one sentence cannot start at column six.
+trimmed() {
+  printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
 # The sentence a `holosmith <verb>` child printed. The verbs **narrate before they answer** — `image build` prints
 # `holosmith: image build: building holosmith-proxy:<version>` and then, if the build failed, the sentence — so the
 # first line is the narration. The sentence is the last line the child prefixed with its own name; a child that prefixed
@@ -378,9 +384,13 @@ said() {
 # that cannot write it is a failed one, because the file is the whole of what `--report` was asked for.
 #
 # **Hand-written JSON, and that is the one thing it may be.** Every string in it is a sentence this script composed or a
-# path this run read; a child's output is never quoted into it. That is what keeps the gate's last lines — the thing
-# most likely to hold a quote, a backslash or a newline — out of the file: they are the log's, and `GET /api/update`
-# already returns the log's tail as `log.lines`. `detail` is that composed sentence and never a tail.
+# path this run read, and `json_string` is what keeps a checkout whose name holds a quote from making the file
+# unparseable. **One field is a child's own line**: `gate.failure` is the gate's red line — the failing assertion with
+# the detail under it, or a test's first panic — because that line is the fact a refusal's reader would otherwise open a
+# log of fourteen thousand lines to find (ADR-0166). One line, flattened by `json_string` so it carries no newline, is
+# the whole of what this file quotes from the gate — `candidate`'s commit and tag are `git`'s answers and were always
+# quoted, but they are `git`'s about this tree and not a run's output; `detail` is still this script's own sentence and
+# never a tail.
 #
 # The shape's fields, one variable each (`pass::Report` is the type; these are its field names, so a reader can diff the
 # two). One field cannot be what the type had: `gate.exit_code` is always a number here and not `null`, because a shell
@@ -404,15 +414,22 @@ report_gate_image="the candidate tree's own, composed by scripts/verify-in-conta
 report_gate_exit=""
 report_gate_ending=""
 report_gate_skips=0
+# The gate's own red line — `FAIL <case>/<assertion>` and the detail under it, or the first `panicked at` of the last
+# test block — and the one string in this report that came out of the gate. It is `null` in the file when the gate printed
+# none, which is every verified gate; a refused one quotes it, so a phone reading `detail` names the case (ADR-0166).
+report_gate_failure=""
 report_artifact=0
 report_artifact_path=""
 report_artifact_digest=""
 
-# One JSON string: quoted, with a backslash and a quote escaped and a tab or a newline flattened to a space. Every value
-# here is a path or a sentence this script composed, and this is what keeps a checkout whose name holds a quote from
-# making the file unparseable.
+# One JSON string: quoted, one line, with a backslash and a quote escaped. **Every control character is flattened to a
+# space**, which is what keeps a checkout whose name holds a quote from making the file unparseable — and it is not
+# tidiness: every other value here is a path or a sentence this script composed, and `gate.failure` is the gate's own
+# line, the one string in this file that came out of the gate. A carriage return or a colour escape in it would make the
+# report invalid JSON, and `GET /api/update` answers `500` for a file it cannot parse — the failure path losing the very
+# sentence it exists for. `[:cntrl:]` covers the newline too, so the field is the one line the report promises (ADR-0166).
 json_string() {
-  printf '"%s"' "$(printf '%s' "$1" | tr '\t\n' '  ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+  printf '"%s"' "$(printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
 # The object, written atomically. Nothing to do when no report was asked for, and nothing to do before the seed — see
@@ -420,12 +437,15 @@ json_string() {
 report_write() {
   [ -n "$report" ] || return 0
   [ -n "$report_since" ] || return 0
-  local candidate=null gate=null artifact=null detail=null steps="" entry text
+  local candidate=null gate=null artifact=null detail=null steps="" entry text gate_failure=null
   if [ "$report_candidate" = 1 ]; then
     candidate="{\"source\":$(json_string "$report_source"),\"commit\":$(json_string "$report_commit"),\"tag\":$(json_string "$report_tag")}"
   fi
+  if [ -n "$report_gate_failure" ]; then
+    gate_failure="$(json_string "$report_gate_failure")"
+  fi
   if [ "$report_gate" = 1 ]; then
-    gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips}"
+    gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips,\"failure\":$gate_failure}"
   fi
   if [ "$report_artifact" = 1 ]; then
     artifact="{\"path\":$(json_string "$report_artifact_path"),\"digest\":$(json_string "$report_artifact_digest")}"
@@ -1170,13 +1190,17 @@ version_value() {
 #      wrapper, which is why this run names no image and **removes** `HOLOSMITH_VERIFY_IMAGE` and `HOLOSMITH_BASE_IMAGE`
 #      from the environment it hands over: the tag is a digest over that tree's recipe over a base, so a caller's export
 #      would be a caller composing the tag, and a gate in another tree's image would judge another tree's crates.
-#   4. **the verdict**, and the `SKIP ` count: `gate_verdict` below is the one translation of the wrapper's status.
+#   4. **the verdict**, the `SKIP ` count and the failing line: `gate_verdict` below is the one translation of the
+#      wrapper's status, and the two kinds of red line the loop kept are what a refusal names.
 #
 # The gate's own lines go to the log as they arrive and to stderr, because it prints for about three quarters of an hour
-# and that output is the whole feedback a job has. Its tail stays there: a refusal's sentence is composed by this script
-# and never quoted from a child, which is what keeps the report parseable on a failure path.
+# and that output is the whole feedback a job has. Its tail stays there, and **one line of it does not**: the red one
+# that names the failing assertion — or the test whose block panicked — which `gate.failure` carries and a refused run's
+# sentence quotes, because finding that line in a log of fourteen thousand lines is the whole cost of a refusal read on
+# a phone (ADR-0166). That one line is the only thing this script ever quotes from the gate.
 phase_gate() {
   local script status=0 line available needed commit_now tag_now source_tree status_file
+  local gate_fail_pending=0 gate_in_test=0 gate_panicked="" gate_detail_line
   if [ "$dry_run" = 1 ]; then
     say gate skipped "a plan runs nothing: the gate is a container, a build of the web app and both musl artifacts and every test binary into that tree, and a plan starts none of them"
     return 0
@@ -1241,6 +1265,7 @@ phase_gate() {
   report_gate=1
   report_gate_command="$script"
   report_gate_skips=0
+  report_gate_failure=""
   log_line "  + $script (in $source_tree; HOLOSMITH_VERIFY_IMAGE and HOLOSMITH_BASE_IMAGE removed)"
   if [ "$quiet" = 0 ]; then
     printf 'deploy.sh: running %s in %s — about three quarters of an hour, and its own lines follow this one\n' \
@@ -1248,12 +1273,43 @@ phase_gate() {
   fi
   # Its output is forwarded line by line rather than captured whole: the run prints for three quarters of an hour, and
   # a caller watching it needs the lines as they arrive. The status comes back through a file because the reader is a
-  # `while` over a process substitution — the loop stays in this shell (so the `SKIP ` count survives) and a subshell's
-  # exit status does not.
+  # `while` over a process substitution — the loop stays in this shell (so the `SKIP ` count and the failing line
+  # survive) and a subshell's exit status does not.
+  #
+  # **Two kinds of red line are kept, and one of them is reported** (ADR-0166): the last `FAIL <case>/<assertion>` line
+  # with the indented detail under it — `scripts/verify.sh`'s `fail` writes the assertion at column 0 and its
+  # `expected`/`got` sentence five columns in — and, for a log whose red line is a test's rather than an assertion's, the
+  # first `panicked at` line of the last `---- <test> stdout ----` block. A `FAIL ` line wins when a log holds both,
+  # because it is the gate's own last word on which assertion failed and it is printed after the test output it
+  # summarizes; the panic is what a gate that printed no `FAIL ` line still says. The rest of the gate's output stays in
+  # the log — this is one line of it, not a tail.
   status_file="$(mktemp)"
   while IFS= read -r line; do
     case "$line" in
       'SKIP '*) report_gate_skips=$((report_gate_skips + 1)) ;;
+      'FAIL '*)
+        report_gate_failure="$line"
+        gate_fail_pending=1
+        ;;
+      '---- '*' stdout ----')
+        gate_in_test=1
+        gate_panicked=""
+        ;;
+      *)
+        if [ "$gate_fail_pending" = 1 ]; then
+          gate_fail_pending=0
+          case "$line" in
+            [[:space:]]*)
+              gate_detail_line="$(trimmed "$line")"
+              [ -z "$gate_detail_line" ] || report_gate_failure="$report_gate_failure $gate_detail_line"
+              ;;
+          esac
+        elif [ "$gate_in_test" = 1 ] && [ -z "$gate_panicked" ]; then
+          case "$line" in
+            *'panicked at'*) gate_panicked="$(trimmed "$line")" ;;
+          esac
+        fi
+        ;;
     esac
     log_line "  | $line"
     if [ "$quiet" = 0 ]; then
@@ -1270,6 +1326,9 @@ phase_gate() {
   )
   status="$(cat -- "$status_file")"
   rm -f -- "$status_file"
+  # The one rule, in one place: an assertion's line if the gate printed one, and a test's panic otherwise. Empty stays
+  # empty — the report writes that as `null`, and a verified gate's is always empty.
+  [ -n "$report_gate_failure" ] || report_gate_failure="$gate_panicked"
 
   # 4. The verdict.
   report_gate_exit="$status"
@@ -1323,6 +1382,9 @@ gate_verdict() {
       gate_ending=refused
       gate_code=1
       gate_said="the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke run, no drain, nothing switched. Its \`FAIL\` line and the rest of what it printed are this run's log"
+      if [ -n "$report_gate_failure" ]; then
+        gate_said="the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke run, no drain, nothing switched. The gate's own line is: $report_gate_failure"
+      fi
       return 0
       ;;
     3)
