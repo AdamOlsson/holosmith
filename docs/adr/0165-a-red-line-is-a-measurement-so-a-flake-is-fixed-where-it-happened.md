@@ -74,6 +74,14 @@ The rate is not this module's invention either: `tests/preflight.rs` measured it
 binary's lock, and the two other binaries that mention the number (`tests/disk.rs`, `tests/quota.rs`) cite that
 measurement rather than making one.
 
+**Amended by ADR-0170:** `output_of` is no longer where the retry lives. It and `config edit`'s one `$EDITOR` spawn both
+go through `crate::busy::asking_again`, whose module header carries the reasoning above — the errno, the twenty beats of
+twenty-five milliseconds, the counted bound, and that a spawn handed a transient errno ran nothing to measure twice.
+The editor is the second caller because an operator's `$EDITOR` can be a file another process is rewriting at the moment
+it is spawned; what a promotion's sentences say, and what the four ways of not measuring a version answer, are unchanged.
+**The const the record above names is `busy::ATTEMPTS` now:** it moved out of `update.rs` with the retry, so the
+reproduction recipe above is that const set to zero.
+
 ## D3 — The banner is waited for by the clock, and "printed nothing" is its own sentence
 
 `start_serve` and `start_peer` waited `for _ in $(seq 1 200); … sleep 0.05`, i.e. **ten seconds if the loop's own

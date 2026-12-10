@@ -63,15 +63,20 @@ impl Editor {
 
     /// Run the editor on `path` with our own stdio, and report its exit code. A signalled
     /// editor has no exit code; it is reported as a failure.
+    ///
+    /// The spawn goes through [`crate::busy::asking_again`], because an editor can be a file
+    /// another process is rewriting at the moment it is started: our own `fork` copies that
+    /// writer's descriptor, and `exec` answers `ETXTBSY` for an errno no editor failed to give.
+    /// It is `status()` and not `output()`: the editor inherits this process's terminal.
     pub fn run(&self, path: &Path) -> Result<i32, EditorError> {
-        let status = Command::new(&self.program)
-            .args(&self.arguments)
-            .arg(path)
-            .status()
-            .map_err(|source| EditorError::Spawn {
+        let mut command = Command::new(&self.program);
+        command.args(&self.arguments).arg(path);
+        let status = crate::busy::asking_again(|| command.status()).map_err(|source| {
+            EditorError::Spawn {
                 program: self.program.clone(),
                 source,
-            })?;
+            }
+        })?;
         Ok(status.code().unwrap_or(1))
     }
 }

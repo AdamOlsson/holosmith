@@ -155,46 +155,16 @@ pub fn log_path(data_root: &Path) -> PathBuf {
     data_root.join(LOG)
 }
 
-/// How many times one spawn is asked again after `ETXTBSY`, and how long each ask waits first: about half a second in
-/// all, which is orders of magnitude above the window that errno describes ([`output_of`]).
-const BUSY_ATTEMPTS: u32 = 20;
-const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
-
 /// One child, run to its end — and asked again while the kernel answers `ETXTBSY`, which is the one failure here that
-/// measured nothing.
-///
-/// `exec` refuses with `ETXTBSY` while the program is open for writing in **any** process, and a program's own writer
-/// is not the usual case: every `fork` copies every thread's descriptors, so a thread writing a file while another
-/// thread starts a child hands that child a descriptor the write outlives. That is what this module's tests do — write
-/// a stand-in, then run it — inside a library-test binary of some hundreds of tests that spawn children from many
-/// threads at once, and it is how a whole unit-test run answered
+/// measured nothing. That is [`crate::busy`]'s answer and its module header carries the reason; this module's tests are
+/// what it was written for — write a stand-in, then run it, inside a library-test binary of some hundreds of tests that
+/// spawn children from many threads at once, which is how a whole unit-test run once answered
 /// `… systemd-run --user … could not be run (Text file busy (os error 26))` for a stand-in written a moment before.
 ///
-/// **So this retry is not a retried measurement.** The program never ran: there is nothing that was measured once and
-/// would be measured twice. And the window is small for a stated reason — `std::fs` opens its files `O_CLOEXEC`, so the
-/// descriptor a competing `fork` duplicated is closed by that child's `exec`, which leaves one `fork`→`exec` of
-/// another thread's child and not the child's lifetime. CPython's `subprocess` retries the same errno for the same
-/// reason, and the bound is the count above rather than an open-ended wait.
-///
-/// **A lock among this module's tests would not do instead**, which is worth saying because six integration binaries do
-/// have one (`tests/quota.rs`, `tests/disk.rs`, `tests/preflight.rs`, `tests/doctor.rs`, `tests/uninstall.rs`,
-/// `tests/serve_cli.rs`): there, nothing else in the binary forks, so one mutex covers every writer of an executable.
-/// Here the writers are the rest of the crate's tests, and the descriptor a foreign `fork` inherited is the whole
-/// mechanism — a seventh lock would cover only its own holders.
+/// The lock this module's tests do *not* take is [`crate::busy`]'s argument to make, and `config edit`'s editor is the
+/// second caller: an operator's `$EDITOR` can be open for writing in another program at the moment it is spawned.
 fn output_of(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
-    let mut attempt = 0;
-    loop {
-        match command.output() {
-            // `ETXTBSY` is 26 on every unix this builds for, and `libc` is the crate's own spelling of it.
-            Err(error)
-                if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < BUSY_ATTEMPTS =>
-            {
-                attempt += 1;
-                std::thread::sleep(BUSY_PAUSE);
-            }
-            answer => return answer,
-        }
-    }
+    crate::busy::asking_again(|| command.output())
 }
 
 /// The user manager's version, asked of the one child that answers it without the bus.
@@ -423,8 +393,9 @@ mod tests {
     ///
     /// Written and then run, in a binary of hundreds of tests that spawn children: the write's descriptor is copied
     /// into whatever another thread forks in between, and the exec that follows can be answered `ETXTBSY`. That is
-    /// dealt with where it happens — [`output_of`] asks the spawn again — and not here, because the alternative is a
-    /// recorder in process, and a recorder is not a child: what these tests assert is what a **child** was given.
+    /// dealt with where it happens — [`crate::busy::asking_again`] asks the spawn again — and not here, because the
+    /// alternative is a recorder in process, and a recorder is not a child: what these tests assert is what a **child**
+    /// was given.
     fn answering(
         dir: &Path,
         name: &str,
@@ -857,7 +828,8 @@ mod tests {
             ..Tools::default()
         };
         let asked_below_floor = std::thread::spawn(move || below_floor(&tools));
-        // 100 ms of the `BUSY_ATTEMPTS` budget (20 x 25 ms): the writer keeps 400 ms to act on the EOF this hands it.
+        // 100 ms of the retry's half second (20 x 25 ms, in `crate::busy`): the writer keeps 400 ms to act on the
+        // EOF this hands it.
         std::thread::sleep(std::time::Duration::from_millis(100));
         drop(writer.stdin.take());
         let said = asked_below_floor
