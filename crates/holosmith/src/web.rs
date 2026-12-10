@@ -97,13 +97,13 @@ mod tests {
     }
 
     #[test]
-    fn the_app_ships_a_manifest_and_its_icons_in_a_real_build() {
+    fn the_app_ships_a_manifest_its_icons_and_a_worker_in_a_real_build() {
         if std::env::var("HOLOSMITH_REQUIRE_WEB").as_deref() != Ok("1") {
             return;
         }
         // The installability, as far as the embedded bytes can prove it: the shell names the manifest, the manifest is
-        // a file the app carries, and its icons are the PNGs the tree built. There is no service worker: it existed
-        // for the notification channel, which retired with the turn (ADR-0147).
+        // a file the app carries, its icons are the PNGs the tree built, and a worker sits at `/sw.js`, which is the
+        // file a browser wants before it treats the page as an app (ADR-0163).
         //
         // The `HOLOSMITH_REQUIRE_WEB` guard is the same one the index test keeps: a tree without `web/dist` serves
         // a placeholder on purpose (ADR-0007). `scripts/verify.sh` exports the variable for its `test` phase when a
@@ -131,6 +131,13 @@ mod tests {
             assert_eq!(content_type, "image/png", "{icon}");
             assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{icon} is not a PNG");
         }
+        let (worker, content_type) = asset("/sw.js").expect("the app has a service worker");
+        assert_eq!(content_type, "text/javascript; charset=utf-8");
+        assert!(
+            std::str::from_utf8(worker)
+                .is_ok_and(|text| text.contains("addEventListener(\"fetch\"")),
+            "the worker has no fetch listener, which is the fact an install reads"
+        );
     }
 
     #[test]

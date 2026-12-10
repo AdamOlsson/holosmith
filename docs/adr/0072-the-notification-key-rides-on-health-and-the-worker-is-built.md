@@ -3,6 +3,9 @@
 **Its subject is gone (ADR-0147):** with no turn to notify about, the VAPID pair, the subscription routes and
 `/api/health`'s `application_server_key` are deleted. The `push_subscriptions` table stays dead for one release.
 
+**The worker comes back without the push (ADR-0163):** the install needs a `fetch` listener, so a file at `/sw.js`
+returns — plain, cache-less, and with none of the four sentences or the id rule this decision put in it.
+
 This is item 11's browser half. /ADR-0071 built the wire — the two routes, the `push_subscriptions` table,
 the four `kind` words, the 20-second threshold, the stream rule, and a VAPID-signed RFC 8291 message whose plaintext
 is `{host, session_id, kind}` and never content. What was missing was the app the wire talks to: no manifest, no
@@ -76,6 +79,10 @@ only told apart by `maxTouchPoints > 1`. Both detections are pure functions with
 sentence does this browser earn" is a rule.
 
 ## D4 — the worker is a real asset at `/sw.js`, built from `web/src/sw.ts`
+
+**Its push half is gone, and the file is back for the install (ADR-0163).** The arms below priced a worker that had to
+carry copy; the one that came back has nothing to import, so it is `web/public/sw.js`, and the `fetch` handler this
+decision refused on purpose is the one thing an install cannot do without.
 
 A service worker must be a file of its own at a **fixed** URL (`/sw.js`, scope `/`): the fallback's shell is a page
 every browser refuses to register, silently. Three arms:

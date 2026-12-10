@@ -2546,6 +2546,22 @@ window.addEventListener("beforeunload", () => {
   openSockets.clear();
 });
 
+// A page is an app to a browser when a worker with a `fetch` handler claims its scope, and until then a phone's
+// "Add to home screen" makes a bookmark whose tile the launcher draws itself (ADR-0163). The worker caches nothing, so
+// there is nothing to ask it for: registering is the whole of the page's half.
+//
+// The refusal is swallowed on purpose. A plain-HTTP origin has no workers at all, and that is the operator's address
+// rather than a page that failed — the wifi path can never install, and a tailnet is how an origin gets a secure
+// context (docs/remote-access.md).
+function registerWorker(): void {
+  if (!("serviceWorker" in navigator)) {
+    return;
+  }
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+registerWorker();
+
 show().catch((error: unknown) => {
   renderFailure("unreachable", String(error));
 });

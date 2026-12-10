@@ -98,6 +98,12 @@ the subscription repository), `vapid.rs`, `POST`/`DELETE /api/push/subscribe`, `
 `vapid.toml` the deploy's tree phase wrote, and `tests/push.rs` are all deleted. ADR-0071 and ADR-0072 lose their
 subject; ADR-0079's screen loses it too.
 
+**The worker is the one item on that list that came back, and it came back without the push (ADR-0163).** Chrome's
+installability check wants a worker with a `fetch` handler, so deleting the file turned a phone's "Add to home
+screen" into a bookmark shortcut whose tile the launcher draws itself. What returns is `web/public/sw.js` — three
+platform statements, no cache and no `respondWith` — and none of this decision's push is in it. What this D6 deleted
+is the worker **as the notification channel's second half**, and that half is gone for good.
+
 **ADR-0071's other half stays**, and it is the sentence `doctor` keeps: `holosmith proxy key` runs `openssl s_client`
 because the artifact is static and has no TLS stack, so a machine without `openssl` answers `502` for the one route
 that reads a provider's certificate. `Check::Openssl` reads that fact now, and `proxy key` is what a `fail` names.
@@ -147,7 +153,8 @@ are the release-after cleanup. `docs/schema/previous.sql` is therefore unchanged
   names; ADR-0143's sentences name `transcript.ts`, and `web/src/copy.ts` is its successor with only the copy in it.
 - **ADR-0142 D6 — the half it kept is gone.** "The transcript element stays … both retire together, with the
   transcript's own ticket": this is that ticket, and the element, its frames and their block go with it.
-- **ADR-0071, ADR-0072 — their subjects are gone**, except ADR-0071's `openssl`/`proxy key` half (D6).
+- **ADR-0071, ADR-0072 — their subjects are gone**, except ADR-0071's `openssl`/`proxy key` half (D6) and the
+  install's worker at `/sw.js` (ADR-0163).
 - **ADR-0079 — its subject is gone.** The settings screen was its decision.
 - **ADR-0081 — the replay half only.** The smoke run's first arm drove the fake pi's RPC replay through the mapping;
   what stays is the launch, the terminal's bytes and the exit. `case_smoke` measures those.
