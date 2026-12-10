@@ -4215,10 +4215,9 @@ case_delete_keeps() {
 
   # The page in bytes. `case_app_shell` proves the served page is `web/dist`; these are the story's own
   # strings: the affordance, the answer the sheet's second button gives, the sentence that renders the
-  # answer's command, and the notice for a delete that kept nothing. A page without them is the gap this
-  # story closes, whatever the API answers. There is no force path in the app's sheet any more (ADR-0160):
-  # a refused delete keeps the session and the machine's own sentence is what the sheet shows.
-  for needle in "Delete session" "Keep session" "recover it with" "nothing was kept"; do
+  # answer's command, the notice for a delete that kept nothing, and the third button a refusal reveals
+  # (ADR-0163). A page without them is the gap this story closes, whatever the API answers.
+  for needle in "Delete session" "Keep session" "recover it with" "nothing was kept" "Delete anyway"; do
     grep -qF -- "$needle" web/dist/assets/*.js ||
       fail "${name}/page" "the shipped page does not carry \"$needle\" in web/dist/assets/*.js"
     assertions=$((assertions + 1))
@@ -7260,9 +7259,12 @@ case_worktree() {
   assertions=$((assertions + 1))
   check "${name}/registration" 1 "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')"
 
-  # A delete whose worktree is already gone is not a failure: `force` turns the snapshot refusal
-  # into the removal, and the teardown runs over an absent worktree and branch.
-  fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
+  # A delete whose worktree is already gone is not a refusal: the snapshot answers that there is nothing to
+  # save and the teardown runs over an absent worktree and branch, so this delete carries no `?force=true` —
+  # a force here would forgive nothing and the unforced path would go unmeasured. It is the only host-side
+  # place that measures that over a real `DockerBackend`: the stub's is `tests/delete.rs`'s, and turning a
+  # missing directory into "nothing to save" is the backend's own mapping.
+  fetch "${name}_delete" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_delete/no_answer" "DELETE /api/sessions/$id did not answer"

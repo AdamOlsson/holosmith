@@ -71,7 +71,7 @@ order (each answer buffered so the order is the registry's and not the network's
 machine that is away is one sentence under the list, and a machine that forwards nothing is not read at all
 (ADR-0074's route exists only where a machine forwards).
 
-## D4 — Two sheets, and the delete has no force path
+## D4 — Two sheets, and the delete has no force path (the button comes back in ADR-0163)
 
 The new-session form and the delete confirmation are bottom sheets: a native `<dialog>` with `showModal()`, so the
 focus trap, Escape and the top layer are the platform's, and a tap on the backdrop is the way out with no Cancel
@@ -91,10 +91,17 @@ picker could only ever create here, and a hub that reaches one peer would have n
 **The delete sheet is the design's two buttons and one sentence, and the force path is gone from the app.** A delete
 refused with `409 unsaved_work` keeps the session and its own sentence is drawn in the sheet; `UNSAVED_WORK_NOTICE`,
 `FORCED_DELETE_LABEL` and the second request left with them. The API's `?force=true` is unchanged — the CLI still has
-it — but a screen whose one sentence is "this can't be undone" is not the place to offer it. So the sheet draws the
-refusal's sentence without its advice: `copy.ts`'s `unsavedWorkNotice` keeps the machine's own explanation — the work
-could not be snapshotted, so the session was not deleted — and drops the clause that names `?force=true`, because the
-app has no second request while the API's flag stays the CLI's.
+it (wrong — see the note below: no CLI verb sends a forced delete) — but a screen whose one sentence is "this can't be
+undone" is not the place to offer it. So the sheet draws the refusal's sentence without its advice: `copy.ts`'s
+`unsavedWorkNotice` keeps the machine's own explanation — the work could not be snapshotted, so the session was not
+deleted — and drops the clause that names `?force=true`, because the app has no second request while the API's flag
+stays the CLI's.
+
+**Superseded on the button, by ADR-0163.** The force is back as the sheet's third button, revealed only by a refusal and
+named `Delete anyway`, and `unsavedWorkNotice` now cuts the message at the advice instead of dropping clauses that hold
+a `?`. What this point got right and keeps: the question's one sentence is unchanged, and no screen offers a force
+before the machine has refused the ordinary request. What it got wrong is the claim that the CLI has `?force=true` — no
+CLI verb does, and the documented way past a refusal is the button or a curl (`docs/troubleshooting.md`).
 
 ## D5 — Two scaffolds that do nothing, and what the gate measures instead
 

@@ -17,6 +17,7 @@ import {
   DEFAULT_THINKING,
   DELETE_LABEL,
   DELETE_TITLE,
+  FORCED_DELETE_LABEL,
   HOME_PATH,
   KEEP_LABEL,
   LIVE_STATES,
@@ -948,11 +949,16 @@ function textWell(name: string, id: string, placeholder: string, extra: string):
 
 // ---- the delete sheet --------------------------------------------------------------------------
 
+// The delete sheet's three buttons, so the two presses that send a request hand `sendDelete` the same set it enables
+// and disables: the third is hidden until a refusal reveals it.
+type DeleteButtons = { yes: HTMLButtonElement; keep: HTMLButtonElement; anyway: HTMLButtonElement };
+
 // One row's click: the design's confirmation, over a dimmed list. Nothing is requested until *Delete session*, and
 // *Keep session*, Escape or a tap on the backdrop leave the session exactly as it was.
 //
-// There is no force path: a delete the machine refuses for uncommitted work keeps the session and its own sentence is
-// drawn in the sheet (`sendDelete`), which is the one place the operator can read what happened.
+// The third button is the refusal's answer: a delete the machine refuses for uncommitted work draws its own sentence
+// in the sheet and reveals *Delete anyway*, which is the same request with `?force=true` (ADR-0163). It is hidden
+// until then, because a button that discards work must not be the one a thumb finds first.
 function openDeleteSheet(row: HTMLLIElement): void {
   const id = row.dataset.session;
   const host = row.dataset.host;
@@ -972,10 +978,14 @@ function openDeleteSheet(row: HTMLLIElement): void {
   const keep = make("button", "button button-secondary");
   keep.type = "button";
   keep.textContent = KEEP_LABEL;
+  const anyway = make("button", "button button-secondary");
+  anyway.type = "button";
+  anyway.textContent = FORCED_DELETE_LABEL;
+  anyway.hidden = true;
   const notice = make("p", "error");
   notice.hidden = true;
 
-  actions.append(yes, keep);
+  actions.append(yes, keep, anyway);
   dialog.append(
     make("div", "sheet-handle"),
     make("h2", "sheet-title", DELETE_TITLE),
@@ -988,7 +998,10 @@ function openDeleteSheet(row: HTMLLIElement): void {
     dialog.close();
   });
   yes.addEventListener("click", () => {
-    void sendDelete(row, host, id, yes, keep, notice, dialog);
+    void sendDelete(row, host, id, { yes, keep, anyway }, notice, dialog, false);
+  });
+  anyway.addEventListener("click", () => {
+    void sendDelete(row, host, id, { yes, keep, anyway }, notice, dialog, true);
   });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
@@ -1006,32 +1019,44 @@ function openDeleteSheet(row: HTMLLIElement): void {
 
 // One DELETE, with the two headers every mutating request carries (the guard reads the content type as well). The
 // 202's body is the row plus `kept`; a refusal is ADR-0008's envelope, and its words are the sheet's notice.
+//
+// `force` is the operator's second answer rather than a first guess, so it is the *Delete anyway* press's argument and
+// the only place the query is spelled: the first press sends none, the machine refuses, and the button that appears is
+// the request with `?force=true` (ADR-0163).
 async function sendDelete(
   row: HTMLLIElement,
   host: string,
   id: string,
-  yes: HTMLButtonElement,
-  keep: HTMLButtonElement,
+  buttons: DeleteButtons,
   notice: HTMLElement,
   dialog: HTMLDialogElement,
+  force: boolean,
 ): Promise<void> {
-  yes.disabled = true;
-  keep.disabled = true;
+  for (const button of [buttons.yes, buttons.keep, buttons.anyway]) {
+    button.disabled = true;
+  }
   notice.hidden = true;
   try {
-    const response = await fetch(sessionPath(host, id), {
+    const path = force ? `${sessionPath(host, id)}?force=true` : sessionPath(host, id);
+    const response = await fetch(path, {
       method: "DELETE",
       headers: { "content-type": "application/json", "x-holosmith-client": "1" },
     });
     const body = (await response.json()) as Partial<Session> &
       Partial<ErrorEnvelope> & { kept?: Kept | null };
     if (!response.ok) {
-      // One refusal is the sheet's own: `409 unsaved_work` carries an envelope whose message ends by naming the
-      // `?force=true` the CLI has and this app does not, so its sentence is the explanation without that advice
-      // (`unsavedWorkNotice`). Every other refusal is the pair `sheetFailure` prints everywhere else.
+      // One refusal is the sheet's own: `409 unsaved_work` carries an envelope whose message names the snapshot's
+      // cause and then the `?force=true` the button beside it sends, so the notice keeps the cause alone
+      // (`unsavedWorkNotice`) and the button appears. Every other refusal is the pair `sheetFailure` prints
+      // everywhere else.
       const code = body.code ?? null;
       const message = body.message ?? "the delete did not answer";
-      notice.textContent = code === "unsaved_work" ? unsavedWorkNotice(message) : sheetFailure(code, message);
+      if (code === "unsaved_work") {
+        notice.textContent = unsavedWorkNotice(message);
+        buttons.anyway.hidden = false;
+      } else {
+        notice.textContent = sheetFailure(code, message);
+      }
       notice.hidden = false;
       return;
     }
@@ -1046,8 +1071,9 @@ async function sendDelete(
     notice.textContent = `unreachable: ${String(failure)}`;
     notice.hidden = false;
   } finally {
-    yes.disabled = false;
-    keep.disabled = false;
+    for (const button of [buttons.yes, buttons.keep, buttons.anyway]) {
+      button.disabled = false;
+    }
   }
 }
 

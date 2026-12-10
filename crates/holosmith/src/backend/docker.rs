@@ -1219,7 +1219,16 @@ impl SessionBackend for DockerBackend {
             .map_err(|error| {
                 BackendError::failed(format!("the snapshot: git did not finish ({error})"))
             })?
-            .map_err(|error| BackendError::failed(format!("the snapshot: {error}")))?;
+            // The failure is the snapshot's brief, not its whole display: one sentence is what an `info` line and a
+            // refusal's envelope can carry, and git's stderr after its first line is advice nobody asked for. A
+            // worktree that is not there is not a failure at all — a session with no worktree has nothing a delete
+            // could discard — so it answers the delete flow's own variant (ADR-0163).
+            .map_err(|error| match error {
+                snapshot::SnapshotError::NotAWorktree(_) => {
+                    BackendError::nothing_to_snapshot(error.brief())
+                }
+                error => BackendError::failed(error.brief()),
+            })?;
         tracing::debug!(
             target: "holosmith::backend",
             session = %session.id,

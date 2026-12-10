@@ -365,20 +365,27 @@ export function sheetFailure(code: string | null, message: string): string {
   return code === null ? message : `${code}: ${message}`;
 }
 
+// Where the machine's message stops being about the failure and starts being about the way past it.
+//
+// One spelling of the split, beside the function that reads it and beside `FORCED_DELETE_LABEL`, the button that is
+// that way past: the envelope's own words are the server's (`http/error.rs`), so a notice that drifted would silently
+// keep the advice a phone cannot type.
+const FORCE_ADVICE = "repeat the delete with";
+
 // What the delete sheet says for `409 unsaved_work`, where every other refusal is `sheetFailure`'s.
 //
-// The machine's message for this refusal ends "repeat the delete with `?force=true` to discard it", and that advice is
-// the CLI's: the app has no force path, so the sheet's two buttons are *Delete session* — which asks the same question
-// again — and *Keep session*. A phone told to edit a query string is being told to do something the screen cannot do,
-// so the explanation is kept and the advice is dropped: every clause naming a query string or a force is the advice.
-// The `code: ` prefix `sheetFailure` puts in front of a refusal is dropped with it: `unsaved_work` is a word to look up,
-// and this arm has a whole sentence.
+// The machine's message for this refusal ends "repeat the delete with `?force=true` to discard it", and the sheet has
+// a button for exactly that (`sendDelete`'s second request), so the advice is the button's and the notice is the cause.
+// The message is cut at the advice rather than split on its `;`, because the cause in front of it is the snapshot's own
+// words and may hold a semicolon or a path with a `?` in it: everything before the last clause is kept whole, and the
+// `code: ` prefix `sheetFailure` puts in front of a refusal is dropped with the advice — `unsaved_work` is a word to
+// look up, and this arm has a whole sentence.
 export function unsavedWorkNotice(message: string): string {
-  return message
-    .split(";")
-    .filter((clause) => !/force|\?/.test(clause))
-    .join(";")
-    .trim();
+  const advice = message.indexOf(FORCE_ADVICE);
+  const explanation = advice === -1 ? message : message.slice(0, advice);
+  // The `; ` that introduced the advice goes with it: the sheet draws one sentence, and a separator with nothing after
+  // it would be punctuation about a clause the sheet does not print.
+  return explanation.replace(/;\s*$/, "").trim();
 }
 
 // What a delete's 202 carries about the work it keeps (spec item 9).
@@ -418,12 +425,13 @@ export function deletedNotice(kept: Kept | null): string {
   return kept.recovery === null ? sentence : `${sentence}; recover it with ${kept.recovery}`;
 }
 
-// What a delete's confirmation asks, and the words on its two buttons.
+// What a delete's confirmation asks, and the words on its buttons.
 //
 // The sentence names the session, because a sheet that covers the list has no row under it to point at. The order is
-// the request's own — the stop, the container, the worktree — and there is no force path behind the button any more:
-// a delete refused for uncommitted work is answered with the machine's own sentence, in the sheet the operator
-// pressed (`main.ts`'s `sendDelete`).
+// the request's own — the stop, the container, the worktree — and the second button is what a refusal has to earn: a
+// delete refused for uncommitted work is answered with the machine's own sentence and *Delete anyway*, which is the
+// same request with `?force=true` (ADR-0163). The sentence needs no word about forcing, because "this can't be
+// undone" is already true of the forced delete too.
 export function deleteQuestion(project: string): string {
   return `${project} will be stopped, its container removed and its worktree deleted. This can't be undone.`;
 }
@@ -435,6 +443,13 @@ export const DELETE_LABEL = "Delete session";
 export const DELETE_TITLE = "Delete this session?";
 
 export const KEEP_LABEL = "Keep session";
+
+// The delete sheet's third button, drawn only when the machine refused the delete for uncommitted work.
+//
+// The word ADR-0133 used, back for the one refusal that has a second answer: the sheet's *Delete session* sent a
+// request the machine refused, and this sends the same request with `?force=true`. It is hidden until a refusal
+// arrives, because a button that discards uncommitted work must not be the thing a thumb finds first.
+export const FORCED_DELETE_LABEL = "Delete anyway";
 
 // The trash button's accessible name, with its row's id in it.
 //

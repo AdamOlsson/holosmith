@@ -21,6 +21,8 @@
 //! - **A snapshot that fails skips the row, and the skip is the retry.** The flow refuses with
 //!   `409 unsaved_work`; a request would answer that and name `?force=true`, and a policy must not force — so it
 //!   logs an `info` line and moves on, and the row is still a candidate tomorrow because nothing about it moved.
+//!   That skip is for a snapshot that *failed*: a session whose worktree is not there has nothing to save, so the
+//!   flow removes it and the pass has no row to skip (ADR-0163).
 //! - **A row that left `stopped` is refused by the table.** The move into `deleting` is the transition table's
 //!   narrow [`Trigger::Expire`] row (`stopped` only), so a resume that lands between this pass's read and its
 //!   write is a refusal rather than a session removed under the operator (ADR-0016, ADR-0070).
