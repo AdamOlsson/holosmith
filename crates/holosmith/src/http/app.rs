@@ -601,10 +601,13 @@ pub fn router(state: AppState) -> Routes {
         //
         // Both extractors are taken as `Result`s for the reason the neighbours take theirs: the path, because a
         // `%FF` segment is a session the table does not hold, and the upgrade, whose own rejection is axum's
-        // `text/plain` 400 and has no business being the one plain-text answer under this prefix.
+        // `text/plain` 400 and has no business being the one plain-text answer under this prefix. The query is
+        // `RawQuery`, whose rejection is `Infallible`, and it is the handler's to read: `?since=<seq>` is the pane's
+        // resume point and a spelling it cannot read is refused there (ADR-0180).
         .get(
             "/api/sessions/{id}/terminal",
             move |id: Result<Path<String>, PathRejection>,
+                  query: RawQuery,
                   headers: HeaderMap,
                   guards: Option<Extension<Arc<Guards>>>,
                   upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>| {
@@ -621,7 +624,7 @@ pub fn router(state: AppState) -> Routes {
                     let Some(Extension(guards)) = guards else {
                         return ApiError::internal().into_response();
                     };
-                    terminal::respond(&state, &guards, &id, &headers, upgrade).await
+                    terminal::respond(&state, &guards, &id, query, &headers, upgrade).await
                 }
             },
         )

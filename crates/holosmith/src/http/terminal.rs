@@ -19,13 +19,23 @@
 //! not a snapshot because a terminal's state is not reconstructible from less than its bytes: a client feeds the
 //! stream to an emulator, and "the screen" is whatever that emulator ends up showing.
 //!
-//! **That makes the cost of opening a session its whole history.** A session that printed a gigabyte is a session a
-//! phone will not want to open eagerly, and this route does not bound it: it streams, so the server's memory is one
-//! page, and the record is kept until the session is deleted (ADR-0140). A pane that lags *while* replaying is not
-//! closed — the rows are in the database, so the page loop resumes from the last seq it sent — while a pane that lags
-//! after the record is whole is closed with today's reason, because everything it missed is already behind it.
-//! A session whose terminal has ended replays the whole record and *then* closes with [`CLOSE_ENDED`]: that is the
-//! "the phone slept for a day" case, and closing before the replay would be the blank screen this change removes.
+//! **That makes the cost of opening a session its whole history once per page.** A session that printed a gigabyte is
+//! a session a phone will not want to open eagerly, and this route does not bound it: it streams, so the server's
+//! memory is one page, and the record is kept until the session is deleted (ADR-0140). A pane that lags *while*
+//! replaying is not closed — the rows are in the database, so the page loop resumes from the last seq it sent — while a
+//! pane that lags after the record is whole is closed with today's reason, because everything it missed is already
+//! behind it. A session whose terminal has ended replays the whole record and *then* closes with [`CLOSE_ENDED`]: that
+//! is the "the phone slept for a day" case, and closing before the replay would be the blank screen this change
+//! removes.
+//!
+//! **A pane that has drawn some of the record asks for the rest** (ADR-0180). `?since=<seq>` is the highest seq the
+//! pane's emulator has drawn, and it is the page loop's first `last`: the rows at or below it are not read, so a
+//! browser that kept its emulator across a reconnect resumes instead of repainting a screen it already has. The
+//! parameter is a seq and not a byte count, an absent one is `0` — the whole record, which is what opening a session
+//! on a fresh page is — and one this API cannot read is refused rather than quietly replayed from the beginning,
+//! because that fallback would each time cost exactly what the parameter exists to avoid. What a pane may resume from
+//! is only ever a seq it has **drawn**, and that is what the down-frame below is for: the server says which seq a
+//! message carried, and the client advances its mark from the emulator's own write callback.
 //!
 //! **The handshake is checked, and the bytes after it are not.** A handshake is a `GET`, so [`Guards::check`] applies
 //! its two non-`GET` headers to nothing — and a WebSocket is not protected by CORS, so a page on another origin can
@@ -41,13 +51,16 @@
 //! too. Inbound is bounded by [`MAX_MESSAGE`], and a message over it ends the pane rather than being buffered. The
 //! write into the pty keeps [`crate::agent::INPUT_TIMEOUT`]'s bound, which is not this module's to change.
 //!
-//! **One control frame, and the discriminator is the message's kind.** Binary is still the terminal's bytes and
-//! nothing else; a **text** message is the pane's grid, as the JSON object `{"cols": …, "rows": …}`. So a keystroke
-//! can never be read as a frame and a frame can never be typed: there is no escaping and no in-band marker in the
-//! byte stream. What a pane says is *its own* grid, not the session's — the registry answers the smallest attached
-//! pane's, and every attached pane writes that value (ADR-0135 D3, ADR-0139) — which is why a pane that reports a grid
-//! larger than the session's hears nothing back: the value it has to draw is the one it is told to write, not one it
-//! is told about.
+//! **Two frames, and the discriminator is the message's kind.** Binary is still the terminal's bytes and nothing
+//! else, so a keystroke can never be read as a frame and a frame can never be typed: there is no escaping and no
+//! in-band marker in the byte stream. A **text** message up is the pane's grid, the JSON object
+//! `{"cols": …, "rows": …}`; a text message **down** is `{"seq": n}`, one after each message the terminal's bytes are
+//! sent as — a page of a replay is one or more of them — naming the seq the bytes before it carried. The two directions
+//! have one frame each and neither is a reply: what a pane says is *its own* grid, not the session's — the registry
+//! answers the smallest attached pane's, and every attached pane writes that value (ADR-0135 D3, ADR-0139) — which is
+//! why a pane that reports a grid larger than the session's hears nothing back: the value it has to draw is the one it
+//! is told to write, not one it is told about. The seq frame is likewise a fact and not a question: it is what makes
+//! `?since=` answerable, and a pane that ignored it would simply resume from an older seq than it is at.
 //!
 //! **A size the terminal cannot have is not a grid.** A backgrounded browser reports zero dimensions, so a frame naming
 //! a zero column or a zero row is ignored: nothing is written, nothing is reported, and the pane stays open. Closing it
@@ -63,6 +76,7 @@
 
 use std::time::Duration;
 
+use axum::extract::RawQuery;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -190,21 +204,63 @@ fn reported_grid(text: &str) -> Result<Option<Grid>, NotAGrid> {
     }))
 }
 
+/// The seq a pane's handshake resumes after: `?since=<seq>`, or `0` for the record's first page.
+///
+/// **One key, and no other.** Absent and zero are one value — a pane that has drawn nothing asks for everything — so
+/// there is one spelling of "from the beginning" rather than two. The seq is the record's own (`terminal_chunks`'),
+/// and it is the page loop's first `last`: the rows at or below it are not read at all, which is the whole of what
+/// the parameter buys.
+///
+/// A query this API cannot read is a refusal rather than a replay from zero. Replaying is the fallback that always
+/// works and is exactly the cost the parameter exists to remove, so a client with a typo would be sent the session's
+/// whole history for it and told nothing.
+fn resume_point(query: Option<&str>) -> Result<i64, &'static str> {
+    let Some(query) = query.filter(|query| !query.is_empty()) else {
+        return Ok(0);
+    };
+    let (name, value) = query.split_once('=').unwrap_or((query, ""));
+    if name != "since" {
+        return Err("a pane's query is one key, `since`, naming the seq it has drawn");
+    }
+    match value.parse::<i64>() {
+        Ok(seq) if seq >= 0 => Ok(seq),
+        _ => Err("`since` is a seq: a whole number of chunks that is not negative"),
+    }
+}
+
+/// The seq frame's body, exactly: `{"seq":132}`.
+///
+/// The mirror of [`reported_grid`], and as strict: what a pane reads is a number and not a sentence, so there is one
+/// spelling of the frame and no field this protocol does not have. A seq is a `terminal_chunks` row's, which is why
+/// it is an `i64` here and a bare integer on the wire.
+fn seq_frame(seq: i64) -> String {
+    format!("{{\"seq\":{seq}}}")
+}
+
 /// Answer a pane's handshake: `101` with one connection, or ADR-0008's envelope.
 ///
 /// The order is the refusals' order, and it is deliberated: the origin first, because a cross-origin page must not
-/// learn whether a session exists, and because it is the request's own fault rather than the row's; then the row,
-/// then the terminal.
+/// learn whether a session exists, and because it is the request's own fault rather than the row's; then the request's
+/// own query, for the same reason again — a `since` this API cannot read is refused as `bad_query` before a row is read,
+/// and it leaks nothing about that row because it never looks at one; then the row, then the terminal.
 pub(crate) async fn respond(
     state: &AppState,
     guards: &Guards,
     session_id: &str,
+    query: RawQuery,
     headers: &HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if !guards.origin_accepted(headers) {
         return ApiError::bad_origin_handshake().into_response();
     }
+    // The request's own shape, before the row: a query this API cannot read is the request's fault and not the
+    // session's, so it is refused without reading a row it could not have been about. The origin stays first, because
+    // a page on another origin must not learn from the sentence whether a session exists (ADR-0138).
+    let since = match resume_point(query.0.as_deref()) {
+        Ok(since) => since,
+        Err(sentence) => return ApiError::bad_query(sentence).into_response(),
+    };
     let session = {
         let database = state
             .database
@@ -233,7 +289,10 @@ pub(crate) async fn respond(
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            let reason = pane(terminal, output, socket, &panes, &recording, &closed_at).await;
+            let reason = pane(
+                terminal, output, socket, &panes, &recording, &closed_at, since,
+            )
+            .await;
             tracing::debug!(
                 target: "holosmith::http",
                 session = %closed_at,
@@ -259,15 +318,17 @@ async fn pane(
     panes: &StreamGuard,
     recording: &Recording,
     session_id: &str,
+    since: i64,
 ) -> &'static str {
     // The end arrives two ways, and a pane needs both: `Output::Ended` is the one in order after the last chunk, and
     // this signal is the one a subscription made after that chunk still observes — the broadcast replays nothing, so
     // a pane opened a moment after the terminal ended would otherwise wait on a socket nothing will speak on.
     let mut ended = terminal.end_signal();
-    // **The record first.** A pane is the first reader of a session's whole screen and not only of what happens
-    // next: the rows are streamed in pages until the pane is caught up with them, and the live stream it subscribed
-    // to before the upgrade is what it continues with (ADR-0140).
-    let mut last = match replay(&mut socket, &mut output, recording, session_id).await {
+    // **The record first, from the pane's mark.** A pane is the first reader of a session's whole screen and not only
+    // of what happens next: the rows are streamed in pages until the pane is caught up with them, and the live stream
+    // it subscribed to before the upgrade is what it continues with (ADR-0140). A pane that has already drawn some of
+    // them asks for the rest (`since`), and a fresh page asks for all of them, which is the same loop from zero.
+    let mut last = match replay(&mut socket, &mut output, recording, session_id, since).await {
         Replayed::Caught(last) => last,
         Replayed::Ended => {
             let _ = send(&mut socket, Message::Close(Some(CLOSE_ENDED))).await;
@@ -307,6 +368,11 @@ async fn pane(
                 last = next;
                 if let Err(reason) = send(&mut socket, Message::Binary(bytes.into())).await {
                     // The browser went away or stopped reading, which is the pane's own end and not the session's.
+                    return reason;
+                }
+                // And the seq those bytes were, after them: a pane's mark is a seq it has *drawn*, and this is the
+                // only place that can say which one (ADR-0180).
+                if let Err(reason) = send_seq(&mut socket, next).await {
                     return reason;
                 }
             }
@@ -430,8 +496,9 @@ async fn replay(
     output: &mut tokio::sync::broadcast::Receiver<Output>,
     recording: &Recording,
     session_id: &str,
+    since: i64,
 ) -> Replayed {
-    let mut last: i64 = 0;
+    let mut last: i64 = since;
     'record: loop {
         loop {
             let page = match recording.page(session_id, last, REPLAY_ROWS) {
@@ -468,6 +535,9 @@ async fn replay(
                     if let Err(reason) = send(socket, Message::Binary(bytes.into())).await {
                         return Replayed::Gone(reason);
                     }
+                    if let Err(reason) = send_seq(socket, next).await {
+                        return Replayed::Gone(reason);
+                    }
                 }
                 Ok(Output::Ended) => return Replayed::Ended,
                 // Everything this subscription lost is a row, and the page loop is the reader that has it.
@@ -488,14 +558,34 @@ async fn replay(
     }
 }
 
-/// One page of the record, as one message or as several bounded ones.
+/// One page of the record, as one message or as several bounded ones, each followed by the seq it ends at.
 ///
-/// The split is [`page_messages`]'s rule and this is only the socket: each message is one binary frame, in order.
+/// The split is [`page_messages`]'s rule and this is only the socket: each message is one binary frame and then one seq
+/// frame, in order. **Per message and not per page**, because a page is split at [`REPLAY_BYTES`]: a frame naming the
+/// page's last seq while two of its messages were still undrawn would let a disconnect in between resume from a seq
+/// whose bytes the emulator never showed, and the screen would be quietly missing them (ADR-0180).
 async fn send_page(socket: &mut WebSocket, page: &[Chunk]) -> Result<(), &'static str> {
     for message in page_messages(page, REPLAY_BYTES) {
-        send(socket, Message::Binary(message.into())).await?;
+        send(socket, Message::Binary(message.bytes.into())).await?;
+        send_seq(socket, message.seq).await?;
     }
     Ok(())
+}
+
+/// Tell a pane which seq the bytes before this frame carried.
+///
+async fn send_seq(socket: &mut WebSocket, seq: i64) -> Result<(), &'static str> {
+    send(socket, Message::Text(seq_frame(seq).into())).await
+}
+
+/// One binary message of a page and the seq of the last row it carries.
+///
+/// The seq is the frame that follows the message: rows are concatenated by [`page_messages`]'s rule, so only the last
+/// row of a run can be named by it — and that is the seq a pane's mark becomes once the emulator has drawn the whole
+/// message.
+struct PageMessage {
+    seq: i64,
+    bytes: Vec<u8>,
 }
 
 /// The messages one page is sent as: runs of consecutive rows, none crossing `bound` unless the run is one row.
@@ -504,16 +594,33 @@ async fn send_page(socket: &mut WebSocket, page: &[Chunk]) -> Result<(), &'stati
 /// [`REPLAY_BYTES`]. Rows are concatenated until the next one would cross the bound; a single row over it is a message
 /// of its own, because splitting a chunk would hand an emulator two pieces of an escape sequence with a frame boundary
 /// where the terminal had none. An empty page — and a page of empty chunks — is no messages at all.
-fn page_messages(page: &[Chunk], bound: usize) -> Vec<Vec<u8>> {
-    let mut messages: Vec<Vec<u8>> = Vec::new();
-    let mut message: Vec<u8> = Vec::new();
+///
+/// Each message carries the seq of the last row in it, which is the seq frame that follows it: a message's bytes are
+/// one unit of "drawn", so the mark a pane reports after it is the seq of the last row the emulator has seen (ADR-0180).
+fn page_messages(page: &[Chunk], bound: usize) -> Vec<PageMessage> {
+    let mut messages: Vec<PageMessage> = Vec::new();
+    let mut message = PageMessage {
+        seq: 0,
+        bytes: Vec::new(),
+    };
     for chunk in page {
-        if !message.is_empty() && message.len() + chunk.bytes.len() > bound {
-            messages.push(std::mem::take(&mut message));
+        if !message.bytes.is_empty() && message.bytes.len() + chunk.bytes.len() > bound {
+            messages.push(std::mem::replace(
+                &mut message,
+                PageMessage {
+                    seq: 0,
+                    bytes: Vec::new(),
+                },
+            ));
         }
-        message.extend_from_slice(&chunk.bytes);
+        message.bytes.extend_from_slice(&chunk.bytes);
+        // A row that drew nothing names nothing: an empty chunk adds no bytes to the message, so it is not what the
+        // frame after it should point at.
+        if !chunk.bytes.is_empty() {
+            message.seq = chunk.seq;
+        }
     }
-    if !message.is_empty() {
+    if !message.bytes.is_empty() {
         messages.push(message);
     }
     messages
@@ -688,6 +795,45 @@ mod tests {
         assert!(reported_grid(&"[".repeat(MAX_MESSAGE / 2)).is_err());
     }
 
+    #[test]
+    fn a_resume_point_is_one_seq_and_a_spelling_this_api_does_not_read_is_refused() {
+        // The page loop's first `last`, over the spellings a client can produce. Absent and zero are one value, so
+        // "from the beginning" has one spelling; everything else the route cannot read is a refusal rather than a
+        // silent replay from zero, which is the cost the parameter exists to remove (ADR-0180).
+        for (query, expected) in [
+            (None, 0),
+            (Some(""), 0),
+            (Some("since=0"), 0),
+            (Some("since=41"), 41),
+        ] {
+            assert_eq!(resume_point(query), Ok(expected), "{query:?}");
+        }
+        for query in [
+            "since=-1",
+            "since=",
+            "since=later",
+            "since=1.5",
+            "since=9999999999999999999999",
+            "before=12",
+            "since=12&",
+        ] {
+            assert!(resume_point(Some(query)).is_err(), "{query} was read");
+        }
+    }
+
+    #[test]
+    fn a_seq_frame_is_the_number_and_nothing_else() {
+        // The one shape a pane parses, exact to the byte: a client reads a number out of this and nothing else, and
+        // the frame is the only place a seq is ever stated downward (ADR-0180).
+        assert_eq!(seq_frame(0), r#"{"seq":0}"#);
+        assert_eq!(seq_frame(7), r#"{"seq":7}"#);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&seq_frame(1_760_000_000))
+                .expect("a frame is JSON")["seq"],
+            1_760_000_000_i64
+        );
+    }
+
     /// One recorded row for [`delivered`]'s and [`page_messages`]'s tests: the fields neither rule reads are fixed.
     fn chunk(seq: i64, bytes: &[u8]) -> Chunk {
         Chunk {
@@ -724,23 +870,31 @@ mod tests {
     #[test]
     fn a_page_is_split_between_rows_and_a_row_over_the_bound_is_a_message_of_its_own() {
         // The split `send_page` writes: rows are concatenated while they fit, a row that would cross the bound starts
-        // a new message, and one row larger than the bound is a message by itself — a chunk is never cut in two.
+        // a new message, and one row larger than the bound is a message by itself — a chunk is never cut in two. Each
+        // message's seq is the row it ends at, which is what the frame after it names (ADR-0180).
         let page = [
             chunk(1, b"aaaa"),
             chunk(2, b"bbbb"),
             chunk(3, b"cc"),
             chunk(4, b"dddddddddddd"),
         ];
+        let messages = page_messages(&page, 8);
+        let laid_out: Vec<(i64, Vec<u8>)> = messages
+            .into_iter()
+            .map(|message| (message.seq, message.bytes))
+            .collect();
         assert_eq!(
-            page_messages(&page, 8),
+            laid_out,
             vec![
-                b"aaaabbbb".to_vec(),
-                b"cc".to_vec(),
-                b"dddddddddddd".to_vec(),
+                (2, b"aaaabbbb".to_vec()),
+                (3, b"cc".to_vec()),
+                (4, b"dddddddddddd".to_vec()),
             ],
             "the page's messages are not the runs the rule describes"
         );
         // Nothing sent is nothing to send: an empty page and a page of empty rows are no messages, not one empty one.
+        // A row that drew nothing therefore names nothing — there is no frame for it either, and the mark stays at the
+        // last seq whose bytes were in a message.
         assert!(
             page_messages(&[], 8).is_empty(),
             "an empty page sent a message"
@@ -748,6 +902,12 @@ mod tests {
         assert!(
             page_messages(&[chunk(1, b"")], 8).is_empty(),
             "a page of one empty chunk sent a message"
+        );
+        let named = page_messages(&[chunk(1, b"a"), chunk(2, b"")], 8);
+        assert_eq!(
+            named.first().map(|message| message.seq),
+            Some(1),
+            "an empty row was named by the frame after the message it added nothing to"
         );
     }
 

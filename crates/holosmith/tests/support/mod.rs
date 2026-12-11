@@ -616,9 +616,33 @@ impl Pane {
         session: &str,
         origin: Option<&str>,
     ) -> Result<Self, Response> {
+        Self::open(addr, session, origin, None).await
+    }
+
+    /// Open a pane with a query the caller spells: `since=<seq>` is the resume point a pane that has drawn some of
+    /// the record asks for, and any other spelling is a refusal a test reads as the envelope.
+    pub async fn connect_query(
+        addr: SocketAddr,
+        session: &str,
+        origin: Option<&str>,
+        query: &str,
+    ) -> Result<Self, Response> {
+        Self::open(addr, session, origin, Some(query)).await
+    }
+
+    async fn open(
+        addr: SocketAddr,
+        session: &str,
+        origin: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Self, Response> {
         let mut socket = TcpStream::connect(addr).await.expect("the server accepts");
+        let path = match query {
+            Some(query) => format!("/api/sessions/{session}/terminal?{query}"),
+            None => format!("/api/sessions/{session}/terminal"),
+        };
         let mut request = format!(
-            "GET /api/sessions/{session}/terminal HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
              Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {PANE_KEY}\r\n\
              Sec-WebSocket-Version: 13\r\n"
         );
@@ -712,6 +736,23 @@ impl Pane {
             .write_all(&frame)
             .await
             .expect("the frame is written");
+    }
+
+    /// The next frame that is not the seq frame naming the bytes before it.
+    ///
+    /// A text frame down is `{"seq": n}` and nothing else, one after each page and one after each live chunk
+    /// (ADR-0180). A test whose subject is the bytes, or the close, reads through them here; one whose subject is
+    /// the mark reads [`PaneFrame::Text`] itself.
+    pub async fn next_drawn(&mut self, bound: Duration) -> Option<PaneFrame> {
+        loop {
+            match self.next(bound).await? {
+                PaneFrame::Text(text) => assert!(
+                    text.starts_with("{\"seq\":") && text.ends_with('}'),
+                    "a text frame down is one seq frame: {text}"
+                ),
+                frame => return Some(frame),
+            }
+        }
     }
 
     /// The next frame, or `None` once the server ends the connection.

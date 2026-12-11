@@ -17,7 +17,7 @@ use holosmith::backend::StubBackend;
 use holosmith::config::Config;
 use holosmith::http;
 use holosmith::http::MAX_MESSAGE;
-use holosmith::http::error::{BAD_HANDSHAKE, BAD_ORIGIN, NO_TERMINAL, NOT_FOUND};
+use holosmith::http::error::{BAD_HANDSHAKE, BAD_ORIGIN, BAD_QUERY, NO_TERMINAL, NOT_FOUND};
 use serde_json::Value;
 
 mod support;
@@ -140,7 +140,8 @@ async fn the_bytes_a_pane_writes_are_the_terminals_and_its_drawing_arrives_in_or
     .await;
 
     // The other direction: what the terminal draws arrives on the same connection, in the order it drew it, as
-    // binary messages rather than as text.
+    // binary messages rather than as text — and each one is followed by the seq frame that names it, which is where a
+    // client's resume point comes from (ADR-0180).
     stand_in.draw(b"\x1b[2Jone").await;
     stand_in.draw(b" two").await;
     assert_eq!(
@@ -150,12 +151,22 @@ async fn the_bytes_a_pane_writes_are_the_terminals_and_its_drawing_arrives_in_or
     );
     assert_eq!(
         pane.next(PATIENCE).await,
+        Some(PaneFrame::Text(r#"{"seq":1}"#.to_string())),
+        "the chunk drawn was not named, so a pane has no seq to resume from"
+    );
+    assert_eq!(
+        pane.next(PATIENCE).await,
         Some(PaneFrame::Binary(b" two".to_vec()))
+    );
+    assert_eq!(
+        pane.next(PATIENCE).await,
+        Some(PaneFrame::Text(r#"{"seq":2}"#.to_string())),
+        "the second chunk's seq is not the session's second"
     );
 
     // The terminal's end is the pane's end, with a reason rather than a silent disconnect.
     stand_in.end();
-    match pane.next(PATIENCE).await {
+    match pane.next_drawn(PATIENCE).await {
         Some(PaneFrame::Close { code, reason }) => {
             assert_eq!(code, Some(1000), "the terminal's end is a normal close");
             assert!(reason.contains("terminal"), "{reason}");
@@ -437,7 +448,7 @@ async fn a_pane_is_refused_for_an_unknown_session_and_for_another_origin() {
     // grid as `{"cols": …, "rows": …}`, and a stream of keystrokes must never be read as one, nor a frame guessed out
     // of a shape this protocol does not have.
     accepted.text("{\"resize\":80}").await;
-    match accepted.next(PATIENCE).await {
+    match accepted.next_drawn(PATIENCE).await {
         Some(PaneFrame::Close { code, reason }) => {
             assert_eq!(code, Some(1003), "a text message is an unsupported message");
             assert!(
@@ -472,6 +483,40 @@ async fn a_pane_is_refused_for_an_unknown_session_and_for_another_origin() {
 }
 
 #[tokio::test]
+async fn a_resume_point_this_api_cannot_read_is_a_refusal_and_not_a_replay() {
+    // `?since=` is what a pane that has drawn some of the record asks for the rest with, so a spelling the route cannot
+    // read is refused rather than answered from the first chunk: replaying is the fallback that always works, and it
+    // is exactly the cost the parameter exists to remove (ADR-0180). The accepted spelling is the pair to the three
+    // refusals — an accepted `since=0` is the record from its first page — so a route that refused every query would
+    // not pass this.
+    let dir = TempDir::new("terminal-query");
+    let stub = StubBackend::new(Duration::from_millis(1)).with_terminals();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = create(served.addr, "terminal-query").await;
+    wait_idle(served.addr, &id).await;
+
+    for query in ["since=later", "since=-1", "since=", "before=12"] {
+        let refusal = Pane::connect_query(served.addr, &id, Some(ORIGIN), query)
+            .await
+            .expect_err("a query this route cannot read refuses the handshake");
+        assert_envelope(&refusal, 422, BAD_QUERY);
+    }
+    assert_eq!(
+        state.panes.count(&id),
+        0,
+        "a refused pane registered nothing"
+    );
+
+    let accepted = Pane::connect_query(served.addr, &id, Some(ORIGIN), "since=0")
+        .await
+        .expect("a pane resuming from the first row is a pane the route accepts");
+    assert_eq!(accepted.status, 101);
+    assert_eq!(state.panes.count(&id), 1);
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
 async fn a_pane_opened_after_the_terminal_ended_is_closed_rather_than_left_waiting() {
     // The race the route cannot close: `SessionBackend::terminal` answers a handle and the terminal ends before the
     // pane's subscription exists, so the broadcast — which starts at the tail — has nothing to replay. What closes
@@ -493,7 +538,7 @@ async fn a_pane_opened_after_the_terminal_ended_is_closed_rather_than_left_waiti
         .expect("the first pane opens");
     let stand_in = stub.stand_in(&id).expect("the first pane attached");
     stand_in.end();
-    match early.next(PATIENCE).await {
+    match early.next_drawn(PATIENCE).await {
         Some(PaneFrame::Close { code, .. }) => {
             assert_eq!(code, Some(1000), "the terminal's end is a normal close")
         }
@@ -510,7 +555,7 @@ async fn a_pane_opened_after_the_terminal_ended_is_closed_rather_than_left_waiti
         .await
         .expect("a pane on an ended terminal still gets its handshake");
     assert_eq!(late.status, 101);
-    match late.next(PATIENCE).await {
+    match late.next_drawn(PATIENCE).await {
         Some(PaneFrame::Close { code, reason }) => {
             assert_eq!(code, Some(1000), "an ended terminal is a normal close");
             assert!(reason.contains("terminal"), "{reason}");

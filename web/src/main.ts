@@ -54,6 +54,7 @@ import {
   GIT_URL_PLACEHOLDER,
   hostLabel,
   isLocalRow,
+  keepsScreen,
   mergeBlocked,
   mergedNotice,
   ownLabel,
@@ -111,7 +112,7 @@ import {
   type Candidate,
   type Report,
 } from "./service";
-// The pane's emulator, and the app's only import of it: every other module knows one by its seven functions
+// The pane's emulator, and the app's only import of it: every other module knows one by its eight functions
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
 // The session screen's two gestures: a drag from the left edge is the way back to the list, because the screen draws no
@@ -1388,13 +1389,111 @@ function paneElsewhere(host: string): string {
   return `${hostLabel(host)} owns this session, and this machine forwards requests rather than a terminal's connection. Open the session on ${hostLabel(host)} to type into it.`;
 }
 
-// One session's pane: an emulator from `terminal.ts` and the socket under it (ADR-0138, ADR-0139, ADR-0140).
+// ---- the screen the page keeps (ADR-0180) ------------------------------------------------------
+//
+// A session's terminal is one emulator and one box for as long as the page holds them, because a terminal's state is
+// not reconstructible from less than its bytes (ADR-0140): a pane thrown away with its screen is a pane whose whole
+// record is replayed the next time somebody looks. The **socket** is not kept — `sweeper` never stops a session with an
+// attached pane (ADR-0141), so a page that kept one would keep every session it ever visited awake, and that is a money
+// rule rather than a UI one.
+
+// One session's terminal as the page keeps it: the emulator, the box it draws in, and where its bytes go.
+type KeptScreen = {
+  /** The box the emulator draws in, and the same node for as long as this screen is kept: the library is given its
+   * element once, and everything an operator can see — pi's own view, the cursor — is inside it. */
+  box: HTMLElement;
+  /** The emulator, which is the screen. */
+  pane: Pane;
+  /** The connection drawing into this screen now, or `null` while none is open. */
+  connection: Connection | null;
+  /** The grid the pane last reported. A connection that opens later repeats it, because it is the session's grid and
+   * not the connection's (ADR-0139). */
+  grid: Grid | null;
+};
+
+// What a connection owes the emulator it draws through: the bytes an operator typed, and the pane's grid on the
+// session's terminal.
+type Connection = {
+  send(bytes: Uint8Array): void;
+  report(): void;
+};
+
+// One per session, keyed by host and id. **The map holds one entry in this app's life**: every way into a session is a
+// page load — a row's link is an `<a href>` and the way back is `location.assign` — so the next page starts with an
+// empty map. What the keeping buys is one page's own two cases, and both are the report this exists for: a state change
+// that let the socket go, and a `1013` reconnect, each of which used to start a fresh emulator on the whole record.
+const keptScreens = new Map<string, KeptScreen>();
+
+function screenKey(host: string, id: string): string {
+  return `${host}/${id}`;
+}
+
+// This session's screen, opened on first use and put into `into`: one emulator and one box for as long as the page
+// keeps them, and the box re-parented into whichever screen asks for it.
+//
+// **The element goes into the page before the emulator is opened into it**, because the library measures a cell from
+// the element's computed style: a cell measured in a detached node is a grid that is wrong until something refits.
+//
+// The pane's two listeners are installed here and not by a screen, because the emulator outlives every connection: a
+// keystroke is sent on whatever socket is open now, and the grid a rotation produces is remembered so the next
+// connection can report it. The two DOM listeners are here for the same reason — the element outlives every screen that
+// borrows it — and a tap anywhere in the pane is a tap on the terminal, including the margins the DOM renderer's own
+// selection layer does not cover.
+function keepScreen(host: string, id: string, into: HTMLElement): KeptScreen {
+  const key = screenKey(host, id);
+  const kept = keptScreens.get(key);
+  if (kept !== undefined) {
+    into.append(kept.box);
+    return kept;
+  }
+  const box = make("div", "box-screen");
+  box.id = "box-screen";
+  into.append(box);
+  const screen: KeptScreen = { box, pane: openPane(box), connection: null, grid: null };
+  screen.pane.onData((bytes) => screen.connection?.send(bytes));
+  screen.pane.onResize((size) => {
+    screen.grid = size;
+    screen.connection?.report();
+  });
+  box.addEventListener("click", () => screen.pane.focus());
+  onTouchScroll(box, (ticks) => screen.pane.wheel(ticks));
+  keptScreens.set(key, screen);
+  return screen;
+}
+
+// Let one session's terminal go: the emulator, the box and the bytes in it. Only where no screen can come back to it —
+// `deleting` (`keepsScreen`), a handshake the machine refused, and the page's own unload — because finding it again is
+// the whole point of keeping it.
+function dropScreen(host: string, id: string): void {
+  const key = screenKey(host, id);
+  const kept = keptScreens.get(key);
+  if (kept === undefined) {
+    return;
+  }
+  keptScreens.delete(key);
+  kept.box.remove();
+  kept.pane.dispose();
+}
+
+// One screen's *connection*: the socket under a kept emulator, and the one thing a screen that stops drawing lets go of
+// (ADR-0138, ADR-0180). The emulator is not this handle's — it is the page's — which is why there is no `pane()` here:
+// nothing a screen does may dispose it.
 type TerminalView = {
-  /** The pane as it is now, or `null` before the first connection and after a dispose. */
-  pane(): Pane | null;
-  /** Let the terminal go — the socket, the emulator, and the box's record with them (ADR-0145). */
   close(): void;
 };
+
+// The seq a text message down names: `{"seq": n}` is the channel's only frame in that direction (ADR-0180). A message
+// that is not it is ignored rather than acted on, because the frame names bytes this page has: a misread costs one
+// chunk replayed when the connection opens again, and inventing a seq costs a screen that is quietly missing bytes.
+function seqOf(text: string): number | null {
+  try {
+    const frame = JSON.parse(text) as { seq?: unknown };
+    const seq = frame.seq;
+    return typeof seq === "number" && Number.isInteger(seq) && seq >= 0 ? seq : null;
+  } catch {
+    return null;
+  }
+}
 
 // What a pane tells the screen, in three channels because the screen answers each one differently.
 type PaneNews = {
@@ -1403,26 +1502,23 @@ type PaneNews = {
   refused(): void;
 };
 
-function openTerminal(
-  host: string,
-  id: string,
-  box: HTMLElement,
-  news: PaneNews,
-): TerminalView {
+function openTerminal(host: string, id: string, kept: KeptScreen, news: PaneNews): TerminalView {
   // A pane's path is the route's (`sessionActionPath`) and the scheme is the page's: an `https` page cannot open a
   // `ws://` socket, so the origin's own scheme is the one that will be upgraded.
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  const url = `${scheme}//${location.host}${sessionActionPath(host, id, "terminal")}`;
+  const path = `${scheme}//${location.host}${sessionActionPath(host, id, "terminal")}`;
 
-  let pane: Pane | null = null;
   let socket: WebSocket | null = null;
-  let grid: Grid | null = null;
   let reconnects = 0;
   // Whether this pane ever reached an upgrade. A close without one is the machine refusing the pane, and a close after
   // one is a connection that dropped: two states, and one sentence each.
   let attached = false;
-  // Whether this handle has let the terminal go.
+  // Whether this handle has let the connection go.
   let released = false;
+  // The binary message whose seq frame has not arrived yet. The channel sends the bytes and *then* the seq that names
+  // them, so the pair is held here until both are in hand and the emulator is given them together — which is what makes
+  // its mark a seq whose bytes are drawn (ADR-0180).
+  let unsequenced: Uint8Array | null = null;
 
   function say(text: string): void {
     news.says(text);
@@ -1431,6 +1527,7 @@ function openTerminal(
   // The grid goes up whenever this pane knows one and has somewhere to send it: the report a pane makes before its
   // socket has opened is the one the socket's own `open` repeats.
   function report(): void {
+    const grid = kept.grid;
     if (grid === null || socket === null || socket.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -1474,26 +1571,17 @@ function openTerminal(
     if (released) {
       return;
     }
-    // A reconnect starts the emulator over, because the replay is the session's whole record.
-    pane?.dispose();
-    box.replaceChildren();
-    pane = openPane(box);
-    pane.onData((bytes) => {
-      if (socket === null || socket.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      socket.send(bytes);
-    });
-    pane.onResize((size) => {
-      grid = size;
-      report();
-    });
-
-    const connection = new WebSocket(url);
+    // **The emulator is not restarted.** A connection is the same screen asking for the rest of the record: the mark is
+    // the last seq the emulator has drawn, so the route sends what came after it and nothing before it. The pane is
+    // fitted first, because it is in a screen with a size again — this one, or a phone whose keyboard moved it.
+    kept.pane.fit();
+    const mark = kept.pane.mark();
+    const connection = new WebSocket(mark === null ? path : `${path}?since=${mark}`);
     // The terminal's bytes are binary frames, and a `Blob` would have to be read asynchronously before it could be
     // drawn in the order it arrived: `arraybuffer` is the one setting that keeps a replay's pages in their order.
     connection.binaryType = "arraybuffer";
     socket = connection;
+    unsequenced = null;
     openSockets.add(connection);
     connection.addEventListener("open", () => {
       attached = true;
@@ -1502,34 +1590,53 @@ function openTerminal(
     });
     connection.addEventListener("message", (message) => {
       const data: unknown = message.data;
-      if (typeof data === "string" || !(data instanceof ArrayBuffer) || pane === null) {
+      if (released) {
         return;
       }
-      pane.write(new Uint8Array(data));
+      if (typeof data === "string") {
+        const seq = seqOf(data);
+        if (seq !== null && unsequenced !== null) {
+          kept.pane.write(unsequenced, seq);
+          unsequenced = null;
+        }
+        return;
+      }
+      if (data instanceof ArrayBuffer) {
+        unsequenced = new Uint8Array(data);
+      }
     });
     connection.addEventListener("close", (event) => {
       openSockets.delete(connection);
       socket = null;
+      unsequenced = null;
       explain(event);
     });
   }
 
-  // A tap anywhere in the pane is a tap on the terminal, including the margins the DOM renderer's own selection layer
-  // does not cover.
-  box.addEventListener("click", () => pane?.focus());
+  // The bytes an operator types go up whenever there is a socket that will take them, and the grid is repeated on an
+  // `open` (see `report`): a keystroke typed before the upgrade finished belongs to the `open`, not to a send that would
+  // throw.
+  kept.connection = {
+    send: (bytes) => {
+      if (socket !== null && socket.readyState === WebSocket.OPEN) {
+        socket.send(bytes);
+      }
+    },
+    report,
+  };
   connect();
   return {
-    pane: () => pane,
     close: () => {
+      // The connection goes and the emulator stays: the box, the bytes in it and the mark are the page's, and a screen
+      // that kept none of them would replay the session's whole record the next time it was opened (ADR-0180).
       released = true;
+      kept.connection = null;
       if (socket !== null) {
         openSockets.delete(socket);
         socket.close();
         socket = null;
       }
-      pane?.dispose();
-      pane = null;
-      grid = null;
+      unsequenced = null;
     },
   };
 }
@@ -2119,8 +2226,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   if (app === null) {
     return;
   }
-  // The pane's handle, filled in once the box is in the document (see `drawBox`).
+  // The connection's handle, filled in once the box is in the document (see `drawBox`), and the screen the page keeps
+  // under it: an emulator that outlives this screen's connection, or this screen (ADR-0180).
   let view: TerminalView | null = null;
+  let kept: KeptScreen | null = null;
 
   const lost = make("p", "notice");
   lost.id = "stream-lost";
@@ -2145,9 +2254,9 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const boxNotice = make("p", "error box-notice");
   boxNotice.hidden = true;
   boxHead.append(boxSentence, boxDetail, boxActions, boxNotice);
-  const boxScreen = make("div", "box-screen");
-  boxScreen.id = "box-screen";
-  terminal.append(boxHead, boxScreen);
+  // The box the pane draws in is the page's and not this screen's, so it is appended by `drawBox` when a state draws:
+  // a screen that already has one finds the emulator it left, and a state with nothing to draw leaves the box out.
+  terminal.append(boxHead);
 
   // The line a pane's own sentences are written on, a sibling of the box and not a part of it, and **above** it rather
   // than under it: a close code is about the connection, and the box's header is about the session's state (ADR-0149).
@@ -2187,17 +2296,31 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
 
   // The box's screen, drawn or not. Two paths decide it — the rule's answer, and a handshake the machine refused
   // (`giveUpScreen`) — and the two writes it owns are the set that has to agree about whether there is a terminal here.
-  function showScreen(drawn: boolean): void {
-    boxScreen.hidden = !drawn;
-    terminal.classList.toggle("no-screen", !drawn);
+  // The element itself is the kept screen's, so hiding it is this screen's to write and the emulator's to survive.
+  function showScreen(present: boolean): void {
+    if (kept !== null) {
+      kept.box.hidden = !present;
+    }
+    terminal.classList.toggle("no-screen", !present);
   }
 
-  // The record goes: the emulator, the handle and the bytes in the box. A close this page causes explains nothing, so
-  // the handle's own `close` is what says the socket is not to be reported.
+  // The connection goes and the emulator stays: a session with an attached pane is never idle-stopped (ADR-0141), so a
+  // screen that stops drawing lets the socket go, and the bytes in the box are what a return does not draw again
+  // (ADR-0180). A close this page causes explains nothing, so the handle's own `close` is what says so.
   function releaseScreen(): void {
     view?.close();
     view = null;
-    boxScreen.replaceChildren();
+    showScreen(false);
+  }
+
+  // And the emulator with it, where no screen can come back to it: `deleting`, a handshake the machine refused, and the
+  // page's own unload. This is the only path that ends a kept screen's life while the page lives (ADR-0180).
+  function letGo(): void {
+    if (kept === null) {
+      return;
+    }
+    dropScreen(host, session.id);
+    kept = null;
   }
 
   // The box's one writer *for the state's answer*, and it is a reader of the state's one writer: the first paint and
@@ -2224,15 +2347,25 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     const drawing = state === "idle" || state === "running";
     const drawsRecord = ownsPane && (drawing || state === "stopped" || state === "error");
     if (!drawsRecord) {
+      // A state that draws nothing closes the connection and keeps the emulator, unless the rule says no screen can
+      // come back to it (`keepsScreen`): `starting` is the state that keeps it, which is what makes a stopped
+      // session's resume one screen rather than two replays (ADR-0154, ADR-0180).
       releaseScreen();
-    }
-    showScreen(drawsRecord);
-    if (drawsRecord && view === null) {
-      view = openTerminal(host, session.id, boxScreen, {
-        says: sayFromPane,
-        ended: endedFromPane,
-        refused: refusedFromPane,
-      });
+      if (!keepsScreen(state, kept !== null)) {
+        letGo();
+      }
+    } else {
+      if (kept === null) {
+        kept = keepScreen(host, session.id, terminal);
+      }
+      showScreen(true);
+      if (view === null) {
+        view = openTerminal(host, session.id, kept, {
+          says: sayFromPane,
+          ended: endedFromPane,
+          refused: refusedFromPane,
+        });
+      }
     }
     // The box's sentence is the state's own, so the pane's sentence about the same fact is not a second one.
     if (ownsPane && text.sentence !== null && noticeEnded) {
@@ -2276,10 +2409,11 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   }
 
   // The box's screen after a refusal: the machine has no terminal for this session at all, so the box gives the
-  // emulator back rather than drawing an empty screen under nothing.
+  // emulator back rather than drawing an empty screen under nothing. `letGo` is the one path that ends a kept screen's
+  // life while the page lives (ADR-0180).
   function giveUpScreen(): void {
     releaseScreen();
-    showScreen(false);
+    letGo();
   }
 
   // The box's Resume: the row's own request, shared with the list (see `postResume`). The 202 carries the row now
@@ -2472,9 +2606,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // The gesture listens on the document, because the edge it starts at is the viewport's and this screen's box is a
   // centred column with the page's padding around it (ADR-0153).
   onBackSwipe(document, () => location.assign("/"));
-  // And the other gesture, on the box rather than the document: a drag in the pane becomes the notches a wheel would
-  // have sent, and the pane — not this screen — decides what a notch means (ADR-0159).
-  onTouchScroll(boxScreen, (ticks) => view?.pane()?.wheel(ticks));
+  // The other gesture — a drag in the pane is the notches a wheel would have sent (ADR-0159) — is registered by
+  // `keepScreen`, with the element it belongs to: the box outlives this screen, and a listener per screen on one
+  // element would turn one drag into a notch for every visit.
+  //
   // The box is decided here rather than with the nodes: a box that is not in the document has no size, and the grid is
   // what a size is divided by.
   drawBox(session.status, session.status_reason, session.status_fetch ?? null);
@@ -2646,8 +2781,10 @@ async function show(): Promise<void> {
   await home(health.value);
 }
 
-// Navigating away ends the streams: the server counts them, and a source the page forgets would keep one open until
-// the browser decides to drop it.
+// Navigating away ends the streams and the panes: the server counts both, and a source or a socket the page forgets
+// would keep one open until the browser decides to drop it. The kept emulators go with them — a page that is being
+// unloaded keeps nothing, and a reload is the one case the keeping deliberately does not cover: it has no emulator, so
+// its pane replays from the session's first chunk (ADR-0180).
 window.addEventListener("beforeunload", () => {
   for (const source of openSources) {
     source.close();
@@ -2657,6 +2794,11 @@ window.addEventListener("beforeunload", () => {
     socket.close();
   }
   openSockets.clear();
+  for (const kept of keptScreens.values()) {
+    kept.connection = null;
+    kept.pane.dispose();
+  }
+  keptScreens.clear();
 });
 
 // A page is an app to a browser when a worker with a `fetch` handler claims its scope, and until then a phone's

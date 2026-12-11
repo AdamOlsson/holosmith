@@ -140,6 +140,35 @@ export type PaneText = {
   drain: string | null;
 };
 
+// ---- the box's emulator outlives its connection (ADR-0180) ------------------------------------
+//
+// A screen that keeps its emulator keeps the only thing that can say what a session's terminal has drawn: a terminal's
+// state is not reconstructible from less than its bytes (ADR-0140), so a pane that is thrown away with its screen is a
+// pane whose whole record is replayed the next time somebody looks. The socket is a different question and has a
+// different answer — `sweeper` never stops a session with an attached pane (ADR-0141), so the connection goes with the
+// screen and the emulator stays.
+
+/**
+ * Whether the screen's box keeps the emulator the page already has for this session.
+ *
+ * **The rule is "while the screen may draw it again".** `idle`, `running`, `stopped` and `error` are the four states
+ * whose box draws something — the first two a live terminal, the last two its record (ADR-0145) — and `starting` is
+ * kept *across* because every state it can move to is one of those four. `deleting` is the one state that lets go: the
+ * record of a deleted session is not a screen anything comes back to.
+ *
+ * Keeping it across `starting` is what makes a stopped session's resume one screen rather than two replays: entering
+ * one draws the record, the automatic resume moves the row to `starting`, and the terminal that comes back at `idle` is
+ * a new pty whose bytes are drawn *after* the screen in the box instead of replayed from the session's first chunk
+ * (ADR-0154, ADR-0180). A resumed terminal is a new pi on the alternate buffer, so it clears the buffer and repaints —
+ * the pane's own grid report is what makes it — and what the kept screen held is never the last thing the operator sees.
+ *
+ * `kept` is whether the page holds an emulator keyed to this host and this session id. A screen with none has nothing
+ * to keep and opens one either way.
+ */
+export function keepsScreen(state: SessionState, kept: boolean): boolean {
+  return kept && state !== "deleting";
+}
+
 export function paneText(facts: {
   status: SessionState;
   reason: string | null;

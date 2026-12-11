@@ -65,6 +65,7 @@ import {
   hostLabel,
   isAwayCode,
   isLocalRow,
+  keepsScreen,
   mergeBlocked,
   mergedNotice,
   ownLabel,
@@ -180,6 +181,30 @@ test("every other reason is the caller's to show, so no sentence is invented for
     "pi_exit",
   ]) {
     assert.equal(stoppedNotice(reason), null, String(reason));
+  }
+});
+
+// ---- the box's emulator outlives its connection (ADR-0180) -----------------------------------
+//
+// The socket goes with a screen that stops drawing and the emulator stays, because a pane thrown away is a pane whose
+// whole record is replayed the next time somebody looks (ADR-0140). The rule is one function of the state and of
+// whether the page holds an emulator for this session, and these are its cases: the six states, the two answers of
+// `kept`, and the one state that lets go.
+
+test("the box keeps its emulator while the screen may draw it again", () => {
+  // Four states draw — a live terminal, or the record under a sentence (ADR-0145) — and `starting` is kept across
+  // because every state it can move to is one of those four. What that buys is the stop -> resume path: the record is
+  // drawn once on entry, the resume moves the row to `starting`, and the terminal that comes back at `idle` draws its
+  // own bytes after the screen instead of replaying the session's first chunk into a fresh emulator.
+  for (const state of ["idle", "running", "stopped", "error", "starting"] as SessionState[]) {
+    assert.equal(keepsScreen(state, true), true, `${state} let go of a screen a later state draws`);
+  }
+  // `deleting` is the one state with no screen after it: the record of a deleted session is not one to come back to.
+  assert.equal(keepsScreen("deleting", true), false);
+  // A screen with no emulator has nothing to keep, whatever the state says: this is the answer to "is there one to put
+  // back", not to "should there be one".
+  for (const state of ["starting", "idle", "running", "stopped", "error", "deleting"] as SessionState[]) {
+    assert.equal(keepsScreen(state, false), false, state);
   }
 });
 

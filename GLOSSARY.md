@@ -665,8 +665,12 @@ launch inside its container. Closing a pane writes nothing — not the row's `la
 event — so what survives a reload is the session, its container, its pty and the agent's work in it, and a reloaded
 pane is a new connection to the same terminal whose screen it is sent from its first byte: the connection opens on the
 **replay** of the session's **recording** (ADR-0140), and a terminal that has already ended is replayed in full and
-then closed. That is scoped by the launch: a pane is answered while this process holds one, so a session a restart
-forgot — an `error` row, which the reconcile leaves alone — keeps its recording and answers `409 no_terminal` until a
+then closed. **The page keeps the emulator across a connection, not the connection** (ADR-0180): a session with an
+attached pane is never idle-stopped, so the socket goes and the screen stays, and the next connection asks for what
+came after the last seq the pane has drawn — its **mark** — instead of for the record's first chunk. A page that holds
+no emulator, which is every page load, still replays from there. That is scoped by the launch: a pane is
+answered while this process holds one, so a session a restart forgot — an `error` row, which the
+reconcile leaves alone — keeps its recording and answers `409 no_terminal` until a
 resume gives it a terminal again. A pane also reports the **grid** it is showing the terminal in, as its one text
 message, and the smallest attached pane's grid is what every pane writes (ADR-0139). Its machine names are
 `agent::Terminal`, `agent::Output`, `http::MAX_MESSAGE`, `http::terminal::replay` and `AppState::panes`; its browser half
@@ -678,12 +682,25 @@ for the transport, not for the thing an operator opens)
 **Terminal channel**:
 The WebSocket a **pane** is: the one channel a session's terminal's two directions travel on, and the reason the event
 stream plus a `POST` could not be it (ADR-0138). It carries the terminal's bytes as binary messages, and a **text**
-message is the channel's one control frame: the pane's **grid** as `{"cols": …, "rows": …}` (ADR-0139). A text
-message that is not that object is refused with one sentence and a close, because a frame must not be guessed out of a
-stream of keystrokes. Its handshake is checked once, by Origin, because a WebSocket is not protected by CORS and a
-browser cannot put the client header on one; the bytes after it are not re-checked. Its inbound bound is one name, and
-a pane that falls behind the terminal's bounded fan-out is closed with a reason naming the loss rather than given a gap.
+message is one of the channel's two frames, one per direction: a pane's **grid** upward as `{"cols": …, "rows": …}`
+(ADR-0139), and a **mark** downward as `{"seq": n}`, naming the seq the bytes before it carried (ADR-0180). A text
+message *up* that is not the grid is refused with one sentence and a close, because a frame must not be guessed out of
+a stream of keystrokes; a text message down that is not a seq is ignored, because it names bytes the page already has
+and a seq invented out of it would be a screen quietly missing bytes. Its handshake is checked once, by Origin, because
+a WebSocket is not protected by CORS and a browser cannot put the client header on one; the bytes after it are not
+re-checked. Its inbound bound is one name, and a pane that falls behind the terminal's bounded fan-out is closed with a
+reason naming the loss rather than given a gap.
 _Avoid_: Terminal stream (that is the **stream**'s word, and it is SSE), pty channel, socket protocol
+
+**Mark**:
+The highest seq of a session's **recording** a **pane** has *drawn*, which is the only point a connection may resume
+from, and it goes up the channel's own query: `GET /api/sessions/{id}/terminal?since=<mark>` reads the record from
+there, so a screen the page has kept is not repainted from the session's first chunk (ADR-0180). It is a seq and never
+a count of bytes, `null` before the pane has drawn anything — which is the whole record — and it moves only when the
+emulator's own write callback fires, because "handed over" is not "drawn": a mark naming queued bytes would make the
+next replay skip them. Its machine names are `http::terminal::resume_point`, `web/src/terminal.ts`'s `mark` and the
+`{"seq": n}` frame.
+_Avoid_: Offset, cursor position, scroll position, `since` as a time (it is a seq, and there is no clock in it)
 
 **Grid**:
 How many columns and rows a **terminal** draws for, which is what the pty's `TIOCSWINSZ` is set to and what pi lays its
@@ -775,8 +792,8 @@ The HTTP response at `GET /api/sessions/:id/events`: one session's committed eve
 _Avoid_: Event stream, connection, feed, socket
 
 **Last-Event-ID**:
-The request header a reconnecting client sends: the last SSE `id` it received, which is a seq. The replay starts at that seq plus one; absent or unusable, it starts at the beginning of the log, which a session's whole record fits.
-_Avoid_: Cursor, offset, resume token, since
+The request header a reconnecting client sends: the last SSE `id` it received, which is a seq. The replay starts at that seq plus one; absent or unusable, it starts at the beginning of the log, which a session's whole record fits. It is the **stream**'s resume point and not a **pane**'s: this one is a header the browser puts on the SSE request, while a pane names its **mark** in the **terminal channel**'s own query, `?since=<mark>` (ADR-0180) — two resume points, two mechanisms, and neither is the other's spelling.
+_Avoid_: Cursor, offset, resume token, since (that word is the pane's query, and this header is the stream's)
 
 **Stream registry**:
 The per-session record of open streams that `AppState` carries: how many are open, one close signal each, and — for a

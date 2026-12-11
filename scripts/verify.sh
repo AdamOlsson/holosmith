@@ -1596,12 +1596,14 @@ PI
 # test-side rather than as a dev-dependency, ADR-0138).
 #
 # A pane is one WebSocket per pane of one session: a **binary** message down is bytes the pty receives, a binary
-# message up is bytes it drew, and a **text** message is the pane's grid (ADR-0139). Client frames are masked and
-# server frames are not, as the protocol says; a close frame is read as the pane's end rather than as bytes.
+# message up is bytes it drew, and a **text** message is a frame — the pane's grid upward (ADR-0139), and downward the
+# `{"seq": n}` that names the bytes before it (ADR-0180). Client frames are masked and server frames are not, as the
+# protocol says; a close frame is read as the pane's end rather than as bytes.
 pane_client() {
   cat >"$WORK/pane.py" <<'PYPANE'
 """One pane, spoken by hand: the framing `case_terminal_pane` measures a session's terminal through."""
 import base64
+import json
 import os
 import socket
 import struct
@@ -1624,12 +1626,16 @@ class Refused(Exception):
 class Pane:
     """One connection to one session's terminal, and the grid it reports."""
 
-    def __init__(self, port, session, origin):
+    def __init__(self, port, session, origin, since=None):
         key = base64.b64encode(os.urandom(16)).decode()
         self.socket = socket.create_connection(("127.0.0.1", port), timeout=20.0)
         self.buffer = b""
+        # The seqs the frames named, in order: the record's own marks, so a pane can resume from the last one it drew.
+        self.marks = []
+        # A pane that has drawn some of the record asks for the rest rather than for the table again (ADR-0180).
+        resume = "" if since is None else "?since=%d" % since
         self.socket.sendall((
-            f"GET /api/sessions/{session}/terminal HTTP/1.1\r\n"
+            f"GET /api/sessions/{session}/terminal{resume} HTTP/1.1\r\n"
             f"Host: 127.0.0.1:{port}\r\n"
             f"Origin: {origin}\r\n"
             "Upgrade: websocket\r\n"
@@ -1692,6 +1698,10 @@ class Pane:
         reason, which is how a pane is ended when the session's terminal has ended (ADR-0140).
         """
         drawn, close, held, held_opcode = b"", None, b"", None
+        # The bytes that satisfied `until` are half a pair: every binary frame down is followed by the `{"seq": n}`
+        # frame naming it, so stopping on the bytes would leave that frame in the socket and `marks` a seq behind what
+        # the pane was handed. The reader therefore stops on the frame, not on the message before it.
+        pair_awaited = False
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.socket.settimeout(max(0.05, deadline - time.monotonic()))
@@ -1719,10 +1729,17 @@ class Pane:
             if opcode == CLOSE:
                 close = payload
                 break
+            if opcode == TEXT:
+                # The seq frame that names the bytes sent before it: the mark a resume is read from (ADR-0180). It is
+                # recorded rather than accumulated, because this method's subject is what the terminal drew.
+                self.marks.append(int(json.loads(payload.decode())["seq"]))
+                if pair_awaited:
+                    break
+                continue
             if opcode == BINARY:
                 drawn += payload
                 if until is not None and until in drawn:
-                    break
+                    pair_awaited = True
         return drawn, close
 
     def settle(self, quiet=0.6):
@@ -1760,7 +1777,7 @@ PYPANE
 }
 
 # A session's terminal, driven from the artifact at the pane's own channel: a real container on this machine's
-# daemon, a pty inside it, and bytes both ways (ADR-0138, ADR-0144). Five groups of fact, and each is read back from
+# daemon, a pty inside it, and bytes both ways (ADR-0138, ADR-0144). Six groups of fact, and each is read back from
 # **the terminal** rather than from Holosmith's own bookkeeping:
 #
 # - **both directions, on one pane.** A known string typed at the pane comes back in what the terminal drew — the
@@ -1770,6 +1787,8 @@ PYPANE
 #   is the kernel's winsize for that pty;
 # - **a replay**: the pane closes, a new one opens, and the marker written before the reconnect is in the bytes the
 #   new pane is handed, because a pane opens on the session's whole recorded screen (ADR-0140);
+# - **a resume**: a pane that names the last seq it drew is handed only what the terminal drew after it, and the frame
+#   that names what it does draw moves its mark past the one it asked from (ADR-0180);
 # - **two panes at two widths**: the session's grid is the per-dimension minimum over the panes that reported
 #   (ADR-0139), so the wider pane writes the narrower grid and both still see one terminal — what the narrow pane
 #   types, the wide one reads — and when the narrow one leaves the survivor gets its own grid back;
@@ -1925,12 +1944,26 @@ print("shared " + ("yes" if b"TWO-PANES-10" in shared else "no"))
 small.close()
 print("restored " + pane.size(big, expect="40 120"))
 big.close()
+# The resume: the pane above asked for the whole record and was told the seq it reached with every page; a pane that
+# names the last of those is handed what came after it and nothing before it (ADR-0180). What it must not see again
+# is the record's beginning — the launch's banner, or the marker typed at the first pane.
+resumed = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4], since=big.marks[-1])
+quiet, _ = resumed.drawn(1.0)
+print("resumed_quiet " + ("no" if b"HOLO-MARK-42" in quiet or b"the pane terminal is open" in quiet else "yes"))
+resumed.type("echo RESUMED-$((3+4))\n")
+after, _ = resumed.drawn(20.0, until=b"RESUMED-7")
+print("resumed_next " + ("yes" if b"RESUMED-7" in after else "no"))
+print("resumed_mark " + ("yes" if resumed.marks and resumed.marks[-1] > big.marks[-1] else "no"))
+resumed.close()
 PY
     fail "$name/panes" "the reconnect and the two-pane step failed: $(cat "$WORK/pane-two.txt")"
   check "$name/replayed" yes "$(sed -n 's/^replayed //p' "$WORK/pane-two.txt")"
   check "$name/smallest" "12 40" "$(sed -n 's/^smallest //p' "$WORK/pane-two.txt")"
   check "$name/shared" yes "$(sed -n 's/^shared //p' "$WORK/pane-two.txt")"
   check "$name/restored" "40 120" "$(sed -n 's/^restored //p' "$WORK/pane-two.txt")"
+  check "$name/resumed_quiet" yes "$(sed -n 's/^resumed_quiet //p' "$WORK/pane-two.txt")"
+  check "$name/resumed_next" yes "$(sed -n 's/^resumed_next //p' "$WORK/pane-two.txt")"
+  check "$name/resumed_mark" yes "$(sed -n 's/^resumed_mark //p' "$WORK/pane-two.txt")"
 
   # ---- the empty states: a stopped session's pane, and the pane `resume` gives back --------------------------------
   # A second create at the cap of one evicts the first, which is the one request in the API that stops a session: its

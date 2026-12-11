@@ -83,6 +83,21 @@ pty, and the sentence says what could not produce it.
 Everything else the case touches — the row's status and reason, the container's absence — is this gate's ordinary
 `wait_for_*` and `docker inspect`, and is named as such rather than counted as a terminal fact.
 
+**Amended by ADR-0180:** it is six panes, and three of the assertions are new. D1's heading and D2's first sentence
+say five; the panes are `one`, `big`, `small`, `resumed`, `ended` and `again`, and the fourth is the one opened at
+`?since=<mark>`, where the mark is the last seq `big`'s frames named. The three the list above does not have, and the
+sentence each one says:
+
+- **`resumed_quiet`** — a pane opened at `?since=<mark>` is handed the record's **remainder** and not its beginning:
+  the launch's banner and the first pane's marker are absent from what it is sent before it says anything. A replay
+  delivers both in its first page, which is what makes this the assertion that tells a resume from a replay.
+- **`resumed_next`** — the bytes that pane types come back through the new pty: `RESUMED-7`, computed by the shell the
+  input reached. A resume that answered with a stream and left no terminal behind would not produce it.
+- **`resumed_mark`** — the frame after those bytes names a seq **above** the one the pane asked from. So the mark
+  moves with what is drawn, which is the whole of what a connection may resume from (ADR-0180 D2).
+
+The `resumed` in the list above is the other fact and keeps its name: it is `POST /resume`, not a resume from a mark.
+
 ## D3 — what it cannot measure, by name
 
 - **A browser.** No emulator is in this case, so "the screen" is nobody's measurement here: the case proves the bytes
