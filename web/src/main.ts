@@ -1148,8 +1148,9 @@ function updateScreen(
   pressRow.append(press, help, status);
 
   // The ending's own block, and the run's lines: one text node each in a `<pre>` — a build's output is text and never
-  // markup — and the detail block keeps its own newlines, because its first line is the run's composed sentence and
-  // when the run failed its second is the path of the log that sentence sends the reader to.
+  // markup — and the detail block keeps its own newlines, because it is composed line by line: the gate's failing line,
+  // the run's sentence, the path of the log that sentence sends the reader to, and a refusal's repair block, which is
+  // the issue a session would start from or the one command this machine can run (ADR-0175).
   const detail = make("p", "update-detail");
   detail.hidden = true;
   const note = make("p", "screen-note", UPDATE_NOTE);

@@ -12,13 +12,14 @@
 // The screen exists for **one wait**: a press is not a request that answers, it is a job whose progress is a log file,
 // so the page's work is making that wait legible — the candidate the button would send, one status line, the run's own
 // last lines while it runs, and the run's `detail` when it ends. The log is **one run's** (`update.rs`'s `truncate:`):
-// a finished run's lines are not drawn at all — its `detail`, and the log's path when it failed, are — and a fresh
-// visit to a machine with no job under way shows none.
+// a finished run's lines are not drawn at all — its `detail`, the log's path when it failed, and the repair a refusal
+// carries are — and a fresh visit to a machine with no job under way shows none.
 //
 // Two things are **not** here: the checkout's own refusal sentences (`candidate::Refusal`'s, which the route answers
 // with and which a press would answer with — one spelling of "why there is no candidate", and its repair is a
 // command the operator runs on the machine) and the report's shape (`scripts/deploy.sh --report`, which the route
-// relays as the file's own bytes).
+// relays as the file's own bytes). The report's `gate.repair` is read here only to *say* what it says — who can repair
+// the refusal and, when the machine can, the one command — and nothing here files, runs or builds anything (ADR-0175).
 //
 // No state, no I/O, no DOM.
 
@@ -53,20 +54,32 @@ export type CandidateFacts =
   | { found: false; code: string; sentence: string };
 
 // One job, as `GET /api/update` answers it: the report file's own object plus the log's last lines. Only the fields
-// this screen draws are declared — the report has more (`candidate`, `artifact`, `steps` and the rest of `gate`), and a
-// type that named them would be a second spelling of a shape the file owns. The one field of `gate` that is here is
-// `failure`: the gate's own red line — the assertion, or the test whose block panicked — which `scripts/deploy.sh`
-// copies out of the gate's output into the report because it is the line a refusal's reader would otherwise open a
-// log of fourteen thousand lines to find, and draws above the status line (ADR-0166). The log keeps that line, and
-// everything else the gate printed is still the log's.
+// this screen draws are declared — the report has more (`artifact`, `steps` and the rest of `gate`), and a type that
+// named them would be a second spelling of a shape the file owns. The fields of `gate` that are here are the two the
+// screen acts on: `failure`, the gate's own red line — the assertion, or the test whose block panicked — which
+// `scripts/deploy.sh` copies out of the gate's output into the report because it is the line a refusal's reader would
+// otherwise open a log of fourteen thousand lines to find (ADR-0166); and `repair`, the refusal's class and what
+// re-runs it (ADR-0175). `candidate` is declared because the issue block below names the commit and tag a session
+// starts from. The log keeps the gate's line, and everything else the gate printed is still the log's.
 //
 // `since` is `number | null` because a report the **previous** release's job wrote carries no `since` at all: that
 // run's start is unknown to this page, and a client that defaulted it would render the previous run as this one.
+//
+// `repair` is optional for the same reason `since` is: a report an older release's job wrote has no such object, and a
+// page that required one would draw no block at all for it.
+export type Repair = {
+  class: string;
+  case: string | null;
+  replay: string | null;
+  verb: string | null;
+};
+
 export type Report = {
   state: string;
   since?: number | null;
+  candidate?: Candidate | null;
   detail: string | null;
-  gate?: { failure: string | null } | null;
+  gate?: { failure: string | null; repair?: Repair | null } | null;
   log?: { path: string; lines: string[] };
 };
 
@@ -243,6 +256,12 @@ export function failedEnding(report: Report | null): boolean {
   return statusLine(false, report)?.text === STATUS_FAILED;
 }
 
+// A field's own text, or `null` when it says nothing. The rule `failureText` and `detailText` apply to theirs, in the
+// one place the repair block's three strings share it.
+function said(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
 // The gate's failing line, as the report carries it: the case that failed and the line that says why, which
 // `scripts/deploy.sh` keeps from the gate's own output. `null` when there is none — a verified gate, a run that asked no
 // gate, and a report an older release's job wrote all answer nothing here, and nothing is drawn for them.
@@ -251,15 +270,15 @@ export function failureText(report: Report | null): string | null {
   return failure === null || failure.trim() === "" ? null : failure;
 }
 
-// What the detail block draws, top to bottom: the gate's failing line, the run's own sentence (`detailText`) and, for a
-// failure, the path of the log the status line sends the reader to. **The failure is drawn first** because it is the
-// answer to the reader's first question — which case broke — and it is one composition here rather than a second node in
-// `main.ts`, which turns this answer into text and decides nothing. The log's path is the last line, and `detail` is
-// composed, so the block never ends in a tail.
+// What the detail block draws, top to bottom: the gate's failing line, the run's own sentence (`detailText`), the path
+// of the log the status line sends the reader to, and — for a refusal that carries one — the repair block below. **The
+// failure is drawn first** because it is the answer to the reader's first question — which case broke — and it is one
+// composition here rather than a second node in `main.ts`, which turns this answer into text and decides nothing. The
+// log's path is under the sentence, and `detail` is composed, so the block never ends in a tail.
 //
 // The empty shapes, each answered rather than dropped: a failure with no `detail` draws the gate's line and the path; a
 // failure with no failure line draws its `detail` and the path, which is every report an older release's job wrote; a
-// failure whose report names no path draws what it has; and a failure with none of the three draws nothing, which is
+// failure whose report names no path draws what it has; and a failure with none of the four draws nothing, which is
 // what the block is before any run. A `live` ending and a `running` one name no path either way — one has nothing to
 // look up and the other has not ended — and the block is `white-space: pre-wrap`, so its lines stay lines.
 export function detailBlockText(report: Report | null): string | null {
@@ -267,8 +286,89 @@ export function detailBlockText(report: Report | null): string | null {
   const detail = detailText(report);
   const path = report?.log?.path ?? "";
   const log = failedEnding(report) && path.trim() !== "" ? `The run's log is ${path}` : null;
-  const parts = [failure, detail, log].filter((part): part is string => part !== null);
+  const repair = repairBlockText(report);
+  const parts = [failure, detail, log, repair].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join("\n");
+}
+
+// ---- the refusal's repair ----------------------------------------------------------------------
+//
+// A refusal's report carries an object saying **who can repair it** and, when there is one, the command that does
+// (ADR-0175). The screen's job is to say that in the operator's words and, for the one class a session repairs, to
+// hand them the issue the session would start from: the machine files nothing itself, so the app composes the block
+// and one paste is the whole of the filing.
+
+export const REPAIR_TREE_FACT =
+  "A session can repair this: file it in your project's tracker, and paste the title and body below.";
+export const REPAIR_HOST_FACT =
+  "A host repairs this, not a session: the gate could not fetch a source it pins, so running the update again when that host answers is the whole of it.";
+export const REPAIR_MACHINE_STATE =
+  "This machine repairs this, not a session: the gate could not run against the candidate tree, so this machine's own image and setup are what stopped it.";
+export const REPAIR_UNATTRIBUTED =
+  "This run cannot say who repairs this: the gate named nothing this run could act on, or answered something it could not read, so the log is still the account of what failed.";
+export const REPAIR_VERB = "Run on this machine:";
+// What running the one verb does. The report names one today — the exit-3 image rebuild — so this is a sentence about
+// that command: it is a host act, it reads the candidate's lock, and it needs the daemon the update itself needs.
+export const REPAIR_VERB_HELP =
+  "That command is a host act: it rebuilds this project's image from the candidate's lock, which takes minutes and needs this machine's Docker daemon.";
+
+// One sentence per class `scripts/deploy.sh` writes. A class this build does not know is a newer release's word, and
+// it draws no block rather than a sentence that guesses at it: `detail` still carries the ending.
+const REPAIR_SENTENCES: Record<string, string> = {
+  "tree fact": REPAIR_TREE_FACT,
+  "host fact": REPAIR_HOST_FACT,
+  "machine state": REPAIR_MACHINE_STATE,
+  unattributed: REPAIR_UNATTRIBUTED,
+};
+
+// The issue a session would start from: a title naming the candidate and the failing case, and a body carrying the
+// commit and tag, the gate's line, the replay command and the log's path. Every line is the report's own field, so the
+// block cannot disagree with the report it was drawn from; a fact the report does not carry is a line that is not
+// there, never an empty one.
+function issueBlockText(report: Report | null, repair: Repair): string {
+  const candidate = report?.candidate ?? null;
+  const name = said(repair.case);
+  const commit = candidate === null ? null : said(candidate.commit);
+  const at =
+    candidate === null || commit === null ? "" : ` at ${commit.slice(0, SHORT_CANDIDATE)} (${candidate.tag})`;
+  const title = name === null ? `update refused${at}` : `update refused${at}: ${name} failed`;
+  const body: string[] = [];
+  if (candidate !== null) {
+    body.push(`Candidate: ${candidate.commit} at ${candidate.tag}`);
+  }
+  const failure = failureText(report);
+  if (failure !== null) body.push(`Gate: ${failure}`);
+  const replay = said(repair.replay);
+  if (replay !== null) body.push(`Replay: ${replay}`);
+  const verb = said(repair.verb);
+  if (verb !== null) body.push(`Run: ${verb}`);
+  const path = said(report?.log?.path);
+  if (path !== null) body.push(`Log: ${path}`);
+  return [`Title: ${title}`, "Body:", ...body].join("\n");
+}
+
+// What a refusal says about its own repair, drawn as the detail block's last part: the class's sentence, the issue
+// block for the class a session repairs, and the one verb a machine-state refusal names, with what running it does.
+// `null` for every ending that is not a failure and for every report carrying no `repair` — a verified gate's, and a
+// report an older release's job wrote — so the block those draw is the one it drew before this existed.
+export function repairBlockText(report: Report | null): string | null {
+  const repair = report?.gate?.repair ?? null;
+  if (repair === null || !failedEnding(report)) {
+    return null;
+  }
+  const sentence = REPAIR_SENTENCES[repair.class];
+  if (sentence === undefined) {
+    return null;
+  }
+  const lines = [sentence];
+  if (repair.class === "tree fact") {
+    lines.push(issueBlockText(report, repair));
+  }
+  const verb = said(repair.verb);
+  if (verb !== null) {
+    lines.push(`${REPAIR_VERB} ${verb}`, REPAIR_VERB_HELP);
+  }
+  return lines.join("\n");
 }
 
 // What the page asks for the candidate, from the route's answer — the two halves of one value, so a refusal cannot be

@@ -72,6 +72,10 @@ line carries, and what `curl /api/update` shows, so the quote belongs there and 
 longer true of this one, so the type declares `gate.failure` and nothing else of the object — the rest is still the
 file's business.
 
+**Amended by ADR-0175 D1:** the type also declares `gate.repair`, the refusal's class and what re-runs it, for the
+same reason `gate.failure` is there — it is a field the screen acts on. The rest of the object is still the file's
+business, and a report an older release's job wrote draws no block.
+
 `detailBlockText` composes the block in one place, top to bottom: the gate's failing line, the run's sentence, and — for
 a failure that names one — the log's path. `main.ts` still draws one text node and needed no change. A `null` or blank
 failure is dropped before the join, so the block a report without one draws is byte-identical to the one it drew before

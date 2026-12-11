@@ -93,9 +93,11 @@
 # working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
 # answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
 # runs at all, every ending's `update.json` parsed by
-# python3 (seven keys, the state, the gate's six fields, the `SKIP ` count at column 0, the steps against the run's own
-# phase lines, a detail that is one sentence, and the failing line five of the arms put in that field, the last two of
-# them the replay a phase's line earns and the sentence a line naming neither a case nor a phase earns), a drain socket
+# python3 (seven keys, the state, the gate's seven fields, the `SKIP ` count at column 0, the steps against the run's own
+# phase lines, a detail that is one sentence, the failing line five of the arms put in that field, and the `repair` object
+# every gated ending earns — the class its exit code and red line decide, the case the gate named, the replay command and
+# the one verb the stale crate set names, the last two of them the replay a phase's line earns and the sentence a line
+# naming neither a case nor a phase earns), a drain socket
 # the case itself probes and then never sees a connection on
 # until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
 # never half-written, `--report` without a gate writing a repair's and a rollback's steps, and the one arm whose tree
@@ -11850,12 +11852,17 @@ SHIM
 # gate is the one thing that must not be real: a pass of `scripts/verify.sh` inside a promotion is three quarters of an
 # hour, and `case_deploy_with_gate` is where the wrapper's nine statuses and their report are measured.
 #
-# **Both arms have a green gate, and what differs is after it.** Arm 1 makes the manager's first restart start a release
-# that never answers, so the script's fixed twenty-second poll runs out, `current` goes back to the release the machine
-# had, and the run ends 1 with a report saying so; arm 2 promotes, and the `GET` that answers afterwards is the one thing
-# this case exists to measure — a `202`, a job in a session of its own, and a report written by a process the restart
-# replaced. A refused gate is `case_deploy_with_gate`'s subject, and a third spelling of it here would be one more thing
-# to keep right.
+# **Both promotions run a green gate, and what differs is after it.** Arm 1 makes the manager's first restart start a
+# release that never answers, so the script's fixed twenty-second poll runs out, `current` goes back to the release the
+# machine had, and the run ends 1 with a report saying so; arm 2 promotes, and the `GET` that answers afterwards is the
+# one thing this case exists to measure — a `202`, a job in a session of its own, and a report written by a process the
+# restart replaced. Arm 3 is the one red gate: it refuses before anything is asked of the machine, and the report it
+# leaves is where a refusal's repair is read from the route — the class, the case and the replay command, which is what
+# makes a refusal actionable on a phone (ADR-0175). `case_deploy_with_gate` is where every status and every class is
+# measured against a stand-in; what this case adds is that the object survives the route and the file.
+#
+# **Arm 4 asks a hub the same question**, because the answer has to be the server's and has to say when it is not: a hub
+# has no release tree and no daemon, so it starts nothing and answers `403 update_disabled` in the role's own words.
 #
 # **The machine's root is `$WORK` and not the checkout.** A promotion's drain socket is `<--root>/data/run/drain.sock` —
 # `serve` binds it and the script dials `--admin-dir <data>/run` from its own root — and `AF_UNIX` caps a name at 107
@@ -11886,7 +11893,7 @@ case_web_update() {
   local serve_log="$root/serve.log" pid_file="$root/serve.pid" broken="$root/break"
   local recorder="$root/gate.argv"
   local version tag port session commit report_state live_version uptime pressed_at now
-  local accepted report_since
+  local accepted report_since hub_port hub_data server_port
 
   # The guards, before anything is written: a machine without one of these cannot measure what this case is about, and a
   # `SKIP` that left a tree behind would be the next run's problem.
@@ -11942,8 +11949,10 @@ install -m 0755 "$artifact" "$candidate"
 SHIM
   chmod 0755 "$source/scripts/build.sh"
   # The gate's stand-in: it records how it was called — the argv, the working directory and the image variable — and
-  # exits 0, which is the one ending both arms need. The recorder is **outside** the tree, so a gate run cannot leave it
-  # dirty for the `candidate::resolve` the route runs before the press and the script asks again in its own gate phase.
+  # exits 0, which is the ending the two promotion arms need. `<root>/red` is arm 3's injection: while it is there the
+  # gate prints a real `FAIL <case>/<assertion>` line with its detail under it and exits 1, so the refusal's report is
+  # the one a red gate leaves. The recorder is **outside** the tree, so a gate run cannot leave it dirty for the
+  # `candidate::resolve` the route runs before the press and the script asks again in its own gate phase.
   # `args []` is the fact that the promotion hands the gate no argument at all — never a `--no-build`, and never a path
   # it decided instead of the wrapper.
   cat >"$source/scripts/verify-in-container.sh" <<SHIM
@@ -11953,10 +11962,32 @@ SHIM
   printf 'args [%s]\n' "\$*"
   printf 'cwd %s\n' "\$PWD"
 } >>"$recorder"
-printf 'case_fixture: the gate is this stand-in, and both arms here are green ones\n'
+if [ -f "$root/red" ]; then
+  printf 'FAIL case_fixture/exit\n'
+  printf "     expected '0', got '1'\n"
+  exit 1
+fi
+printf 'case_fixture: the gate is this stand-in, and the promotions here are green ones\n'
 exit 0
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
+  # The candidate tree's **vocabulary**, which is the only thing `gate_replay` asks it: `--list` prints the `<phase>
+  # <case>` lines the gate prints and the phase refusal gives the same answer the real gate does, so the replay a red
+  # line earns is derived here exactly as it is on an operator's checkout. Both answer before a run exists and need no
+  # toolchain.
+  cat >"$source/scripts/verify.sh" <<SHIM
+#!/bin/sh
+case "\$1" in
+  --list) printf '%s\n' 'serve case_fixture' ;;
+  --phase)
+    printf 'verify.sh: no phase named %s\n' "\$2" >&2
+    printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
+      'fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve' >&2
+    exit 2
+    ;;
+esac
+SHIM
+  chmod 0755 "$source/scripts/verify.sh"
   # `dist/` and `target/` are ignored, so the artifact a real gate's build phase leaves there cannot make the tree dirty
   # — ADR-0110 D3's precondition, read from the other side. The candidate above is that artifact, hand-made.
   printf 'dist/\ntarget/\n' >"$source/.gitignore"
@@ -12311,6 +12342,107 @@ SHIM
   check "$name/gate/args" 2 "$(grep -Fxc 'args []' "$recorder" || true)"
   check "$name/gate/image" 2 "$(grep -Fxc 'image <unset>' "$recorder" || true)"
   check "$name/gate/cwd" 2 "$(grep -Fxc "cwd $source" "$recorder" || true)"
+  # The report of a **verified** gate offers no repair: the field is the file's `null`, so a screen drawing a block
+  # from it offers work nobody owes (ADR-0175). This is the control for arm 3's object.
+  grep -qF '"repair":null' "$WORK/responses/${name}_report_b.body" ||
+    fail "$name/report_b/repair" "a verified gate's report offers a repair: $(cat "$WORK/responses/${name}_report_b.body")"
+  assertions=$((assertions + 1))
+
+  # ---- 3. a red gate: the refusal's repair comes back out of the route ---------------------------------------
+  #
+  # A gate that exits 1 having printed a real `FAIL <case>/<assertion>` line, which is the shape the gate has on a
+  # machine where a case broke. Nothing after it runs, so the machine is untouched — no drain, no switch — and the
+  # report is where a phone reads what to do: the class, the case and the command that re-runs it, which
+  # `scripts/deploy.sh` derives from the same line `detail` quotes (ADR-0175). The vocabulary `gate_replay` asks of the
+  # candidate tree is the fixture's stand-in `scripts/verify.sh`, so the command is the one a real checkout would print.
+  : >"$root/red"
+  fetch_body "${name}_press_c" POST /api/update "{\"commit\":\"$commit\"}" \
+    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" || fail "$name/press_c" "POST /api/update did not answer"
+  expect_status "${name}_press_c" "$(answer "${name}_press_c")" 202
+  accepted="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_press_c.body")"
+  [ -n "$accepted" ] || fail "$name/press_c/since" "the acceptance carries no `since`: $(cat "$WORK/responses/${name}_press_c.body")"
+  report_state=""
+  for _ in $(seq 1 1200); do
+    report_state=""
+    if fetch "${name}_report_c" GET /api/update "Host: 127.0.0.1:$port"; then
+      report_state="$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$WORK/responses/${name}_report_c.body")"
+      report_since="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_report_c.body")"
+      if [ -z "$report_since" ] || [ "$report_since" -lt "$accepted" ]; then
+        report_state=""
+      fi
+    fi
+    case "$report_state" in
+      running|"") sleep 0.25 ;;
+      *) break ;;
+    esac
+  done
+  rm -f "$root/red"
+  check "$name/refused/state" "refused" "$report_state"
+  # The object, compared as one value and not as a serialization: the route relays the report through `serde_json`'s
+  # `Value`, which orders an object's keys, and asserting that order would measure the relay (arm 1's comment says the
+  # same about the steps). What is asserted is the field set and the three facts a session would start from.
+  python3 - "$WORK/responses/${name}_report_c.body" "$source" <<'PY' || fail "$name/refused/repair" "the refusal's report does not carry the repair its gate named: $(cat "$WORK/responses/${name}_report_c.body")"
+import json, sys
+
+report = json.load(open(sys.argv[1]))
+source = sys.argv[2]
+want = {
+    "class": "tree fact",
+    "case": "case_fixture",
+    "replay": "cd '%s' && scripts/verify-in-container.sh --case case_fixture" % source,
+    "verb": None,
+}
+sys.exit(0 if report["gate"]["repair"] == want else 1)
+PY
+  assertions=$((assertions + 1))
+  # The line the class was derived from is the report's own, and the sentence a phone polls quotes it and names the
+  # command beside it — the two readers of one derivation.
+  grep -qF "The gate's own line is: FAIL case_fixture/exit expected '0', got '1'" "$WORK/responses/${name}_report_c.body" ||
+    fail "$name/refused/failure" "the report does not quote the gate's own line: $(cat "$WORK/responses/${name}_report_c.body")"
+  assertions=$((assertions + 1))
+  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_fixture" \
+    "$WORK/responses/${name}_report_c.body" ||
+    fail "$name/refused/replay" "the refusal's sentence does not name the replay: $(cat "$WORK/responses/${name}_report_c.body")"
+  assertions=$((assertions + 1))
+  # A refusal at the gate asks the machine nothing: the release the promotion made live is still the live one.
+  check "$name/refused/current" "releases/$tag" "$(readlink "$machine/current")"
+
+  kill "$extra_pid" 2>/dev/null || true
+  extra_pid=""
+
+  # ---- 4. a hub: the answer is its own, and there is no report to draw a block from ---------------------------
+  #
+  # A hub has no release tree and no daemon, so it starts no promotion of its own: `403 update_disabled` in the role's
+  # sentence, which the app draws as `UPDATE_HUB` and never as a repair block — a hub has no report for one to be drawn
+  # from (ADR-0175). It is a boot of its own because the role is the machine's, and it is the last thing here because
+  # the server arm's listener is already stopped.
+  hub_port="$(free_port)" || fail "$name/hub/port" "could not ask the kernel for a port"
+  hub_data="$root/hub"
+  # `fetch_body` talks to `$port`, so the arm that boots a second machine has to point it at that machine: `$port` is
+  # still the server's, and that listener was stopped when arm 3 ended. The server's port goes back after the press.
+  server_port="$port"
+  port="$hub_port"
+  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\ndata_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\n[update]\nenabled = true\nsource = "%s"\n' \
+    "$owner" "$hub_port" "$hub_port" "$projects" "$hub_data" "$source" >"$root/hub.toml"
+  chmod 0644 "$root/hub.toml"
+  HOLOSMITH_ROOT="$machine" PATH="$bin:$PATH" "$artifact" serve --config "$root/hub.toml" \
+    --admin-dir "$hub_data/run" >>"$serve_log" 2>&1 &
+  extra_pid=$!
+  for _ in $(seq 1 200); do
+    (exec 3<>/dev/tcp/127.0.0.1/"$hub_port") 2>/dev/null && break
+    kill -0 "$extra_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  fetch_body "${name}_hub_press" POST /api/update "{\"commit\":\"$commit\"}" \
+    "Host: 127.0.0.1:$hub_port" "Origin: http://127.0.0.1:$hub_port" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" || fail "$name/hub/press" "POST /api/update did not answer on a hub"
+  expect_status "${name}_hub_press" "$(answer "${name}_hub_press")" 403
+  port="$server_port"
+  case "$(cat "$WORK/responses/${name}_hub_press.body")" in
+    *'"code":"update_disabled"'*'"message":"this machine'*'role is `hub`'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/hub/press/code" "a hub does not answer a press as a hub: $(cat "$WORK/responses/${name}_hub_press.body")" ;;
+  esac
 
   kill "$extra_pid" 2>/dev/null || true
   extra_pid=""
@@ -14211,7 +14343,7 @@ DRIVER
 # `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
 # value that was there. Its body is a second file, `<machine>/gate.body`, so the three arms whose subject is the *line*
 # the gate printed are the same stand-in printing something else. Every arm's report is parsed by python3: the seven keys,
-# the state, `since`, the gate's own six fields — `failure` among them, the field a refused promotion names its case in
+# the state, `since`, the gate's own seven fields — `failure` among them, the field a refused promotion names its case in
 # (ADR-0166) — the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one
 # `SKIPPED:` that must not count, so pass.rs's marker rule is measured through the report), the steps against the phase
 # lines the run printed, and the detail as a sentence or `null`.
@@ -14226,6 +14358,7 @@ case_deploy_with_gate() {
   local name=case_deploy_with_gate root
   local machine source tree config recorder codefile bodyfile drainlog drain_socket
   local report repair_report port digest watcher arm_path seen
+  local label code ending run_exit state repair repair_verb
   local -a gate_args
   root="$WORK/$name"
   machine="$root/machine"
@@ -14289,7 +14422,7 @@ code=0
 exit "\$code"
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
-  # The candidate tree's **vocabulary**, which is the only thing `gate_replay_clause` asks it: `--list` prints the
+  # The candidate tree's **vocabulary**, which is the only thing `gate_replay` asks it: `--list` prints the
   # `<phase> <case>` lines the gate prints, and the phase refusal prints the thirteen in the gate's own sentence. Both
   # answer before a run exists and need no toolchain, so a stand-in this small is the right size — the arms below are
   # about the clause a red line earns, not about the gate.
@@ -14356,10 +14489,11 @@ while True:
     conn.sendall(b"result: drained\n")
     conn.close()
 PY
-  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's six fields,
+  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's seven fields,
   # the steps as `step ending` pairs and the detail as a sentence or `null`. `gate.failure` is printed as `null` or as
-  # `text:` and the gate's own line, so an arm can name the line it made the gate print. A file that is not one object
-  # is this program's raised exception, which is the arm's own failure line.
+  # `text:` and the gate's own line, so an arm can name the line it made the gate print, and `gate.repair` as `null` or as
+  # the class it earned with its three fields beside it (ADR-0175). A file that is not one object is this program's
+  # raised exception, which is the arm's own failure line.
   cat >"$machine/read_report.py" <<'PY'
 import json, sys
 
@@ -14379,6 +14513,11 @@ else:
     print("gate.ending=" + gate["ending"])
     print("gate.skips=%d" % gate["skips"])
     print("gate.failure=" + ("null" if gate["failure"] is None else "text:" + gate["failure"]))
+    repair = gate["repair"]
+    print("gate.repair=" + ("null" if repair is None else repair["class"]))
+    if repair is not None:
+        for field in ("case", "replay", "verb"):
+            print("gate.repair.%s=%s" % (field, "null" if repair[field] is None else repair[field]))
 for key in ("candidate", "artifact"):
     value = report[key]
     print("%s=%s" % (key, "null" if value is None else ",".join(sorted(value.keys()))))
@@ -14490,7 +14629,7 @@ PY
       check "$name/$label/gate" null "$(fact "$facts" gate)"
       return 0
     fi
-    check "$name/$label/gate/keys" "command,ending,exit_code,failure,image,skips" "$(fact "$facts" gate.keys)"
+    check "$name/$label/gate/keys" "command,ending,exit_code,failure,image,repair,skips" "$(fact "$facts" gate.keys)"
     check "$name/$label/gate/command" "$source/scripts/verify-in-container.sh" "$(fact "$facts" gate.command)"
     check "$name/$label/gate/exit" "$exit_code" "$(fact "$facts" gate.exit_code)"
     check "$name/$label/gate/ending" "$ending" "$(fact "$facts" gate.ending)"
@@ -14510,6 +14649,21 @@ PY
         esac
         ;;
     esac
+  }
+  # assert_repair <label> <path> <class|null> [<case>] [<replay>] [<verb>]: the refusal's repair object, which the
+  # script derives from the ending, the exit code and the red line (ADR-0175). `null` is a gate that verified, and the
+  # three fields are `null` unless the class named one — a `tree fact`'s case and command, a `machine state`'s verb.
+  assert_repair() {
+    local label="$1" path="$2" class="$3" facts
+    facts="$(python3 "$machine/read_report.py" "$path" 2>&1)" ||
+      fail "$name/$label/repair/json" "the report is not one JSON object of the update's shape: $facts"
+    check "$name/$label/repair" "$class" "$(fact "$facts" gate.repair)"
+    if [ "$class" = null ]; then
+      return 0
+    fi
+    check "$name/$label/repair/case" "${4-null}" "$(fact "$facts" gate.repair.case)"
+    check "$name/$label/repair/replay" "${5-null}" "$(fact "$facts" gate.repair.replay)"
+    check "$name/$label/repair/verb" "${6-null}" "$(fact "$facts" gate.repair.verb)"
   }
 
   gate_args=(--root "$tree" --config "$config" --binary "$artifact" --role hub --wait 10s --with-gate --report "$report")
@@ -14554,10 +14708,12 @@ PY
 
   # ---- 3. every status but 0, one file apart ----------------------------------------------------------
   #
-  # Each row is the gate's status, the word it reads as, the run's own exit code and the state the report has to carry;
-  # 0 is the green arm below, so this table and that one are the wrapper's whole header. The sentence each row's line
-  # carries is `pass.rs`'s map in another language, so a row is a fact about both.
-  while IFS='|' read -r label code ending run_exit state; do
+  # Each row is the gate's status, the word it reads as, the run's own exit code, the state the report has to carry, the
+  # repair class that status earns and the one verb the stale crate set names — 0 is the green arm below, so this table
+  # and that one are the wrapper's whole header. The sentence each row's line carries is `pass.rs`'s map in another
+  # language, so a row is a fact about both; the class is the same map's answer to *who* repairs it (ADR-0175), and every
+  # status a gate cannot verify is this machine's except the host that did not answer.
+  while IFS='|' read -r label code ending run_exit state repair repair_verb; do
     printf '%s\n' "$code" >"$codefile"
     run_arm "gate-$label" "${gate_args[@]}"
     check "$name/gate-$label/exit" "$run_exit" "$(cat "$machine/gate-$label.status")"
@@ -14566,6 +14722,7 @@ PY
     check "$name/gate-$label/word" "$ending (exit $code)" \
       "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/gate-$label.out")"
     assert_report "gate-$label" "$report" "$state" "$ending" "$code" 2
+    assert_repair "gate-$label" "$report" "$repair" null null "$repair_verb"
     assert_detail "gate-$label" "$report" sentence
     # The two things a promotion must not touch, after the refusal: the drain's socket and the live release.
     check "$name/gate-$label/drain" 1 "$(connections)"
@@ -14573,14 +14730,14 @@ PY
     # Nothing of the run after the gate: no build, no preflight, no drain, nothing written.
     check "$name/gate-$label/phases" "gate failed" "$(phase_steps "$machine/gate-$label.out")"
   done <<'ROWS'
-refused|1|refused|1|refused
-stale-crate-set|3|stale crate set|2|could-not-verify
-fetch|4|could not verify|4|could-not-verify
-wrapper|2|could not verify|2|could-not-verify
-docker|125|could not verify|2|could-not-verify
-not-executable|126|could not verify|2|could-not-verify
-not-command|127|could not verify|2|could-not-verify
-killed|137|could not verify|2|could-not-verify
+refused|1|refused|1|refused|unattributed|null
+stale-crate-set|3|stale crate set|2|could-not-verify|machine state|holosmith image build holosmith --force
+fetch|4|could not verify|4|could-not-verify|host fact|null
+wrapper|2|could not verify|2|could-not-verify|machine state|null
+docker|125|could not verify|2|could-not-verify|machine state|null
+not-executable|126|could not verify|2|could-not-verify|machine state|null
+not-command|127|could not verify|2|could-not-verify|machine state|null
+killed|137|could not verify|2|could-not-verify|machine state|null
 ROWS
   # An arm whose gate printed no red line at all hands a reader nothing to re-run: the sentence points at the log, and no
   # replay clause is printed for a name nobody gave.
@@ -14607,6 +14764,10 @@ BODY
   check "$name/failure-assertion/word" "refused (exit 1)" \
     "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-assertion.out")"
   assert_report failure-assertion "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
+  # A case's line is a session's fact, and the replay is the command the report carries rather than only the sentence
+  # `detail` prints (ADR-0175): `gate.repair` is the same derivation, told twice to two readers.
+  assert_repair failure-assertion "$report" "tree fact" case_x \
+    "cd '$source' && scripts/verify-in-container.sh --case case_x"
   grep -qF "The gate's own line is: FAIL case_x/y expected '0', got '1'" "$machine/failure-assertion.out" ||
     fail "$name/failure-assertion/line" "the run's line does not quote the failing assertion: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
   assertions=$((assertions + 1))
@@ -14654,6 +14815,8 @@ BODY
   check "$name/failure-test/word" "refused (exit 1)" \
     "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-test.out")"
   assert_report failure-test "$report" refused refused 1 2 "text:thread 'second_test' panicked at src/two.rs:2:2:"
+  # A test's panic names no case, so the tree failed and this run cannot say whose work it is: the fourth class.
+  assert_repair failure-test "$report" unattributed
   grep -qF 'nothing was asked of the machine — no smoke run, no drain, nothing switched' \
     "$machine/failure-test.out" ||
     fail "$name/failure-test/sentence" "the refusal no longer says the machine was asked nothing: $(grep '^deploy: gate:' "$machine/failure-test.out")"
@@ -14686,6 +14849,8 @@ BODY
   run_arm failure-precedence "${gate_args[@]}"
   check "$name/failure-precedence/exit" 1 "$(cat "$machine/failure-precedence.status")"
   assert_report failure-precedence "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
+  assert_repair failure-precedence "$report" "tree fact" case_x \
+    "cd '$source' && scripts/verify-in-container.sh --case case_x"
   check "$name/failure-precedence/detail" 1 \
     "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "The gate's own line is: FAIL case_x/y expected '0', got '1'" || true)"
   check "$name/failure-precedence/drain" 1 "$(connections)"
@@ -14706,6 +14871,10 @@ BODY
   check "$name/failure-phase/word" "refused (exit 1)" \
     "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-phase.out")"
   assert_report failure-phase "$report" refused refused 1 2 "text:FAIL test/failed cargo test exited non-zero"
+  # A phase's line is a case's neighbour and not a case: the class is the same tree fact, and the command the report
+  # carries is the `--phase` spelling the sentence prints.
+  assert_repair failure-phase "$report" "tree fact" test \
+    "cd '$source' && scripts/verify-in-container.sh --phase test"
   grep -qF "To re-run just that phase, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --phase test" \
     "$machine/failure-phase.out" ||
     fail "$name/failure-phase/replay" "the refusal does not name the phase's replay: $(grep '^deploy: gate:' "$machine/failure-phase.out")"
@@ -14731,6 +14900,9 @@ BODY
   check "$name/failure-unnameable/exit" 1 "$(cat "$machine/failure-unnameable.status")"
   assert_report failure-unnameable "$report" refused refused 1 2 \
     "text:FAIL case_health-health/no_cors the answer carried a CORS header: access-control-allow-origin: *"
+  # The name is neither a case nor a phase, so the object names none either: the class is the honest fourth, and the
+  # two fields a session would start from are `null` rather than the label the gate happened to print.
+  assert_repair failure-unnameable "$report" unattributed
   grep -qF "names no case, so this run cannot say which case to re-run" "$machine/failure-unnameable.out" ||
     fail "$name/failure-unnameable/replay" "the refusal does not say it cannot name one: $(grep '^deploy: gate:' "$machine/failure-unnameable.out")"
   assertions=$((assertions + 1))
@@ -14790,6 +14962,9 @@ BODY
   check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
     "$(phase_steps "$machine/verified.out")"
   assert_report verified "$report" live verified 0 2
+  # A verified gate has nothing to repair: the object is the file's `null`, and a block drawn from it would offer work
+  # nobody owes.
+  assert_repair verified "$report" null
   assert_detail verified "$report" null
   # The candidate is the fixture repository's `master`, named as the fields pass.rs's `Candidate` has.
   check "$name/verified/candidate" "commit,source,tag" \
@@ -14913,6 +15088,7 @@ SHIM
   check "$name/stale-dist/current" "releases/$("$artifact" version | sed -n 's/^git_tag //p')" \
     "$(readlink "$tree/current")"
   assert_report stale-dist "$machine/stale-dist.json" live verified 0 2
+  assert_repair stale-dist "$machine/stale-dist.json" null
 
   kill "$extra_pid" 2>/dev/null || true
   wait "$extra_pid" 2>/dev/null || true
