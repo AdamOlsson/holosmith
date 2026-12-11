@@ -73,6 +73,12 @@ screen" to send: a terminal's state is not reconstructible from less than its by
 what a stream means is a VT emulator — the browser's, which is where it already is (ADR-0135). So the server streams
 the record and the client draws it, and the cost of opening a session is everything the session ever printed.
 
+**Amended by ADR-0180:** the cost of opening a session is everything the session ever printed **once per page** — a
+browser that kept its emulator names the last seq it drew in `?since=`, the page loop starts from it, and the downward
+`{"seq": n}` frame is what tells the client which seq it has drawn. Nothing else in this decision moves: there is
+still no snapshot, the replay is still the record in order, and this paragraph's own "there is no current screen to
+send" is exactly why the client is the thing that remembers.
+
 **That is deliberate**, and it is why the replay has the shape it has:
 
 - **Pages, not one `Vec`.** The rows are read `seq > last ORDER BY seq LIMIT 32`, each page is sent before the next is

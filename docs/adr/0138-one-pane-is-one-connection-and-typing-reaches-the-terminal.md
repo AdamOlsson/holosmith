@@ -114,6 +114,11 @@ this ADR decided is what happens to a text message that is *not* that frame: it 
 close (`1003`), because a `{"resize": …}` must not be guessed out of a keystroke and neither must a frame this
 protocol does not have.
 
+**Amended by ADR-0180:** the frame set has a second direction and therefore two frames. Upward is still the pane's
+grid and nothing else; downward is `{"seq": n}`, one after each message the terminal's bytes are sent as, naming the
+seq those bytes carried. The discriminator is unchanged — binary is the terminal's bytes and text is a frame — and a
+text message *up* that is not the grid is still refused exactly as this ADR says.
+
 ## Out of scope, by name
 
 The durable output row and the reconnect replay; xterm.js and the web app — `web/` is untouched by this change, so the

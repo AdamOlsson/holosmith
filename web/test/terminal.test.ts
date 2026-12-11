@@ -1,7 +1,7 @@
 // The pane's interface, driven against a stub (ADR-0142). The module is one interface over an emulator, so what a test
-// can measure without a browser is that interface and the colour rule behind it: the seven functions, the grid a rotation
-// moves, a grid read back when the fit changes nothing, the scheme a running page switches under the pane, and the
-// eighteen colours read out of the sheet in both schemes. Nothing here proves that xterm prints a character where a
+// can measure without a browser is that interface and the colour rule behind it: the eight functions, the grid a rotation
+// moves, a grid read back when the fit changes nothing, the mark a connection resumes from, the scheme a running page
+// switches under the pane, and the eighteen colours read out of the sheet in both schemes. Nothing here proves that xterm prints a character where a
 // cursor is — that is a browser fact, and the gate has no browser (ADR-0018's rule, one screen over).
 //
 // The stub is why the module takes what it draws: `web/test/` has no DOM, so an emulator, its two addons, the sheet and
@@ -102,6 +102,9 @@ function parts(height: number | null, colours: Map<string, string>) {
     cols = 80;
     rows = 24;
     written: Uint8Array[] = [];
+    // What each write's callback was, in hand-over order: the test fires them one at a time, because a real emulator
+    // parses asynchronously and "these bytes are drawn" is the only fact a resume point may be built on.
+    pending: (() => void)[] = [];
     opened: unknown[] = [];
     addons: unknown[] = [];
     disposed = false;
@@ -115,8 +118,13 @@ function parts(height: number | null, colours: Map<string, string>) {
     open(element: HTMLElement): void {
       this.opened.push(element);
     }
-    write(data: Uint8Array): void {
+    write(data: Uint8Array, done: () => void): void {
       this.written.push(data);
+      this.pending.push(done);
+    }
+    /** Draw what was written: the emulator's own callback for the oldest write still queued. */
+    draw(): void {
+      this.pending.shift()?.();
     }
     focus(): void {
       this.focused += 1;
@@ -285,7 +293,7 @@ test("a byte written reaches the emulator unchanged, including one that is not t
   // A terminal's output is not required to be valid UTF-8, and `0xff` alone is not: a pane that decoded on the way in
   // would replace it.
   const bytes = new Uint8Array([0xff, 0x1b, 0x5b, 0x33, 0x32, 0x6d]);
-  pane.write(bytes);
+  pane.write(bytes, 1);
   assert.deepEqual([...made[0].written[0]], [0xff, 0x1b, 0x5b, 0x33, 0x32, 0x6d]);
 });
 
@@ -428,7 +436,7 @@ test("the library is imported by one file, and it is the pane's", () => {
 });
 
 // A `Pane` is what `open` answers, and this is the assertion that an unchecked file still says so: the annotation is
-// erased by node's type stripping, and the seven functions are the ones `main.ts` calls.
+// erased by node's type stripping, and the eight functions are the ones `main.ts` calls.
 test("open answers the interface, and nothing more", () => {
   const light = sheet();
   const { seam } = parts(640, light);
@@ -437,11 +445,55 @@ test("open answers the interface, and nothing more", () => {
     "dispose",
     "fit",
     "focus",
+    "mark",
     "onData",
     "onResize",
     "wheel",
     "write",
   ]);
+});
+
+// The resume point, which is the one fact a kept screen adds (ADR-0180): a connection may only resume from a seq whose
+// bytes the emulator has drawn, and the emulator draws asynchronously.
+test("the mark is null until the emulator has drawn, and then the seq of what it drew", () => {
+  const light = sheet();
+  const { seam, made } = parts(640, light);
+  const pane = open(BOX, seam);
+  assert.equal(pane.mark(), null, "a pane that has drawn nothing has no mark");
+  pane.write(new Uint8Array([0x61]), 7);
+  // Handed over is not drawn: a mark named here would make the next connection skip bytes the screen never showed.
+  assert.equal(pane.mark(), null, "bytes still in the emulator's queue were counted as drawn");
+  made[0].draw();
+  assert.equal(pane.mark(), 7);
+});
+
+test("the mark follows the order the emulator draws in, not the order the bytes were handed over", () => {
+  const light = sheet();
+  const { seam, made } = parts(640, light);
+  const pane = open(BOX, seam);
+  // A page is one or more messages and each is named after itself, so a burst hands several writes over before any of
+  // them is drawn: the mark is the last one *drawn*, which is one write behind at every point in between.
+  for (const seq of [1, 2, 3]) {
+    pane.write(new Uint8Array([0x30 + seq]), seq);
+  }
+  assert.equal(pane.mark(), null, "three queued writes were reported as drawn");
+  made[0].draw();
+  assert.equal(pane.mark(), 1);
+  made[0].draw();
+  assert.equal(pane.mark(), 2, "the mark is a write that was still queued");
+  made[0].draw();
+  assert.equal(pane.mark(), 3);
+});
+
+test("a pane that is let go has no mark for anything to resume from", () => {
+  const light = sheet();
+  const { seam, made } = parts(640, light);
+  const pane = open(BOX, seam);
+  pane.write(new Uint8Array([0x61]), 1);
+  made[0].draw();
+  assert.equal(pane.mark(), 1);
+  pane.dispose();
+  assert.equal(pane.mark(), null);
 });
 
 // node has no `WheelEvent`, and the pane builds one per notch, so the test builds the smallest thing that is one: an

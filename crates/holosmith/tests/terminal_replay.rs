@@ -75,16 +75,79 @@ async fn wait_idle(addr: std::net::SocketAddr, id: &str) {
 /// Everything a pane drew, in the order it arrived, stopping when the bytes end with `until`.
 ///
 /// A pane's frames are read until the marker arrives rather than until a deadline: `Pane::next` refuses to wait on a
-/// stream that has gone quiet, and a replay's last frame is followed by silence by design.
+/// stream that has gone quiet, and a replay's last frame is followed by silence by design. The `{"seq": n}` frame
+/// that names each message's bytes is read through rather than accumulated: this file's subject is the bytes.
 async fn received_until(pane: &mut Pane, until: &[u8]) -> Vec<u8> {
     let mut received: Vec<u8> = Vec::new();
     while !received.ends_with(until) {
-        match pane.next(PATIENCE).await {
+        match pane.next_drawn(PATIENCE).await {
             Some(PaneFrame::Binary(bytes)) => received.extend_from_slice(&bytes),
             other => panic!("the pane did not send the terminal's bytes: {other:?}"),
         }
     }
     received
+}
+
+#[tokio::test]
+async fn a_pane_that_names_its_mark_resumes_there_instead_of_replaying() {
+    // The return's fact, and what the seq frame is for: a pane that kept its emulator has drawn some of the record, so
+    // the connection it opens asks for the rest (`?since=`) instead of for the table again (ADR-0180). The mark comes
+    // from the wire — the highest seq the first pane was told about — because that is where a client's mark comes
+    // from, and the assertion is the *order* of what the second pane is handed: the next thing the terminal draws,
+    // before anything the record already holds.
+    let dir = TempDir::new("terminal-replay-resume");
+    let stub = StubBackend::new(Duration::from_millis(1)).with_terminals();
+    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = create(served.addr, "terminal-replay-resume").await;
+    wait_idle(served.addr, &id).await;
+    let stand_in = stub
+        .stand_in(&id)
+        .expect("a session of this stub has a stand-in");
+
+    let script = drawn_script();
+    for chunk in &script {
+        stand_in.draw(chunk).await;
+    }
+
+    // A pane with no `since` reads the record and is told which seq it reached: one page, its bytes and then its seq.
+    let mut first = Pane::connect(served.addr, &id, Some(ORIGIN))
+        .await
+        .expect("the first pane opens");
+    assert_eq!(received_until(&mut first, b"line").await, script.concat());
+    let mark = match first.next(PATIENCE).await {
+        Some(PaneFrame::Text(text)) => text,
+        other => panic!("the page was not followed by the seq that names it: {other:?}"),
+    };
+    assert_eq!(
+        mark,
+        format!("{{\"seq\":{}}}", script.len()),
+        "the page's seq is not the last row it carried"
+    );
+    // The pane goes, the emulator it drew into stays: what the connection it opens next asks for is the rest.
+    drop(first);
+
+    let mut second = Pane::connect_query(
+        served.addr,
+        &id,
+        Some(ORIGIN),
+        &format!("since={}", script.len()),
+    )
+    .await
+    .expect("a pane that names its mark gets its handshake");
+    assert_eq!(second.status, 101);
+    stand_in.draw(b"next").await;
+    assert_eq!(
+        second.next(PATIENCE).await,
+        Some(PaneFrame::Binary(b"next".to_vec())),
+        "a pane that named its mark was handed the record again"
+    );
+    assert_eq!(
+        second.next(PATIENCE).await,
+        Some(PaneFrame::Text(format!("{{\"seq\":{}}}", script.len() + 1))),
+        "the resumed pane was not told the seq of what it drew"
+    );
+    served.finish().await.expect("a clean shutdown");
 }
 
 #[tokio::test]
@@ -227,7 +290,7 @@ async fn a_pane_that_attaches_after_the_end_reads_the_record_and_then_the_close(
     assert_eq!(pane.status, 101);
     let mut received: Vec<u8> = Vec::new();
     loop {
-        match pane.next(PATIENCE).await {
+        match pane.next_drawn(PATIENCE).await {
             Some(PaneFrame::Binary(bytes)) => received.extend_from_slice(&bytes),
             Some(PaneFrame::Close { code, reason }) => {
                 assert_eq!(code, Some(1000), "an ended terminal is a normal close");

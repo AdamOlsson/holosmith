@@ -62,7 +62,8 @@ prevented first would take the back swipe's gesture away on the phone that has n
 ## Consequences
 
 - **The pane's interface is seven functions**, not six, and `terminal.ts`'s header says why. `web/test/terminal.test.ts`
-  asserts the set, so a sixth-and-a-half would be a failing test.
+  asserts the set, so a sixth-and-a-half would be a failing test. **Amended by ADR-0180:** it is eight, and `mark()` is
+  the one that joined — the same test asserts the set, so the count is still a test's business rather than prose's.
 - **The bundle grows** by about 3.4 kB of JavaScript: 375.7 kB (98.8 kB gzipped) becomes 379.1 kB (99.8 kB gzipped),
   and the CSS is unchanged in kind (11.8 kB → 12.1 kB, from the sheet's existing rules).
 - **`npm test` goes from 127 tests to 137**: eight in `web/test/touchscroll.test.ts` (the rule's three and the wiring's

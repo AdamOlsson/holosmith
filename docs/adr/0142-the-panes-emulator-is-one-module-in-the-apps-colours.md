@@ -4,6 +4,10 @@
 could be fed into the emulator's own scroll path — the library has no touch handling, and the DOM a wheel event has to
 reach is the library's. The seam, the module boundary and the rule that the library's types stop here are unchanged.
 
+**Amended by ADR-0180:** it is eight, and the eighth is `mark()`. A screen is now kept across a connection, and where it
+has drawn to is a fact only the emulator's own write callback can answer — so the pane answers it, and `write` takes the
+seq the channel named for the bytes it is given. The seam, the boundary and the rule are unchanged again.
+
 ADR-0140 recorded a session's terminal output, gave a pane a replay, and named one thing out of scope in as many
 words: "the web app's actual pane drawing a replay (the browser half is the session screen's own ticket)". ADR-0135
 turned the session screen into a terminal and left the renderer's question open — its table's last row says real text

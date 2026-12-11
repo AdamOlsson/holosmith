@@ -3,10 +3,12 @@
 // **Why a module rather than the library in `main.ts`.** xterm.js is the app's first runtime dependency, and the
 // choice is meant to stay reversible in a file rather than turn into a rewrite: the alternatives speak this same API
 // (the replay test drives `@xterm/headless`, which is this emulator under node), so the page knows a pane through
-// seven functions and none of them is named after the library. `open(element)` is the entry, and the object it
-// answers is `write`, `onData`, `onResize`, `fit`, `focus`, `wheel`, `dispose` — the whole surface a screen needs and no
-// more. `wheel` arrived with ADR-0159: the library has no touch path, so a finger's drag is fed in as the notches a wheel
-// would have produced, and the DOM that has to receive them is the library's own.
+// eight functions and none of them is named after the library. `open(element)` is the entry, and the object it answers
+// is `write`, `mark`, `onData`, `onResize`, `fit`, `focus`, `wheel`, `dispose` — the whole surface a screen needs and
+// no more. `wheel` arrived with ADR-0159: the library has no touch path, so a finger's drag is fed in as the notches a
+// wheel would have produced, and the DOM that has to receive them is the library's own. `mark` arrived with ADR-0180:
+// a screen that outlives its connection has to say where it has drawn to, and the only thing that can say "these bytes
+// are drawn" is the emulator's own write callback.
 //
 // **What this module does not own is the connection.** A pane's bytes arrive on the terminal channel and a close code
 // says why they stopped (ADR-0138, ADR-0140); `main.ts` owns that socket, hands this module the bytes of a recording
@@ -91,12 +93,29 @@ type ScreenTheme = {
 /**
  * One screen's terminal, and the whole of what a caller may ask of it.
  *
- * The seven functions are the interface the library is kept behind: a pane is not an emulator, so nothing here names
+ * The eight functions are the interface the library is kept behind: a pane is not an emulator, so nothing here names
  * a library type and a replacement is a change to this file.
  */
 export type Pane = {
-  /** Draw terminal bytes. They are bytes and not text: a screen's output is not required to be valid UTF-8. */
-  write(bytes: Uint8Array): void;
+  /**
+   * Draw terminal bytes, which the channel says are `seq`'s. They are bytes and not text: a screen's output is not
+   * required to be valid UTF-8.
+   *
+   * The seq is what the channel's `{"seq": n}` frame names, and it arrives after the bytes it names — so the caller
+   * holds one message until its frame does, and hands the pair over together. It is the pane's because the mark is:
+   * a seq is a point a connection may resume from only once its bytes are drawn, and that is the emulator's own write
+   * callback rather than this call's return.
+   */
+  write(bytes: Uint8Array, seq: number): void;
+  /**
+   * The highest seq this pane has *drawn*, or `null` before it has drawn any: the point a connection resumes from.
+   *
+   * A terminal's state is not reconstructible from less than its bytes (ADR-0140), so a screen that keeps its emulator
+   * across a connection keeps the only thing that can say where it got to, and a new connection asks the route for
+   * what came after it (`?since=`). What it must never name is a seq whose bytes are still queued in the emulator: the
+   * replay would skip them and the screen would be missing them.
+   */
+  mark(): number | null;
   /** Bytes an operator typed, encoded once, as the terminal channel's own binary message. */
   onData(listener: (bytes: Uint8Array) => void): void;
   /**
@@ -184,7 +203,9 @@ export type Seam = {
 // contract a stub can meet, and a member nobody calls is a member a stub has to invent.
 type Emulator = {
   open(element: HTMLElement): void;
-  write(data: Uint8Array): void;
+  // The callback is the emulator's own answer to "these bytes are drawn", which is the only fact a resume point can
+  // be built on: the library parses asynchronously, so a write that returned is not a write that has been drawn.
+  write(data: Uint8Array, done: () => void): void;
   focus(): void;
   dispose(): void;
   // The grid the emulator is drawing in *now*, which is read back after a fit: the fit addon resizes the emulator only
@@ -259,6 +280,12 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
   const resizeListeners: ((grid: Grid) => void)[] = [];
   let grid: Grid | null = null;
 
+  // **The mark.** The seq of the bytes the emulator has finished drawing, which is the only point a connection may
+  // resume from: the library parses asynchronously, so a write that returned is not a write that is on the screen.
+  // `drawn` is that mark, and `null` is "nothing drawn" — a whole record rather than a seq of zero. Writes are drawn
+  // in the order they were handed over, so each callback is the next one's turn and no queue is needed.
+  let drawn: number | null = null;
+
   // The grid is set in one place, because there are two ways to learn it — the emulator's own resize event and the
   // read-back after a fit — and a listener is told a grid that changed rather than the same one twice.
   function setGrid(next: Grid): void {
@@ -330,7 +357,11 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
   fit();
 
   return {
-    write: (bytes) => emulator.write(bytes),
+    write: (bytes, seq) =>
+      emulator.write(bytes, () => {
+        drawn = seq;
+      }),
+    mark: () => drawn,
     onData: (listener) => {
       dataListeners.push(listener);
     },
@@ -352,6 +383,7 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
       emulator.dispose();
       dataListeners.length = 0;
       resizeListeners.length = 0;
+      drawn = null;
       grid = null;
     },
   };
