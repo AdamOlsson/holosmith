@@ -101,15 +101,16 @@ The JSON object `scripts/deploy.sh --report PATH` writes and `GET /api/update` a
 `gate`, `artifact`, `steps` and `detail`. It is seeded `running` before the run's first phase and ended with `live`,
 `refused` or `could-not-verify`, written whole to a temporary name and `mv`ed into place, and written on **every**
 ending — because the caller is a page polling a file across a restart and not a terminal. `gate` is `command`, `image`,
-`exit_code`, `ending`, `skips`, `failure` and `repair`, and `failure` is the gate's own red line — the failing
+`exit_code`, `ending`, `skips`, `skipped`, `failure` and `repair`, and `failure` is the gate's own red line — the failing
 `<case>/<assertion>` with its detail, or a test's first panic — which a refused run's `detail` quotes, because that
-line is what the log would otherwise be opened for (ADR-0166). `repair` is the **class** a refusal falls in and what
-re-runs it — `class`, `case`, `tier`, `replay`, `tree_replay` and `verb`, the last five `null` when they do not apply —
-so a refusal's reader knows whether a session or a host repairs it; it is `null` for a verified gate and for a gate that
-never ran (ADR-0175). `tier` is the **gate's** answer to which tier can re-run the case — `session` for a case whose
-measurement needs no Docker daemon, `host` for one of ADR-0171 D3's — and it is what tells the two commands apart:
-`replay` is the wrapper's, which the promotion ran and a host runs, and `tree_replay` is the gate's own, which a session
-can run (ADR-0177).
+line is what the log would otherwise be opened for (ADR-0166). `skipped` is the `SKIP ` lines themselves, verbatim and
+in the gate's order, which is the list `skips` counts and what a screen draws beside the number (ADR-0178).
+`repair` is the **class** a refusal falls in and what re-runs it — `class`, `case`, `tier`, `replay`, `tree_replay` and
+`verb`, the last five `null` when they do not apply — so a refusal's reader knows whether a session or a host repairs
+it; it is `null` for a verified gate and for a gate that never ran (ADR-0175). `tier` is the **gate's** answer to which
+tier can re-run the case — `session` for a case whose measurement needs no Docker daemon, `host` for one of ADR-0171
+D3's — and it is what tells the two commands apart: `replay` is the wrapper's, which the promotion ran and a host runs,
+and `tree_replay` is the gate's own, which a session can run (ADR-0177).
 The route relays the file's bytes rather than re-typing it, so a report an older release's job wrote stays readable.
 _Avoid_: Report (the old per-step terminal report is gone), run record (that is the gate's), output, log, summary
 

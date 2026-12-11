@@ -385,12 +385,13 @@ said() {
 #
 # **Hand-written JSON, and that is the one thing it may be.** Every string in it is a sentence this script composed or a
 # path this run read, and `json_string` is what keeps a checkout whose name holds a quote from making the file
-# unparseable. **One field is a child's own line**: `gate.failure` is the gate's red line — the failing assertion with
-# the detail under it, or a test's first panic — because that line is the fact a refusal's reader would otherwise open a
-# log of fourteen thousand lines to find (ADR-0166). One line, flattened by `json_string` so it carries no newline, is
-# the whole of what this file quotes from the gate — `candidate`'s commit and tag are `git`'s answers and were always
-# quoted, but they are `git`'s about this tree and not a run's output; `detail` is still this script's own sentence and
-# never a tail.
+# unparseable. **Two fields are a child's own lines**: `gate.failure` is the gate's red line — the failing assertion
+# with the detail under it, or a test's first panic — because that line is the fact a refusal's reader would otherwise
+# open a log of fourteen thousand lines to find (ADR-0166), and `gate.skipped`'s entries are the gate's `SKIP ` lines,
+# verbatim and in its order, because a count says only how many (ADR-0178). Every one of those lines is flattened by
+# `json_string` so it carries no newline, and those two fields are the whole of what this file quotes from the gate —
+# `candidate`'s commit and tag are `git`'s answers and were always quoted, but they are `git`'s about this tree and not a
+# run's output; `detail` is still this script's own sentence and never a tail.
 #
 # **The refusal's repair is an object beside it** (ADR-0175): `gate.repair` is
 # `{"class":…,"case":…|null,"replay":…|null,"verb":…|null}`, or `null` for a verified gate and for a report whose
@@ -425,8 +426,13 @@ report_gate_image="the candidate tree's own, composed by scripts/verify-in-conta
 report_gate_exit=""
 report_gate_ending=""
 report_gate_skips=0
+# The lines that count was made of, verbatim and in the order the gate printed them: a count says a case measured
+# nothing and this says which case and why, without a reader opening the log (ADR-0178). Empty is the file's `[]`, which
+# is what a verified gate with no `SKIP ` line writes; the count and the sentence's clause stay, because a phone reading
+# `detail` reads the number there and this array is what a screen draws beside it.
+report_gate_skipped=()
 # The gate's own red line — `FAIL <case>/<assertion>` and the detail under it, or the first `panicked at` of the last
-# test block — and the one string in this report that came out of the gate. It is `null` in the file when the gate printed
+# test block — and a string in this report that came out of the gate. It is `null` in the file when the gate printed
 # none, which is every verified gate; a refused one quotes it, so a phone reading `detail` names the case (ADR-0166).
 report_gate_failure=""
 # The refusal's repair (ADR-0175): empty `report_repair_class` is the file's `repair: null`, which is every verified gate
@@ -450,10 +456,11 @@ report_artifact_digest=""
 
 # One JSON string: quoted, one line, with a backslash and a quote escaped. **Every control character is flattened to a
 # space**, which is what keeps a checkout whose name holds a quote from making the file unparseable — and it is not
-# tidiness: every other value here is a path or a sentence this script composed, and `gate.failure` is the gate's own
-# line, the one string in this file that came out of the gate. A carriage return or a colour escape in it would make the
+# tidiness: every other value here is a path or a sentence this script composed, and `gate.failure` and `gate.skipped`
+# are the lines in this file that came out of the gate. A carriage return or a colour escape in one would make the
 # report invalid JSON, and `GET /api/update` answers `500` for a file it cannot parse — the failure path losing the very
-# sentence it exists for. `[:cntrl:]` covers the newline too, so the field is the one line the report promises (ADR-0166).
+# sentence it exists for. `[:cntrl:]` covers the newline too, so each stays the one line the report promises (ADR-0166,
+# ADR-0178).
 json_string() {
   printf '"%s"' "$(printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
@@ -473,7 +480,7 @@ json_string_or_null() {
 report_write() {
   [ -n "$report" ] || return 0
   [ -n "$report_since" ] || return 0
-  local candidate=null gate=null artifact=null detail=null steps="" entry text gate_failure=null repair=null
+  local candidate=null gate=null artifact=null detail=null steps="" entry text gate_failure=null repair=null skipped=""
   if [ "$report_candidate" = 1 ]; then
     candidate="{\"source\":$(json_string "$report_source"),\"commit\":$(json_string "$report_commit"),\"tag\":$(json_string "$report_tag")}"
   fi
@@ -483,8 +490,13 @@ report_write() {
   if [ -n "$report_repair_class" ]; then
     repair="{\"class\":$(json_string "$report_repair_class"),\"case\":$(json_string_or_null "$report_repair_case"),\"tier\":$(json_string_or_null "$report_repair_tier"),\"replay\":$(json_string_or_null "$report_repair_replay"),\"tree_replay\":$(json_string_or_null "$report_repair_tree_replay"),\"verb\":$(json_string_or_null "$report_repair_verb")}"
   fi
+  if [ "${#report_gate_skipped[@]}" -gt 0 ]; then
+    for entry in "${report_gate_skipped[@]}"; do
+      skipped="${skipped:+$skipped,}$(json_string "$entry")"
+    done
+  fi
   if [ "$report_gate" = 1 ]; then
-    gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips,\"failure\":$gate_failure,\"repair\":$repair}"
+    gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips,\"skipped\":[$skipped],\"failure\":$gate_failure,\"repair\":$repair}"
   fi
   if [ "$report_artifact" = 1 ]; then
     artifact="{\"path\":$(json_string "$report_artifact_path"),\"digest\":$(json_string "$report_artifact_digest")}"
@@ -1304,6 +1316,7 @@ phase_gate() {
   report_gate=1
   report_gate_command="$script"
   report_gate_skips=0
+  report_gate_skipped=()
   report_gate_failure=""
   log_line "  + $script (in $source_tree; HOLOSMITH_VERIFY_IMAGE and HOLOSMITH_BASE_IMAGE removed)"
   if [ "$quiet" = 0 ]; then
@@ -1325,7 +1338,10 @@ phase_gate() {
   status_file="$(mktemp)"
   while IFS= read -r line; do
     case "$line" in
-      'SKIP '*) report_gate_skips=$((report_gate_skips + 1)) ;;
+      'SKIP '*)
+        report_gate_skips=$((report_gate_skips + 1))
+        report_gate_skipped+=("$line")
+        ;;
       'FAIL '*)
         report_gate_failure="$line"
         gate_fail_pending=1

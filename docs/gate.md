@@ -190,6 +190,11 @@ an invented name, and so does a line whose vocabulary the candidate tree cannot 
 line at all gets neither, because the refusal it records already points at the log. `gate.failure` stays the gate's line
 verbatim: the replay is this run's prose, and the field a phone reads beside it is the gate's.
 
+**The gate's `SKIP ` lines are quoted the same way, beside the count that was made of them.** A count says a case
+measured nothing and never which: `gate.skipped` carries those lines verbatim and in the gate's order, and `[]` when the
+gate skipped nothing, so a promotion read on a phone names the cases that did not measure without the log (ADR-0178).
+`gate.skips` and the sentence's clause are unchanged — a reader that parses no array loses nothing.
+
 **That command is a host's, and a session cannot run it.** `scripts/verify-in-container.sh` is what a promotion runs, so
 it is the right spelling for the machine that will re-run the case there — and it refuses with exit 2 in a session's
 container, which has no Docker daemon to hand a gate (ADR-0105 D6, ADR-0171). A case whose subject is a container, a

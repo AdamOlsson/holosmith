@@ -52,6 +52,9 @@ already answers it. One escaped line is a bounded exception: `json_string` flatt
 report and the screen draw as one line should be one line, and the log keeps the two-line shape for a reader who wants
 it. `detail` is still the script's own sentence and never a tail, and everything else the gate printed stays in the log.
 
+**Amended by ADR-0178:** the report also quotes the gate's `SKIP ` lines as `gate.skipped`; `failure` is still the one
+*red* line quoted from the gate.
+
 ## D2 — the refusal's sentence quotes it
 
 `gate_verdict`'s exit-1 sentence keeps the half the screenshot had — *nothing was asked of the machine — no smoke run, no

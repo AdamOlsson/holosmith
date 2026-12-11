@@ -739,7 +739,7 @@ mod tests {
         std::fs::write(
             promotion.report(),
             format!(
-                "{{\"state\":\"refused\",\"since\":1700000000,\"candidate\":null,\"gate\":{{\"command\":\"/src/scripts/verify-in-container.sh\",\"image\":\"x\",\"exit_code\":3,\"ending\":\"stale crate set\",\"skips\":0,\"failure\":null,\"repair\":{repair}}},\"artifact\":null,\"steps\":[],\"detail\":null}}\n"
+                "{{\"state\":\"refused\",\"since\":1700000000,\"candidate\":null,\"gate\":{{\"command\":\"/src/scripts/verify-in-container.sh\",\"image\":\"x\",\"exit_code\":3,\"ending\":\"stale crate set\",\"skips\":0,\"skipped\":[],\"failure\":null,\"repair\":{repair}}},\"artifact\":null,\"steps\":[],\"detail\":null}}\n"
             ),
         )
         .expect("a report");
