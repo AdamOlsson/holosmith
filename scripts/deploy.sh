@@ -392,6 +392,17 @@ said() {
 # quoted, but they are `git`'s about this tree and not a run's output; `detail` is still this script's own sentence and
 # never a tail.
 #
+# **The refusal's repair is an object beside it** (ADR-0175): `gate.repair` is
+# `{"class":…,"case":…|null,"replay":…|null,"verb":…|null}`, or `null` for a verified gate and for a report whose
+# gate never ran. `class` is one of four words and says who can repair the refusal: `tree fact` (the gate failed the tree
+# and named a case or a phase, so a session can — `case` is that name and `replay` the command that re-runs it),
+# `host fact` (a build in the gate could not fetch a source it pins, so a re-run when that host answers is the whole of
+# it), `machine state` (this machine could not run the gate — a stale project image, a wrapper that would not start,
+# `docker run`'s own codes — with `verb` set for the one repair that is a single command), and `unattributed` (the gate
+# failed, or answered something this run cannot read, and named nothing a reader can act on). `replay` is
+# `gate_replay`'s command and `verb` is `machine_state_verb`'s — one spelling each, shared with the sentence `detail`
+# carries — and the class comes from the ending, the exit code and `gate.failure`, never from a second read of the log.
+#
 # The shape's fields, one variable each (`pass::Report` is the type; these are its field names, so a reader can diff the
 # two). One field cannot be what the type had: `gate.exit_code` is always a number here and not `null`, because a shell
 # reads a signalled child as `128 + N` and has nothing left to tell that apart from a child that exited with it — 137 is
@@ -418,6 +429,13 @@ report_gate_skips=0
 # test block — and the one string in this report that came out of the gate. It is `null` in the file when the gate printed
 # none, which is every verified gate; a refused one quotes it, so a phone reading `detail` names the case (ADR-0166).
 report_gate_failure=""
+# The refusal's repair (ADR-0175): empty `report_repair_class` is the file's `repair: null`, which is every verified gate
+# and every report whose gate never ran. The other three are the class's nullable half and are `null` when the class
+# named no such thing — a `tree fact`'s case and replay, a `machine state`'s one verb.
+report_repair_class=""
+report_repair_case=""
+report_repair_replay=""
+report_repair_verb=""
 report_artifact=0
 report_artifact_path=""
 report_artifact_digest=""
@@ -432,20 +450,33 @@ json_string() {
   printf '"%s"' "$(printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
+# The same, or `null`: the shape every optional field of the repair object has. A key that is absent and one that is
+# `null` are the same fact in JSON, so the report writes the key every time and a client parses one shape.
+json_string_or_null() {
+  if [ -n "$1" ]; then
+    json_string "$1"
+  else
+    printf 'null'
+  fi
+}
+
 # The object, written atomically. Nothing to do when no report was asked for, and nothing to do before the seed — see
 # `report_since` above.
 report_write() {
   [ -n "$report" ] || return 0
   [ -n "$report_since" ] || return 0
-  local candidate=null gate=null artifact=null detail=null steps="" entry text gate_failure=null
+  local candidate=null gate=null artifact=null detail=null steps="" entry text gate_failure=null repair=null
   if [ "$report_candidate" = 1 ]; then
     candidate="{\"source\":$(json_string "$report_source"),\"commit\":$(json_string "$report_commit"),\"tag\":$(json_string "$report_tag")}"
   fi
   if [ -n "$report_gate_failure" ]; then
     gate_failure="$(json_string "$report_gate_failure")"
   fi
+  if [ -n "$report_repair_class" ]; then
+    repair="{\"class\":$(json_string "$report_repair_class"),\"case\":$(json_string_or_null "$report_repair_case"),\"replay\":$(json_string_or_null "$report_repair_replay"),\"verb\":$(json_string_or_null "$report_repair_verb")}"
+  fi
   if [ "$report_gate" = 1 ]; then
-    gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips,\"failure\":$gate_failure}"
+    gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips,\"failure\":$gate_failure,\"repair\":$repair}"
   fi
   if [ "$report_artifact" = 1 ]; then
     artifact="{\"path\":$(json_string "$report_artifact_path"),\"digest\":$(json_string "$report_artifact_digest")}"
@@ -1379,8 +1410,16 @@ gate_refuse() {
 # the wrapper exists, and the wrapper parses no argument of its own — its header says so — so the flag reaches the gate
 # unchanged and this clause needs no second parse. The tree is quoted, so a checkout whose path holds a space prints a
 # command that can be pasted and not a command that splits into two words.
-gate_replay_clause() {
+#
+# The command is `gate_replay`'s answer and the sentence is prose around it, because the report carries the command
+# itself as `gate.repair.replay` (ADR-0175) and a second derivation there would be a second thing to keep true. That is
+# why this sets globals rather than printing: a command substitution runs in a subshell, so the fields a caller needs
+# beside the sentence would be lost with it.
+gate_replay() {
   local tree="$1" rest="" name="" listed="" cases="" phase_column="" phases="" verb="" noun="case"
+  replay_name=""
+  replay_command=""
+  replay_clause=""
   case "$report_gate_failure" in
     'FAIL '*)
       rest="${report_gate_failure#FAIL }"
@@ -1413,14 +1452,22 @@ gate_replay_clause() {
       fi
     fi
     if [ -n "$verb" ]; then
-      printf "To re-run just that %s, in the candidate tree: cd '%s' && scripts/verify-in-container.sh %s %s" \
-        "$noun" "$tree" "$verb" "$name"
-      return 0
+      replay_name="$name"
+      replay_command="cd '$tree' && scripts/verify-in-container.sh $verb $name"
+      replay_clause="To re-run just that $noun, in the candidate tree: $replay_command"
     fi
   fi
-  if [ -n "$report_gate_failure" ]; then
-    printf "That line names no case, so this run cannot say which case to re-run: the gate's log is the account of what failed"
+  if [ -z "$replay_command" ] && [ -n "$report_gate_failure" ]; then
+    replay_clause="That line names no case, so this run cannot say which case to re-run: the gate's log is the account of what failed"
   fi
+}
+
+# The one command a `machine state` refusal names: a rebuild of this project's image from the candidate tree's own lock.
+# `--force` because the tag exists and what is stale is its vendored set (ADR-0127), and the project's own name because
+# the image a session here runs is this repository's (ADR-0126). One spelling, read twice: the exit-3 sentence quotes it
+# and the report's `gate.repair.verb` carries it, so the app can draw the command without parsing a sentence (ADR-0175).
+machine_state_verb() {
+  printf 'holosmith image build holosmith --force'
 }
 
 # The wrapper's status in the three values a caller needs: the verdict's own word, the run's exit code, and the sentence
@@ -1440,10 +1487,21 @@ gate_replay_clause() {
 #
 # The exit-1 sentence carries the replay: the gate's `FAIL <case|phase>/<assertion>` line names the case or the phase,
 # and re-running that one thing in the candidate tree is how a reader learns whether a repair worked without spending
-# the gate's whole cost again (ADR-0173). `gate_replay_clause` derives it from the line itself and from the gate's own
+# the gate's whole cost again (ADR-0173). `gate_replay` derives it from the line itself and from the gate's own
 # vocabulary, so the sentence cannot name a case the gate did not and cannot name a phase the gate would refuse.
+#
+# **The same call fills the report's `gate.repair`** (ADR-0175): the class says who can repair the refusal, and the three
+# fields are the ones this verdict already knows. A verified gate's object is `null` — `report_repair_class` stays empty
+# — and a gate that never reached a verdict is the machine's or, when its status is one this run cannot read, nobody's
+# this run can name.
 gate_verdict() {
-  local code="$1" tree="${2:-}" reason="" replay=""
+  local code="$1" tree="${2:-}" reason=""
+  # Rebuilt for this verdict, because empty is the report's `null` and no other ending's object may survive into this
+  # one's file.
+  report_repair_class=""
+  report_repair_case=""
+  report_repair_replay=""
+  report_repair_verb=""
   case "$code" in
     0)
       gate_ending=verified
@@ -1459,45 +1517,66 @@ gate_verdict() {
         gate_said="the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke run, no drain, nothing switched. The gate's own line is: $report_gate_failure"
       fi
       # The one field a reader acts on. Empty when there is nothing to replay: no red line at all, or one whose name is
-      # neither a case nor a phase — `gate_replay_clause` says which, in a sentence, rather than inventing a name.
-      replay="$(gate_replay_clause "$tree")"
-      if [ -n "$replay" ]; then
-        gate_said="$gate_said. $replay"
+      # neither a case nor a phase — `gate_replay` says which, in a sentence, rather than inventing a name.
+      gate_replay "$tree"
+      if [ -n "$replay_clause" ]; then
+        gate_said="$gate_said. $replay_clause"
+      fi
+      # A tree failed the gate, so a session can repair it when the gate named what to re-run. A red line that named
+      # neither leaves this run unable to say whose the refusal is, which is the fourth class rather than a guess.
+      report_repair_case="$replay_name"
+      report_repair_replay="$replay_command"
+      if [ -n "$replay_command" ]; then
+        report_repair_class="tree fact"
+      else
+        report_repair_class="unattributed"
       fi
       return 0
       ;;
     3)
       gate_ending="stale crate set"
       gate_code=2
-      gate_said="the gate answered 3: a lock the candidate tree carries — its \`Cargo.lock\` or its \`web/package-lock.json\` — is not the one the image the gate runs in vendored, which is a host act and not a broken registry: fetch that lock on a host that has one (\`cargo fetch --locked\` in the candidate tree), build the candidate tree's own image from it (\`holosmith image build holosmith --force\`), and run this again. Nothing was asked of the machine — no smoke run, no drain, nothing switched."
+      report_repair_class="machine state"
+      report_repair_verb="$(machine_state_verb)"
+      gate_said="the gate answered 3: a lock the candidate tree carries — its \`Cargo.lock\` or its \`web/package-lock.json\` — is not the one the image the gate runs in vendored, which is a host act and not a broken registry: fetch that lock on a host that has one (\`cargo fetch --locked\` in the candidate tree), build the candidate tree's own image from it (\`$(machine_state_verb)\`), and run this again. Nothing was asked of the machine — no smoke run, no drain, nothing switched."
       return 0
       ;;
     2)
       gate_code=2
+      # Every status below reached no verdict about the tree, and each is this machine's to repair — a wrapper that would
+      # not start, `docker run`'s own codes, a kernel kill — except the host that did not answer (4) and a status none of
+      # these words names, which is this run's inability to read the gate and blames nothing (ADR-0175).
+      report_repair_class="machine state"
       reason="\`scripts/verify-in-container.sh\` refused to start, or \`scripts/verify.sh\` was handed an argument it does not know (exit 2), and the gate's own first line says which"
       ;;
     4)
       gate_code=4
+      report_repair_class="host fact"
       reason="a build in the gate could not fetch a source it pins (exit 4): the machine did not reach the host that serves the two musl cross toolchains, so the product images were never built and no case ever judged this tree — this is a host that did not answer and not a tree that failed, and running it again when that host answers is the whole of the repair"
       ;;
     125)
       gate_code=2
+      report_repair_class="machine state"
       reason="\`docker run\` itself failed (exit 125), so no container ran the gate"
       ;;
     126)
       gate_code=2
+      report_repair_class="machine state"
       reason="a command the gate's container runs is not executable (exit 126)"
       ;;
     127)
       gate_code=2
+      report_repair_class="machine state"
       reason="a command the gate's container runs is not there (exit 127)"
       ;;
     137)
       gate_code=2
+      report_repair_class="machine state"
       reason="the kernel killed the gate's container (exit 137), which is a signal and not a verdict about the tree"
       ;;
     *)
       gate_code=2
+      report_repair_class="unattributed"
       reason="the gate answered $code, which is none of 0, 1, 2, 3, 4, 125, 126, 127 or 137, so it reached no verdict this run can read"
       ;;
   esac

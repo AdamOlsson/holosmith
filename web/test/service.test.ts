@@ -4,8 +4,9 @@
 // decides is a pure function in `web/src/service.ts` and is asserted here: the four reasons the button is withheld,
 // the three states the one status line has, the rule that a **finished** run draws no lines at all (so a fresh visit
 // draws none), the rule that a failure's block names the gate's failing line and the log it sends the reader to, the
-// rule that an accepted press takes the previous run's ending back rather than rendering it as this one, the body a
-// press sends, and the candidate line the press is about.
+// repair a refusal carries — the issue a session starts from, a host's sentence, and the one command this machine can
+// run — the rule that an accepted press takes the previous run's ending back rather than rendering it as this one, the
+// body a press sends, and the candidate line the press is about.
 //
 // Run with `npm test` in `web/`: node 24's own runner, which strips the types. Like the other suites this file sits
 // outside `src`, so `tsc --noEmit` does not typecheck it — but the gate runs it, and the extension in the
@@ -18,6 +19,13 @@ import {
   CANDIDATE_PATH,
   JOB_LINES_SHOWN,
   POLL_INTERVAL_MS,
+  REPAIR_HOST_FACT,
+  REPAIR_MACHINE_STATE,
+  REPAIR_TREE_FACT,
+  REPAIR_UNATTRIBUTED,
+  REPAIR_VERB,
+  REPAIR_VERB_HELP,
+  SHORT_CANDIDATE,
   UPDATE_DRAINING,
   UPDATE_FOOT,
   UPDATE_FOOT_RUNNING,
@@ -41,11 +49,13 @@ import {
   isThisRun,
   jobLines,
   jobRunning,
+  repairBlockText,
   updateBody,
   updateOffered,
   refusalSentence,
   statusLine,
   type Candidate,
+  type Repair,
   type Report,
 } from "../src/service.ts";
 
@@ -346,6 +356,124 @@ test("a live candidate has no detail block, and whitespace is not a sentence", (
   assert.equal(detailText(ended("refused", { detail: "   " })), null, "whitespace is not a sentence");
   assert.equal(detailBlockText(ended("live")), null);
   assert.equal(detailBlockText(ended("refused", { detail: "   ", log: { path: " ", lines: [] } })), null);
+});
+
+// ---- the refusal's repair -----------------------------------------------------------
+
+// The report's `gate.repair` (ADR-0175): the class of a refusal, the case the gate named, the command that re-runs it,
+// and the one verb a machine-state refusal names. `scripts/deploy.sh` derives all four from the gate's ending and its
+// red line; the screen says who can repair the refusal, and for the one class a session repairs it composes the issue
+// the session would start from. The machine files nothing itself.
+const REPLAY = `cd '${CANDIDATE.source}' && scripts/verify-in-container.sh --case case_gate_quick`;
+const REPAIR_TREE: Repair = {
+  class: "tree fact",
+  case: "case_gate_quick",
+  replay: REPLAY,
+  verb: null,
+};
+const REPAIR_HOST: Repair = { class: "host fact", case: null, replay: null, verb: null };
+const REPAIR_MACHINE: Repair = {
+  class: "machine state",
+  case: null,
+  replay: null,
+  verb: "holosmith image build holosmith --force",
+};
+const REPAIR_UNNAMED: Repair = { class: "unattributed", case: null, replay: null, verb: null };
+
+// A refused gate's report, carrying one repair object and the sentence a phone polls.
+function refused(repair: Repair | null, overrides: Partial<Report> = {}): Report {
+  return ended("refused", {
+    candidate: CANDIDATE,
+    detail: GATE_REFUSED_QUOTING,
+    gate: { failure: GATE_FAILED_LINE, repair },
+    log: { path: LOG_PATH, lines: [] },
+    ...overrides,
+  });
+}
+
+test("a tree fact draws the issue a session starts from", () => {
+  // The next actor for a failed case is a session, and a session starts from a Linear issue: the title names the
+  // candidate and the case, and the body carries every field the report already has. Nothing is filed by the app —
+  // no request leaves the page — so this block is what makes filing one paste.
+  const report = refused(REPAIR_TREE);
+  assert.equal(
+    repairBlockText(report),
+    [
+      REPAIR_TREE_FACT,
+      `Title: update refused at ${CANDIDATE.commit.slice(0, SHORT_CANDIDATE)} (${CANDIDATE.tag}): case_gate_quick failed`,
+      "Body:",
+      `Candidate: ${CANDIDATE.commit} at ${CANDIDATE.tag}`,
+      `Gate: ${GATE_FAILED_LINE}`,
+      `Replay: ${REPLAY}`,
+      `Log: ${LOG_PATH}`,
+    ].join("\n"),
+  );
+  // The block is the detail block's last part, under the run's own sentence and the log's path, and it is not offered
+  // a verb it does not carry.
+  assert.equal(
+    detailBlockText(report),
+    [GATE_FAILED_LINE, GATE_REFUSED_QUOTING, `The run's log is ${LOG_PATH}`, repairBlockText(report)].join("\n"),
+  );
+  assert.equal(repairBlockText(report)?.includes(REPAIR_VERB), false);
+});
+
+test("a host fact names the host act and draws no issue", () => {
+  // A pinned fetch that did not answer is a host's to repair by running the update again; a ticket is not what starts
+  // that work, so there is no title, no body and no verb — one sentence, in the class's words.
+  const block = repairBlockText(refused(REPAIR_HOST));
+  assert.equal(block, REPAIR_HOST_FACT);
+  assert.equal(block?.includes("Title:"), false);
+  assert.equal(block?.includes(REPAIR_VERB), false);
+  assert.match(REPAIR_HOST_FACT, /host/, "the class does not say who repairs it");
+});
+
+test("a repair the machine can run is drawn as the one command and what running it does", () => {
+  // The exit-3 refusal's whole repair is one verb, and the screen says what pressing it would do: a rebuild of this
+  // project's image from the candidate's lock, minutes, this machine's daemon, and a host act rather than the update.
+  // The app runs nothing (ADR-0175), so the command is drawn as a line.
+  const block = repairBlockText(refused(REPAIR_MACHINE));
+  assert.equal(
+    block,
+    [REPAIR_MACHINE_STATE, `${REPAIR_VERB} ${REPAIR_MACHINE.verb}`, REPAIR_VERB_HELP].join("\n"),
+  );
+  assert.equal(block?.includes("Title:"), false, "a machine-state repair is not a session's issue");
+  assert.match(REPAIR_VERB_HELP, /host act/);
+  assert.match(REPAIR_VERB_HELP, /minutes/);
+  assert.match(REPAIR_VERB_HELP, /daemon/);
+});
+
+test("a refusal that names nothing, and a class this build does not know, draw no issue", () => {
+  // The fourth class: the gate failed or answered something unreadable and named nothing a reader can act on. One
+  // sentence that says so, and the log above it is still the account of what failed.
+  assert.equal(repairBlockText(refused(REPAIR_UNNAMED)), REPAIR_UNATTRIBUTED);
+  // A class from a newer release is a word this build has no sentence for: no block, and the report's `detail` still
+  // carries the ending.
+  assert.equal(repairBlockText(refused({ ...REPAIR_UNNAMED, class: "something_new" })), null);
+  // A verified gate's `repair` is `null`, and an older release's report has no such field: both draw exactly the block
+  // they drew before the object existed.
+  assert.equal(repairBlockText(ended("live", { gate: { failure: null, repair: null } })), null);
+  assert.equal(repairBlockText(ended("refused", { gate: { failure: GATE_FAILED_LINE } })), null);
+  assert.equal(
+    detailBlockText(refused(null)),
+    [GATE_FAILED_LINE, GATE_REFUSED_QUOTING, `The run's log is ${LOG_PATH}`].join("\n"),
+  );
+});
+
+test("a hub has no report, so there is no repair block to draw", () => {
+  // A hub answers `403 update_disabled` for every route that could have written a report, so the page has no report to
+  // draw from and the hub's own sentence is the button's (`UPDATE_HUB`), not a block. The split is the report's: a
+  // block exists only where a report does.
+  assert.equal(repairBlockText(NOTHING), null);
+  assert.equal(detailBlockText(NOTHING), null);
+  assert.deepEqual(
+    updateOffered({
+      role: "hub",
+      draining: false,
+      running: false,
+      candidate: candidateFacts({ ok: false, code: "update_disabled", message: "a hub promotes nothing" }),
+    }),
+    { allowed: false, sentence: UPDATE_HUB },
+  );
 });
 
 // ---- the stale-report rule, and the press's own window ------------------------------

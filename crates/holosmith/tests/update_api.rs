@@ -744,6 +744,14 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
             // own `failure` is `null`. This is a value on purpose — a `null` the route dropped and a `null` the file
             // wrote answer the same `GET`, so only a value says the field is relayed rather than parsed away.
             "failure": "FAIL case_x/y expected '0', got '1'",
+            // The refusal's repair (ADR-0175): exit 3 is the machine's to fix, and the one verb is the whole of it. The
+            // route relays a nested object like any other value, and the app draws its block from these four fields.
+            "repair": {
+                "class": "machine state",
+                "case": Value::Null,
+                "replay": Value::Null,
+                "verb": "holosmith image build holosmith --force",
+            },
         },
         "artifact": Value::Null,
         "steps": [{"step": "gate", "ending": "failed"}],
@@ -800,6 +808,14 @@ async fn the_report_a_job_writes_is_what_the_get_answers_before_and_after_the_re
     assert_eq!(
         body["gate"]["failure"], "FAIL case_x/y expected '0', got '1'",
         "the report's failing line is not relayed with the rest of the gate's fields: {body}"
+    );
+    assert_eq!(
+        body["gate"]["repair"]["class"], "machine state",
+        "the refusal's repair is not relayed with the rest of the gate's fields: {body}"
+    );
+    assert_eq!(
+        body["gate"]["repair"]["verb"], "holosmith image build holosmith --force",
+        "the one command exit 3 names is not the file's: {body}"
     );
     assert!(
         body["artifact"].is_null(),

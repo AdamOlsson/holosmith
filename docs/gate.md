@@ -188,6 +188,14 @@ an invented name, and so does a line whose vocabulary the candidate tree cannot 
 line at all gets neither, because the refusal it records already points at the log. `gate.failure` stays the gate's line
 verbatim: the replay is this run's prose, and the field a phone reads beside it is the gate's.
 
+**The same derivation is the report's structured half.** `gate.repair` names the class the refusal belongs to — a
+`tree fact` a session can repair, a `host fact` that a re-run settles, `machine state` this machine's own image or setup
+is, or `unattributed` when the gate named nothing a reader can act on — and carries the case, the replay command and, for
+the exit-3 stale crate set, the one verb (`holosmith image build holosmith --force`). It is `null` for a verified gate
+and for a run whose gate never ran, and it is derived from the ending, the exit code and the red line, never from a second
+read of the log. The app draws it: a session's issue as a copy-ready title and body, a host's sentence, or the one command
+with what running it does (ADR-0175).
+
 ## The serve phase: one booted artifact, 98 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
@@ -208,7 +216,7 @@ passed, so the log names the check behind every verdict.
 | proxies | 6 | 12 s | key, MCP and egress proxies by their bytes (with a stand-in `openssl`), the Internet-access toggle on two real networks |
 | doctor and disk | 5 | 22 s | `--quick`, the tool-key and `linear` findings, `--full`, the disk floor and the disk quota |
 | images and builds | 9 | ~316 s | the two product images and this repository's own project image, each pinned fetch — the musl cross toolchain's and the base recipe's own npm install — classified as exit 4 rather than as a broken recipe, and the npm install a registry rejects still exit 1, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent, a build in the session's shape on a fixture project, the verb's own `docker run`, and the smoke run — `scripts/smoke.sh` — whose five arms include three synthetic session logs through its own `judge` and its recipe compared with the base image's |
-| promotion and release | 2 | 22 s | the release tree's order and report, and a promotion pressed from the app: the route pair, the report it polls and the restart it survives |
+| promotion and release | 2 | 22 s | the release tree's order and report, and a promotion pressed from the app: the route pair, the report it polls, the restart it survives, a refused press whose report carries the class, the case and the replay command, and a hub answering a press as a hub |
 | deploy and service | 11 | 37 s | the script's whole lifecycle, one case per mode — install (a machine of its own in a container, the unit booted by a `systemctl` stand-in), repair (nothing written, a fingerprint identical), upgrade (a candidate that never answers, then a real promotion, then a prune), rollback (the tree's own order and four refusals that write nothing), the three plans diffed byte for byte, the gate as a phase in front of the promotion, and the five-file `--ssh` copy — then the root refusal, `status`, `logs` and `uninstall` |
 
 A `~` on a group's cost is a group whose case count moved since the run the figures were taken from, and whose spend

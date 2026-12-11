@@ -729,6 +729,29 @@ mod tests {
         );
     }
 
+    /// A refusal's `gate.repair` is relayed as the file wrote it: the route answers the report's own JSON and names no
+    /// field of it, so the object `scripts/deploy.sh` derives — the class, the case, the replay and the verb — reaches
+    /// the app with nothing dropped or re-typed (ADR-0175).
+    #[test]
+    fn the_refusals_repair_crosses_the_route_as_the_file_wrote_it() {
+        let (_directory, promotion) = promotion("update-repair");
+        let repair = "{\"class\":\"machine state\",\"case\":null,\"replay\":null,\"verb\":\"holosmith image build holosmith --force\"}";
+        std::fs::write(
+            promotion.report(),
+            format!(
+                "{{\"state\":\"refused\",\"since\":1700000000,\"candidate\":null,\"gate\":{{\"command\":\"/src/scripts/verify-in-container.sh\",\"image\":\"x\",\"exit_code\":3,\"ending\":\"stale crate set\",\"skips\":0,\"failure\":null,\"repair\":{repair}}},\"artifact\":null,\"steps\":[],\"detail\":null}}\n"
+            ),
+        )
+        .expect("a report");
+
+        let answer = promotion.last().expect("a report file is an answer");
+        assert_eq!(answer["gate"]["repair"], value(repair));
+        assert_eq!(
+            answer["gate"]["repair"]["verb"],
+            "holosmith image build holosmith --force"
+        );
+    }
+
     /// A machine that has run nothing answers nothing rather than an empty job; a report that is not a JSON object is
     /// the machine's own file being wrong, which is a different answer.
     #[test]
