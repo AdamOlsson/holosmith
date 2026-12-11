@@ -196,9 +196,11 @@ test("a running job's status line is the running sentence, and it is the one tha
   assert.equal(STATUS_RUNNING, "Update ongoing...");
 });
 
-test("a live run says the update is complete and asks for the reload", () => {
+test("a live run says the update is complete and names the way back to the machine", () => {
   assert.deepEqual(statusLine(false, ended("live")), { text: STATUS_LIVE, spinning: false });
-  assert.equal(STATUS_LIVE, "Update complete, reload the page.");
+  // The words are the press's route and not a reload: the gear's item is a `noop` on this screen, so the screen's facts
+  // are drawn again by leaving (the mark, which is the list) and coming back (the gear) — ADR-0181 D1.
+  assert.equal(STATUS_LIVE, "Update complete. Leave this screen and come back to see the machine it left behind.");
 });
 
 test("every ending that is not live is the failure sentence, and none of them spins", () => {

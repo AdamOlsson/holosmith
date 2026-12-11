@@ -72,6 +72,10 @@ told to read the log — where the new word's own explanation is — than handed
 while a job is under way (`promoteOffered`'s rule, as before), and the running line says so too, so the disabled button
 and the moving line are one fact.
 
+**Amended by ADR-0181:** the ending's sentence names the way back to the machine instead of a reload — **Update
+complete. Leave this screen and come back to see the machine it left behind.** — because a page's press no longer loads
+a document, and the gear's one item is a `noop` on the screen it leads to.
+
 **The spinner is the app's first animation**, and it is written as one: a `.service-spinner` rule with a
 `@keyframes`, and a `@media (prefers-reduced-motion: reduce)` block where the animation stops and the text stays. A
 line of text alone over a three-quarters-of-an-hour job reads as a page that stopped, which is why the motion is there
@@ -134,6 +138,10 @@ job stops, so a failed run that left the machine draining is a fact the **next r
 reload is not offered-with-no-reason: it starts the candidate tree's own `deploy.sh`, whose drain phase refuses a drain
 already in progress, so the machine's own sentence is what the operator reads. That is the cost the removed re-read
 bought, and it is accepted the same way the killed job's spinner is.
+
+**Amended by ADR-0181:** that fact is a **draw**'s now and not a reload's — every press and every back press reads
+`/api/health` again — so leaving this screen and coming back shows a failed run's drain. What the amendment does not
+change is the cost above: nothing re-reads the machine when a job stops.
 
 **Known cost, unchanged:** a job that is killed leaves `running` in the report file until the next run seeds it, so the
 spinner turns with no new output until the page is reloaded. The log no longer moving is the signal, and `running` is

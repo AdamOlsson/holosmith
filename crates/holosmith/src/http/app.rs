@@ -895,16 +895,49 @@ async fn fallback(method: Method, uri: Uri) -> Response {
         return ApiError::not_found().into_response();
     }
     if let Some((bytes, content_type)) = web::asset(path) {
-        return ([(header::CONTENT_TYPE, content_type)], bytes).into_response();
+        return (
+            [
+                (header::CONTENT_TYPE, content_type),
+                // Asked only about a file the app carries: an `/assets/` path it does not carry falls through to the
+                // shell below, and the shell is never immutable whatever the address looked like.
+                (header::CACHE_CONTROL, cache_control(path)),
+            ],
+            bytes,
+        )
+            .into_response();
     }
     if path.starts_with("/api/") {
         return ApiError::not_found().into_response();
     }
     (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, REVALIDATE),
+        ],
         web::index_html(),
     )
         .into_response()
+}
+
+/// A file Vite put a content hash in the name of: a year, and no revalidation for it.
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// A file whose name says nothing about its bytes, so a browser has to ask again before it uses its copy.
+const REVALIDATE: &str = "no-cache";
+
+/// What a browser may keep of one file the app ships (ADR-0181).
+///
+/// `/assets/` is Vite's output directory and every name in it carries the hash of its own bytes, so a year and
+/// `immutable` is a truthful answer: a changed file is a different name. Everything else is unhashed — the shell, the
+/// worker, the manifest, the icons, the fonts — and is revalidated on every load. That is the whole of what a press
+/// that stays in the page buys: the bundle is not downloaded again on the way back, and the shell that arrives is the
+/// one this binary carries, and the worker is a file a deploy can move (ADR-0163).
+fn cache_control(path: &str) -> &'static str {
+    if path.starts_with("/assets/") {
+        IMMUTABLE
+    } else {
+        REVALIDATE
+    }
 }
 
 #[cfg(test)]
@@ -937,6 +970,24 @@ mod tests {
                 !is_guard_exempt(&Method::GET, path),
                 "{path} must not be exempt"
             );
+        }
+    }
+
+    #[test]
+    fn a_fingerprinted_asset_is_immutable_and_everything_else_is_revalidated() {
+        // Vite's `/assets/` names carry the hash of the bytes they are, so the answer is true for a year; the shell and
+        // the worker are unhashed files a deploy replaces in place, so a browser has to ask again (ADR-0181).
+        assert_eq!(cache_control("/assets/index-C78v6bLQ.js"), IMMUTABLE);
+        assert_eq!(cache_control("/assets/index-BKmtYl64.css"), IMMUTABLE);
+        for path in [
+            "/index.html",
+            "/sw.js",
+            "/manifest.webmanifest",
+            "/icons/icon-192.png",
+            "/fonts/Manrope-600.woff2",
+            "/logo.png",
+        ] {
+            assert_eq!(cache_control(path), REVALIDATE, "{path}");
         }
     }
 

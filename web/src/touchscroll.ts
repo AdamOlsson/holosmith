@@ -41,8 +41,11 @@ type Point = { x: number; y: number };
  * **The pane's gesture unless it is the back swipe's.** A drag that is not mostly vertical is left alone — ADR-0153 gives
  * a mostly horizontal drag from the left edge to the screen's way back — and nothing is prevented until a move has passed
  * `SLOP_PX` and been classified as vertical, so a tap still reaches the pane and the back swipe still navigates.
+ *
+ * It answers the call that takes the listeners back: a screen is drawn in place rather than loaded, so a listener the
+ * pane's box keeps is the app's to undo (`main.ts`'s `leaveScreen`, ADR-0181).
  */
-export function onTouchScroll(target: EventTarget, wheel: (ticks: number) => void): void {
+export function onTouchScroll(target: EventTarget, wheel: (ticks: number) => void): () => void {
   let start: Point | null = null;
   // Where the finger was at the last notch, and the travel still owed a notch. Both are the gesture's, not the page's:
   // a new touch starts the sum again.
@@ -97,4 +100,11 @@ export function onTouchScroll(target: EventTarget, wheel: (ticks: number) => voi
   target.addEventListener("touchmove", move, { passive: false });
   target.addEventListener("touchend", end, { passive: true });
   target.addEventListener("touchcancel", end, { passive: true });
+  // None of the four was registered with options a remove has to match: the listener is the identity.
+  return () => {
+    target.removeEventListener("touchstart", begin);
+    target.removeEventListener("touchmove", move);
+    target.removeEventListener("touchend", end);
+    target.removeEventListener("touchcancel", end);
+  };
 }

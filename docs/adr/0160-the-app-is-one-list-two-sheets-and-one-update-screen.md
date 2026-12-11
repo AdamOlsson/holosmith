@@ -31,6 +31,12 @@ only while it does.
 **The session's terminal is untouched**, app bar included: no header, no back link, a left-edge swipe, the pane filling
 the column (ADR-0153). The designs draw no session screen, and a bar above a grid of cells costs the pane a row.
 
+**Amended on the navigation, by ADR-0181.** "The gear is the only navigation" became "the gear and the mark" (ADR-0161
+D2), and what a press does changed again since: every press — the bar, the gear's item, a row, the back swipe, and
+back/forward — is drawn by the page rather than loaded, so the three screens are also the three addresses
+`screens.ts`'s `screenFor` knows. What this point decided about the gear and the mark — the two controls in the bar, and
+which screen each leads to — is untouched; what changed is that a press on either is the page's draw and not a load.
+
 ## D2 — One dark surface, and the faces are files the binary serves
 
 The palette is the design's: `#00021c` paper, `#0a1130` card, `#1b2547` line, `#e8edfb` ink, `#98a5c8` and `#6b7799`

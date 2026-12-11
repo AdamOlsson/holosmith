@@ -34,7 +34,10 @@ export function backSwipe(start: Point, now: Point): boolean {
 // the navigation happens mid-drag rather than on the finger's way up — a swipe that has already travelled far enough is
 // not one the operator wants to finish. `start` is cleared on the first firing, so one gesture is one navigation
 // however many more moves arrive before the page goes.
-export function onBackSwipe(target: EventTarget, back: () => void): void {
+//
+// It answers the call that takes the listeners back: a screen is drawn in place rather than loaded, so a listener the
+// document keeps is one the app has to own and undo (`main.ts`'s `leaveScreen`, ADR-0181).
+export function onBackSwipe(target: EventTarget, back: () => void): () => void {
   let start: Point | null = null;
 
   const begin = (event: Event): void => {
@@ -63,4 +66,11 @@ export function onBackSwipe(target: EventTarget, back: () => void): void {
   target.addEventListener("touchmove", move, { capture: true, passive: false });
   target.addEventListener("touchend", end, { capture: true, passive: true });
   target.addEventListener("touchcancel", end, { capture: true, passive: true });
+  // Only the capture flag is part of a listener's identity, so the remove is the adds with their last option dropped.
+  return () => {
+    target.removeEventListener("touchstart", begin, { capture: true });
+    target.removeEventListener("touchmove", move, { capture: true });
+    target.removeEventListener("touchend", end, { capture: true });
+    target.removeEventListener("touchcancel", end, { capture: true });
+  };
 }

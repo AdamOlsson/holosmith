@@ -37,17 +37,25 @@ test("a drag and its reverse spend the travel rather than each earning a notch",
   assert.deepEqual(notches(-NOTCH_PX / 2, down.rest), { ticks: 0, rest: 0 });
 });
 
-// A stub target: the listeners `onTouchScroll` registers, and nothing else.
+// A stub target: the listeners `onTouchScroll` registers, and the ones it takes back. What comes back is compared with
+// what went in, function for function: a disposer that removed *a* listener under the same name is the one way a
+// disposer is wrong, and a stub that keyed on the event name alone could not tell that from a correct one (ADR-0181).
 type Handlers = Record<string, (event: Event) => void>;
 
-function target(): { target: EventTarget; handlers: Handlers } {
+function target(): { target: EventTarget; handlers: Handlers; removed: string[] } {
   const handlers: Handlers = {};
+  const removed: string[] = [];
   const stub = {
     addEventListener: (name: string, listener: (event: Event) => void): void => {
       handlers[name] = listener;
     },
+    removeEventListener: (name: string, listener: (event: Event) => void): void => {
+      assert.equal(handlers[name], listener, `the ${name} listener taken back is not the one added`);
+      removed.push(name);
+      delete handlers[name];
+    },
   };
-  return { target: stub as unknown as EventTarget, handlers };
+  return { target: stub as unknown as EventTarget, handlers, removed };
 }
 
 /**
@@ -69,12 +77,18 @@ function drag(handlers: Handlers, points: [number, number][]): number {
   return prevented;
 }
 
-// A pane whose notches are recorded: the wiring's whole output.
-function scrolls(): { element: EventTarget; handlers: Handlers; earned: number[] } {
-  const { target: element, handlers } = target();
+// A pane whose notches are recorded: the wiring's whole output, and the call that takes its listeners back.
+function scrolls(): {
+  element: EventTarget;
+  handlers: Handlers;
+  earned: number[];
+  removed: string[];
+  leave: () => void;
+} {
+  const { target: element, handlers, removed } = target();
   const earned: number[] = [];
-  onTouchScroll(element, (ticks) => earned.push(ticks));
-  return { element, handlers, earned };
+  const leave = onTouchScroll(element, (ticks) => earned.push(ticks));
+  return { element, handlers, earned, removed, leave };
 }
 
 test("a vertical drag scrolls, and nothing is prevented until it has passed the slop", () => {
@@ -137,4 +151,20 @@ test("a new touch starts the carry again", () => {
   drag(handlers, half);
   drag(handlers, half);
   assert.deepEqual(earned, []);
+});
+
+test("the four listeners come back when the screen that wanted them is gone", () => {
+  // Every draw gives the pane a new box, and this installs on that box: a listener left behind is one wired to a node
+  // the page has already thrown away. The call answers the one that takes them back (ADR-0181), and it is the same
+  // install's listeners that go — the stub compares each one with the function it was given.
+  const { handlers, removed, leave } = scrolls();
+  assert.deepEqual(Object.keys(handlers).sort(), [
+    "touchcancel",
+    "touchend",
+    "touchmove",
+    "touchstart",
+  ]);
+  leave();
+  assert.deepEqual(handlers, {});
+  assert.deepEqual(removed, ["touchstart", "touchmove", "touchend", "touchcancel"]);
 });

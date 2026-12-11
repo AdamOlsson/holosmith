@@ -85,6 +85,9 @@ async fn the_app_shell_is_served_at_the_root() {
         response.header("content-type"),
         Some("text/html; charset=utf-8")
     );
+    // The shell names no fingerprint, so a browser has to ask again rather than keeping the copy it has: the page a
+    // press draws and the page a load gets are the version this binary carries (ADR-0181).
+    assert_eq!(response.header("cache-control"), Some("no-cache"));
     assert_eq!(response.body, web::index_html());
     served.finish().await.expect("a clean shutdown");
 }
@@ -106,7 +109,40 @@ async fn a_shipped_asset_is_served_with_its_content_type() {
     let response = fetch(served.addr, "/icons/icon-192.png").await;
     assert_eq!(response.status, 200);
     assert_eq!(response.header("content-type"), Some(content_type));
+    // An icon's name is not a fingerprint, so it is revalidated like the shell is.
+    assert_eq!(response.header("cache-control"), Some("no-cache"));
     assert_eq!(response.body, String::from_utf8_lossy(bytes));
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_fingerprinted_asset_is_immutable() {
+    let served = Served::start(http::router(state()), Duration::from_secs(10)).await;
+    if web::is_placeholder() {
+        eprintln!("SKIP: this build carries the placeholder, so the app ships no assets");
+        served.finish().await.expect("a clean shutdown");
+        return;
+    }
+    // Vite's own output directory, at one of the names it derives from the bytes: the name a real build writes is the
+    // one a browser may keep for a year, because a changed file arrives under a different name. The name is read off
+    // the shell rather than guessed — `/assets/` holds the bundle the shell loads and nothing else this test could ask
+    // for by hand.
+    let shell = web::index_html();
+    let asset = shell
+        .split("src=\"/assets/")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(|name| format!("/assets/{name}"))
+        .expect("a built shell names the bundle it loads");
+    let (_, content_type) = web::asset(&asset).expect("the shell's own bundle is embedded");
+    let response = fetch(served.addr, &asset).await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some(content_type));
+    assert_eq!(
+        response.header("cache-control"),
+        Some("public, max-age=31536000, immutable"),
+        "{asset}"
+    );
     served.finish().await.expect("a clean shutdown");
 }
 
@@ -115,6 +151,7 @@ async fn a_path_outside_api_is_the_app_shell() {
     let served = Served::start(http::router(state()), Duration::from_secs(10)).await;
     let response = fetch(served.addr, "/sessions/7").await;
     assert_eq!(response.status, 200);
+    assert_eq!(response.header("cache-control"), Some("no-cache"));
     assert_eq!(response.body, web::index_html());
     served.finish().await.expect("a clean shutdown");
 }
@@ -131,6 +168,9 @@ async fn an_unknown_path_under_assets_is_the_app_shell() {
         response.header("content-type"),
         Some("text/html; charset=utf-8")
     );
+    // An `/assets/` address the app does not carry is the shell, and the shell is never immutable whatever the address
+    // looked like (ADR-0181).
+    assert_eq!(response.header("cache-control"), Some("no-cache"));
     assert_eq!(response.body, web::index_html());
     served.finish().await.expect("a clean shutdown");
 }

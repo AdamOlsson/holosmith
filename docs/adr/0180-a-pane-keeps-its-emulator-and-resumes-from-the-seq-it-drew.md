@@ -67,6 +67,12 @@ map holds **one entry** in this app's life and a reload still replays from seq 1
 covers are both inside one page: the `1013` reconnect, and the stop → resume above. A reader must not come away thinking
 page navigation got cheaper; it did not move.
 
+**Amended by ADR-0181:** the presses are the page's now, so a row is a press and the way back is `navigate` or
+`popstate`. What this paragraph decides about a *reload* stands — its pane still replays from seq 1 — and the sentence
+that said there is no `pushState` and no `popstate` is the one the transition replaces: the map holds every session the
+page kept, and a swap empties none of it: only the page's own end, a session that is `deleting` and a handshake the
+machine refused take an entry away (D1).
+
 ## D2 — The resume point is on the wire: `?since=<seq>`, and one frame that names a seq
 
 **`?since=<seq>`** is the page loop's first `last`, which the loop already supported: the rows at or below it are not read

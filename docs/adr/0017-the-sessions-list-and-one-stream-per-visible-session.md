@@ -159,7 +159,11 @@ real.
   the disclosure question this paragraph declines to open.
 - The screen stays one column, `max-width: 32rem`, with 44 px controls, and adds no dependency: the
   shell is still Vite and TypeScript, `EventSource`, `crypto.randomUUID` and `fetch` are the
-  platform, and no framework, router or state library arrives with the first list.
+  platform, and no framework, router or state library arrives with the first list. **Amended by ADR-0181:** a router
+  does arrive — a press draws a screen in place rather than loading a document — and what it is *not* is the same
+  sentence: no route table beyond the three screens, no data cache, no state library and no dependency. The one stream
+  per visible session is unchanged, and it is now closed by the screen that opened it (`leaveScreen`) rather than only
+  by `beforeunload`.
 - A list element is the whole `Session` row, so the list answers `client_key` as well. It is already
   in the create's 202 and behind the same guards, and inherit it: an idempotency
   key is extracted material, not a credential, and hiding one copy would leave the other.
