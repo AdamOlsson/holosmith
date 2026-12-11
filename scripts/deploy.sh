@@ -1366,7 +1366,7 @@ gate_refuse() {
 # one `<phase> <case>` line per case and exits before a run exists, so its second column is a name `--case` accepts and
 # its first a phase `--phase` accepts. The phases that are a command and not a case — `fmt`, `clippy`, `web`, `test`,
 # `migrations`, `build`, `embed` — appear in no `--list` line, so the second ask is the phase refusal, which names all
-# twelve and answers to the same rule: both of them are bash that reads no toolchain, claims no run record and sweeps
+# thirteen and answers to the same rule: both of them are bash that reads no toolchain, claims no run record and sweeps
 # nothing, so they cost milliseconds in a failure path.
 #
 # A name that is neither gets the sentence that says so rather than an invented one — the shape

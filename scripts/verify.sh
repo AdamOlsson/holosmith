@@ -33,7 +33,7 @@
 # is what `scripts/deploy.sh --with-gate` records as a candidate the gate refused — in the report and on the app's
 # update screen, about a tree nobody refused.
 #
-# Twelve phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
+# Thirteen phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
 # scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
 # whichever one last left a dist behind), cargo test, `cargo test --test schema_previous` (the expand/contract rule),
 # `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one end-to-end
@@ -41,6 +41,10 @@
 # `case_gate_summary` (this run's own last line in the shapes there are: a host's `verify: <n> assertions, ok` byte for
 # byte, a session's, which withholds `ok` and names how many checks it could not measure, and a selected run's, which
 # carries the cases it measured; ADR-0171, ADR-0173),
+# `case_gate_wrapper` (`scripts/verify-in-container.sh`'s own contract — the script every promotion's gate runs and
+# nothing else ran: every argument forwarded to the inner `scripts/verify.sh` and every status handed back, the
+# `docker run` it composes asserted flag by flag against a stand-in daemon and a socket this case binds, and the five
+# refusals that keep a broken wrapper from reading as a red tree),
 # `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
 # heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
 # `case_gate_selection` (the selection itself — `--list`, the refusals that name what it accepts, and the two lines a
@@ -269,8 +273,8 @@ serve_cases=(
 # is checked against their second column, the last line's `<m>` counts them, and a selected run's `SKIP` lines name
 # the phases they belong to — so a new case is one line in one of the two lists above and nothing here.
 listed_cases() {
-  printf '%s\n' 'quick case_gate_quick' 'summary case_gate_summary' 'cleanup case_gate_cleanup' \
-    'selection case_gate_selection'
+  printf '%s\n' 'quick case_gate_quick' 'summary case_gate_summary' 'wrapper case_gate_wrapper' \
+    'cleanup case_gate_cleanup' 'selection case_gate_selection'
   local name
   for name in "${serve_cases[@]}"; do
     printf 'serve %s\n' "$name"
@@ -344,10 +348,10 @@ if [ "$list" -eq 1 ]; then
 fi
 
 # The selection, checked against the gate's own lists rather than a copy of them: every name here is one `listed_cases`
-# prints, so `--list`, `--case`, `--phase` and the run's count cannot disagree about what this gate has. The twelve
+# prints, so `--list`, `--case`, `--phase` and the run's count cannot disagree about what this gate has. The thirteen
 # phases are one array read by both arms below — the word each name is checked against and the sentence a refusal prints
 # — so a phase added here is a phase `--phase` accepts and the one the refusal names.
-phases=(fmt clippy web test migrations quick summary cleanup selection build embed serve)
+phases=(fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve)
 if [ -n "$selection" ]; then
   [ -z "$selected_phase" ] || [ "${#selected_cases[@]}" -eq 0 ] ||
     misuse "--phase and --case are two selections: name the phase, or name the cases in it"
@@ -14286,7 +14290,7 @@ exit "\$code"
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
   # The candidate tree's **vocabulary**, which is the only thing `gate_replay_clause` asks it: `--list` prints the
-  # `<phase> <case>` lines the gate prints, and the phase refusal prints the twelve in the gate's own sentence. Both
+  # `<phase> <case>` lines the gate prints, and the phase refusal prints the thirteen in the gate's own sentence. Both
   # answer before a run exists and need no toolchain, so a stand-in this small is the right size — the arms below are
   # about the clause a red line earns, not about the gate.
   cat >"$source/scripts/verify.sh" <<SHIM
@@ -14296,7 +14300,7 @@ case "\$1" in
   --phase)
     printf 'verify.sh: no phase named %s\n' "\$2" >&2
     printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
-      'fmt clippy web test migrations quick summary cleanup selection build embed serve' >&2
+      'fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve' >&2
     exit 2
     ;;
 esac
@@ -16217,7 +16221,7 @@ case_gate_selection() {
   check "$name/list/record" "$before" "$(records)"
   listed="$(wc -l <"$out" | tr -d '[:space:]')"
   # Every line is a phase this gate runs and a case name, and nothing else: a header, a count or a warning fails here.
-  check "$name/list/shape" 0 "$(grep -cvE '^(quick|summary|cleanup|selection|serve) case_[a-z0-9_]+$' "$out" || true)"
+  check "$name/list/shape" 0 "$(grep -cvE '^(quick|summary|wrapper|cleanup|selection|serve) case_[a-z0-9_]+$' "$out" || true)"
   # The names are the ones the script's own `case_*` functions are, less the sweep — which is the serve phase's last act
   # rather than a case. One list, read by all four readers of it: a case function added and not listed is red here, and
   # so is a name listed twice.
@@ -16227,8 +16231,8 @@ case_gate_selection() {
   # And every phase that is one case is listed with its own phase: `--case` and `--phase` have to agree about which
   # phase a case belongs to, and this is the one place the two spellings are compared.
   last="$(cat "$out")"
-  for record in 'quick case_gate_quick' 'summary case_gate_summary' 'cleanup case_gate_cleanup' \
-    'selection case_gate_selection'; do
+  for record in 'quick case_gate_quick' 'summary case_gate_summary' 'wrapper case_gate_wrapper' \
+    'cleanup case_gate_cleanup' 'selection case_gate_selection'; do
     says "$record" "$last" "$name/list/phase-case"
   done
   total="$listed"
@@ -16256,7 +16260,7 @@ case_gate_selection() {
   "$script" --phase nosuch >"$out" 2>"$err" || rc=$?
   check "$name/no-phase/exit" 2 "$rc"
   check "$name/no-phase/stdout" "" "$(cat "$out")"
-  says 'verify.sh: these are the phases, cheapest first: fmt clippy web test migrations quick summary cleanup selection build embed serve' \
+  says 'verify.sh: these are the phases, cheapest first: fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve' \
     "$(cat "$err")" "$name/no-phase/names"
   phases_count="$(sed -n 's/.*cheapest first: //p' "$err" | wc -w | tr -d '[:space:]')"
 
@@ -16393,6 +16397,386 @@ case_gate_selection() {
   done
   check "$name/records/taken-back" "" "$(echo $after)"
   rm -rf "$root"
+}
+
+# The gate's outermost layer (`scripts/verify-in-container.sh`): every argument forwarded, every status handed back, the
+# `docker run` it composes, and the refusals that keep a broken wrapper from reading as a red tree.
+#
+# It is the one script on the promotion path that nothing else runs. `scripts/deploy.sh`'s `gate` phase is a single
+# invocation of it and `--with-gate` is the flag the app builds into a press, so every press of that button runs it —
+# and its own failures end as **2**, which the same script's `gate_verdict` reads as *could not verify* rather than as a
+# verdict about the tree. A wrapper whose flag list drifted would therefore redden nothing, and the promotion that found
+# it would be the experiment.
+#
+# **What this case measures is that surface, with stand-ins; what the flags produce is a promotion's measurement.** A
+# case that ran the real thing would be this gate running itself, recursively, for nineteen minutes, and inside a
+# session it would want the daemon socket the wrapper exists to hand over. So the surface is faked the way the gate
+# already fakes a daemon: a `docker` on `PATH` that records every argv and then hands the run to the command after the
+# image, an image it says is on the daemon, a **real** unix socket this case binds so `--group-add` is asserted against
+# the socket's own group, and a **copy** of the shipped wrapper in a scratch tree whose `scripts/verify.sh` prints its
+# own argv and exits with a status this case chooses.
+#
+# The copy is the shipped bytes rather than a shim, because the bytes are the subject. The tree it sits in is a **linked
+# worktree** of a repository made here, which is the one shape that mounts all three of git's paths at once: `.git` is a
+# pointer file to a git dir and a common dir outside the tree, and `git worktree list` names a cleanup root outside it
+# too, where a normal checkout — both git dirs inside the tree it is mounted with — mounts none of them (ADR-0174).
+#
+# What it does not measure, and does not pretend to: every fact those flags produce. That the mounted CLI really reaches
+# a daemon, that the socket's group really lets it connect, that the tree really is a path the daemon resolves, and that
+# `--network host` really is what reaches a container's own address all stay a promotion's measurements — a stand-in
+# `docker` proves the argument list and not the namespace. Neither does it measure the tree with no git at all, or five
+# of the wrapper's ten refusals: a project tag that cannot be composed, a named image the daemon does not have, a project
+# image that could not be built, a work root that cannot be created, and one another account owns. Those need a file that
+# will not parse, a daemon's answer, a recipe that does not build, or a directory this account does not own (ADR-0174 D4).
+case_gate_wrapper() {
+  local name=case_gate_wrapper root tree main engine plugin wrapper out err rc=0
+  local image=holosmith-verify-standin test_image=holosmith-verify-test-image
+  local uid gid socket socket_gid other git_dir git_common run_line real_id status
+  local work_root expected_run expected_probe expected_argv expected_status
+  local before=$assertions withheld=0
+  local -a forwarded=(--case case_health --keep)
+  local -a status_argv=(--phase test '' 'a b')
+
+  root="$WORK/gate-wrapper"
+  mkdir -p "$root" || fail "$name/root" "could not create $root"
+  # Canonical, and `-P` because bash's `pwd` is the logical form: two of the wrapper's own answers are derived from this
+  # path — the work root is a digest of the `repo_root` it resolved, and git records absolute paths of its own — so a
+  # `TMPDIR` reached through a symlink would otherwise make the two disagree about one tree.
+  root="$(cd -- "$root" && pwd -P)"
+  tree="$root/wrapped"
+  main="$root/checkout"
+  engine="$root/engine"
+  plugin="$engine/libexec/docker/cli-plugins"
+  wrapper="$tree/scripts/verify-in-container.sh"
+  out="$root/out"
+  err="$root/err"
+
+  # says <snippet> <text> <assertion>: the text carries the snippet, and it is one assertion.
+  says() {
+    case "$2" in
+      *"$1"*) ;;
+      *) fail "$3" "'$1' is not in: $2" ;;
+    esac
+    assertions=$((assertions + 1))
+  }
+  # refuses <label> <status> <cause>: one refusal is four assertions — exit 2, which can never be read as a red tree, one
+  # sentence on stderr naming what to fix, that sentence's cause, and nothing at all on stdout.
+  refuses() {
+    check "$name/refuse/$1/exit" 2 "$2"
+    check "$name/refuse/$1/stdout" "" "$(cat "$out")"
+    check "$name/refuse/$1/one-sentence" 1 "$(wc -l <"$err" | tr -d '[:space:]')"
+    says "$3" "$(cat "$err")" "$name/refuse/$1/says"
+  }
+  # standin_docker <info rc> <probe rc>: the `docker` every arm below is answered by, and nothing else. It records each
+  # argv before it answers, so a flag added to the wrapper is a red line here rather than a flag no assertion noticed;
+  # `info` and `probe` are the two answers an arm varies; and every other `run` is handed to the argv after the image,
+  # so the wrapper's forwarding reaches this case's inner gate and its status comes back out of the wrapper unchanged.
+  # An argv outside those three is recorded and answered 1.
+  standin_docker() {
+    mkdir -p "$engine/bin" || fail "$name/standin" "could not create $engine/bin"
+    cat >"$engine/bin/docker" <<SHIM
+#!/bin/sh
+printf '%s\n' "\$*" >>'$root/record'
+case "\${1:-}" in
+  info)
+    exit $1
+    ;;
+  image)
+    exit 0
+    ;;
+  run)
+    ;;
+  *)
+    printf 'docker (stand-in): unexpected argv: %s\n' "\$*" >&2
+    exit 1
+    ;;
+esac
+# The subcommand itself is not part of the run's flags, and the probe is the one run with an --entrypoint: it asks the
+# daemon one question about one file in the tree, and its answer is baked in because a bind source the daemon cannot
+# resolve is exactly that arm's subject.
+shift
+probe=0
+image=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --entrypoint)
+      probe=1
+      shift 2
+      ;;
+    --rm | --init)
+      shift
+      ;;
+    --network | --user | --group-add | --volume | --workdir | --env)
+      shift 2
+      ;;
+    *)
+      image="\$1"
+      shift
+      break
+      ;;
+  esac
+done
+if [ -z "\$image" ]; then
+  printf 'docker (stand-in): a run names no image: %s\n' "\$*" >&2
+  exit 1
+fi
+[ "\$probe" -eq 0 ] || exit $2
+exec "\$@"
+SHIM
+    chmod 0755 "$engine/bin/docker" || fail "$name/standin" "could not make $engine/bin/docker executable"
+  }
+
+  # 1. The tree, as a linked worktree of a repository made here. The wrapper is copied in at the path a promotion's tree
+  # carries it at, and the gate inside it is the stand-in: two files, one written above the other in the same shape.
+  mkdir -p "$main" || fail "$name/tree" "could not create $main"
+  printf 'the candidate tree\n' >"$main/README" || fail "$name/tree" "could not write $main/README"
+  git -C "$main" init --quiet -b master || fail "$name/git" "git init did not work in $main"
+  git -C "$main" -c user.name=verify -c user.email="$owner" add -A ||
+    fail "$name/git" "git add did not work in $main"
+  git -C "$main" -c user.name=verify -c user.email="$owner" commit --quiet -m "a candidate tree" ||
+    fail "$name/git" "git commit did not work in $main"
+  git -C "$main" worktree add --quiet "$tree" HEAD ||
+    fail "$name/worktree" "git worktree add did not work for $tree"
+  mkdir -p "$tree/scripts" "$plugin" || fail "$name/tree" "could not create $tree/scripts"
+  install -m 0755 "$repo_root/scripts/verify-in-container.sh" "$wrapper" ||
+    fail "$name/tree" "could not copy the shipped wrapper into $tree"
+  # git's layout, spelled here rather than asked of git: the assertion below is that the wrapper passes the paths git
+  # **reports**, so taking them from the same commands it runs would be the wrapper grading its own homework.
+  git_dir="$main/.git/worktrees/$(basename -- "$tree")"
+  git_common="$main/.git"
+  cat >"$tree/scripts/verify.sh" <<'SHIM'
+#!/bin/sh
+# The gate this case's wrapper runs, stood in for: its argv, so forwarding is readable byte for byte, and the status
+# this case asked for, so the arm can choose an ending.
+printf 'argc %s\n' "$#"
+for arg in "$@"; do
+  printf 'argv [%s]\n' "$arg"
+done
+exit "${STANDIN_VERIFY_RC:-0}"
+SHIM
+  chmod 0755 "$tree/scripts/verify.sh" || fail "$name/tree" "could not make $tree/scripts/verify.sh executable"
+  : >"$root/record" || fail "$name/standin" "could not create $root/record"
+
+  # 2. The five refusals, each one sentence and exit 2 — so an arm that got past its own refusal reddens here naming the
+  # sentence it printed instead.
+  #
+  # The first needs a `PATH` with no docker at all, and there is no way to point `docker` away without pointing
+  # everything else away too: `PATH=… command` is searched for the command itself, so the shell the arm is invoked with
+  # has to be on that `PATH` as well, and so do the two programs the wrapper asks before the CLI — `dirname` for the
+  # root it derives and `id` for the root it refuses.
+  #
+  # The stand-in is made here, before the first arm, because the root arm's `PATH` names it: on a wrapper whose root
+  # check had stopped firing, that arm finds a `docker` this case answers — a daemon that does not answer, which is the
+  # cheapest ending — rather than the machine's own, which would reach a real `docker run` and possibly a real image
+  # build out of a phase that promises to cost under a second.
+  standin_docker 1 0
+  mkdir -p "$root/nodocker" "$root/rootbin" || fail "$name/refuse" "could not create the refusal PATHs"
+  for program in bash dirname id; do
+    ln -sf "$(command -v "$program")" "$root/nodocker/$program" ||
+      fail "$name/refuse/cli" "could not link $program into $root/nodocker"
+  done
+  # **A root run cannot measure this arm**, and withholds it rather than passing it: the wrapper asks `id` before it asks
+  # `command -v docker`, so uid 0 on this arm's `PATH` refuses for root and the arm would redden a wrapper that is right.
+  # Nothing can be pointed away to help — the `id` here is the real one and answers 0 — so the four assertions it would
+  # have made are counted, the shape `case_gate_cleanup` gives its own as-root arm.
+  if [ "$(id -u)" -eq 0 ]; then
+    printf 'note %s/refuse/cli: running as root, so the wrapper refuses for root before it looks for the CLI\n' "$name"
+    withheld=$((withheld + 4))
+  else
+    PATH="$root/nodocker" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
+    refuses cli "$rc" 'there is no docker CLI on PATH, so there is nothing here to run the gate in'
+    rc=0
+  fi
+
+  # A root invocation, from a shimmed `id`: a case cannot be root, and `-u` answered 0 is the whole of what the wrapper
+  # asks before it refuses. Everything else the shim is asked goes to the real one, so the arms below see real ids. The
+  # `PATH` names the stand-in's `docker` ahead of any the machine has, and on a run of this gate by uid 0 the refusal
+  # comes from the environment instead of the shim — the same fact, and no weaker an assertion.
+  real_id="$(command -v id)"
+  cat >"$root/rootbin/id" <<SHIM
+#!/bin/sh
+case "\${1:-}" in
+  -u) echo 0 ;;
+  *) exec "$real_id" "\$@" ;;
+esac
+SHIM
+  chmod 0755 "$root/rootbin/id" || fail "$name/refuse/root" "could not make the id shim executable"
+  PATH="$root/rootbin:$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  refuses root "$rc" 'refusing to run as root, because the artifact refuses a root invocation before it parses argv'
+  rc=0
+
+  # 3. The context refusal, which needs a CLI and asks it nothing: a daemon named by context has no socket to mount, so
+  # the container would dial the default one while the checks above measured the context's. Both variables are set on
+  # every arm, so an arm's answer is this case's and not the caller's environment's.
+  standin_docker 0 0
+  PATH="$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT=remote bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  refuses context "$rc" 'names a daemon this script cannot hand to a container, which would get the default socket instead'
+  rc=0
+
+  # 4. No daemon answering, whose sentence names the endpoint the CLI asked — which is the conventional socket, because
+  # `DOCKER_HOST` empty is the unset the wrapper reads.
+  standin_docker 1 0
+  PATH="$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  refuses daemon "$rc" 'no Docker daemon answers at unix:///var/run/docker.sock: start it, or point DOCKER_HOST at the one'
+  rc=0
+
+  # 5. A tree the daemon cannot see: the probe answers 1, which is an empty root-owned directory inside the container and
+  # no error anywhere on this side of it (ADR-0035). The sentence names the tree, so this arm also asserts that the tree
+  # it names is the one this case made.
+  standin_docker 0 1
+  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" DOCKER_HOST= DOCKER_CONTEXT= \
+    bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  refuses tree "$rc" "the daemon cannot see $tree, so the tree would be an empty directory inside the container"
+  rc=0
+
+  # 6. The run itself, over a tcp endpoint so that the flag list is measurable on a machine that cannot bind a socket;
+  # the socket's own arm is below. `HOLOSMITH_VERIFY_IMAGE` names an image the stand-in has, because a named image is
+  # taken as it is and nothing here builds or composes a tag.
+  standin_docker 0 0
+  : >"$root/record"
+  uid="$(id -u)"
+  gid="$(id -g)"
+  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" HOLOSMITH_TEST_IMAGE="$test_image" \
+    DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONTEXT= \
+    bash "$wrapper" "${forwarded[@]}" >"$out" 2>"$err" || rc=$?
+  check "$name/run/exit" 0 "$rc"
+  # The inner gate's whole stdout is its own argv, in order: nothing dropped and nothing added.
+  expected_argv="$(printf 'argc %s\n' "${#forwarded[@]}"; printf 'argv [%s]\n' "${forwarded[@]}")"
+  check "$name/run/forwarded" "$expected_argv" "$(cat "$out")"
+  # And nothing of the wrapper's own reaches that stream: its one line goes to stderr, where a promotion's report and the
+  # gate's own report do not share a channel (ADR-0092).
+  check "$name/run/stderr" 1 "$(wc -l <"$err" | tr -d '[:space:]')"
+  # The work root, which is the one path a failed run's evidence is under on both sides of the container: named, created
+  # 0700, owned by this account, and the same name in the `--volume` and the `TMPDIR` the assertions below read.
+  work_root="$(sed -n 's/^verify-in-container: work dirs under \(.*\) on this machine and inside the container, kept after a failed run$/\1/p' "$err")"
+  check "$name/work/named" "/var/tmp/holosmith-verify-$(printf '%s' "$tree" | sha256sum | cut -c1-6)" "$work_root"
+  check "$name/work/mode" 700 "$(stat -c %a -- "$work_root" 2>/dev/null)"
+  check "$name/work/owner" "$uid" "$(stat -c %u -- "$work_root" 2>/dev/null)"
+
+  # The facts the wrapper's header describes as prose, one assertion each, on the final `docker run`'s argv. Each is the
+  # shipped shape and not a remembered one: the work root is a path both namespaces name (ADR-0169), the group is read
+  # from the socket (the arm below), and every path outside the tree is mounted at its own absolute path because a bind
+  # source is resolved in the host's namespace (ADR-0035).
+  run_line="$(tail -n 1 "$root/record")"
+  says '--rm --init --network host' "$run_line" "$name/argv/network"
+  says "--user $uid:$gid" "$run_line" "$name/argv/user"
+  says "--env DOCKER_HOST=tcp://127.0.0.1:1" "$run_line" "$name/argv/endpoint"
+  says "--volume $engine/bin/docker:$engine/bin/docker:ro" "$run_line" "$name/argv/cli"
+  says "--volume $plugin:$plugin:ro" "$run_line" "$name/argv/plugin"
+  says "--volume $git_dir:$git_dir" "$run_line" "$name/argv/git-dir"
+  says "--volume $git_common:$git_common" "$run_line" "$name/argv/common-dir"
+  says "--volume $main:$main" "$run_line" "$name/argv/cleanup-root"
+  says "--volume $tree:$tree --volume $work_root:$work_root --workdir $tree" "$run_line" "$name/argv/tree"
+  says "--env TMPDIR=$work_root" "$run_line" "$name/argv/tmpdir"
+  says "--env HOLOSMITH_TEST_IMAGE=$test_image" "$run_line" "$name/argv/test-image"
+  says "$image $tree/scripts/verify.sh ${forwarded[*]}" "$run_line" "$name/argv/command"
+  if [ -f /etc/group ]; then
+    says '--volume /etc/group:/etc/group:ro' "$run_line" "$name/argv/group"
+  else
+    skip 'SKIP %s: this machine has no /etc/group, so the group file mount is not measured here\n' "$name"
+  fi
+  # And the two endpoints are each other's negative: a tcp endpoint is told where to dial and mounted no socket, where the
+  # socket arm below mounts one and tells the CLI nothing.
+  case "$run_line" in
+    *--group-add* | *'/var/run/docker.sock'*)
+      fail "$name/argv/no-socket" "a tcp endpoint is dialled by name and this run mounted a socket as well: $run_line"
+      ;;
+  esac
+  assertions=$((assertions + 1))
+
+  # The whole argv, exactly, and last: the assertions above name the facts a reader looks for, and this one is what makes
+  # a flag **added** to the wrapper a red line rather than a flag nothing noticed. It is built from this case's own
+  # inputs — the ids, the paths it made, the endpoint it chose — so nothing here is a literal that outlives an edit.
+  expected_probe="run --rm --network none --user $uid:$gid --volume $tree:$tree:ro --workdir $tree --entrypoint /bin/sh $image -c test -r Cargo.toml"
+  expected_run="run --rm --init --network host --user $uid:$gid --env DOCKER_HOST=tcp://127.0.0.1:1"
+  expected_run="$expected_run --volume $engine/bin/docker:$engine/bin/docker:ro"
+  expected_run="$expected_run --volume $plugin:$plugin:ro"
+  expected_run="$expected_run --volume $git_dir:$git_dir --volume $git_common:$git_common --volume $main:$main"
+  [ ! -f /etc/group ] || expected_run="$expected_run --volume /etc/group:/etc/group:ro"
+  expected_run="$expected_run --volume $tree:$tree --volume $work_root:$work_root --workdir $tree"
+  expected_run="$expected_run --env TMPDIR=$work_root --env HOLOSMITH_TEST_IMAGE=$test_image"
+  expected_run="$expected_run $image $tree/scripts/verify.sh ${forwarded[*]}"
+  # One line, because `fail` prints its detail once under a five-space indent and a promotion's report keeps one line of
+  # it (ADR-0166); `|` and not a space, because an argv carries spaces of its own.
+  check "$name/argv" \
+    "$(printf '%s\n' 'info' "image inspect $image" "$expected_probe" "$expected_run" | tr '\n' '|')" \
+    "$(tr '\n' '|' <"$root/record")"
+
+  # 7. The socket endpoint, where this machine can bind one: `--group-add` is the socket's **own** group, read from the
+  # path exactly as the wrapper reads it, so the assertion is a `stat` of the socket this case made and not a number
+  # written down here. A unix socket that is bound and no longer listening is the whole of what the flag needs — the
+  # wrapper asks the path's group and connects to nothing — so no child is left behind for the trap to stop.
+  socket="$root/docker.sock"
+  if ! command -v python3 >/dev/null 2>&1; then
+    skip 'SKIP %s: python3 is not here to bind the socket, so the --group-add and the socket mount are not measured\n' "$name"
+  elif unix_socket_fits "$name" "$socket"; then
+    rm -f -- "$socket" || fail "$name/socket" "could not clear $socket"
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).bind(sys.argv[1])' "$socket" ||
+      fail "$name/socket" "python3 could not bind $socket"
+    # A freshly bound socket is in this account's primary group, and a gid that is also `id -g` cannot tell the
+    # wrapper's `stat -c %g` apart from `id -g` — the two spellings its header distinguishes. So the socket is moved to
+    # another group this account belongs to where it has one, and the assertion is `stat`'s answer either way.
+    for other in $(id -G); do
+      if [ "$other" != "$(id -g)" ]; then
+        chgrp "$other" "$socket" 2>/dev/null || true
+        break
+      fi
+    done
+    socket_gid="$(stat -c %g -- "$socket")"
+    : >"$root/record"
+    rc=0
+    PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" HOLOSMITH_TEST_IMAGE="$test_image" \
+      DOCKER_HOST="unix://$socket" DOCKER_CONTEXT= \
+      bash "$wrapper" "${forwarded[@]}" >"$out" 2>"$err" || rc=$?
+    check "$name/socket/exit" 0 "$rc"
+    run_line="$(tail -n 1 "$root/record")"
+    says "--group-add $socket_gid --volume $socket:/var/run/docker.sock" "$run_line" "$name/socket/flags"
+    case "$run_line" in
+      *'--env DOCKER_HOST='*)
+        fail "$name/socket/host" "a unix endpoint is handed its socket and this run forwarded an endpoint too: $run_line"
+        ;;
+    esac
+    assertions=$((assertions + 1))
+  fi
+
+  # 8. Every status comes back unchanged, which is the whole translation a promotion depends on: 0 verified, 1 the tree
+  # failed, and 4 a build that could not fetch a source it pins, which is a host that did not answer rather than a tree
+  # nobody passed (ADR-0111). What `deploy.sh` does with each is that script's own case; this one is the wrapper's word.
+  #
+  # The argv here is not the green arm's: one argument is empty and one carries a space, and both reach the inner gate as
+  # themselves — `argv []` is what a quoted `"$@"` keeps and a `$*` would lose.
+  expected_status="$(printf 'argc %s\n' "${#status_argv[@]}"; printf 'argv [%s]\n' "${status_argv[@]}")"
+  for status in 0 1 4; do
+    : >"$root/record"
+    rc=0
+    STANDIN_VERIFY_RC="$status" PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" \
+      DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONTEXT= \
+      bash "$wrapper" "${status_argv[@]}" >"$out" 2>"$err" || rc=$?
+    check "$name/status/$status/exit" "$status" "$rc"
+    check "$name/status/$status/forwarded" "$expected_status" "$(cat "$out")"
+  done
+
+  # **The work root this case's runs made is taken back.** The wrapper creates it under `/var/tmp` and never removes it
+  # (ADR-0169) — a promotion's evidence outliving its run is the point of it — so a green run would otherwise leave one
+  # directory per tree behind on the machine. A red one leaves its own, empty and named after a scratch tree this case
+  # keeps: that is the ending the wrapper gives a promotion's failed gate too, and `/var/tmp`'s own age rule is what
+  # clears both. The prefix and this account's ownership are the two conditions any `rm -rf` of a path outside this
+  # case's own scratch meets here.
+  case "$work_root" in
+    /var/tmp/holosmith-verify-*)
+      if [ "$(stat -c %u -- "$work_root" 2>/dev/null)" = "$uid" ]; then
+        rm -rf -- "$work_root" || fail "$name/work/remove" "could not remove $work_root"
+      fi
+      ;;
+  esac
+
+  # The case's own verdict, for the reason `case_gate_cleanup` prints one: `run_phase` prints `ok wrapper` for an exit 0,
+  # so a root run that withheld an arm must not read as the same green as a full one.
+  if [ "$withheld" -gt 0 ]; then
+    printf 'ok %s: %d assertions run, %d withheld: running as root\n' "$name" "$((assertions - before))" "$withheld"
+  else
+    printf 'ok %s: %d assertions run, nothing withheld\n' "$name" "$((assertions - before))"
+  fi
 }
 
 # The gate's own hygiene (`scripts/gate-cleanup.sh`): the record a run claims, the pass that kills only what a
@@ -16912,6 +17296,7 @@ reaches() {
   case "$phase" in
     quick) selected_case case_gate_quick ;;
     summary) selected_case case_gate_summary ;;
+    wrapper) selected_case case_gate_wrapper ;;
     cleanup) selected_case case_gate_cleanup ;;
     selection) selected_case case_gate_selection ;;
     build | embed | serve) selected_serve_case ;;
@@ -17043,6 +17428,14 @@ if reaches summary; then
   run_case_phase summary case_gate_summary
 else
   skip_selected summary
+fi
+# The wrapper's own contract, beside the two cases that cost what it costs and ahead of the two that cost seconds: it is
+# the script every promotion's gate runs, so a broken one has to fail this run in under a second rather than nineteen
+# minutes into the next promotion — where its own 2 reads as *could not verify* and reddens nothing at all.
+if reaches wrapper; then
+  run_case_phase wrapper case_gate_wrapper
+else
+  skip_selected wrapper
 fi
 # The cleanup script's own contract, next to the worker gate's: it is a script the gate calls before its first phase, so a
 # broken one fails here in seconds rather than as a mystery on the next run's boot.
