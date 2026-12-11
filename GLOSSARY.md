@@ -108,21 +108,29 @@ in the gate's order, which is the list `skips` counts and what a screen draws be
 `repair` is the **class** a refusal falls in and what re-runs it — `class`, `case`, `tier`, `replay`, `tree_replay` and
 `verb`, the last five `null` when they do not apply — so a refusal's reader knows whether a session or a host repairs
 it; it is `null` for a verified gate and for a gate that never ran (ADR-0175). `tier` is the **gate's** answer to which
-tier can re-run the case — `session` for a case whose measurement needs no Docker daemon, `host` for one of ADR-0171
-D3's — and it is what tells the two commands apart: `replay` is the wrapper's, which the promotion ran and a host runs,
-and `tree_replay` is the gate's own, which a session can run (ADR-0177).
+tier can re-run the case — `sandbox`, `daemon` or `network`, as `--list` prints it, with `session` and `host` the older
+names of the two a gate before ADR-0179 gave — and it is what tells the two commands apart: `replay` is the wrapper's,
+which the promotion ran and a host runs, and `tree_replay` is the gate's own, which a session can run (ADR-0177,
+ADR-0179).
 The route relays the file's bytes rather than re-typing it, so a report an older release's job wrote stays readable.
 _Avoid_: Report (the old per-step terminal report is gone), run record (that is the gate's), output, log, summary
 
 **Tier**:
-Which of a machine's two shapes can measure one of the gate's cases, and so which of a refusal's two commands its next
-actor runs. `session` is a case whose measurement needs no Docker daemon; `host` is one whose subject is a
+What measuring one of the gate's cases needs, and so which of a machine's two shapes can measure it: `sandbox` needs no
+Docker daemon, so a session's container can measure it; `daemon` needs a reachable daemon, because its subject is a
 container, a session network, an image or a machine deployed in one, so it prints one `SKIP` and returns there
-(ADR-0171 D3). **The gate answers it and nothing else does**: `scripts/verify.sh --list` prints `<phase> <case> <tier>`,
-and `scripts/deploy.sh` reads the third column into the report rather than keeping a list of daemon-shaped cases. A
-phase's tier is `host` when any case the list credits to it is, and a candidate tree too old to print the column — or a
-name the list does not carry — leaves it `null`, which is the absence of an answer and not a third value (ADR-0177).
-_Avoid_: Mode (`in_session` is the run's, not a case's), group, class (the repair's), level
+(ADR-0171 D3); `network` is a `daemon` case whose measurement builds an image through `run_build`, so the pinned source
+that build fetches has to answer and the gate's 4 is an ending it can reach (ADR-0111, ADR-0179). **The gate answers it
+and nothing else does**: `scripts/verify.sh --list` prints `<phase> <case> <tier>`, and `scripts/deploy.sh` reads the
+third column into the report rather than keeping a list of daemon-shaped cases — `network` and `daemon` are a host's
+answer and `sandbox` a session's, so the report's own field is the gate's word. The two words a gate before ADR-0179
+printed, `session` and `host`, are read as the same answers. A phase's tier is the strongest answer any case the list
+credits to it is — `network` over `daemon` over `sandbox` — and a candidate tree too old to print the column, or a name
+the list does not carry, leaves it `null`, which is the absence of an answer and not a fourth value (ADR-0177). A
+`daemon` or `network` case carries one `# daemon-only:` line naming the fact only a real daemon can show, and that line
+is what decides whether it can ever move down to `sandbox` (ADR-0179).
+_Avoid_: Mode (`in_session` is the run's, not a case's), group, class (the repair's), level, suite (that is the worker
+and proof runs, one word per profile)
 
 **Phase line**:
 One line per phase, on **stdout**: `deploy: <phase>: <ok|changed|skipped|failed>`, after `deploy: mode: <mode>` and

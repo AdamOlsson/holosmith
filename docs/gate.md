@@ -14,12 +14,13 @@ adds the compile — the release build alone, from an empty `target/` in this tr
 in this tree and not part of the run above — and a machine whose layer cache cannot answer the image cases' recipes
 adds the image build.
 
-## Three tiers, one set of facts
+## Three suites, one set of facts
 
-| Tier | Command | Who runs it | What it is |
+| Suite | Command | Who runs it | What it is |
 | --- | --- | --- | --- |
 | worker | `scripts/gate-quick.sh <binary>...` | an agent's own turn | `fmt`, `clippy`, `web` when `web/dist` is present, `cargo test --lib`, then only the integration binaries it was named |
 | proof | `scripts/verify.sh` | the parent, at the end | the whole thing below, including the artifact |
+| promotion | `scripts/verify-in-container.sh [args]` | a promotion | the proof, run in this repository's project image on the host's daemon |
 
 `scripts/verify-in-container.sh` runs the *same* gate inside this repository's **project** image — `hs-holosmith:<digest>`
 from `docker/Dockerfile`, the same image a session here runs (ADR-0126) — on the host's daemon; every argument and exit
@@ -32,9 +33,12 @@ verdict about the artifact rather than about the tree.
 `--case <name>` (repeatable) and `--phase <name>` run a **selection** instead: the phases those cases belong to, plus
 the two artifact phases when one of them is a serve case, with every phase the selection does not reach printing one
 `SKIP <phase>:` line that names it rather than a phase mark. `--list` prints the selection's vocabulary — one
-`<phase> <case> <tier>` line per case, where the tier is `session` for a case whose measurement needs no Docker daemon
-and `host` for one of ADR-0171 D3's — and a name that is neither a case nor a phase exits 2 with the names,
-before the run claims anything. A selected run is a smaller run and its two last lines say so; "Three shapes of run"
+`<phase> <case> <tier>` line per case, where the tier names what measuring the case needs: `sandbox` needs no Docker
+daemon, `daemon` needs a reachable one because its subject is a container, a session network, an image or a machine
+deployed in one, and `network` is a `daemon` case whose measurement builds an image and so needs the pinned source that
+build fetches (ADR-0179). Those are the gate's three answers to one question, and a name that is neither a case nor a
+phase exits 2 with the names, before the run claims anything. A selected run is a smaller run and its two last lines say
+so; "Three shapes of run"
 below is what that means, and why it is never the proof.
 
 ## Before the first phase
@@ -53,7 +57,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `fmt` | `cargo fmt --check` | 1 s | the tree is formatted |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` | 29 s | no lint, and warnings are errors |
 | `web` | `scripts/build-web.sh`, when `web/dist` is present and the run builds, and `SKIP` with the reason when either is not | ~3.4 s warm: the `scripts/build-web.sh` itself — `npm ci` only when its stamp is stale, then `npm test` and Vite | the app the `test` phase asserts was built by **this run** — `web/dist` is git-ignored, so a run that asked only whether one exists asserted whatever a previous run or a checkout someone promoted from left there. What it adds is that one `scripts/build-web.sh` and the `build` phase's own rewrite of `web/dist` moved earlier in the same run, and no recompile: `build.rs` reruns on that directory's mtime, and the `build` phase rewrote it anyway |
-| `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 792 unit tests and 71 integration binaries, against a real daemon where one is there |
+| `test` | `cargo test`, with `HOLOSMITH_REQUIRE_WEB=1` when `web/dist` is present | 351 s | 675 unit tests and 61 integration binaries, against a real daemon where one is there |
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
 | `quick` | `case_gate_quick` | under 1 s — measured by hand on this host after ADR-0172, not by the run above, which recorded 14 s for the version of this case that ran the suite — plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one end-to-end run of it whose engine is a stand-in that records what each phase asked it (ADR-0172) |
 | `summary` | `case_gate_summary` | about 1.6 s — measured by hand on this host, by running that phase alone, 0.3 s of it the build-site needle: this script, a copy of it with a build appended, and five fixtures | this run's own last line in every shape, the sentence a selected run prints above it, the counts it is built from, the signal the mode is read from, the honesty of the `SKIP` count, and every `image build`/`image run` in the script accounted for as a build through `run_build` or a marked direct read, with the floor on the ones that go through the helper (ADR-0167) — no daemon, no cargo, no artifact |
@@ -117,8 +121,10 @@ D4).
 
 What a session's run can **never** measure is the 26 serve-phase cases whose subject is a container, a session
 network, an image, or a machine deployed in one; ADR-0171 D3 lists them by name with the guard each one skips at, and
-it says why handing a session a daemon stays refused. `--list`'s third column says the same thing one case at a time,
-which is where a refusal's reader gets it (ADR-0177). The rest of the phase depends on what its image carries: a case
+it says why handing a session a daemon stays refused. `--list`'s third column says the same thing one case at a time —
+`daemon` and `network` are a session's `SKIP`, three of the `network` ones on top of the daemon, because their build's
+source has to answer — which is where a refusal's reader gets it (ADR-0177, ADR-0179). The rest of the phase depends on
+what its image carries: a case
 that needs python3, `openssl`, `git` or `setsid` prints its own `SKIP` where the image has none of it — this
 repository's own project recipe installs python3 for that reason, so a session here skips these 26 and a project whose
 image carries less skips more. The same facts are also what `cargo test`'s daemon-shaped integration binaries skip
@@ -214,7 +220,8 @@ is, or `unattributed` when the gate named nothing a reader can act on — and ca
 commands that re-run it and, for the exit-3 stale crate set, the one verb (`holosmith image build holosmith --force`).
 It is `null` for a verified gate and for a run whose gate never ran, and it is derived from the ending, the exit code and
 the red line, never from a second read of the log. The app draws it: a session's issue as a copy-ready title and body —
-with the replay command the class's actor can actually run, the tree's for a session and the wrapper's for a `host`
+with the replay command the class's actor can actually run, the tree's for a `sandbox` case and the wrapper's for a
+`daemon` or `network` one
 tier — a host's sentence, or the one command with what running it does (ADR-0175, ADR-0177).
 
 ## The serve phase: one booted artifact, 98 cases

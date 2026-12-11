@@ -72,7 +72,8 @@ export type CandidateFacts =
 // build writes both, and a job older than it writes neither — so a report carrying neither draws the block it always
 // drew. `replay` is the wrapper's command, which is what a promotion ran and what a host re-runs; `tree_replay` is the
 // gate's own, which is what a session's container can run; and `tier` is the gate's answer to which of the two belongs
-// to the case, `"session"`, `"host"`, or `null` when the candidate's gate could not say.
+// to the case — `"sandbox"`, `"daemon"`, `"network"`, or `null` when the candidate's gate could not say. The two words
+// an older gate printed, `"session"` and `"host"`, are the same answers under their older names (ADR-0179).
 //
 // `skipped` is the gate's `SKIP ` lines, verbatim and in the order the gate printed them — the field beside the count
 // that says *which* case measured nothing and why, where the count says only how many did (ADR-0178).
@@ -357,15 +358,20 @@ const REPAIR_SENTENCES: Record<string, string> = {
   unattributed: REPAIR_UNATTRIBUTED,
 };
 
-// Which of the object's two commands the actor its class names actually runs (ADR-0177). A `host` tier is a case a
-// session's container cannot measure, so the wrapper's command — the one the promotion ran — is the one to hand over;
-// every other answer draws the tree's own command, which a session can run and which is also the honest one when the
-// candidate's gate could not say (`null`). A report carrying neither field is an older job's and draws `replay`, which
-// is exactly the line this block has always drawn.
+// Which of the object's two commands the actor its class names actually runs (ADR-0177). A `daemon` or `network` tier is
+// a case a session's container cannot measure — the network one is a daemon case whose build fetches a pinned source —
+// so the wrapper's command, the one the promotion ran, is the one to hand over; `sandbox`, the older `"session"` and an
+// answer the candidate's gate could not give (`null`) draw the tree's own command, which
+// a session can run and which is the honest one when the tier is unsaid. A report carrying neither field is an older
+// job's and draws `replay`, which is exactly the line this block has always drawn.
+function hostTier(tier: string | null | undefined): boolean {
+  return tier === "daemon" || tier === "network" || tier === "host";
+}
+
 function replayCommand(repair: Repair): string | null {
   const replay = said(repair.replay);
   const treeReplay = said(repair.tree_replay);
-  return repair.tier === "host" ? (replay ?? treeReplay) : (treeReplay ?? replay);
+  return hostTier(repair.tier) ? (replay ?? treeReplay) : (treeReplay ?? replay);
 }
 
 // The issue a session would start from: a title naming the candidate and the failing case, and a body carrying the
@@ -409,7 +415,7 @@ export function repairBlockText(report: Report | null): string | null {
   }
   const lines = [sentence];
   if (repair.class === "tree fact") {
-    if (repair.tier === "host") {
+    if (hostTier(repair.tier)) {
       lines.push(REPAIR_TREE_FACT_HOST);
     }
     lines.push(issueBlockText(report, repair));

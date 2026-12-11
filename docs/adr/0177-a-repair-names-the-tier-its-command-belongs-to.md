@@ -27,6 +27,10 @@ sentence `curl` and `deploy.log` read, the route relaying the file's bytes — a
 
 ## D1 — The gate prints the tier, and `deploy.sh` keeps no list
 
+> ADR-0179 amends the words below: the column now prints `sandbox`, `daemon` and `network`, and `host` and `session` are
+> the older names of two of them. What this section decides — that the tier is the gate's answer, derived from the case
+> bodies in both directions, and read by `scripts/deploy.sh` rather than kept in a list — is unchanged.
+
 `scripts/verify.sh --list` prints `<phase> <case> <tier>`: `host` for a case whose subject is a container, a session
 network, an image or a machine deployed in one, and `session` for every other case the script has. The 26 are declared
 once, in `daemon_cases` beside `serve_cases`, and `case_gate_selection` holds the declaration to the script's own bytes

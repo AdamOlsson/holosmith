@@ -421,9 +421,9 @@ test("a live candidate has no detail block, and whitespace is not a sentence", (
 // the session would start from. The machine files nothing itself.
 //
 // `REPAIR_TREE` is deliberately the **older job's** shape: no `tier` and no `tree_replay`, which is what a report from a
-// job before ADR-0177 carries, so the block the two of them draw together is the byte-for-byte old one. The three
+// job before ADR-0177 carries, so the block the two of them draw together is the byte-for-byte old one. The
 // variants below it are the same object one release later, where the gate also says which tier its case belongs to and
-// hands over that tier's command.
+// hands over that tier's command — including the two words a gate before ADR-0179 printed.
 const REPLAY = `cd '${CANDIDATE.source}' && scripts/verify-in-container.sh --case case_gate_quick`;
 // The tree tier's own spelling of the same case: the gate, not the wrapper, which is what a session's container can run
 // — it has no Docker daemon to hand one (ADR-0105 D6, ADR-0177).
@@ -434,8 +434,10 @@ const REPAIR_TREE: Repair = {
   replay: REPLAY,
   verb: null,
 };
-const REPAIR_TREE_SESSION: Repair = { ...REPAIR_TREE, tier: "session", tree_replay: TREE_REPLAY };
-const REPAIR_TREE_HOST: Repair = { ...REPAIR_TREE, tier: "host", tree_replay: TREE_REPLAY };
+const REPAIR_TREE_SANDBOX: Repair = { ...REPAIR_TREE, tier: "sandbox", tree_replay: TREE_REPLAY };
+const REPAIR_TREE_DAEMON: Repair = { ...REPAIR_TREE, tier: "daemon", tree_replay: TREE_REPLAY };
+const REPAIR_TREE_NETWORK: Repair = { ...REPAIR_TREE, tier: "network", tree_replay: TREE_REPLAY };
+const REPAIR_TREE_LEGACY_HOST: Repair = { ...REPAIR_TREE, tier: "host", tree_replay: TREE_REPLAY };
 const REPAIR_TREE_UNKNOWN_TIER: Repair = { ...REPAIR_TREE, tier: null, tree_replay: TREE_REPLAY };
 const REPAIR_HOST: Repair = { class: "host fact", case: null, replay: null, verb: null };
 const REPAIR_MACHINE: Repair = {
@@ -484,12 +486,13 @@ test("a tree fact draws the issue a session starts from", () => {
 });
 
 test("a tree fact's tier decides which of the two commands the issue carries", () => {
-  // The object names the tier as well as the command (ADR-0177). A case a session's container can measure is re-run with
+  // The object names the tier as well as the command (ADR-0177, ADR-0179). A case a session's container can measure is
+  // re-run with
   // the gate's own spelling; a case whose subject is a container, an image or a deployed machine is a host's, so the
   // wrapper's command — the one the promotion ran — is the one the issue carries, and the block says why. The issue is
   // the session's either way: the tier decides a command, not the work.
   assert.equal(
-    repairBlockText(refused(REPAIR_TREE_SESSION)),
+    repairBlockText(refused(REPAIR_TREE_SANDBOX)),
     [
       REPAIR_TREE_FACT,
       `Title: update refused at ${CANDIDATE.commit.slice(0, SHORT_CANDIDATE)} (${CANDIDATE.tag}): case_gate_quick failed`,
@@ -501,7 +504,7 @@ test("a tree fact's tier decides which of the two commands the issue carries", (
     ].join("\n"),
   );
   assert.equal(
-    repairBlockText(refused(REPAIR_TREE_HOST)),
+    repairBlockText(refused(REPAIR_TREE_DAEMON)),
     [
       REPAIR_TREE_FACT,
       REPAIR_TREE_FACT_HOST,
@@ -513,6 +516,11 @@ test("a tree fact's tier decides which of the two commands the issue carries", (
       `Log: ${LOG_PATH}`,
     ].join("\n"),
   );
+  // A `network` case is a daemon case whose build fetches a pinned source: the same actor, so the same command.
+  assert.equal(repairBlockText(refused(REPAIR_TREE_NETWORK))?.includes(`Replay: ${REPLAY}`), true);
+  assert.equal(repairBlockText(refused(REPAIR_TREE_NETWORK))?.includes(REPAIR_TREE_FACT_HOST), true);
+  // And a report a gate before ADR-0179 wrote says `host`, which is the answer under its older name.
+  assert.equal(repairBlockText(refused(REPAIR_TREE_LEGACY_HOST))?.includes(`Replay: ${REPLAY}`), true);
   assert.match(REPAIR_TREE_FACT_HOST, /host/, "the sentence does not say whose command it is");
   assert.match(REPAIR_TREE_FACT_HOST, /Docker daemon/, "the sentence does not say why a session cannot run it");
   // A tier the candidate's gate could not answer is `null`, and the tree's command is still the one to hand over: it is

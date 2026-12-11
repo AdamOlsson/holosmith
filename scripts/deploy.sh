@@ -1429,13 +1429,16 @@ gate_refuse() {
 # `--list` that cannot be read, which is why neither ask leaves a guess behind it. An empty field gets nothing at all:
 # the sentence above it already points a reader at the log.
 #
-# **The tier is the third column of that same list** (ADR-0177). `--list` prints `<phase> <case> <tier>`, and a case's
-# line says `session` when its measurement needs no Docker daemon and `host` when its subject is one of ADR-0171 D3's 26
-# — so the gate that knows which case it dropped is the one that says who can pick it up, and no list of daemon-shaped
-# cases is kept here. A phase is `host` when any case the list credits to it is, which is what makes
-# `serve` a host's and `quick` a session's; a phase the list does not carry (the seven that are a command and no case) is
+# **The tier is the third column of that same list** (ADR-0177, ADR-0179). `--list` prints `<phase> <case> <tier>`, and a
+# case's line says `sandbox` when its measurement needs no Docker daemon, `daemon` when its subject is one of ADR-0171
+# D3's 26, and `network` when the measurement builds an image whose pinned source has to answer — so the gate that knows
+# which case it dropped is the one that says who can pick it up, and no list of daemon-shaped
+# cases is kept here. The two words an older gate printed, `session` and `host`, are read as the same answers: a
+# candidate tree one release older is the shape a promotion meets on its first upgrade. A phase is the strongest answer
+# any case the list credits to it is — `network` over `daemon` over `sandbox` — which is what makes
+# `serve` a host's and `quick` a sandbox one; a phase the list does not carry (the seven that are a command and no case) is
 # neither, and neither is any case on a checkout whose `--list` still prints two columns. Those are `null` in the
-# report, which is the absence of an answer and not a third tier.
+# report, which is the absence of an answer and not a fourth tier.
 #
 # **`scripts/verify-in-container.sh` in the candidate tree** is what the clause names, because that is the script the
 # promotion ran: `scripts/verify.sh`'s `build` phase refuses a rustc that is not `pins/rust.txt`'s, which is the reason
@@ -1489,21 +1492,23 @@ gate_replay() {
       replay_name="$name"
       replay_command="cd '$tree' && scripts/verify-in-container.sh $verb $name"
       replay_tree="cd '$tree' && scripts/verify.sh $verb $name"
-      # The tier, from the list's third column and nothing else (ADR-0177): a case's is its own line's, and a phase's is
-      # `host` when any case its list credits to it is. A list that prints two columns is an older checkout and a phase
-      # the list does not carry is a command rather than a case, so both leave the field empty — the file's `null`, and
-      # not a guess that would tell a session to run a command it cannot. The names are matched as words and not as
+      # The tier, from the list's third column and nothing else (ADR-0177, ADR-0179): a case's is its own line's, and a
+      # phase's is the strongest any case its list credits to it is. A list that prints two columns is an older checkout
+      # and a phase the list does not carry is a command rather than a case, so both leave the field empty — the file's
+      # `null`, and not a guess that would tell a session to run a command it cannot. The two words an older gate printed
+      # are answers too, so they are read rather than dropped. The names are matched as words and not as
       # lines, because a case is a name and not a pattern.
       # A here-string and not a pipe, the way `scripts/verify.sh` reads its own lists: an `awk` that answers at its first
       # match leaves the read end closed while the writer may still be writing, and under `pipefail` that writer's SIGPIPE
       # is the whole run's exit — a refusal turned into a 141 by its own repair. A here-string has no writer to signal.
       if [ "$verb" = --case ]; then
-        replay_tier="$(awk -v n="$name" '$2 == n && ($3 == "session" || $3 == "host") { print $3; exit }' <<<"$listed")"
+        replay_tier="$(awk -v n="$name" '$2 == n && $3 ~ /^(sandbox|daemon|network|session|host)$/ { print $3; exit }' <<<"$listed")"
       else
-        replay_tier="$(awk -v p="$name" '$1 == p && $3 == "host" { host = 1; next }
-          $1 == p && $3 == "session" { seen = 1; next }
+        replay_tier="$(awk -v p="$name" '$1 == p && $3 == "network" { net = 1; next }
+          $1 == p && ($3 == "daemon" || $3 == "host") { host = 1; next }
+          $1 == p && ($3 == "sandbox" || $3 == "session") { quiet = 1; next }
           $1 == p { other = 1 }
-          END { if (host) print "host"; else if (seen && !other) print "session" }' <<<"$listed")"
+          END { if (net) print "network"; else if (host) print "daemon"; else if (quiet && !other) print "sandbox" }' <<<"$listed")"
       fi
       replay_clause="To re-run just that $noun, in the candidate tree: $replay_command"
     fi
