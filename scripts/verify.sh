@@ -12239,6 +12239,11 @@ SHIM
   # `candidate::resolve` the route runs before the press and the script asks again in its own gate phase.
   # `args []` is the fact that the promotion hands the gate no argument at all — never a `--no-build`, and never a path
   # it decided instead of the wrapper.
+  #
+  # The green ending prints one column-0 `SKIP ` line, which is the report's `gate.skipped` list and the count beside it
+  # (ADR-0178) and the reason the two promotion arms are where the route is measured to **relay** that field rather than
+  # drop it: a value read back out of the body is the route's own, and `null` would be a field the file had and the
+  # answer lost.
   cat >"$source/scripts/verify-in-container.sh" <<SHIM
 #!/bin/sh
 {
@@ -12252,6 +12257,7 @@ if [ -f "$root/red" ]; then
   exit 1
 fi
 printf 'case_fixture: the gate is this stand-in, and the promotions here are green ones\n'
+printf 'SKIP case_fixture_again: the stand-in measured nothing here, and the report quotes this line\n'
 exit 0
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
@@ -12631,6 +12637,25 @@ SHIM
   # from it offers work nobody owes (ADR-0175). This is the control for arm 3's object.
   grep -qF '"repair":null' "$WORK/responses/${name}_report_b.body" ||
     fail "$name/report_b/repair" "a verified gate's report offers a repair: $(cat "$WORK/responses/${name}_report_b.body")"
+  assertions=$((assertions + 1))
+  # The list the gate's `SKIP ` line became, compared as one value: the route relays the report file's bytes through
+  # `serde_json`'s `Value`, so a field that arrived as a value is the file's and not a `null` the answer invented — and the
+  # count beside it is the field the sentence still speaks in (ADR-0178). The line is the stand-in's, verbatim and alone,
+  # which is the whole of what a reader of the report would otherwise open `update.log` to find.
+  python3 - "$WORK/responses/${name}_report_b.body" <<'PY' || fail "$name/report_b/skipped" "the report's skipped lines did not come back through the route: $(cat "$WORK/responses/${name}_report_b.body")"
+import json, sys
+
+report = json.load(open(sys.argv[1]))
+gate = report["gate"]
+want = ["SKIP case_fixture_again: the stand-in measured nothing here, and the report quotes this line"]
+sys.exit(0 if gate["skipped"] == want and gate["skips"] == 1 else 1)
+PY
+  assertions=$((assertions + 1))
+  # And the sentence a phone reads is unchanged: the run's own gate line still carries the clause this field was added
+  # beside, byte for byte, so a reader that parses no JSON loses nothing. It is read out of the job's log, which is where
+  # a promotion's phase lines go.
+  grep -qF ', 1 SKIP (a line the gate measured nothing for): the tree is proven' "$data/update.log" ||
+    fail "$name/report_b/skips-clause" "the promotion's gate line no longer carries its skip clause: $(grep '^deploy: gate:' "$data/update.log")"
   assertions=$((assertions + 1))
 
   # ---- 3. a red gate: the refusal's repair comes back out of the route ---------------------------------------
@@ -14637,10 +14662,13 @@ DRIVER
 # `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
 # value that was there. Its body is a second file, `<machine>/gate.body`, so the arms whose subject is the *line*
 # the gate printed are the same stand-in printing something else. Every arm's report is parsed by python3: the seven keys,
-# the state, `since`, the gate's own seven fields — `failure` among them, the field a refused promotion names its case in
+# the state, `since`, the gate's own eight fields — `failure` among them, the field a refused promotion names its case in
 # (ADR-0166) — the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one
-# `SKIPPED:` that must not count, so pass.rs's marker rule is measured through the report), the steps against the phase
-# lines the run printed, and the detail as a sentence or `null`.
+# `SKIPPED:` that must not count, so pass.rs's marker rule is measured through the report) **and the lines that count was
+# made of**, verbatim and in order, which is the field a screen draws instead of a number (ADR-0178) — the steps against
+# the phase lines the run printed, and the detail as a sentence or `null`. The green arm is the one gate that skips
+# nothing, so the report's `[]` is measured there, and the stale-`dist` promotion — the same verified ending — is where a
+# verified run's two quoted lines are.
 #
 # The two facts a promotion must not touch are measured after every refusal — the socket's connection count and what
 # `current` names — and the verified arm is their control: it is the one arm that **does** connect and **does** move the
@@ -14652,7 +14680,7 @@ case_deploy_with_gate() {
   local name=case_deploy_with_gate root
   local machine source tree config recorder codefile bodyfile drainlog drain_socket
   local report repair_report port digest watcher arm_path seen
-  local label code ending run_exit state repair repair_verb
+  local label code ending run_exit state repair repair_verb fixture_skipped
   local -a gate_args
   root="$WORK/$name"
   machine="$root/machine"
@@ -14697,6 +14725,12 @@ case_deploy_with_gate() {
   # with an optional sleep, which is what gives the seed a window wide enough for the watcher below to sample it. The
   # body is a second file rather than a second stand-in: the statuses and the red lines are the same gate printing
   # something else, which is what makes "the report names the line this gate printed" a fact about the script.
+  #
+  # The two column-0 `SKIP ` lines are the report's `gate.skipped` list and the count beside it (ADR-0178), so they are
+  # the one pair a fixture file can withhold: `<machine>/no-skips` is the green arm's, and it is there so the file's
+  # `[]` — a run whose gate skipped nothing, which is what a promotion of a healthy tree writes — is a measurement and
+  # not only a shape the app is written to tolerate. The two decoys stay whatever that file says, because what they
+  # measure is the marker's own rule and not the list.
   cat >"$source/scripts/verify-in-container.sh" <<SHIM
 #!/bin/bash
 {
@@ -14705,10 +14739,12 @@ case_deploy_with_gate() {
   printf 'image %s\n' "\${HOLOSMITH_VERIFY_IMAGE-<unset>}"
 } >>"$recorder"
 printf 'case_fixture: the gate is this stand-in, and the arms are the statuses it is asked for\n'
-printf 'SKIP case_fixture: the fixture gate measured nothing\n'
+if [ ! -f "$machine/no-skips" ]; then
+  printf 'SKIP case_fixture: the fixture gate measured nothing\n'
+  printf 'SKIP case_fixture_again: a second skip, at column 0\n'
+fi
 printf '  SKIP indented: a case output that quotes the marker\n'
 printf 'SKIPPED: a word that starts with it\n'
-printf 'SKIP case_fixture_again: a second skip, at column 0\n'
 [ ! -f "$bodyfile" ] || cat -- "$bodyfile"
 code=0
 [ ! -f "$codefile" ] || code="\$(cat -- "$codefile")"
@@ -14791,11 +14827,12 @@ while True:
     conn.sendall(b"result: drained\n")
     conn.close()
 PY
-  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's seven fields,
+  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's eight fields,
   # the steps as `step ending` pairs and the detail as a sentence or `null`. `gate.failure` is printed as `null` or as
-  # `text:` and the gate's own line, so an arm can name the line it made the gate print, and `gate.repair` as `null` or as
-  # the class it earned with its five fields beside it (ADR-0175, ADR-0177). A file that is not one object is this
-  # program's raised exception, which is the arm's own failure line.
+  # `text:` and the gate's own line, so an arm can name the line it made the gate print, `gate.skipped` as the lines it
+  # holds joined by `|` and in their own order — the array a screen draws (ADR-0178), empty when the gate skipped
+  # nothing — and `gate.repair` as `null` or as the class it earned with its five fields beside it (ADR-0175,
+  # ADR-0177). A file that is not one object is this program's raised exception, which is the arm's own failure line.
   cat >"$machine/read_report.py" <<'PY'
 import json, sys
 
@@ -14814,6 +14851,7 @@ else:
     print("gate.exit_code=%s" % gate["exit_code"])
     print("gate.ending=" + gate["ending"])
     print("gate.skips=%d" % gate["skips"])
+    print("gate.skipped=" + "|".join(gate["skipped"]))
     print("gate.failure=" + ("null" if gate["failure"] is None else "text:" + gate["failure"]))
     repair = gate["repair"]
     print("gate.repair=" + ("null" if repair is None else repair["class"]))
@@ -14907,9 +14945,17 @@ PY
   phase_steps() {
     sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1 \2/p' "$1" 2>/dev/null | paste -sd'|' -
   }
-  # assert_report <label> <path> <state> <gate-ending|null> <exit-code> <skips> [<failure|null>]: the shape every arm
-  # shares. `failure` is the line the gate printed — `text:` and the line itself, or `null` — and it is `null` unless an
-  # arm names another, because every status but `1` is a gate that printed no red line of its own.
+  # The two column-0 `SKIP ` lines the stand-in prints, as the report's `gate.skipped` reads back: the lines joined by
+  # `|` and in their own order, which is `read_report.py`'s rendering of the array (ADR-0178). One value, because every
+  # gate-bearing arm asserts the same pair — the two decoys beside them in the gate's output are `SKIP `-looking lines
+  # that must not be in it, and they are asserted by their absence from this string.
+  fixture_skipped='SKIP case_fixture: the fixture gate measured nothing|SKIP case_fixture_again: a second skip, at column 0'
+  # assert_report <label> <path> <state> <gate-ending|null> <exit-code> <skips> [<failure|null>] [<skipped>]: the shape
+  # every arm shares. `failure` is the line the gate printed — `text:` and the line itself, or `null` — and it is `null`
+  # unless an arm names another, because every status but `1` is a gate that printed no red line of its own. `skipped`
+  # is the stand-in's two `SKIP ` lines, verbatim and in order, which is the default because the stand-in prints them for
+  # every arm but the green one (ADR-0178); that arm passes `""` and its report's `[]` is read as the empty value, which
+  # is what a promotion of a healthy tree writes.
   assert_report() {
     local label="$1" path="$2" state="$3" ending="$4" exit_code="$5" skips="$6" facts
     [ -f "$path" ] || fail "$name/$label/report" "the run wrote no report at $path: $(cat "$machine/$label.err")"
@@ -14931,11 +14977,12 @@ PY
       check "$name/$label/gate" null "$(fact "$facts" gate)"
       return 0
     fi
-    check "$name/$label/gate/keys" "command,ending,exit_code,failure,image,repair,skips" "$(fact "$facts" gate.keys)"
+    check "$name/$label/gate/keys" "command,ending,exit_code,failure,image,repair,skipped,skips" "$(fact "$facts" gate.keys)"
     check "$name/$label/gate/command" "$source/scripts/verify-in-container.sh" "$(fact "$facts" gate.command)"
     check "$name/$label/gate/exit" "$exit_code" "$(fact "$facts" gate.exit_code)"
     check "$name/$label/gate/ending" "$ending" "$(fact "$facts" gate.ending)"
     check "$name/$label/gate/skips" "$skips" "$(fact "$facts" gate.skips)"
+    check "$name/$label/gate/skipped" "${8-$fixture_skipped}" "$(fact "$facts" gate.skipped)"
     check "$name/$label/gate/failure" "${7-null}" "$(fact "$facts" gate.failure)"
   }
   # assert_detail <label> <path> <null|sentence>
@@ -15313,7 +15360,12 @@ BODY
   ) &
   watcher=$!
   export HS_GATE_SLEEP=1
+  # The green arm's gate skips nothing: `<machine>/no-skips` is what the stand-in reads, and a verified promotion of a
+  # healthy tree is the run whose report holds the field's `[]` (ADR-0178). The two lines are still measured, verbatim, on
+  # every refusal above and on the stale-`dist` promotion below, which is the same verified ending.
+  : >"$machine/no-skips"
   run_arm verified "${gate_args[@]}"
+  rm -f "$machine/no-skips"
   unset HS_GATE_SLEEP
   : >"$machine/watch.stop"
   wait "$watcher" 2>/dev/null || true
@@ -15321,7 +15373,7 @@ BODY
   check "$name/verified/gate-runs" $((15 + 1)) "$(gate_runs)"
   check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
     "$(phase_steps "$machine/verified.out")"
-  assert_report verified "$report" live verified 0 2
+  assert_report verified "$report" live verified 0 0 null ""
   # A verified gate has nothing to repair: the object is the file's `null`, and a block drawn from it would offer work
   # nobody owes.
   assert_repair verified "$report" null

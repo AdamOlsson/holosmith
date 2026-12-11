@@ -73,6 +73,12 @@ export type CandidateFacts =
 // drew. `replay` is the wrapper's command, which is what a promotion ran and what a host re-runs; `tree_replay` is the
 // gate's own, which is what a session's container can run; and `tier` is the gate's answer to which of the two belongs
 // to the case, `"session"`, `"host"`, or `null` when the candidate's gate could not say.
+//
+// `skipped` is the gate's `SKIP ` lines, verbatim and in the order the gate printed them — the field beside the count
+// that says *which* case measured nothing and why, where the count says only how many did (ADR-0178).
+// `scripts/deploy.sh` writes `[]` for a gate that skipped nothing, so the field is present on every gate this build's
+// job wrote; it is optional because a report the previous release's job wrote carries no such field, and a page that
+// required one would draw nothing at all for it — the same reason `since` and `repair` are optional.
 export type Repair = {
   class: string;
   case: string | null;
@@ -87,7 +93,7 @@ export type Report = {
   since?: number | null;
   candidate?: Candidate | null;
   detail: string | null;
-  gate?: { failure: string | null; repair?: Repair | null } | null;
+  gate?: { failure: string | null; skipped?: string[] | null; repair?: Repair | null } | null;
   log?: { path: string; lines: string[] };
 };
 
@@ -278,24 +284,41 @@ export function failureText(report: Report | null): string | null {
   return failure === null || failure.trim() === "" ? null : failure;
 }
 
-// What the detail block draws, top to bottom: the gate's failing line, the run's own sentence (`detailText`), the path
-// of the log the status line sends the reader to, and — for a refusal that carries one — the repair block below. **The
-// failure is drawn first** because it is the answer to the reader's first question — which case broke — and it is one
-// composition here rather than a second node in `main.ts`, which turns this answer into text and decides nothing. The
-// log's path is under the sentence, and `detail` is composed, so the block never ends in a tail.
+// The gate's `SKIP ` lines, one per case that measured nothing, as the report quotes them: verbatim, in the gate's own
+// order, and never merged into one sentence (ADR-0178). `null` when the gate skipped nothing — the field is `[]` there,
+// and a report an older release's job wrote has no field at all — so either shape draws exactly the block it always
+// drew. An entry that is not a string or is blank is dropped rather than drawn as an empty line; the count and the
+// run's own sentence are where the number of them is still stated.
+export function skippedText(report: Report | null): string | null {
+  const lines = report?.gate?.skipped ?? null;
+  if (!Array.isArray(lines)) return null;
+  const kept = lines.map(said).filter((line): line is string => line !== null);
+  return kept.length === 0 ? null : kept.join("\n");
+}
+
+// What the detail block draws, top to bottom: the gate's failing line, the gate's skipped lines, the run's own sentence
+// (`detailText`), the path of the log the status line sends the reader to, and — for a refusal that carries one — the
+// repair block below. **The failure is drawn first** because it is the answer to the reader's first question — which
+// case broke — and the skipped lines follow it because they are the gate's second word, quoted beside the count the
+// sentence states (ADR-0178). It is one composition here rather than a second node in `main.ts`, which turns this
+// answer into text and decides nothing. The log's path is under the sentence, and `detail` is composed, so the block
+// never ends in a tail.
 //
 // The empty shapes, each answered rather than dropped: a failure with no `detail` draws the gate's line and the path; a
 // failure with no failure line draws its `detail` and the path, which is every report an older release's job wrote; a
-// failure whose report names no path draws what it has; and a failure with none of the four draws nothing, which is
-// what the block is before any run. A `live` ending and a `running` one name no path either way — one has nothing to
-// look up and the other has not ended — and the block is `white-space: pre-wrap`, so its lines stay lines.
+// failure whose report names no path draws what it has; and a failure with none of the five draws nothing, which is
+// what the block is before any run. A report whose gate skipped nothing — `[]`, or no field at all — draws the bytes it
+// drew before this line existed, which is the whole reason the skipped lines are a part and not a block of their own. A
+// `live` ending and a `running` one name no path either way — one has nothing to look up and the other has not ended —
+// and the block is `white-space: pre-wrap`, so its lines stay lines.
 export function detailBlockText(report: Report | null): string | null {
   const failure = failureText(report);
+  const skipped = skippedText(report);
   const detail = detailText(report);
   const path = report?.log?.path ?? "";
   const log = failedEnding(report) && path.trim() !== "" ? `The run's log is ${path}` : null;
   const repair = repairBlockText(report);
-  const parts = [failure, detail, log, repair].filter((part): part is string => part !== null);
+  const parts = [failure, skipped, detail, log, repair].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join("\n");
 }
 

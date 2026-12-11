@@ -51,6 +51,7 @@ import {
   jobLines,
   jobRunning,
   repairBlockText,
+  skippedText,
   updateBody,
   updateOffered,
   refusalSentence,
@@ -275,6 +276,11 @@ const GATE_REFUSED_QUOTING =
 
 const LOG_PATH = "/home/operator/.local/share/holosmith/update.log";
 
+// The gate's `SKIP ` lines, as `scripts/deploy.sh` quotes them out of the gate's output into the report: one per case
+// that measured nothing, in the gate's own order (ADR-0178). The sentence above them still states how many there were.
+const SKIPPED_ONE = "SKIP case_container_mounts: no Docker daemon answers, so a mount was never reconciled";
+const SKIPPED_TWO = "SKIP case_terminal_pane: no python3 to speak the pane's WebSocket with";
+
 test("a refused gate's failing line is drawn above the run's sentence and the log's path", () => {
   // The reader's first question is which case broke, so the gate's own line is the block's first line — above the
   // sentence, which says what the refusal cost and where the rest of the gate's output is. One composition, in
@@ -328,6 +334,54 @@ test("a refused gate's detail is drawn as its own block, with the log's path und
     }),
     { allowed: true, sentence: null },
   );
+});
+
+test("a gate's skipped lines are drawn verbatim and in order, and a gate that skipped nothing draws nothing", () => {
+  // The count says a case measured nothing; these are the lines that say which case and why, and a phone reads them
+  // without opening a log of fourteen thousand lines. They are the gate's own words, in the gate's own order, above the
+  // run's sentence — the reader's first question is still which case broke, so the failing line would be above them.
+  const log = { path: LOG_PATH, lines: [] };
+  const report = ended("refused", {
+    detail: GATE_REFUSED,
+    gate: { failure: null, skipped: [SKIPPED_ONE, SKIPPED_TWO] },
+    log,
+  });
+  assert.equal(skippedText(report), `${SKIPPED_ONE}\n${SKIPPED_TWO}`);
+  assert.equal(
+    detailBlockText(report),
+    `${SKIPPED_ONE}\n${SKIPPED_TWO}\n${GATE_REFUSED}\nThe run's log is ${LOG_PATH}`,
+  );
+  assert.equal(
+    detailBlockText(ended("refused", { gate: { failure: GATE_FAILED_LINE, skipped: [SKIPPED_ONE] }, log })),
+    `${GATE_FAILED_LINE}\n${SKIPPED_ONE}\nThe run's log is ${LOG_PATH}`,
+  );
+  // The empty shapes, each drawing exactly the bytes the block drew before this field existed: `[]`, which is what a
+  // gate that skipped nothing writes; `null`; and a report an older release's job wrote, which has no field at all.
+  assert.equal(skippedText(ended("refused", { gate: { failure: null, skipped: [] } })), null);
+  assert.equal(skippedText(ended("refused", { gate: { failure: null, skipped: null } })), null);
+  assert.equal(skippedText(ended("refused", { gate: { failure: null } })), null);
+  assert.equal(skippedText(NOTHING), null);
+  for (const empty of [[], null] as (string[] | null)[]) {
+    assert.equal(
+      detailBlockText(ended("refused", { detail: GATE_REFUSED, gate: { failure: null, skipped: empty }, log })),
+      `${GATE_REFUSED}\nThe run's log is ${LOG_PATH}`,
+    );
+  }
+  // A verified run is the shape this field is on almost every time, and its block is unchanged: a `SKIP ` line on a
+  // verified gate is drawn too, because the case that measured nothing is worth knowing about either way.
+  assert.equal(detailBlockText(ended("live", { gate: { failure: null, skipped: [] } })), null);
+  assert.equal(
+    detailBlockText(ended("live", { gate: { failure: null, skipped: [SKIPPED_ONE] }, log })),
+    SKIPPED_ONE,
+  );
+  // A file a hand wrote could carry an entry that is no line at all: an empty string, or spaces. They are dropped
+  // rather than drawn as blank lines, so a ragged list draws what it has and never an empty line of its own.
+  const ragged = {
+    ...ended("failed", { log }),
+    gate: { failure: null, skipped: [null, "", "   ", SKIPPED_TWO] },
+  } as unknown as Report;
+  assert.equal(skippedText(ragged), SKIPPED_TWO);
+  assert.equal(detailBlockText(ragged), `${SKIPPED_TWO}\nThe run's log is ${LOG_PATH}`);
 });
 
 test("a failure names the log's path, and a state that is not a failure names none", () => {
