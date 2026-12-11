@@ -34,6 +34,11 @@ import * as addonFit from "@xterm/addon-fit";
 import * as addonWebLinks from "@xterm/addon-web-links";
 import * as xterm from "@xterm/xterm";
 
+// The visible page's reader is `viewport.ts`'s, and the extension in this one import is what node's ESM resolver
+// requires of a relative import: `web/test/terminal.test.ts` loads this module directly, and Vite answers the same file
+// from the other side (`tsconfig.json`'s `allowImportingTsExtensions`).
+import { visiblePage, type Visible, type VisiblePage } from "./viewport.ts";
+
 /** A terminal's size in cells: what the pty is set to and what pi lays its screen out in. */
 export type Grid = { cols: number; rows: number };
 
@@ -131,21 +136,12 @@ export type Scheme = {
 /**
  * Where the visible page is: its height, and how far the browser has panned it into the layout viewport.
  *
- * It is a rectangle rather than a height because a phone's keyboard does both — it shrinks the visible page and it
- * pushes it down into the layout to keep the focused field on screen. A shell that followed only the height would be
- * drawn above the page an operator is looking at (ADR-0142 D5).
+ * The reader is `viewport.ts`'s, because the pane is not the only thing that has to follow a phone's keyboard: the
+ * keyboard is opened by a sheet on a screen with no pane in it, and `viewport.ts`'s `follow` is what writes the numbers
+ * there. A pane's `fit` still applies the rectangle itself, before it divides the box, so the grid it reports is the one
+ * the box is about to be.
  */
-export type Visible = { height: number; top: number };
-
-/** The visible page, which a phone's keyboard shrinks and the layout viewport does not. */
-export type VisiblePage = {
-  /** Its rectangle in CSS pixels, or `null` for a browser that cannot say. */
-  measure(): Visible | null;
-  /** Give the page the rectangle its own rule (`style.css`) should use. */
-  apply(page: Visible): void;
-  /** Call `listener` when that rectangle, or the pane's box, can have changed; answer with the way to stop. */
-  watch(element: HTMLElement, listener: () => void): () => void;
-};
+export type { Visible, VisiblePage };
 
 // The cell's size in pixels, and the one number that decides how much of the pty a phone can see: the emulator divides
 // its box by a cell, so a smaller cell is more columns and more rows of the agent's screen rather than a smaller picture
@@ -221,38 +217,7 @@ export function page(): Seam {
         return () => query.removeEventListener("change", listener);
       },
     },
-    page: {
-      // `offsetTop` is the browser's own pan of the visible page into the layout, which on iOS the keyboard does as
-      // well as the shrink; `offsetLeft` has no such reader, because no phone's keyboard moves the page sideways.
-      measure: () => {
-        const viewport = window.visualViewport;
-        if (!viewport) {
-          return null;
-        }
-        return { height: viewport.height, top: viewport.offsetTop };
-      },
-      apply: ({ height, top }) => {
-        const style = document.documentElement.style;
-        style.setProperty("--screen-visible-height", `${height}px`);
-        style.setProperty("--screen-visible-top", `${top}px`);
-      },
-      watch: (element, listener) => {
-        const viewport = window.visualViewport;
-        window.addEventListener("resize", listener);
-        viewport?.addEventListener("resize", listener);
-        viewport?.addEventListener("scroll", listener);
-        // The box also changes without the window: the Changes sheet above the pane folding open is the same
-        // subtraction, and no `resize` event says so.
-        const observer = new ResizeObserver(listener);
-        observer.observe(element);
-        return () => {
-          window.removeEventListener("resize", listener);
-          viewport?.removeEventListener("resize", listener);
-          viewport?.removeEventListener("scroll", listener);
-          observer.disconnect();
-        };
-      },
-    },
+    page: visiblePage(),
   };
 }
 

@@ -119,6 +119,9 @@ import { open as openPane, type Grid, type Pane } from "./terminal";
 // has no touch path of its own (`touchscroll.ts`, ADR-0159).
 import { onBackSwipe } from "./swipe";
 import { onTouchScroll } from "./touchscroll";
+// The visible page, which every screen follows rather than only the one with a pane in it: the keyboard is opened by a
+// sheet, and a shell and a sheet sized from the layout viewport are a page the keyboard can pan (`viewport.ts`).
+import { follow, settle } from "./viewport";
 
 type Health = {
   name: string;
@@ -244,6 +247,17 @@ function field(label: string, input: HTMLElement): HTMLLabelElement {
   const element = make("label", "field");
   element.append(make("span", "field-name", label), input);
   return element;
+}
+
+// The two things a sheet owes the page when it closes: its node goes, and the browser's own scroll to keep the sheet's
+// field above the keyboard goes with it — a page left scrolled is a shell drawn off the top of the screen with the
+// browser's answer to a scroll still on it (`viewport.ts`'s `settle`). One function rather than two lines in each
+// sheet's `close`, so a sheet added later cannot keep the scroll and forget to give it back.
+function dismissOnClose(dialog: HTMLDialogElement): void {
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    settle();
+  });
 }
 
 // ---- the icons ---------------------------------------------------------------------------------
@@ -812,9 +826,7 @@ function openCreateSheet(
       dialog.close();
     }
   });
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-  });
+  dismissOnClose(dialog);
 
   // The sheet opens with the focus on itself: the first field would otherwise be ringed before the operator has typed
   // anything, and a dialog that takes focus is what a screen reader announces. `aria-label` is the name it announces,
@@ -929,9 +941,7 @@ function openProjectSheet(): void {
       dialog.close();
     }
   });
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-  });
+  dismissOnClose(dialog);
 
   dialog.tabIndex = -1;
   dialog.setAttribute("aria-label", NEW_PROJECT_TITLE);
@@ -1017,9 +1027,7 @@ function openDeleteSheet(row: HTMLLIElement): void {
       dialog.close();
     }
   });
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-  });
+  dismissOnClose(dialog);
 
   document.body.append(dialog);
   dialog.showModal();
@@ -1992,6 +2000,11 @@ function resumeFailureDialog(): HTMLDialogElement {
   close.addEventListener("click", () => {
     dialog.close();
   });
+  // The box stays in the document rather than being removed with the sheet it is (`resumeFailureDialog` answers the
+  // same node every time), so it is `settle` alone that closing owes the page.
+  dialog.addEventListener("close", () => {
+    settle();
+  });
   document.body.append(dialog);
   return dialog;
 }
@@ -2661,6 +2674,27 @@ function registerWorker(): void {
 }
 
 registerWorker();
+
+// The visible page is written once for the app and watched from here on, before the first screen is drawn: the shell,
+// the sheets and the pane's box are all sized from it, and the two screens with no pane in them are the ones an
+// operator opens the keyboard on. `follow` answers the rectangle a browser cannot give (`null`) by leaving the sheet's
+// own `100dvh` and a zero offset alone.
+follow(document.documentElement);
+
+// And a field's blur is where the platform's scroll is left behind: the keyboard is gone and the page it scrolled to
+// reach the field is not put back. The listener is the document's and there is one of it, so a sheet this file has not
+// drawn yet needs nothing of its own — and `settle` is a write of the page's corner, which is where a page with no
+// scroll already is when a checkbox or a button was what held the focus.
+document.addEventListener("focusout", (event) => {
+  const target = event.target;
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLSelectElement ||
+    target instanceof HTMLTextAreaElement
+  ) {
+    settle();
+  }
+});
 
 show().catch((error: unknown) => {
   renderFailure("unreachable", String(error));

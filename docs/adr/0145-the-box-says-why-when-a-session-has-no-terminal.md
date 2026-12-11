@@ -153,12 +153,12 @@ one state over.
 
 - **No browser has drawn this box.** The head's height against a phone's pane floor, a record that shrinks when a
   sentence appears above it, the fit that follows it through the `ResizeObserver`, `.box-detail`'s own scrollbar and
-  `no-screen` on a `375`-pixel-tall landscape screen are browser facts, and the gate has no browser.
+  `no-screen` on a small portrait phone are browser facts, and the gate has no browser.
 - **Whether a resume pressed mid-drain behaves.** A `stopped · server_restart` row is one the startup reconcile brings
   back by itself, and the box offers Resume there anyway because the transition table does — a press that lands while
   the machine is draining is the cap's refusal or a container the restart takes. Nothing here measures that race.
-- **The record's readability under a sentence** is a layout claim, not a measured one: on a short landscape screen the
-  head takes most of the pane's floor and the record gets the rest. The fallback (the record behind a disclosure inside
+- **The record's readability under a sentence** is a layout claim, not a measured one: on a short screen the head takes
+  most of the pane's floor and the record gets the rest. The fallback (the record behind a disclosure inside
   the same box) is not taken here because it is a second control on a screen whose subject is a sentence.
 - **A drain line on a page that was already open.** The line is drawn from the health answer the page was served, read
   once at load; nothing on this screen re-reads `/api/health`, and the Service screen is the one that keeps the fact in

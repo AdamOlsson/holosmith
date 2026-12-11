@@ -144,8 +144,12 @@ itself, with `min-height: min(12rem, 25vh)` as the floor it may not be squeezed 
 (and of `main`) is `flex: none`, so the chrome keeps its content height; the one exception is the transcript, which is
 `flex: 1 1 auto; min-height: 0; max-height: 6rem` so that it gives its height to the pane rather than taking the pane's
 (D6). The floor is what makes the two compatible on the form factor the product is sold for: `12rem` is a desktop's
-minimum and `25vh` is the same claim on a phone, where the chrome and the composer have already taken most of a
-375-pixel-tall landscape screen — so a phone draws a terminal of a few rows rather than a clipped empty box.
+minimum and `25vh` is the same claim on a phone, where the chrome and the composer have already taken most of a short
+screen — so a small portrait phone draws a terminal of a few rows rather than a clipped empty box. (The app is
+portrait-only now — `web/public/manifest.webmanifest`'s `"orientation": "portrait"` is the only place that is asked for,
+and it is honoured by an installed app where a browser tab still rotates — and nothing lays out for a short wide one, so
+the floor is a claim about how little of a phone's height the pane can be given rather than about which way the phone is
+turned.)
 
 **The grid is read back from the emulator, and not only from its event.** `FitAddon.fit()` calls `resize` only when the
 grid it proposes differs from the one the emulator already has, and an emulator starts at 80×24: a box that fits
@@ -166,17 +170,31 @@ pane is the same subtraction and no `resize` event announces it. A browser that 
 became one column (ADR-0160), and the number a pane had was only half the fact. A phone's keyboard *pans* the visible
 page into the layout as well as shrinking it, and iOS answers that pan as `visualViewport.offsetTop`; a shell that
 followed only the height was drawn above the page an operator was looking at, so the top of the terminal slid under the
-status bar and the bar's own glass showed it as a blur. `terminal.ts`'s seam therefore measures one rectangle,
+status bar and the bar's own glass showed it as a blur. The seam therefore measures one rectangle,
 `{height, top}` — `visualViewport.height` with `offsetTop` — writes both (`--screen-visible-height`,
 `--screen-visible-top`), and `#app` reads both, offsetting its box by the pan with `position: relative`'s `top` rather
 than a transform, because a transform would make the shell the containing block of the sheets' dialogs. `offsetLeft`
 has no reader: no phone's keyboard moves the page sideways. A browser that cannot answer (`measure()` returning
 `null`) leaves the sheet's `100dvh` and a zero offset alone, as before.
 
+**Amended again: the reader is the app's, not the pane's.** The paragraph above is what the pane needed; it was not
+what the *keyboard* needed. The keyboard on the screens that matter is opened by a sheet, and the sheet is on the
+sessions screen, where no pane exists and nothing measured — so the shell and the sheets were laid out against the
+layout viewport the keyboard leaves alone, the browser scrolled the page to keep the focused field above the keyboard,
+and the page it scrolled was still scrolled when the sheet closed. The three writes are now `viewport.ts`'s —
+`measure`, `apply` and `watch`, the same code, moved out of `terminal.ts`'s seam — and `follow` installs the reader once
+for the whole app rather than for a pane. A pane still applies the rectangle in its `fit`, before it divides the box,
+because the box's height is what the grid is divided by and the grid must be the one the box is about to be. A sheet
+cannot read the shell's box instead, because a top-layer `<dialog>` is positioned against the layout viewport and no
+element's `top` reaches it; it spends the same two properties in its own rule, lifting its bottom edge by the part of
+the layout viewport the visible page does not cover. And the page itself is a fixed, inset-zero frame (`html`, with
+`#app` clipping inside it), so the platform's scroll-into-view has nowhere to go and the browser's own pan of the
+visible page is what a reset answers for.
+
 **The device's insets are the padding's, and the padding is the page's.** `index.html` gains `viewport-fit=cover` and
-`body` pads with `max(1rem, env(safe-area-inset-*))` on all four sides, so neither the notch in landscape nor the home
-indicator in portrait sits over a row of text — and the pane's box, which is what the grid is divided into, excludes
-them because they are outside it.
+`body` pads with `max(1rem, env(safe-area-inset-*))` on all four sides, so neither the notch nor the home indicator sits
+over a row of text — and the pane's box, which is what the grid is divided into, excludes them because they are outside
+it.
 
 **The font is the sheet's `--mono`, which is a system stack.** That is not an accident: a cell measured before a webfont
 loads is a grid that changes when the font arrives, and the replay would be redrawn at a different width a second after
