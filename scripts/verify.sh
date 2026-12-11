@@ -663,7 +663,8 @@ unreachable() {
 # words and exits 4. That rule lives here rather than in each case because every case that builds an image meets the same
 # fact, and a case that forgot the arm would record a host that was away as a tree that failed — which is the defect
 # ADR-0111 exists for, one recipe further in (ADR-0167). The last two lines of <log> are the marker's detail; the whole
-# log stays where the case put it.
+# log stays where the case put it. A case that reads the status itself instead carries a `# build-status:` line directly
+# above the statement saying why, and `unchecked_build_sites` is the needle that measures both halves of that.
 run_build() {
   local case_name="$1" log="$2"
   shift 2
@@ -673,6 +674,142 @@ run_build() {
     unreachable "$case_name" "$(tail -2 "$log")"
   fi
   return "$status"
+}
+
+# unchecked_build_sites <file>: every statement in <file> that runs `holosmith image build` or `holosmith image run`
+# without going through `run_build` and without a marker saying why it reads the build's status itself.
+#
+# `run_build` is where the gate's one translation of a build's status lives — 4 is a pinned fetch that did not answer,
+# which is a host that was away and not a verdict about the tree (ADR-0167). That is a convention until something
+# measures it: the helper is one a case opts into, so a case that typed the verb itself would record an outage as its
+# own `FAIL`. This is that measurement, run by `case_gate_summary` over this script and over fixtures of its own, and it
+# answers one line per site it cannot accept: `<file>:<line>: <function it sits in>: <statement>`.
+#
+# **A comment line directly above the statement is the exemption**, spelled `# build-status: <why the code is the fact
+# here>`. Adjacent on purpose: a marker allowed anywhere in the paragraph above a statement drifts away from what it
+# marks, and an exemption is a decision about one invocation.
+#
+# **A command, and not a sentence.** The verb appears in prose throughout this script — a `fail` message quoting what
+# did not happen, a row of a data table, a comment explaining the rule — so a `grep` for it is red on this tree before
+# it measures anything. Every physical line is therefore read once, left to right, dropping what a shell would not run:
+# comments, the inside of single- and double-quoted spans, and heredoc bodies. The quote state is a stack, because a
+# `$( … )` inside a double-quoted span is code again — which is how a build reached through an assignment is seen at
+# all — and it lives across lines, because a call's verb and its closing quote can sit on different ones. A
+# statement's continuation lines are joined, because the verb is often on the second line of a call whose first word is
+# the helper. A heredoc or a quote it opens and never closes is a line of its own rather than a silent stop: a needle
+# that read nothing past a point would answer clean about the rest of the file.
+#
+# What it cannot see: a verb spelled by a variable, a build another helper runs, and a second verb on a statement that
+# is `run_build`'s — the exemption is a statement's first word, so `run_build "$name" "$log" true; "$artifact" image
+# build --product` reads as a build through the helper although the second verb reads its own status. None of the three
+# is a spelling this file has, and none is a site `case_gate_summary`'s floor on `run_build` sites would count either.
+unchecked_build_sites() {
+  awk '
+    BEGIN { SQ = "\047"; DQ = "\042"; q = "none"; prev = ""; name = "" }
+    # code_of: one physical line with what a shell would not run dropped, and the quote state carried to the next.
+    function code_of(s,   i, n, c, nxt, out) {
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        nxt = substr(s, i + 1, 1)
+        if (q == "single") {
+          if (c == SQ) q = "none"
+          continue
+        }
+        if (q == "double") {
+          if (c == "\\") { i++; continue }
+          if (c == DQ) { q = "none"; continue }
+          if (c == "$" && nxt == "(") { stack[++depth] = "double"; q = "none"; i++; continue }
+          continue
+        }
+        if (c == "\\") { out = out nxt; i++; continue }
+        if (c == SQ) { q = "single"; continue }
+        if (c == DQ) { q = "double"; continue }
+        if (c == "$" && nxt == "(") { stack[++depth] = "none"; i++; continue }
+        if (c == ")" && depth > 0) { q = stack[depth--]; continue }
+        if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;(|&]/)) break
+        out = out c
+      }
+      return out
+    }
+    {
+      raw = $0
+      # A heredoc is read as data until the word that opened it comes back, however much of it looks like a command.
+      if (cur > 0) {
+        line = raw
+        if (strip[cur]) sub(/^\t+/, "", line)
+        if (line == term[cur]) {
+          cur = (cur < queued ? cur + 1 : 0)
+          if (cur == 0) queued = 0
+        }
+        prev = raw
+        next
+      }
+      code = code_of(raw)
+      if (index(code, "<<") > 0) {
+        rest = raw
+        while (index(rest, "<<") > 0) {
+          rest = substr(rest, index(rest, "<<") + 2)
+          tabs = 0
+          if (substr(rest, 1, 1) == "-") { tabs = 1; rest = substr(rest, 2) }
+          word = ""
+          while (length(rest) > 0) {
+            c = substr(rest, 1, 1)
+            rest = substr(rest, 2)
+            if (c == SQ || c == DQ) continue
+            if (c ~ /[ \t;|&()<>]/) break
+            word = word c
+          }
+          if (word != "") {
+            queued++
+            term[queued] = word
+            strip[queued] = tabs
+            opened[queued] = FNR
+          }
+        }
+        if (queued > 0) cur = 1
+      }
+      if (raw ~ /^[A-Za-z_][A-Za-z0-9_]*\(\) \{$/) {
+        name = raw
+        sub(/\(\) \{$/, "", name)
+      } else if (raw == "}") {
+        name = ""
+      }
+      if (!started) {
+        started = 1
+        at = FNR
+        where = (name == "" ? "-" : name)
+        marked = (prev ~ /^[ \t]*# build-status: /)
+        text = ""
+        words = ""
+      }
+      cont = (raw ~ /\\[ \t]*$/)
+      line = raw
+      if (cont) sub(/\\[ \t]*$/, "", line)
+      text = text " " line
+      words = words " " code
+      if (cont) { prev = raw; next }
+      started = 0
+      if (words ~ /(^|[^A-Za-z0-9_])image[ \t]+(build|run)([^A-Za-z0-9_-]|$)/ &&
+          words !~ /^[ \t]*run_build[ \t]/ && !marked) {
+        gsub(/[ \t]+/, " ", text)
+        sub(/^ /, "", text)
+        if (length(text) > 200) text = substr(text, 1, 200) "..."
+        printf "%s:%d: %s: %s\n", FILENAME, at, where, text
+      }
+      prev = raw
+    }
+    END {
+      if (cur > 0) {
+        printf "%s:%d: -: a heredoc opened here is never closed, so this needle could not read past it: %s\n",
+          FILENAME, opened[cur], term[cur]
+      }
+      if (q != "none") {
+        printf "%s:-: -: a quote opened here is never closed, so this needle could not read past it\n", FILENAME
+      }
+    }
+  ' "$1"
 }
 
 # A phase, named in the assertion it fails under, so a broken build says FAIL build/failed.
@@ -10448,6 +10585,7 @@ case_base_image_fetch() {
   # 1. A registry that did not answer: the code, and the sentence naming the right host.
   export HS_FETCH_ARM=registry
   status=0
+  # build-status: the 4 is what this arm asserts, so `run_build` here would end the run instead of measuring it.
   PATH="$bin:$PATH" "$artifact" --config "$WORK/config-base-fetch.toml" image build --base --force \
     >"$WORK/$name.registry.log" 2>&1 || status=$?
   check "$name/registry/exit" 4 "$status"
@@ -10479,6 +10617,7 @@ case_base_image_fetch() {
   # 2. The registry answering for a version it does not have: the tree's own pin, and the same command answers 1.
   export HS_FETCH_ARM=version
   status=0
+  # build-status: this arm's fact is that the same command answers 1 and not 4, so the code is read here.
   PATH="$bin:$PATH" "$artifact" --config "$WORK/config-base-fetch.toml" image build --base --force \
     >"$WORK/$name.version.log" 2>&1 || status=$?
   check "$name/version/exit" 1 "$status"
@@ -10852,6 +10991,7 @@ case_server_images() {
   # five spaces where the comparison below had one and failed a second run that changed nothing.
   id_before="$(docker image inspect --format '{{.Id}}' "$proxy" "$base" | tr '\n' ' ')"
   status=0
+  # build-status: `outstanding` reads both tags as current, so this run fetches nothing and 4 cannot arrive here.
   "$artifact" --config "$WORK/config-images.toml" image build --product \
     >"$WORK/$name.again.out" 2>&1 || status=$?
   [ "$status" -eq 0 ] ||
@@ -11826,6 +11966,7 @@ case_image_run() {
   # owner is the identity fact — the tree is the invoking uid's, so anything else is a container that could not write
   # the tree it was given.
   code=0
+  # build-status: `image run`'s own build is a `FROM` over the base, so no pinned fetch can answer 4 through it.
   "$artifact" image run tagged --config "$WORK/config-image-run.toml" -- \
     sh -c 'id -u; pwd; touch /work/probe && stat -c "%u" /work/probe' \
     >"$WORK/$name.ok.out" 2>"$WORK/$name.ok.err" || code=$?
@@ -11871,6 +12012,7 @@ case_image_run() {
   # The command's own status is the verb's: 7 here, handed back rather than translated, and the verb adds no code of its
   # own to it.
   code=0
+  # build-status: this arm's fact is that 7 is handed back, and the build behind the run fetches nothing.
   "$artifact" image run tagged --config "$WORK/config-image-run.toml" -- sh -c 'exit 7' \
     >/dev/null 2>"$WORK/$name.exit.err" || code=$?
   [ "$code" -eq 7 ] ||
@@ -11881,6 +12023,7 @@ case_image_run() {
   # has. Without the flag this run would see the checkout and not this marker.
   printf 'elsewhere\n' >"$root/elsewhere/marker"
   code=0
+  # build-status: the same build as the two runs above, and the code read here is the substitution's own.
   work="$("$artifact" image run tagged --config "$WORK/config-image-run.toml" --work "$root/elsewhere" -- \
     sh -c 'pwd; cat /work/marker' 2>"$WORK/$name.work.err")" || code=$?
   [ "$code" -eq 0 ] ||
@@ -16607,8 +16750,8 @@ SHIM
   present 'rebuild this project image on this host' "$err" "$name/crateset/preflight/sentence"
 }
 
-# The gate's own last line (`gate_summary`, in `scripts/gates.sh`) in its four spellings, and the count it is built
-# from.
+# The gate's own last line (`gate_summary`, in `scripts/gates.sh`) in its four spellings, the count it is built from,
+# and the build sites every case has.
 #
 # Four last lines, three claims: a run of every phase claims the tree and ends `verify: <n> assertions, ok`; a session's
 # run claims the daemon-free half, adds the clause that says so and withholds `ok` whatever it selected (ADR-0171); and a
@@ -16624,12 +16767,13 @@ SHIM
 # What it cannot measure: that a **real** session's run prints that line, because a case cannot be a run of the gate it
 # is a phase of. The parent's full run in a session is that measurement, and the sentence it ends with is the one this
 # case pins. What it does measure is both shapes word for word, the call the script actually makes and the counts it
-# passes, the signal the mode is read from, and the count's honesty: `skip` really counts (measured on a log of this
-# case's own), and the sites left spelling a skip's own line past the helper are exactly the ones that are not a case's
-# skip.
+# passes, the signal the mode is read from, the count's honesty — `skip` really counts (measured on a log of this case's
+# own), and the sites left spelling a skip's own line past the helper are exactly the ones that are not a case's skip —
+# and the build sites: every `image build` and `image run` in this script goes through `run_build` or carries a
+# `# build-status:` line, with the floor on the ones that do go through it.
 case_gate_summary() {
   local name=case_gate_summary script="$repo_root/scripts/verify.sh" root="$repo_root/target/verify-gate-summary-$$"
-  local host_line="verify: 7 assertions, ok" line others sites existed=0 before after
+  local host_line="verify: 7 assertions, ok" line others sites expected existed=0 before after
   local total session_line="verify: 7 assertions, 3 checks named above as not measurable here by this gate's own cases: a session's container holds no Docker daemon, so this run is the daemon-free half and the tree is not proven"
   # The cases this gate has, from the list itself: a literal here would be a second count to keep true.
   total="$(listed_cases | wc -l | tr -d '[:space:]')"
@@ -16729,7 +16873,93 @@ case_gate_summary() {
     fail "$name/skips/converted" "only $sites skip sites go through skip, so the conversion is not done"
   assertions=$((assertions + 1))
 
-  # 7. The third shape: a run that was **selected** is a smaller run, and its two lines say so (ADR-0173). The counter
+  # 7. The build sites, as the script stands: every `image build` and `image run` in it is `run_build`'s statement, or a
+  # statement carrying a `# build-status:` line directly above it saying why the code itself is the fact there
+  # (ADR-0167 D3). The rule is the one a case that forgot its arm broke: a build whose pinned fetch did not answer is a
+  # host that was away, and a case reading the status itself records it as a verdict about the tree.
+  # It is also a convention — "a new case that builds an image reaches for `run_build`" — which is what a script this
+  # size needs a check for: `unchecked_build_sites` is fed this script **and** five fixtures, so what is measured is
+  # that it answers nothing for the tree, and that it names the site an unmarked direct build is in the shape one of
+  # these cases would have it. One fixture is prose, because a sentence is not a site, and a needle that thought it was
+  # would be red on this tree before it measured anything; one is a build inside a `$( … )` inside a double-quoted
+  # span; and one is a copy of this whole script with a build appended after its last line, which is how far the pass is
+  # measured to reach.
+  cat >"$root/direct.sh" <<'FIXTURE'
+# A case that builds an image and reads the status itself, with nothing saying why.
+fixture_direct() {
+  status=0
+  "$artifact" image build --product >"$log" 2>&1 || status=$?
+  [ "$status" -eq 0 ] || fail fixture/build "exited $status"
+}
+FIXTURE
+  cat >"$root/marked.sh" <<'FIXTURE'
+fixture_marked() {
+  # build-status: this arm's fact is the code itself, so it is read here.
+  "$artifact" image build --base --force >"$log" 2>&1 || status=$?
+}
+FIXTURE
+  cat >"$root/helper.sh" <<'FIXTURE'
+fixture_helper() {
+  status=0
+  run_build fixture_helper "$log" \
+    "$artifact" image build --product || status=$?
+  [ "$status" -eq 0 ] || fail fixture/build "exited $status"
+}
+FIXTURE
+  cat >"$root/prose.sh" <<'FIXTURE'
+# A comment that says `image build --product` and is not a site.
+fixture_prose() {
+  fail fixture/build "the create's image build did not finish and nothing classified it"
+  while read -r row; do
+    [ -n "$row" ] || continue
+  done <<'ROWS'
+a row that prints holosmith image build holosmith --force and is data
+ROWS
+}
+FIXTURE
+  cat >"$root/stack.sh" <<'FIXTURE'
+fixture_stack() {
+  work="$("$artifact" image run tagged -- true)"
+}
+FIXTURE
+
+  check "$name/build-sites/sites" "" "$(unchecked_build_sites "$script")"
+  # The answer names the site in full — the file, the line, the function it sits in, and the statement — so the line
+  # a new case's build arrives under is one that says what to change.
+  expected="$root/direct.sh:4: fixture_direct: "'"$artifact" image build --product >"$log" 2>&1 || status=$?'
+  check "$name/build-sites/direct" "$expected" "$(unchecked_build_sites "$root/direct.sh")"
+  check "$name/build-sites/marked" "" "$(unchecked_build_sites "$root/marked.sh")"
+  check "$name/build-sites/helper" "" "$(unchecked_build_sites "$root/helper.sh")"
+  check "$name/build-sites/prose" "" "$(unchecked_build_sites "$root/prose.sh")"
+  # The fifth fixture is the one shape neither another fixture nor any marker-free site of this script has: a `$( … )`
+  # inside a double-quoted span, which is code again, so that a build reached through an assignment is seen at all. The
+  # one live site of that shape, `work="$("$artifact" image run …)"` in `case_image_run`, carries a marker, so a stack
+  # treating the substitution as opaque would leave the tree's own answer clean and only this line red.
+  expected="$root/stack.sh:2: fixture_stack: "'work="$("$artifact" image run tagged -- true)"'
+  check "$name/build-sites/stack" "$expected" "$(unchecked_build_sites "$root/stack.sh")"
+  # And the pass reaches the end of the **real** file and not only of a fixture: the fixtures are five to eight lines
+  # and the tree's negative proofs land mid-file, so a machine that desynchronised at some construct and re-synchronised
+  # before EOF would leave the rest of seventeen thousand lines unread with nothing red — the EOF diagnostics fire only
+  # on a construct still open there. One unmarked build appended after this script's last line is named at the line it
+  # was appended at, which is the item's own "one more `image build` and it is red", measured on this script.
+  cp "$script" "$root/script.sh"
+  printf '  "$artifact" image build --product\n' >>"$root/script.sh"
+  expected="$root/script.sh:$(wc -l <"$root/script.sh" | tr -d '[:space:]'): -: "'"$artifact" image build --product'
+  check "$name/build-sites/end" "$expected" "$(unchecked_build_sites "$root/script.sh")"
+  # A **floor** and not a count, for 6's reason: a new case's build through the helper must cost nothing here, while a
+  # wholesale move of the sites into a spelling the needle cannot see — a helper of its own, a verb built from a
+  # variable — has to be red in the run that carries it. What it counts is narrower than "the sites that go through
+  # `run_build`": statements here whose first argument is spelled `"$name`, which is how all five are written and what
+  # keeps the helper fixture above out of it — that fixture's own `run_build fixture_helper` line is a heredoc body in
+  # this same file, so a `grep` on the helper's name would count a fixture, which is a weaker floor and not a stronger
+  # one. Narrow is the spelling's price: a site refactored to `run_build "${name}/verb"`, or two arms folded into one
+  # loop, leaves the count at 4 and this red, and the fix is the spelling or the floor, together with the sites.
+  sites="$(grep -cE '^[[:space:]]*run_build "\$name' "$script" || true)"
+  [ "$sites" -ge 5 ] ||
+    fail "$name/build-sites/floor" "only $sites sites build through run_build, so the rule's conversion is not done"
+  assertions=$((assertions + 1))
+
+  # 8. The third shape: a run that was **selected** is a smaller run, and its two lines say so (ADR-0173). The counter
   # is the cases it dispatched, the total is every case the gate has, and the selection's own words are what decides — a
   # selection that happens to name every case still reads as a selection, because the phases it skipped are in no case
   # count.
