@@ -678,8 +678,8 @@ async fn a_create_answers_202_with_the_row_and_one_extra_key() {
     let object = body.as_object().expect("the response is an object");
     assert_eq!(
         object.len(),
-        16,
-        "the response must be the fifteen row columns plus events: {}",
+        17,
+        "the response must be the row's columns plus events: {}",
         response.body
     );
     assert_eq!(body["id"].as_str(), Some(row.id.as_str()));
@@ -690,6 +690,10 @@ async fn a_create_answers_202_with_the_row_and_one_extra_key() {
     assert_eq!(body["base_commit"].as_str(), row.base_commit.as_deref());
     assert_eq!(body["status"].as_str(), Some(row.status.as_str()));
     assert_eq!(body["status_reason"].as_str(), row.status_reason.as_deref());
+    assert_eq!(
+        body["status_fetch"].as_str(),
+        row.status_fetch.map(holosmith::images::Fetch::as_str)
+    );
     assert_eq!(body["client_key"].as_str(), row.client_key.as_deref());
     assert_eq!(body["network"].as_bool(), Some(row.network));
     assert_eq!(body["created_at"].as_i64(), Some(row.created_at));

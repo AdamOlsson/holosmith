@@ -451,6 +451,10 @@ skip_log="$WORK/skips"
 # the orphan the trap exists to prevent.
 docker_session_id=""
 docker_second_session_id=""
+# The row a create that must fail left, written by `base_lazy_create_under_fetch` and read by the caller: the create
+# runs in the case's own shell — its server has to be one the EXIT trap knows about — so the row it failed into is a
+# value the two cannot pass through a pipe without putting the server in a subshell.
+failed_create_row=""
 # A case that runs a **process of its own** sets this, so `fail` — which exits the script, leaving the EXIT trap as
 # the only hook — takes it down too (`case_config_cli`'s editor stand-in and the deploy cases' promoted server are
 # two: a child that outlived a failing run once, before the trap learned about it).
@@ -4196,6 +4200,78 @@ wait_for_idle_docker() {
   assertions=$((assertions + 1))
 }
 
+# wait_for_create_settled <label> <id>: poll one session's row until its provisioning is over — `idle`, or the `error` a
+# step that failed ends in — bounded and counted once.
+#
+# A create is answered before its steps run, so a build's outcome is a row and never a status: the body it lands on,
+# left in `$WORK/responses/<label>.body` by `fetch` like every other wait's, is the one the caller reads next.
+wait_for_create_settled() {
+  local label="$1" id="$2" body="" _
+  for _ in $(seq 1 900); do
+    fetch "$label" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
+      fail "$label/no_answer" "GET /api/sessions/$id did not answer"
+    body="$(cat "$WORK/responses/$label.body")"
+    case "$body" in
+      *'"status":"starting"'*) sleep 0.1 ;;
+      *) break ;;
+    esac
+  done
+  case "$body" in
+    *'"status":"idle"'* | *'"status":"error"'*) ;;
+    *) fail "$label/status" "the create neither settled idle nor failed: $body" ;;
+  esac
+  assertions=$((assertions + 1))
+}
+
+# wait_for_failed_id <label> <id>: the same wait for a create that **must** have failed, which is what a stand-in's
+# build leaves. Its own function because the assertion is different: a create that settled `idle` under a build the
+# stand-in refused is a stand-in that measured nothing.
+wait_for_failed_id() {
+  local label="$1" id="$2" body="" _
+  for _ in $(seq 1 900); do
+    fetch "$label" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
+      fail "$label/no_answer" "GET /api/sessions/$id did not answer"
+    body="$(cat "$WORK/responses/$label.body")"
+    case "$body" in
+      *'"status":"starting"'*) sleep 0.1 ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$body" | grep -qF '"status":"error"' ||
+    fail "$label/status" "the session did not end error: $body"
+  assertions=$((assertions + 1))
+}
+
+# create_failed_ending <assertion> <body>: the ending one failed create earns, from the row it left.
+#
+# **One fact, one spelling, both halves of the case.** A create's image build is behind a request answered `202`, so its
+# classification has no exit status to travel on: it is the row's `status_fetch` beside the sentence, and this is what
+# turns that into the ending a case can act on. A build that named a pinned download did not answer is a **host fact**
+# — nothing about the tree was judged — so the run ends 4 through `unreachable`, the marker `run_build` already prints
+# for a verb's build; one that named none is the tree's, and the case fails about it. A row that says neither is a row
+# that lost the failure, which is a defect of its own.
+create_failed_ending() {
+  local assertion="$1" body="$2" reason
+  # The reason travels into the marker as the detail. Two sed expressions and not one: a row's reason quotes the
+  # failing instruction, so its JSON carries `\"` inside the string — the first pass turns those into single quotes so
+  # the second one can run to the end of the value, which is where the host and what it serves are named. The bound is
+  # the brevity `run_build` gets from `tail -2`: the whole reason is the row's, and the tail of it is a log's path.
+  reason="$(printf '%s\n' "$body" | sed 's/\\"/'"'"'/g' | sed -n 's/.*"status_reason":"\([^"]*\)".*/\1/p')"
+  reason="${reason:0:480}"
+  case "$body" in
+    *'"status_fetch":null'*)
+      fail "$assertion" \
+        "the create's image build did not finish and nothing classified it as a pinned fetch that did not answer: $reason"
+      ;;
+    *'"status_fetch":'*)
+      unreachable "$assertion" "$reason"
+      ;;
+    *)
+      fail "$assertion" "the row names neither a reason nor a class for the build that failed: $body"
+      ;;
+  esac
+}
+
 # wait_for_idle_id <label> <id>: the same for any session, which the eviction case needs because
 # it makes its own pair rather than using `created_id`. A case that needs a session idle before it
 # acts cannot use a stream needle: every turn's settle carries the same payload, and the replay would
@@ -7030,7 +7106,7 @@ case_exit_classification() {
 # expected_stop_of <database> <session>: print one row's expected-stop flag, or `none` when the row is
 # gone.
 #
-# The flag is a row fact no client sees (ADR-0038: `Session` is pinned to its fifteen keys and phase 1b may
+# The flag is a row fact no client sees (ADR-0038: `Session` is the API's body, its key set pinned, and phase 1b may
 # not change the API), so the database is the only place it can be read from — the same `python3` reader
 # `terminal_record_of` uses, and the same reason the case SKIPs without one.
 expected_stop_of() {
@@ -7381,12 +7457,18 @@ SHIM
 #   version   npm answering for the pinned version with `ETARGET`, which is a recipe or a pin that is wrong.
 #
 # Both end at exit 1, which is why the signature cannot be the status: npm answers 1 for every failure it reports.
+#
+# `HS_PASSTHROUGH` is the machine's own `docker`, and it is what a **session create** needs: every call the three arms
+# above do not name is handed to it. The verb is one `docker build`, so refusing the rest costs nothing; a create also
+# makes its worktree, its network and the undo of a failed step, and a create whose network step was refused would never
+# reach the build — the row would say `the network step` and the class could not be measured at all.
 fake_pinned_package_fetch() {
   local dir="$1"
   mkdir -p "$dir" || fail "fake_pinned_package_fetch/mkdir" "could not create $dir"
   cat >"$dir/docker" <<'SHIM'
 #!/bin/sh
-if [ "${1:-}" = "-H" ]; then shift 2; fi
+host=""
+if [ "${1:-}" = "-H" ]; then host="$2"; shift 2; fi
 case "${1:-} ${2:-}" in
   "version --format")
     case "$(uname -m)" in
@@ -7428,7 +7510,20 @@ case "${1:-} ${2:-}" in
       "ERROR: failed to build: failed to solve: process \"/bin/sh -c ${escaped}\" did not complete successfully: exit code: 1"
     exit 1
     ;;
-  *) exit 1 ;;
+  *)
+    # Everything above is the pinned install's. Any other call is the machine's own docker when `HS_PASSTHROUGH`
+    # names it: a **session create** runs real steps around its build — the worktree on the host, the session's
+    # network, and the undo of whatever a failed step made — so a stand-in that refused those would fail the create
+    # at its network step, before the build this is about. `image inspect` stays refused above, which is what makes
+    # the create build the base at all: a tag the shim let through would be "already there" and nothing would be
+    # measured. Unset, a call outside the three arms is a refusal — the shape `case_base_image_fetch` measures with
+    # no daemon on the machine at all.
+    if [ -n "${HS_PASSTHROUGH:-}" ]; then
+      if [ -n "$host" ]; then exec "$HS_PASSTHROUGH" -H "$host" "$@"; fi
+      exec "$HS_PASSTHROUGH" "$@"
+    fi
+    exit 1
+    ;;
 esac
 SHIM
   chmod 0755 "$dir/docker"
@@ -11140,6 +11235,60 @@ case_project_image_failure() {
   rm -rf "$root"
 }
 
+# base_lazy_create_under_fetch <case> <arm> <config> <data>: one session create whose **image build is the stand-in's**,
+# stopped and its failed row left in `$failed_create_row` for the caller to end.
+#
+# **`PATH` is the caller's to set, and it must be exported.** `PATH` is a boot's: the *server process* is what runs the
+# build, so a per-command `PATH="$bin:$PATH" "$artifact" …` (the shape `case_base_image_fetch` uses for a verb) would
+# hand the daemon's own `docker` to the create and the base would build for real. The stand-in's `docker` is first on
+# `PATH` for the whole arm, which is why `HS_PASSTHROUGH` has to be resolved before it goes on.
+#
+# **The ending is the caller's**, and that is the whole shape: `create_failed_ending` exits, and a create's server has to
+# be one the EXIT trap knows about, so the rule runs in a command substitution *after* this returns — the status it
+# answers is then the ending, and the server is already stopped.
+#
+# A server of its own, because no running one can be handed a different `docker`. The config and data root are the
+# case's own, so the build's log and lock land where its other arms read them, and the daemon is the machine's —
+# `HS_PASSTHROUGH` names its `docker` — so the worktree, the session's network and the undo of a failed step are real
+# calls. `image inspect` stays refused by the stand-in, which is what makes the create build the base at all.
+base_lazy_create_under_fetch() {
+  local case_name="$1" arm="$2" config="$3" data="$4" body id code
+  # Cleared first, so a caller can never read the previous arm's row: this arm either leaves its own row here or ends the
+  # run through `fail` (`wait_for_failed_id`'s assertion is the one that says the build failed at all).
+  failed_create_row=""
+  # The arm's build writes this log, and the previous arm's is removed so the assertion below is this arm's build. The
+  # expected code is npm's for the answer this arm stands in for: the shim prints it, `images::unanswered_fetch` reads it,
+  # and the file is what says the *stand-in* built and the daemon did not.
+  case "$arm" in
+    version) code=ETARGET ;;
+    *) code=EAI_AGAIN ;;
+  esac
+  rm -f "$data/images/holosmith-base.log"
+  export HS_FETCH_ARM="$arm"
+  start_serve "$config" "$data"
+  fetch_body "${case_name}_${arm}_create" POST /api/sessions \
+    '{"project":"plain","model":"claude-sonnet-4.5","thinking":"high"}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-base-lazy-$arm" ||
+    fail "${case_name}_${arm}_create/no_answer" "POST /api/sessions did not answer"
+  expect_status "${case_name}_${arm}_create" "$(answer "${case_name}_${arm}_create")" 202
+  body="$(cat "$WORK/responses/${case_name}_${arm}_create.body")"
+  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$id" ] || fail "${case_name}_${arm}_create/id" "the response names no id: $body"
+  wait_for_failed_id "${case_name}_${arm}_row" "$id"
+  body="$(cat "$WORK/responses/${case_name}_${arm}_row.body")"
+  # The build was the stand-in's and not the daemon's: this arm's own npm code is in the base's kept log, and a real
+  # build on this machine could not have printed it. Without this the arms would pass on a host whose stand-in never ran
+  # — the base would build from the layer cache, the create would settle `idle`, and the row would say nothing.
+  grep -qF "npm error code $code" "$data/images/holosmith-base.log" 2>/dev/null ||
+    fail "${case_name}_${arm}_log" \
+      "the create's build did not stop at npm code $code, so the stand-in was not the docker the create ran — the log \
+it left is: $(tail -5 "$data/images/holosmith-base.log" 2>/dev/null || printf 'not there, so no build ran')"
+  assertions=$((assertions + 1))
+  stop_serve
+  failed_create_row="$body"
+}
+
 # The base image is ensured by the same step, before a project's — and it is rebuilt from the embedded bytes when a
 # `docker rmi` (or a failed deploy, or the gate's own image case) removed it (ADR-0124).
 #
@@ -11151,11 +11300,18 @@ case_project_image_failure() {
 # The verb's `--base` arm is here too, because it is executed by nothing else: `holosmith image build --base` says
 # `already there` on the tag the session just made, and `--base --force` rebuilds it — measured by `Created` in both
 # directions — with its log under this case's `$data/images`, which is what pins the verb to the config's `data_root`.
+#
+# **The create's failed build is classified, and that is the arm ADR-0167's D3 left unconverted.** A verb answers 4 on
+# stdout; a create answers 202 before its build runs, so the class is the row's `status_fetch` and
+# `create_failed_ending` turns it into the ending the case acts on — `UNREACHABLE` and 4 when a pinned download did not
+# answer, the case's own red when nothing did. The first create above is the real one; `base_lazy_create_under_fetch`
+# then measures both answers deterministically, under `fake_pinned_package_fetch`'s build, because a host that has a bad
+# day is not something a case can wait for.
 case_base_image_lazy() {
   local name=case_base_image_lazy root="$repo_root/target/verify-base-lazy-$$"
   local projects="$root/projects" repo="$root/projects/plain" data="$root/data"
   local version base id body container_image forced status created
-  local plain
+  local plain bin real_path
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
@@ -11197,7 +11353,15 @@ case_base_image_lazy() {
   id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
   [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
   docker_session_id="$id"
-  wait_for_idle_docker "${name}_idle" "$id"
+  wait_for_create_settled "${name}_settled" "$id"
+  body="$(cat "$WORK/responses/${name}_settled.body")"
+  # A create's build is not a verb's: it runs after the request was answered `202`, so a build that could not answer a
+  # pinned fetch is a row and never an exit status — and `create_failed_ending` is what turns that row into the ending
+  # it earns. So the arm this case reported as `expected '0', got '1'` is now the same `UNREACHABLE` a `run_build` arm
+  # prints, and a base that is genuinely broken still fails the case (ADR-0167's D3, which named this arm unconverted).
+  case "$body" in
+    *'"status":"error"'*) create_failed_ending "$name/create" "$body" ;;
+  esac
   # The base is back, built by the step, and its log is where a failure's sentence would have pointed.
   docker image inspect "$base" >/dev/null 2>&1 ||
     fail "$name/rebuilt" "$base was not rebuilt by the session that needed it"
@@ -11254,6 +11418,75 @@ case_base_image_lazy() {
 
   remove_session "${name}_delete" "$id" force
   docker_session_id=""
+
+  # ---- the same rule, measured for both answers a build can leave -------------------------------------------------
+  #
+  # The arm above reads the class a *real* build left, which only happens when a host really is away. These two measure
+  # the rule itself, deterministically, with the stand-in `fake_pinned_package_fetch`: its `build` prints the shape
+  # BuildKit prints when the base recipe's pi install fails, and every other call is the machine's own daemon
+  # (`HS_PASSTHROUGH`), so a create reaches its build with real steps around it. Each is run in a subshell whose status
+  # is read — `case_base_image_fetch`'s shape — because the ending is the fact here: nothing measured the tree, and the
+  # run goes on to say what each answer earns. **`PATH` carries `$bin` here** (`base_lazy_create_under_fetch`'s own
+  # comment says why it must be exported and not a prefix), and `$bin` is taken back off after the second arm.
+  #
+  # `version` first, because it is the arm that keeps the other honest. `ETARGET` is a pin the registry does not have —
+  # this tree's defect — so its row carries no class and the create ends the way a case fails everywhere: 1. `EAI_AGAIN`
+  # is a registry that is away: the row carries the class and the create ends `UNREACHABLE` and 4, which is the pair
+  # `case_base_image_fetch` measures for the verb.
+  stop_serve
+  bin="$WORK/$name/bin"
+  real_path="$PATH"
+  fake_pinned_package_fetch "$bin"
+  export HS_PIN_PI="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
+  # **`HS_PASSTHROUGH` before `PATH`, and that order is load-bearing**: it is the machine's own `docker` resolved while
+  # the shim is not yet on `PATH`, so `command -v docker` here answers the daemon's binary and not the shim. Reversed,
+  # every passthrough call would exec the shim again.
+  export HS_PASSTHROUGH="$(command -v docker)"
+  # Exported, not a per-command prefix: the *server process* runs the build, so it has to inherit the stand-in's `PATH`
+  # from this shell. `fake_pinned_package_fetch` writes `$bin/docker`, and without this export the create would find the
+  # daemon's `docker`, build the base for real from the layer cache, settle `idle` — and the arms would measure nothing.
+  export PATH="$bin:$PATH"
+
+  base_lazy_create_under_fetch "$name" version "$WORK/config-base-lazy.toml" "$data"
+  status=0
+  # The parentheses are the point: the rule **exits** — `unreachable` with 4 and `fail` with 1 — so it has to be a
+  # subshell whose status is read, which is what makes its ending a fact this case asserts instead of the run's. `trap -
+  # EXIT` first: bash resets traps in a subshell, so `cleanup` does not run here on this shell (measured on 5.2.21), and
+  # clearing the trap says the arm's ending is a status on any bash rather than leaving it to that reset — `cleanup`
+  # would print the run's `work dir kept:` line into the arm's own log and do the teardown a second time.
+  (trap - EXIT; create_failed_ending "$name/version" "$failed_create_row") \
+    >"$WORK/$name.version.log" 2>&1 || status=$?
+  [ "$status" -eq 1 ] ||
+    fail "$name/version/exit" \
+      "a pin the registry does not have ended the create $status rather than failing the case: $(cat "$WORK/$name.version.log")"
+  assertions=$((assertions + 1))
+
+  base_lazy_create_under_fetch "$name" registry "$WORK/config-base-lazy.toml" "$data"
+  # The row names the host and what it serves, which is what an operator reads and what makes the marker's detail worth
+  # printing: the class alone says a fetch, and this says which.
+  printf '%s\n' "$failed_create_row" | grep -q 'registry.npmjs.org' ||
+    fail "$name/create/host" "the failed create's row does not name the host: $failed_create_row"
+  assertions=$((assertions + 1))
+  status=0
+  (trap - EXIT; create_failed_ending "$name/create" "$failed_create_row") \
+    >"$WORK/$name.registry.log" 2>&1 || status=$?
+  [ "$status" -eq 4 ] ||
+    fail "$name/create/exit" \
+      "a registry that did not answer ended the create $status rather than UNREACHABLE: $(cat "$WORK/$name.registry.log")"
+  assertions=$((assertions + 1))
+  # The marker at column 0 and the host in its detail: the line is what `scripts/deploy.sh` folds into `could not
+  # verify` and what a reader greps, so the class has to reach it rather than only the row.
+  grep -q "^UNREACHABLE $name/create" "$WORK/$name.registry.log" ||
+    fail "$name/create/marker" \
+      "the create's fetch arm printed no marker line: $(cat "$WORK/$name.registry.log")"
+  assertions=$((assertions + 1))
+  grep -q 'registry.npmjs.org' "$WORK/$name.registry.log" ||
+    fail "$name/create/detail" \
+      "the marker's detail does not carry the row's sentence, which names the host: $(cat "$WORK/$name.registry.log")"
+  assertions=$((assertions + 1))
+  export PATH="$real_path"
+  unset HS_FETCH_ARM HS_PASSTHROUGH HS_PIN_PI
+
   rm -rf "$root"
 }
 

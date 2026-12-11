@@ -103,8 +103,14 @@ pub enum BackendError {
         detail: Cow<'static, str>,
     },
     /// The operation ran and failed, for `reason`. The text reaches the row's `status_reason`
-    /// and the `session.status` event, so it is written for the operator.
-    Failed { reason: String },
+    /// and the `session.status` event, so it is written for the operator. `fetch` is the pinned download that did not
+    /// answer when the failure was an image build and its log said so — the class the row's `status_fetch` records,
+    /// so a reader can tell a host that was away from a recipe that is wrong (ADR-0111) — and `None` for every other
+    /// failure, which is most of them.
+    Failed {
+        reason: String,
+        fetch: Option<crate::images::Fetch>,
+    },
     /// A snapshot found nothing to save: the session's worktree is not there at all.
     ///
     /// Its own variant rather than `Failed` because the delete flow does not treat it as a failure. A path with no
@@ -142,6 +148,29 @@ impl BackendError {
     pub fn failed(reason: impl Into<String>) -> Self {
         Self::Failed {
             reason: reason.into(),
+            fetch: None,
+        }
+    }
+
+    /// A failure whose cause was classified: `fetch` is the pinned download that did not answer, when a failed build
+    /// named one, and `None` when it named none of them.
+    ///
+    /// The two constructors rather than one `Option` argument, because a caller that has no class to give would have
+    /// to spell `None` at thirty sites to say nothing: only an image build can classify this, and only
+    /// [`crate::imagebuild::BuildError`] carries the answer.
+    pub fn failed_by_fetch(reason: impl Into<String>, fetch: Option<crate::images::Fetch>) -> Self {
+        Self::Failed {
+            reason: reason.into(),
+            fetch,
+        }
+    }
+
+    /// The pinned download this failure named, or `None`: what the provisioner writes to the row's `status_fetch`
+    /// beside the sentence it writes to `status_reason`.
+    pub fn fetch(&self) -> Option<crate::images::Fetch> {
+        match self {
+            Self::Failed { fetch, .. } => *fetch,
+            Self::Unsupported { .. } | Self::NothingToSnapshot { .. } => None,
         }
     }
 
@@ -161,7 +190,7 @@ impl fmt::Display for BackendError {
                 detail,
             } => write!(f, "the {step} step: {detail}"),
             Self::Unsupported { step: None, detail } => f.write_str(detail.as_ref()),
-            Self::Failed { reason } => f.write_str(reason),
+            Self::Failed { reason, .. } => f.write_str(reason),
             Self::NothingToSnapshot { detail } => f.write_str(detail),
         }
     }

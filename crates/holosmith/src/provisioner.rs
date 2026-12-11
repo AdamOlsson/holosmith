@@ -31,6 +31,7 @@ use crate::clock;
 use crate::db::Database;
 use crate::events::{EventWriter, NewEvent};
 use crate::exit::Exits;
+use crate::images::Fetch;
 use crate::progress::Progress;
 use crate::sessions::state::{SESSION_STATUS, SessionStatus, Transitioner, Trigger};
 use crate::sessions::{Session, Status};
@@ -152,6 +153,10 @@ impl Provisioner {
                 }
                 Err(error) => {
                     let reason = error.to_string();
+                    // The class the failure carries, when an image build could tell: it reaches the row's
+                    // `status_fetch` beside the sentence, so a create that failed because a host was away does not
+                    // read as an image that is broken (ADR-0111).
+                    let fetch = error.fetch();
                     tracing::warn!(
                         target: "holosmith::provisioner",
                         session = %session.id,
@@ -160,7 +165,7 @@ impl Provisioner {
                         "a provisioning step failed"
                     );
                     self.undo(&session, &completed).await;
-                    self.fail(&session, reason).await;
+                    self.fail(&session, reason, fetch).await;
                     return;
                 }
             }
@@ -319,9 +324,11 @@ impl Provisioner {
             .await;
     }
 
-    /// The failure ending: `starting -> error` with `reason`, through the same function.
-    async fn fail(&self, session: &Session, reason: String) {
-        self.transition(session, Trigger::ProvisioningFailed, Some(&reason))
+    /// The failure ending: `starting -> error` with `reason` and, when the step that failed was an image build and its
+    /// log named one, the pinned download `fetch` that did not answer.
+    async fn fail(&self, session: &Session, reason: String, fetch: Option<Fetch>) {
+        self.transitioner()
+            .apply_failed_logged(&session.id, &reason, fetch)
             .await;
     }
 

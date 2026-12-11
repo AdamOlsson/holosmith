@@ -35,6 +35,7 @@ fn session() -> Session {
         base_commit: None,
         status: Status::Starting,
         status_reason: None,
+        status_fetch: None,
         client_key: None,
         network: false,
         created_at: 1_760_000_000,

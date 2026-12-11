@@ -48,7 +48,7 @@ fn session_at(state: &AppState, key: &str, status: Status, at: i64) -> Session {
         )
         .expect("a session is created");
     repository
-        .set_status(&created.id, status, None, at)
+        .set_status(&created.id, status, None, None, at)
         .expect("the row is written");
     repository
         .get(&created.id)
@@ -339,7 +339,7 @@ async fn every_reason_into_stopped_sets_the_clock_and_the_resume_clears_it() {
                 .expect("a session is created");
             // The `from` state, written straight: this test's subject is the transition into `stopped`.
             repository
-                .set_status(&created.id, from, None, now)
+                .set_status(&created.id, from, None, None, now)
                 .expect("the row is written");
             created.id
         };

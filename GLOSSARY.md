@@ -386,6 +386,16 @@ _Avoid_: Ended, closed, paused, evicted
 The row's record that a stop of this session's container was the server's own: `sessions.expected_stop`, written by the one stop routine before every `docker stop -t 10` and cleared by a new container's provisioning (and by the exit classification that consumes it). It is what tells an eviction or an idle stop apart from a crash, and it is deliberately **not** part of the session object the API answers. Its machine name is `Stopper`, the one place the flag and the stop live together.
 _Avoid_: Planned stop, graceful stop, stop flag, stopping flag
 
+**Fetch class**:
+The pinned download a **failed image build** could not reach, when that is what failed: `sessions.status_fetch`, holding
+`images::Fetch`'s own word — `pi` for the base recipe's npm install, `cross_toolchain` for the musl fetch — and `NULL`
+for every failure the classification does not name, which is every recipe and tree defect. It is written in the same
+statement as the state and its reason and cleared by the next state change, and it is one of the session object's keys
+because a **create** answers 202 before its image is built: the row is the only place the fact can reach a reader, and
+the sentence beside it names the host. A build's answer to the same question is exit 4 (`images::FETCH_UNANSWERED`), and
+a create's is the row's class, which `create_failed_ending` in the gate turns into `UNREACHABLE` (ADR-0111, ADR-0176).
+_Avoid_: Failure code, error class, fetch error, status code
+
 **Exit classification**:
 The decision spec item 6 makes about a container that stopped: with the **expected stop** recorded it was our stop, so the session stays `stopped`; without it, exit code `0` is the agent finishing (`stopped`, reason `pi_exit`) and anything else is a failure (`error`, reason = the last five lines of stderr, which the badge shows as its last line). It is a pure function (`exit::classify`) plus the one entry point that applies its answer (`Exits::record`), which also appends what the container printed to the **session log**. `unexpected_exit` is the failure arm's trigger, `pi_exit` the clean one's. Its observer is the attached stdio: a detached `--rm` container leaves nothing to inspect.
 _Avoid_: Exit code, exit status, death, crash detection

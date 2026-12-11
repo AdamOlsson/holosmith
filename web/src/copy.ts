@@ -99,6 +99,14 @@ export const STOPPED_NOTICE =
 export const ERROR_NOTICE =
   "this session failed and its container is gone — a resume provisions it again, and the machine's own reason is below";
 
+// What a failed session says when the thing that failed was **a pinned download that did not answer**: the machine's
+// build could not reach a host it fetches from, so nothing about the image was judged — the recipe is not what is
+// wrong, and the machine's own reason below names the host. It is a sentence of its own because the row carries the
+// class (`status_fetch`) and an operator who read `ERROR_NOTICE` would go looking for a broken image; the repair is a
+// host that has its network back, and a resume is what tries the build again (ADR-0111).
+export const FETCH_UNANSWERED_NOTICE =
+  "this session's image could not be built: a download its recipe pins did not answer, so this is the machine's network rather than the image — the machine's own reason is below, and a resume tries the build again";
+
 // What a session being removed says, in the delete's own words (`deleteQuestion`'s order: the stop, the container and
 // the worktree). There is no action: a delete is accepted and answered elsewhere, and the row this screen was opened
 // from is where it was confirmed.
@@ -135,10 +143,16 @@ export type PaneText = {
 export function paneText(facts: {
   status: SessionState;
   reason: string | null;
+  /**
+   * The pinned download a failed build did not reach: the row's `status_fetch`, `null` when the failure is not one the
+   * classification names, and **absent** for a row a release before the class wrote — a hub forwards a peer's rows byte
+   * for byte, so the key is missing rather than null there. Both mean "no class".
+   */
+  fetch?: string | null;
   draining: boolean;
 }): PaneText {
   return {
-    sentence: paneSentence(facts.status, facts.reason),
+    sentence: paneSentence(facts.status, facts.reason, facts.fetch),
     detail: facts.status === "error" ? facts.reason : null,
     // The table's rule and not this file's: the row's button is drawn from the same predicate, so a state that gained
     // a resume row gains both buttons at once and a state that lost one loses both (ADR-0145).
@@ -147,7 +161,11 @@ export function paneText(facts: {
   };
 }
 
-function paneSentence(status: SessionState, reason: string | null): string | null {
+function paneSentence(
+  status: SessionState,
+  reason: string | null,
+  fetch: string | null | undefined,
+): string | null {
   if (status === "starting") {
     return STARTING_NOTICE;
   }
@@ -157,7 +175,14 @@ function paneSentence(status: SessionState, reason: string | null): string | nul
     return stoppedNotice(reason) ?? STOPPED_NOTICE;
   }
   if (status === "error") {
-    return ERROR_NOTICE;
+    // Which download it was is not drawn: the machine's reason names the host and what it serves, and the class is
+    // what says a host is the subject at all. Any class is therefore this session's sentence — a class this build has
+    // not heard of still means a fetch, because that is what the column records.
+    //
+    // `== null` and not `=== null`, deliberately: a row from a machine on a release before the class does not carry
+    // the key at all, so its `error` rows read `undefined` — and treating that as a class would say "a download did not
+    // answer" about every failure that machine ever had.
+    return fetch == null ? ERROR_NOTICE : FETCH_UNANSWERED_NOTICE;
   }
   if (status === "deleting") {
     return DELETING_NOTICE;

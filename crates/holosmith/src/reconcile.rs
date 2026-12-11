@@ -522,6 +522,7 @@ mod tests {
             base_commit: None,
             status,
             status_reason: None,
+            status_fetch: None,
             client_key: None,
             network: true,
             created_at: 0,

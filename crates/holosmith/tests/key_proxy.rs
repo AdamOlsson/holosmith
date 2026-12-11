@@ -170,6 +170,7 @@ async fn the_delete_flow_revokes_the_sessions_dummy_key() {
         base_commit: None,
         status: Status::Deleting,
         status_reason: None,
+        status_fetch: None,
         client_key: None,
         network: false,
         created_at: 1_760_000_000,

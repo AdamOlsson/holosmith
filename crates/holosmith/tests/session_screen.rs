@@ -23,9 +23,9 @@ const ORIGIN: &str = "http://localhost:8080";
 /// A valid create body, so a test can put one row in the table over the socket.
 const BODY: &str = r#"{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}"#;
 
-/// The row's fifteen column names, in column order. The one row is the list's element, so a missing
-/// name here is a session screen that cannot render its session.
-const COLUMNS: [&str; 15] = [
+/// The row's sixteen column names, in the order the row answers them. The one row is the list's element, so a
+/// missing name here is a session screen that cannot render its session.
+const COLUMNS: [&str; 16] = [
     "id",
     "project",
     "model",
@@ -34,6 +34,7 @@ const COLUMNS: [&str; 15] = [
     "base_commit",
     "status",
     "status_reason",
+    "status_fetch",
     "client_key",
     "network",
     "created_at",
@@ -95,7 +96,7 @@ async fn a_created_session_is_answered_by_id_with_every_column() {
     assert_eq!(
         row.len(),
         COLUMNS.len(),
-        "the answer is the row's fifteen columns: {}",
+        "the answer is the row's sixteen columns: {}",
         response.body
     );
     for name in COLUMNS {

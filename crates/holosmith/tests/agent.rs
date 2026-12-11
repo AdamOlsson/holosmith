@@ -178,6 +178,7 @@ fn session(id: &str) -> Session {
         base_commit: None,
         status: Status::Starting,
         status_reason: None,
+        status_fetch: None,
         client_key: None,
         network: false,
         created_at: 1_760_000_000,
@@ -349,7 +350,7 @@ fn an_image_whose_pi_cannot_answer_fails_the_session_at_the_container_step() {
             .provision(&session, Step::Container, None)
             .await
             .expect_err("an image that cannot answer is a failed session");
-        let BackendError::Failed { reason } = error else {
+        let BackendError::Failed { reason, .. } = error else {
             panic!("the failure is not a reason: {error:?}");
         };
         assert!(

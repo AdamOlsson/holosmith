@@ -923,6 +923,28 @@ impl Fetch {
     /// Every pinned download, in the order a failed log is read for one.
     pub const ALL: [Fetch; 2] = [Fetch::CrossToolchain, Fetch::Pi];
 
+    /// The word a session row's `status_fetch` column holds, and what a client reads back.
+    ///
+    /// A word of the download's own rather than its host's: the host is the sentence's business ([`Self::host`],
+    /// [`Self::serves`] — `images::failure` names it), so what a row records is *which* download did not answer, and
+    /// a stored host would make one spelling of a host into two.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Fetch::CrossToolchain => "cross_toolchain",
+            Fetch::Pi => "pi",
+        }
+    }
+
+    /// The download `text` names, if this build knows one: [`Self::as_str`] read back.
+    ///
+    /// `None` for a word this release does not know, deliberately: a row a **newer** release wrote is read by this
+    /// one (the migration rule is additive so a rollback is safe, ADR-0009), and a class this build cannot name is a
+    /// sentence it cannot draw rather than a row it may refuse to read. The failure itself is `status_reason`'s and
+    /// survives that either way.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|fetch| fetch.as_str() == text)
+    }
+
     /// Whether `text` is **this** download's signature: the host, the instruction that spends it, and the ending.
     fn did_not_answer(self, text: &str) -> bool {
         if !text.contains(self.host()) {
@@ -949,6 +971,14 @@ impl Fetch {
                     && npm_error_code(text).is_some_and(|code| NPM_DID_NOT_ANSWER.contains(&code))
             }
         }
+    }
+}
+
+/// The one spelling of the two words: a derive with `rename_all` would be a second place they live (the
+/// [`crate::backend::Step`] precedent), and a row's `status_fetch` column and a client's key are the same word.
+impl serde::Serialize for Fetch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 

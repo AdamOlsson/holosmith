@@ -1,0 +1,23 @@
+-- a failed image build's class on the session row (schema 10): which pinned download did not answer.
+--
+-- An image build answers with two facts: the sentence an operator reads, and — when the thing that failed was a
+-- pinned download that never arrived — the class `images::Fetch` names, which is what tells a host that was away
+-- apart from a recipe that is wrong (ADR-0111, ADR-0167). `holosmith image build` and the deploy's image phase turn
+-- the second into exit 4. A **session create** takes the same build and had nowhere to put it: the request is
+-- answered 202 before the build runs, so the row's `status_reason` was the only place the fact survived, and a
+-- sentence is prose — an app cannot draw it as a class and a gate cannot match it without reading English.
+--
+-- So this column is that class and nothing else about the failure. `status_reason` keeps the sentence the operator
+-- reads, which names the host and what it serves; this holds `images::Fetch`'s own word, so a reader can tell which
+-- download it was without parsing either. It is NULL for every failure the classification does not name — a compile
+-- error, a `COPY` of a file the context does not carry, a tarball that failed its digest — and NULL on every row
+-- that is not a failed build.
+--
+-- It is written in the same statement as `status` and `status_reason` (`sessions/repository.rs`'s UPDATE_STATUS), so
+-- the three cannot disagree about one failure, and that statement is also what takes the class away when the row
+-- leaves `error`: a resume clears the reason, and a class left behind would describe a build nobody is looking at.
+--
+-- Additive, with no default and no backfill: NULL is "no class", which is true of every row the migrations before
+-- this one wrote. It is the last statement in this file, so nothing after it can be read as depending on the new
+-- column.
+ALTER TABLE sessions ADD COLUMN status_fetch TEXT;
