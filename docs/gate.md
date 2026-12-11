@@ -56,6 +56,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `migrations` | `cargo test --test schema_previous` | 4 s | the previous release's schema is still a subset of this build's |
 | `quick` | `case_gate_quick` | under 1 s — measured by hand on this host after ADR-0172, not by the run above, which recorded 14 s for the version of this case that ran the suite — plus one `scripts/build-web.sh` for each of the two runs of it that reach the phases, when `web/dist` is present | the worker gate's contract — its names, refusals, footer, the `web` phase's order — and one end-to-end run of it whose engine is a stand-in that records what each phase asked it (ADR-0172) |
 | `summary` | `case_gate_summary` | under 1 s | this run's own last line in every shape, the sentence a selected run prints above it, the counts it is built from, the signal the mode is read from, and the honesty of the `SKIP` count — no daemon, no cargo, no artifact |
+| `wrapper` | `case_gate_wrapper` | under 1 s — measured by hand on this host, by running that case alone | `scripts/verify-in-container.sh`'s own contract, which nothing else measured (ADR-0174): every argument forwarded to the inner gate and three exit statuses — 0, 1 and 4 — handed back unchanged, the `docker run` it composes asserted flag by flag against a stand-in daemon (the socket's own gid, the tree and its git paths at their own absolute paths, the work root both namespaces name, `/etc/group`, the endpoint either mounted or named), and the five refusals that end as 2. What it does **not** measure is what those flags produce — a promotion's measurement — and that is stated where the case is |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
 | `selection` | `case_gate_selection` | about 11 s — measured by hand on this host, not by the run above | the selection itself (ADR-0173): `--list` against the script's own `case_*` functions, the three refusals that name what it accepts, and the two lines a selected run ends with — measured by running this script's own cases through it, which is why a filtered run's footer and its `SKIP <phase>:` lines are facts rather than text |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
@@ -69,10 +70,10 @@ fact per case, and the longest of them is the sweeper's whole-minute floor (`cas
 ADR-0126). That total is the run recorded above, which predates the `web` phase: that phase is one
 `scripts/build-web.sh` — a few seconds on a warm tree, where its `npm ci` is stamp-guarded — and it leaves the `build`
 phase's own Vite re-run ~1.2 s shorter. The 405 s of source-level phases is that run's too, and it includes the 14 s
-`quick` spent in it running the lib suite. Two of the rows are hand measurements of phases that run did not have in the
-shape they have now — `quick`'s, which replaced the suite it used to run, and `selection`'s eleven seconds — so a timed
-run of this tree would land within a couple of seconds of that sum, one phase's spend removed and another's added, and
-this page states no second total, because no timed run has produced one.
+`quick` spent in it running the lib suite. Three of the rows are hand measurements of phases that run did not have in the
+shape they have now — `quick`'s, which replaced the suite it used to run, `selection`'s eleven seconds, and `wrapper`'s,
+which that run did not have at all — so a timed run of this tree would land within a couple of seconds of that sum, one
+phase's spend removed and another's added, and this page states no second total, because no timed run has produced one.
 
 The build phase ends with a check that the artifact's `git_tag` is *this tree's*; on a tree with an uncommitted change
 it refuses (`git_tag e440b28 is not this tree (e440b28-dirty): re-run scripts/build.sh`). The gate is a fact about a
