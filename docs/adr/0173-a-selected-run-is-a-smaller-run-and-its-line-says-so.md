@@ -7,7 +7,9 @@ thousand lines, and again to believe the fix. The deploy script could not print 
 gate had no flag to name.
 
 Selection is two spellings of one fact: `--case <name>`, repeatable, and `--phase <name>`. `--list` prints the
-vocabulary as one `<phase> <case>` line per case, so a report, a ticket and a person can all name the same thing. A run
+vocabulary as one `<phase> <case>` line per case, so a report, a ticket and a person can all name the same thing. **A
+third column was added by ADR-0177** — `<phase> <case> <tier>`, the tier saying whether a session can measure the case
+— and nothing else about the list moved: the phase, the name and the refusals are this ADR's. A run
 with neither flag runs every phase and every case and its **last line** is unchanged, byte for byte, because it is the
 run the project's proof is. The log is not: that run now has a twelfth phase — `== selection ==` and `ok selection:
 case_gate_selection` — and its assertion count is the count with that case's assertions in it, which is a cost the proof

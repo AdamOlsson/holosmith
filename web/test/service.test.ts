@@ -4,9 +4,9 @@
 // decides is a pure function in `web/src/service.ts` and is asserted here: the four reasons the button is withheld,
 // the three states the one status line has, the rule that a **finished** run draws no lines at all (so a fresh visit
 // draws none), the rule that a failure's block names the gate's failing line and the log it sends the reader to, the
-// repair a refusal carries — the issue a session starts from, a host's sentence, and the one command this machine can
-// run — the rule that an accepted press takes the previous run's ending back rather than rendering it as this one, the
-// body a press sends, and the candidate line the press is about.
+// repair a refusal carries — the issue a session starts from, which of its two commands that issue's actor can run, a
+// host's sentence, and the one command this machine can run — the rule that an accepted press takes the previous run's
+// ending back rather than rendering it as this one, the body a press sends, and the candidate line the press is about.
 //
 // Run with `npm test` in `web/`: node 24's own runner, which strips the types. Like the other suites this file sits
 // outside `src`, so `tsc --noEmit` does not typecheck it — but the gate runs it, and the extension in the
@@ -22,6 +22,7 @@ import {
   REPAIR_HOST_FACT,
   REPAIR_MACHINE_STATE,
   REPAIR_TREE_FACT,
+  REPAIR_TREE_FACT_HOST,
   REPAIR_UNATTRIBUTED,
   REPAIR_VERB,
   REPAIR_VERB_HELP,
@@ -361,16 +362,27 @@ test("a live candidate has no detail block, and whitespace is not a sentence", (
 // ---- the refusal's repair -----------------------------------------------------------
 
 // The report's `gate.repair` (ADR-0175): the class of a refusal, the case the gate named, the command that re-runs it,
-// and the one verb a machine-state refusal names. `scripts/deploy.sh` derives all four from the gate's ending and its
+// and the one verb a machine-state refusal names. `scripts/deploy.sh` derives all of them from the gate's ending and its
 // red line; the screen says who can repair the refusal, and for the one class a session repairs it composes the issue
 // the session would start from. The machine files nothing itself.
+//
+// `REPAIR_TREE` is deliberately the **older job's** shape: no `tier` and no `tree_replay`, which is what a report from a
+// job before ADR-0177 carries, so the block the two of them draw together is the byte-for-byte old one. The three
+// variants below it are the same object one release later, where the gate also says which tier its case belongs to and
+// hands over that tier's command.
 const REPLAY = `cd '${CANDIDATE.source}' && scripts/verify-in-container.sh --case case_gate_quick`;
+// The tree tier's own spelling of the same case: the gate, not the wrapper, which is what a session's container can run
+// — it has no Docker daemon to hand one (ADR-0105 D6, ADR-0177).
+const TREE_REPLAY = `cd '${CANDIDATE.source}' && scripts/verify.sh --case case_gate_quick`;
 const REPAIR_TREE: Repair = {
   class: "tree fact",
   case: "case_gate_quick",
   replay: REPLAY,
   verb: null,
 };
+const REPAIR_TREE_SESSION: Repair = { ...REPAIR_TREE, tier: "session", tree_replay: TREE_REPLAY };
+const REPAIR_TREE_HOST: Repair = { ...REPAIR_TREE, tier: "host", tree_replay: TREE_REPLAY };
+const REPAIR_TREE_UNKNOWN_TIER: Repair = { ...REPAIR_TREE, tier: null, tree_replay: TREE_REPLAY };
 const REPAIR_HOST: Repair = { class: "host fact", case: null, replay: null, verb: null };
 const REPAIR_MACHINE: Repair = {
   class: "machine state",
@@ -415,6 +427,47 @@ test("a tree fact draws the issue a session starts from", () => {
     [GATE_FAILED_LINE, GATE_REFUSED_QUOTING, `The run's log is ${LOG_PATH}`, repairBlockText(report)].join("\n"),
   );
   assert.equal(repairBlockText(report)?.includes(REPAIR_VERB), false);
+});
+
+test("a tree fact's tier decides which of the two commands the issue carries", () => {
+  // The object names the tier as well as the command (ADR-0177). A case a session's container can measure is re-run with
+  // the gate's own spelling; a case whose subject is a container, an image or a deployed machine is a host's, so the
+  // wrapper's command — the one the promotion ran — is the one the issue carries, and the block says why. The issue is
+  // the session's either way: the tier decides a command, not the work.
+  assert.equal(
+    repairBlockText(refused(REPAIR_TREE_SESSION)),
+    [
+      REPAIR_TREE_FACT,
+      `Title: update refused at ${CANDIDATE.commit.slice(0, SHORT_CANDIDATE)} (${CANDIDATE.tag}): case_gate_quick failed`,
+      "Body:",
+      `Candidate: ${CANDIDATE.commit} at ${CANDIDATE.tag}`,
+      `Gate: ${GATE_FAILED_LINE}`,
+      `Replay: ${TREE_REPLAY}`,
+      `Log: ${LOG_PATH}`,
+    ].join("\n"),
+  );
+  assert.equal(
+    repairBlockText(refused(REPAIR_TREE_HOST)),
+    [
+      REPAIR_TREE_FACT,
+      REPAIR_TREE_FACT_HOST,
+      `Title: update refused at ${CANDIDATE.commit.slice(0, SHORT_CANDIDATE)} (${CANDIDATE.tag}): case_gate_quick failed`,
+      "Body:",
+      `Candidate: ${CANDIDATE.commit} at ${CANDIDATE.tag}`,
+      `Gate: ${GATE_FAILED_LINE}`,
+      `Replay: ${REPLAY}`,
+      `Log: ${LOG_PATH}`,
+    ].join("\n"),
+  );
+  assert.match(REPAIR_TREE_FACT_HOST, /host/, "the sentence does not say whose command it is");
+  assert.match(REPAIR_TREE_FACT_HOST, /Docker daemon/, "the sentence does not say why a session cannot run it");
+  // A tier the candidate's gate could not answer is `null`, and the tree's command is still the one to hand over: it is
+  // the command a session can run whatever the case's tier turns out to be.
+  assert.equal(repairBlockText(refused(REPAIR_TREE_UNKNOWN_TIER))?.includes(`Replay: ${TREE_REPLAY}`), true);
+  assert.equal(repairBlockText(refused(REPAIR_TREE_UNKNOWN_TIER))?.includes(REPAIR_TREE_FACT_HOST), false);
+  // And the older job's report — neither field — is the block the first test in this group pins, byte for byte.
+  assert.equal(repairBlockText(refused(REPAIR_TREE))?.includes(`Replay: ${REPLAY}`), true);
+  assert.equal(repairBlockText(refused(REPAIR_TREE))?.includes(REPAIR_TREE_FACT_HOST), false);
 });
 
 test("a host fact names the host act and draws no issue", () => {

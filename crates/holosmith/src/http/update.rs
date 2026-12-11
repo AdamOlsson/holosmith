@@ -730,8 +730,8 @@ mod tests {
     }
 
     /// A refusal's `gate.repair` is relayed as the file wrote it: the route answers the report's own JSON and names no
-    /// field of it, so the object `scripts/deploy.sh` derives — the class, the case, the replay and the verb — reaches
-    /// the app with nothing dropped or re-typed (ADR-0175).
+    /// field of it, so the object `scripts/deploy.sh` derives — the class, the case, its tier, the two commands and the
+    /// verb — reaches the app with nothing dropped or re-typed (ADR-0175, ADR-0177).
     #[test]
     fn the_refusals_repair_crosses_the_route_as_the_file_wrote_it() {
         let (_directory, promotion) = promotion("update-repair");

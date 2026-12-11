@@ -67,10 +67,18 @@ export type CandidateFacts =
 //
 // `repair` is optional for the same reason `since` is: a report an older release's job wrote has no such object, and a
 // page that required one would draw no block at all for it.
+//
+// `tier` and `tree_replay` are optional for the same reason once more, one release further on (ADR-0177): a job of this
+// build writes both, and a job older than it writes neither — so a report carrying neither draws the block it always
+// drew. `replay` is the wrapper's command, which is what a promotion ran and what a host re-runs; `tree_replay` is the
+// gate's own, which is what a session's container can run; and `tier` is the gate's answer to which of the two belongs
+// to the case, `"session"`, `"host"`, or `null` when the candidate's gate could not say.
 export type Repair = {
   class: string;
   case: string | null;
+  tier?: string | null;
   replay: string | null;
+  tree_replay?: string | null;
   verb: string | null;
 };
 
@@ -311,6 +319,11 @@ export const REPAIR_VERB = "Run on this machine:";
 // that command: it is a host act, it reads the candidate's lock, and it needs the daemon the update itself needs.
 export const REPAIR_VERB_HELP =
   "That command is a host act: it rebuilds this project's image from the candidate's lock, which takes minutes and needs this machine's Docker daemon.";
+// What a tree fact says when the gate credited its case to a host. The issue is still the session's — it is the work —
+// but the command that settles it cannot be this machine's container's: a session has no Docker daemon, so the cases
+// whose subject is a container, a network, an image or a deployed machine are re-run on a host (ADR-0171, ADR-0177).
+export const REPAIR_TREE_FACT_HOST =
+  "The replay is a host's: a session's container has no Docker daemon, so this case can only be re-run on a machine that has one.";
 
 // One sentence per class `scripts/deploy.sh` writes. A class this build does not know is a newer release's word, and
 // it draws no block rather than a sentence that guesses at it: `detail` still carries the ending.
@@ -320,6 +333,17 @@ const REPAIR_SENTENCES: Record<string, string> = {
   "machine state": REPAIR_MACHINE_STATE,
   unattributed: REPAIR_UNATTRIBUTED,
 };
+
+// Which of the object's two commands the actor its class names actually runs (ADR-0177). A `host` tier is a case a
+// session's container cannot measure, so the wrapper's command — the one the promotion ran — is the one to hand over;
+// every other answer draws the tree's own command, which a session can run and which is also the honest one when the
+// candidate's gate could not say (`null`). A report carrying neither field is an older job's and draws `replay`, which
+// is exactly the line this block has always drawn.
+function replayCommand(repair: Repair): string | null {
+  const replay = said(repair.replay);
+  const treeReplay = said(repair.tree_replay);
+  return repair.tier === "host" ? (replay ?? treeReplay) : (treeReplay ?? replay);
+}
 
 // The issue a session would start from: a title naming the candidate and the failing case, and a body carrying the
 // commit and tag, the gate's line, the replay command and the log's path. Every line is the report's own field, so the
@@ -338,7 +362,7 @@ function issueBlockText(report: Report | null, repair: Repair): string {
   }
   const failure = failureText(report);
   if (failure !== null) body.push(`Gate: ${failure}`);
-  const replay = said(repair.replay);
+  const replay = replayCommand(repair);
   if (replay !== null) body.push(`Replay: ${replay}`);
   const verb = said(repair.verb);
   if (verb !== null) body.push(`Run: ${verb}`);
@@ -362,6 +386,9 @@ export function repairBlockText(report: Report | null): string | null {
   }
   const lines = [sentence];
   if (repair.class === "tree fact") {
+    if (repair.tier === "host") {
+      lines.push(REPAIR_TREE_FACT_HOST);
+    }
     lines.push(issueBlockText(report, repair));
   }
   const verb = said(repair.verb);
