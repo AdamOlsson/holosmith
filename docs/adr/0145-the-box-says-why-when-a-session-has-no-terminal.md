@@ -111,11 +111,12 @@ is `null` — a live `idle` or `running` session whose terminal never launched �
 `error` box's head says what became of that session, and offers the resume in a button where the sibling notice offered
 it in words. `refused()` gives the emulator back whatever the state says, because nothing will ever be sent to it. A
 later frame with a sentence of its own takes the notice back — the notice carries whether the state owns its sentence —
-and leaves a connection's sentence alone, because a pane that dropped is still dropped whatever the row says. The connection's sentences speak in **every** state, because a pane that fell behind
-is `1013` — "reload to read the record again" — and that is the only way back to a truncated record, which is exactly
-what a stopped session's whole-record replay produces on a phone. A suppression wider than those two would swallow that
-recovery sentence on the two states this screen exists to serve, and leave a lagging phone with half a record and nothing
-to do about it.
+and leaves a connection's sentence alone, because a pane that dropped is still dropped whatever the row says. The
+connection's sentences speak in **every** state, because a pane that fell behind is `1013` — "Leave this screen and
+come back to read the record again", the wording ADR-0181 gave that sentence — and that is the only way back to a
+truncated record, which is exactly what a stopped session's whole-record replay produces on a phone. A suppression
+wider than those two would swallow that recovery sentence on the two states this screen exists to serve, and leave a
+lagging phone with half a record and nothing to do about it.
 
 **A state with no terminal at all lets the pane go.** A resume pressed in the box moves a `stopped` session to
 `starting`, which has nothing to draw: the handle gains `close()`, which closes the socket, disposes the emulator and

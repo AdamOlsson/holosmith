@@ -242,7 +242,7 @@ function paneSentence(
  *   would start a container on a machine whose screen this page cannot open. The peer's own screen, opened on the
  *   peer, resumes it.
  * - **`draining`**: the machine is stopping its sessions and coming back when the restart does, so every POST would be
- *   refused `draining`. Waiting for the restart is the operator's, and a reload after it resumes.
+ *   refused `draining`. Waiting for the restart is the operator's, and the next entry resumes it.
  *
  * **The stop's reason does not narrow it**: `evicted`, `idle_stop`, `disk_quota`, `pi_exit` and a `server_restart` the
  * boot's reconcile did not reach are all the same state, and every one of them is resumable. A rule that read the
@@ -558,9 +558,9 @@ export function sessionActionPath(host: string, id: string, action: string): str
 
 // The sessions screen's address, and the app bar's mark's way home (ADR-0161).
 //
-// `/` is the list: `main.ts`'s `show()` draws this screen for every path that is neither one session's nor the update
-// screen's, and the server answers the app shell for all of them (ADR-0007) — so this is the one address every other
-// address falls back to, and the one the bar can link to without knowing which screen it was drawn over.
+// `/` is the list: `screens.ts`'s `screenFor` answers this screen for every path that is neither one session's nor the
+// update screen's, and the server answers the app shell for all of them (ADR-0007) — so this is the one address every
+// other address falls back to, and the one the bar can link to without knowing which screen it was drawn over.
 export const HOME_PATH = "/";
 
 // Where a session's page is. `/sessions/<id>` is this machine's, and `/hosts/<host>/sessions/<id>` is another

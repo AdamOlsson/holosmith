@@ -382,7 +382,7 @@ test("entering a stopped or failed session's screen resumes it, on this machine 
   }
   // A hub forwards a request and not a terminal, so a peer's resume would start a container this screen cannot show.
   assert.equal(autoResumeOnEnter({ status: "stopped", local: false, draining: false }), false);
-  // A draining machine refuses every POST with `draining`, and it is about to restart; a reload after it resumes.
+  // A draining machine refuses every POST with `draining`, and it is about to restart; the next entry resumes it.
   assert.equal(autoResumeOnEnter({ status: "stopped", local: true, draining: true }), false);
 });
 

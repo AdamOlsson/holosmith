@@ -142,6 +142,33 @@ test("the shell names the manifest, the icons and both capability metas", () => 
   }
 });
 
+test("the shell's seed is the app bar rather than a placeholder", () => {
+  // What a browser paints between this document and the first screen `main.ts` draws (ADR-0181): the body is `appBar` as
+  // markup — the mark, the wordmark and the gear — so a cold load, a home-screen launch and a shared link all look like
+  // the app they are opening. It is asserted here because no gate has a browser and this file is what reads the shell as
+  // the bytes it is.
+  const shell = read(SHELL);
+  for (const needle of [
+    '<header class="app-bar">',
+    '<a class="brand-link" href="/"',
+    'src="/logo.png"',
+    '<span class="brand-name"',
+    ">Holosmith</span",
+    'class="gear"',
+    'aria-label="Settings"',
+    '<span class="app-bar-spacer">',
+    "<noscript",
+  ]) {
+    assert.ok(shell.includes(needle), `the seed does not carry ${needle}`);
+  }
+  // The banner the seed used to be: a bare heading over the word `Loading…`, which is what read as broken markup.
+  assert.ok(!shell.includes("Loading…"), "the seed still paints Loading…");
+  assert.ok(!shell.includes("<h1>Holosmith</h1>"), "the seed is still a bare heading");
+  // The version is the one thing in the bar that a static file cannot hold: it is a fact about `/api/health`, and a
+  // value written here would be a claim about a machine the file knows nothing about.
+  assert.ok(!shell.includes('class="version"'), "the seed draws a version no static file can know");
+});
+
 test("the worker's three events are the whole of it, and it caches nothing", () => {
   const worker = read(WORKER);
   // The `fetch` listener is the fact the installability check reads. The other two take the worker over at once, which

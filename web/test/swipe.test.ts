@@ -31,17 +31,25 @@ test("a leftward drag is not the way back", () => {
   assert.equal(backSwipe({ x: EDGE_PX, y: 300 }, { x: EDGE_PX - TRAVEL_PX, y: 300 }), false);
 });
 
-// A stub target: the listeners `onBackSwipe` registers, and nothing else.
+// A stub target: the listeners `onBackSwipe` registers, and the ones it takes back. What comes back is compared with
+// what went in, function for function: a disposer that removed *a* listener under the same name is the one way a
+// disposer is wrong, and a stub that keyed on the event name alone could not tell that from a correct one (ADR-0181).
 type Handlers = Record<string, (event: Event) => void>;
 
-function target(): { target: EventTarget; handlers: Handlers } {
+function target(): { target: EventTarget; handlers: Handlers; removed: string[] } {
   const handlers: Handlers = {};
+  const removed: string[] = [];
   const stub = {
     addEventListener: (name: string, listener: (event: Event) => void): void => {
       handlers[name] = listener;
     },
+    removeEventListener: (name: string, listener: (event: Event) => void): void => {
+      assert.equal(handlers[name], listener, `the ${name} listener taken back is not the one added`);
+      removed.push(name);
+      delete handlers[name];
+    },
   };
-  return { target: stub as unknown as EventTarget, handlers };
+  return { target: stub as unknown as EventTarget, handlers, removed };
 }
 
 function drag(handlers: Handlers, from: [number, number], to: [number, number]): number {
@@ -74,4 +82,16 @@ test("a scroll is left alone, and a new gesture needs a new start", () => {
   handlers.touchend({ touches: [] } as unknown as Event);
   handlers.touchmove({ touches: [{ clientX: TRAVEL_PX * 3, clientY: 300 }] } as unknown as Event);
   assert.equal(navigations, 0);
+});
+
+test("the four listeners come back when the screen that wanted them is gone", () => {
+  // A screen is drawn in place, so the document's listeners outlive neither the screen nor the operator's press: the
+  // call answers the one that takes them back (ADR-0181), and it is the same install's listeners that go — the stub
+  // compares each one with the function it was given.
+  const { target: element, handlers, removed } = target();
+  const leave = onBackSwipe(element, () => {});
+  assert.deepEqual(Object.keys(handlers).sort(), ["touchcancel", "touchend", "touchmove", "touchstart"]);
+  leave();
+  assert.deepEqual(handlers, {});
+  assert.deepEqual(removed, ["touchstart", "touchmove", "touchend", "touchcancel"]);
 });

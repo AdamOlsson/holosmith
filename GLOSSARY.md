@@ -1486,6 +1486,26 @@ _Avoid_: Control socket, IPC
 
 ### The installed app
 
+**Navigation**:
+One press that changes which of the three screens — the **Sessions screen**, the **Session screen** or the **Update
+screen** — the page draws, drawn by the page rather than loaded: `main.ts`'s `navigate` lets the drawn screen go,
+reads, draws, and only then pushes a history entry, so the browser never paints the **Shell seed** between two screens
+(ADR-0181). The address decides the screen (`screens.ts`'s `screenFor`) and the press decides what history does
+(`navigationOf`): `noop` for the address the page is already at, `replace` for a stale address whose screen is already
+drawn, `push` for a screen not on show — and a back or forward press is `popstate`'s draw in place. **A navigation is
+not a load**: there is no route table beyond the three screens, no data cache and no dependency, and what a screen
+leaves running is `leaveScreen`'s to undo.
+_Avoid_: Load, reload, page transition, router, route
+
+**Shell seed**:
+`web/index.html`'s body — the **app bar** as `main.ts`'s `appBar` draws it, the mark, the wordmark and the gear, with no
+version — which is what a browser paints between the document and the first screen the page draws. It is the bar rather
+than a placeholder, so a cold load, a home-screen launch and a shared link all look like the app they are opening
+(ADR-0181). It is not the build placeholder in `web_embed.rs`, which is a sentence about an app that was never built
+(ADR-0007), and it is not a **hosts seed** or the pi-home seed either: those are files a machine reads, and this is the
+shell's own markup.
+_Avoid_: Loading screen, splash, skeleton, placeholder
+
 **Installed app**:
 Holosmith running from a home-screen icon rather than a browser tab: `display: standalone` from the **app manifest**,
 or iOS's own `navigator.standalone`. It is not a second build — the same shell, served from the same origin, and a

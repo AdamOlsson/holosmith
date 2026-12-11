@@ -74,6 +74,8 @@ the 202 was the alternative, and it loses the recovery sentence's home while tel
 finished when it has only been accepted. The counts line is the last read's, so it is stale until reload — the
 row's own `deleting` badge is what the operator sees in the meantime.
 
+**Amended by ADR-0181:** a navigation away and back re-reads the list, so a reload is one way and no longer the only one.
+
 ## D6 — the trash is on every row, `deleting` excepted
 
 A `stopped` session is deletable (the daily expiry deletes exactly those), a `running` one is deletable because the

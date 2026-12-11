@@ -29,9 +29,50 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <!-- The seed: the app bar `main.ts`'s `appBar` draws, and nothing else. It is what a browser paints between this
+         document and the first screen `main.ts` draws, and a reload is no longer the only way to arrive here — a cold
+         load, a home-screen launch and a shared link all start with this body (ADR-0181). So it is the bar rather than
+         a placeholder: the mark, the wordmark and the gear, on the same surface, in the column `#app` sets.
+
+         The version is missing on purpose: it is a fact about `/api/health` and a static file cannot hold one. Four of
+         the bar's literals are `main.ts`'s, copied by hand because this file is outside the bundle and cannot import
+         them: the wordmark `Holosmith`, the gear's accessible name `Settings`, the mark's `/logo.png`, and the gear's
+         glyph, which is `GEAR`'s one path written out. The app's own bar replaces this one at the first draw, so a drift
+         between the two paints for a moment and no longer. -->
     <main id="app">
-      <h1>Holosmith</h1>
-      <p>Loading…</p>
+      <div class="screen">
+        <header class="app-bar">
+          <a class="brand-link" href="/"
+            ><img class="brand" src="/logo.png" alt="" width="36" height="36" /><span class="brand-name"
+              >Holosmith</span
+            ></a
+          >
+          <span class="app-bar-spacer"></span>
+          <div class="gear-wrap">
+            <button
+              class="gear"
+              type="button"
+              aria-label="Settings"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+              </svg>
+            </button>
+          </div>
+        </header>
+      </div>
     </main>
     <noscript
       >This page needs JavaScript to list your sessions, start a new one and read a

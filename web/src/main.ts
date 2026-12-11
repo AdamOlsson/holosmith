@@ -6,11 +6,17 @@
 // so a reconnect has nothing to reconcile and there is no cache to invalidate (ADR-0017). The one value the list
 // keeps that is not on screen is the pending Idempotency-Key a create's retry has to repeat.
 //
-// The screens' words and paths are `copy.ts`'s and the update screen's are `service.ts`'s — every sentence either
-// prints is a pure function tested without a DOM. The terminal is `terminal.ts`'s behind one interface (ADR-0142).
-// What the event stream still carries is `session.status`, one frame per transition, and nothing the agent printed
-// (ADR-0147): a screen reads it to patch a row's line and the box, and the agent's own output reaches it as bytes in
-// the pane.
+// **A press draws a screen; it does not load a document** (ADR-0181). `screens.ts`'s `screenFor` says which of the
+// three an address is and its `navigationOf` says what the press does to history; `navigate` lets the drawn screen go,
+// reads, draws, and only then pushes. So the browser never paints the shell's seed between two screens, and back or
+// forward is the same draw rather than a reload. What a screen leaves running is `leaveScreen`'s to undo: a listener
+// on `document` or `window` is added by a function that returns its disposer, which is the price of a swap.
+//
+// The screens' words and paths are `copy.ts`'s, the update screen's are `service.ts`'s and the address's two rules are
+// `screens.ts`'s — every sentence or rule either prints or obeys is a pure function tested without a DOM. The terminal
+// is `terminal.ts`'s behind one interface (ADR-0142). What the event stream still carries is `session.status`, one
+// frame per transition, and nothing the agent printed (ADR-0147): a screen reads it to patch a row's line and the box,
+// and the agent's own output reaches it as bytes in the pane.
 
 import {
   CLOSE_LABEL,
@@ -73,7 +79,6 @@ import {
   rowMeta,
   sessionActionPath,
   sessionHref,
-  sessionIdFromPath,
   sessionPath,
   preselectedTarget,
   sheetFailure,
@@ -123,6 +128,9 @@ import { onTouchScroll } from "./touchscroll";
 // The visible page, which every screen follows rather than only the one with a pane in it: the keyboard is opened by a
 // sheet, and a shell and a sheet sized from the layout viewport are a page the keyboard can pan (`viewport.ts`).
 import { follow, settle } from "./viewport";
+// The address's two rules: which screen an address is, and what a press on it does to history (ADR-0181). Pure, and
+// imported by a test, so this is the one file whose imports carry their extension (see `screens.ts`).
+import { navigationOf, screenFor } from "./screens";
 
 type Health = {
   name: string;
@@ -228,6 +236,53 @@ const openSources = new Set<EventSource>();
 // The open pane sockets, for the same reason: a session's pane is one connection, and a page that navigated away
 // should not leave the machine counting a reader nobody is looking at (ADR-0141's sweep asks that count).
 const openSockets = new Set<WebSocket>();
+
+// What the drawn screen left running, and the one call that undoes it: the app bar's two `document` listeners, the
+// update screen's poll, the session screen's two gestures and its resume. `draw` makes it the drawn screen's and
+// `leaveScreen` runs it once, so nothing a screen installs outlives the screen — which is what a reload used to do for
+// free (ADR-0181). A screen that leaves nothing running leaves `null`.
+let live: (() => void) | null = null;
+
+// Let the drawn screen go, before the next one is read: its streams and its pane sockets, whose count the machine reads
+// (ADR-0141's sweep), the dialogs it left open over the page, and then whatever the screen itself added. One function,
+// because these are one order.
+function leaveScreen(): void {
+  for (const source of openSources) {
+    source.close();
+  }
+  openSources.clear();
+  for (const socket of openSockets) {
+    socket.close();
+  }
+  openSockets.clear();
+  // A sheet is `document.body`'s and only its own `close` handler removes it, so a swap would leave it open over the
+  // screen that replaced it — where a load used to take it with the document (ADR-0181). Every open dialog goes: the
+  // three sheets remove themselves on that event, and the resume-failure dialog is one element for the page's whole life
+  // (ADR-0154), so it is closed and kept.
+  for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]"))) {
+    dialog.close();
+  }
+  const leave = live;
+  live = null;
+  leave?.();
+}
+
+// Which draw the page belongs to (ADR-0181's consequences). Every draw takes the next number before it reads and
+// compares it after, so a read a later press overtook installs nothing and pushes nothing: two presses in one read's
+// window end with `#app` and the address describing the one that finished, and the press that lost is never in the
+// document — so its disposer is not left orphaned either.
+let generation = 0;
+
+/** Take the page for one draw, and answer the number it now owns. */
+function takePage(): number {
+  generation += 1;
+  return generation;
+}
+
+/** Whether `mine` is still the draw the page belongs to: a later press, or a back press, takes it away. */
+function ownsPage(mine: number): boolean {
+  return mine === generation;
+}
 
 function make<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -347,18 +402,20 @@ const SPINNER: Glyph = { box: "0 0 12 12", stroke: 1.6, d: "M6 1a5 5 0 1 1-5 5" 
 // **The mark and the wordmark are one link home** (ADR-0161). The bar is on the sessions screen and on the update screen
 // alike, and the second one is a page an operator opens and then wants out of: the gear's menu has no second item, and
 // the browser's back button may have nothing behind it.
-function appBar(health: Health): HTMLElement {
+//
+// It answers its node and the call that takes its two `document` listeners back: a menu closes on a press anywhere, so
+// the listener is the document's, and a screen drawn in place is not an unload that would collect it (ADR-0181).
+type AppBar = { element: HTMLElement; leave: () => void };
+
+function appBar(health: Health): AppBar {
   const bar = make("header", "app-bar");
 
   const home = document.createElement("a");
   home.className = "brand-link";
   home.href = HOME_PATH;
-  home.addEventListener("click", (event) => {
-    // A press on the bar of the screen it leads to is a noop rather than a second read of the list underneath it.
-    if (location.pathname === HOME_PATH) {
-      event.preventDefault();
-    }
-  });
+  // A press on the bar of the screen it leads to is a noop rather than a second read of the list underneath it, and
+  // the address the page is on is what says so (`navigationOf`).
+  onPress(home, HOME_PATH);
 
   const brand = document.createElement("img");
   brand.className = "brand";
@@ -388,6 +445,7 @@ function appBar(health: Health): HTMLElement {
   update.href = UPDATE_SCREEN_PATH;
   update.setAttribute("role", "menuitem");
   update.append(glyphOf(ARROW_UP, 11, 13), make("span", "", UPDATE_LABEL));
+  onPress(update, UPDATE_SCREEN_PATH);
   menu.append(update);
 
   const close = (): void => {
@@ -412,15 +470,23 @@ function appBar(health: Health): HTMLElement {
     }
   });
   document.addEventListener("click", close);
-  document.addEventListener("keydown", (event) => {
+  const onKeydown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       close();
     }
-  });
+  };
+  document.addEventListener("keydown", onKeydown);
 
   gearWrap.append(gear, menu);
   bar.append(home, version, make("span", "app-bar-spacer"), gearWrap);
-  return bar;
+
+  return {
+    element: bar,
+    leave: () => {
+      document.removeEventListener("click", close);
+      document.removeEventListener("keydown", onKeydown);
+    },
+  };
 }
 
 function secondsNow(): number {
@@ -449,7 +515,9 @@ function sessionRow(session: Session, host: string, machineName: string): HTMLLI
 
   const head = document.createElement("a");
   head.className = "session-link";
-  head.href = sessionHref(host, session.id);
+  const address = sessionHref(host, session.id);
+  head.href = address;
+  onPress(head, address);
 
   const text = make("span", "session-text");
   text.append(
@@ -560,31 +628,35 @@ function patchRowState(row: HTMLLIElement, status: SessionState): void {
 
 // ---- the sessions screen -----------------------------------------------------------------------
 
-// What a screen hangs on to: the list it appends a created row to, and the one place a sentence about the machine's
-// own answer can be drawn (`say`).
+// What a screen hangs on to: the list it appends a created row to, the one place a sentence about the machine's own
+// answer can be drawn (`say`), and the call that takes the app bar's two `document` listeners back (ADR-0181).
 type SessionsScreen = {
   element: HTMLElement;
   list: HTMLUListElement;
   addRow: (session: Session, host: string) => void;
   say: (text: string) => void;
+  leave: () => void;
 };
 
 // The screen: the app bar, the eyebrow, the list, and the bar pinned to the bottom.
 //
 // `$projects` is read at the moment the sheet opens rather than when the screen is drawn: a create's own answer adds a
-// row, and the next sheet should offer the project that row named.
+// row, and the next sheet should offer the project that row named. `left` is the screen's own latch, asked here rather
+// than passed as a value because it changes once, after this screen was drawn.
 function sessionsScreen(
   health: Health,
   own: SessionList,
   targets: string[],
   $projects: () => string[],
+  left: () => boolean,
 ): SessionsScreen {
   const screen = make("div", "screen");
   const body = make("div", "body");
   const list = make("ul", "session-list");
   list.id = "session-list";
   body.append(list);
-  screen.append(appBar(health), make("p", "eyebrow", "Sessions"), body);
+  const top = appBar(health);
+  screen.append(top.element, make("p", "eyebrow", "Sessions"), body);
 
   const say = (text: string): void => {
     const existing = body.querySelector<HTMLElement>(".notice");
@@ -619,7 +691,13 @@ function sessionsScreen(
   bar.append(actions, start);
   screen.append(bar);
 
+  // A create's 202 can land after the press that left this screen, and a row appended to a list nobody is looking at
+  // opens an `EventSource` (`sessionRow` → `syncStream`) the machine counts (ADR-0181 D2). So this asks the same `left`
+  // the peer reads answer behind — the sheet's own `created` callback is the third late answer.
   const addRow = (session: Session, host: string): void => {
+    if (left()) {
+      return;
+    }
     const existing = list.querySelector<HTMLElement>(`[data-session="${session.id}"]`);
     if (existing !== null) {
       return;
@@ -629,7 +707,7 @@ function sessionsScreen(
     list.prepend(sessionRow(session, host, health.machine_name));
   };
 
-  return { element: screen, list, addRow, say };
+  return { element: screen, list, addRow, say, leave: top.leave };
 }
 
 // The machine bar's other action, MCP, is scaffolding this build has no route behind: MCP is one machine-level key and
@@ -1080,7 +1158,7 @@ async function sendDelete(
     }
     // Accepted: the row is `deleting`, so its stream closes with the state (`deleting` is not live), its trash goes
     // with it, and the answer's `kept` is what the row says under its facts. The list is **not** re-read — the page
-    // holds no state of its own, and a reload is the honest way to see a finished teardown's row gone.
+    // holds no state of its own, and the next visit to the list is the honest way to see a finished teardown's row gone.
     patchRowState(row, "deleting");
     syncStream(row, "deleting");
     showRowNotice(row, deletedNotice(body.kept ?? null));
@@ -1115,13 +1193,14 @@ function showRowNotice(row: HTMLLIElement, text: string): void {
 // Every sentence is `service.ts`'s and every branch that matters is a rule there, which is what lets `npm test` see
 // them without a browser. This function turns those answers into nodes; the only state it keeps is the page's own —
 // the `202`'s `since` while it waits for a report of its own, and the poll's one timer. The two facts the button's
-// rule needs from the machine — its `role` and whether it is `draining` — are the load's answer and are not re-read:
-// the version the screen draws is the load's, and a reload is the honest way to see the machine the press left behind.
+// rule needs from the machine — its `role` and whether it is `draining` — are the draw's answer and are not re-read:
+// the version the screen draws is the draw's, and the next navigation is the honest way to see the machine the press
+// left behind.
 function updateScreen(
   health: Health,
   candidate: Answer<Candidate>,
   report: Answer<Report>,
-): HTMLElement {
+): { element: HTMLElement; leave: () => void } {
   const screen = make("div", "screen");
   const body = make("div", "body");
   const content = make("div", "update-body");
@@ -1183,7 +1262,8 @@ function updateScreen(
   content.append(running, card, pressRow, notice, detail, note, log);
   body.append(content);
   const foot = make("p", "update-foot", UPDATE_FOOT);
-  screen.append(appBar(health), make("p", "eyebrow", "Update"), body, foot);
+  const top = appBar(health);
+  screen.append(top.element, make("p", "eyebrow", "Update"), body, foot);
 
   // The last answer to `GET /api/update` this page holds, and the `202`'s `since` while it waits for a report of its
   // own. `accepted` is the whole of `http/update.rs`'s window: a report written before it is the **previous** run's,
@@ -1191,6 +1271,9 @@ function updateScreen(
   let last = report;
   let accepted: number | null = null;
   let timer: number | null = null;
+  // Whether the screen has been left. A poll already in flight when it did must not draw into a node nobody is looking
+  // at, and must not arm the next read (ADR-0181).
+  let released = false;
 
   const waiting = (): boolean =>
     accepted !== null && !(last.ok && isThisRun(last.value.since, accepted));
@@ -1198,6 +1281,9 @@ function updateScreen(
   const underWay = (): boolean => waiting() || (last.ok && jobRunning(last.value));
 
   const draw = (): void => {
+    if (released) {
+      return;
+    }
     const offered = updateOffered({
       role,
       draining,
@@ -1299,7 +1385,19 @@ function updateScreen(
   });
 
   draw();
-  return screen;
+  return {
+    element: screen,
+    // The poll is this screen's, and a screen drawn over it takes the timer with it: one that outlived the draw would
+    // read into a detached node and arm itself again.
+    leave: () => {
+      released = true;
+      top.leave();
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
 }
 
 // ---- one session's stream ----------------------------------------------------------------------
@@ -1371,14 +1469,18 @@ const PANE_RECONNECT_MS = 1000;
 
 const PANE_ENDED =
   "The session's terminal has ended, and the screen above is the record of everything it drew. A resume gives the session a terminal again.";
+// **The two sentences that name the way back to a pane** — this one and `PANE_DROPPED` — say leaving and coming back
+// rather than a reload: the pane is drawn from a fresh read when the session's row is pressed again, so the way back is
+// the back swipe or the mark (the list) and then the row, and a home-screen launch has no reload button to name at all
+// (ADR-0181 D1).
 const PANE_BEHIND =
-  "This pane could not keep up with the terminal's output. Reload to read the record again.";
+  "This pane could not keep up with the terminal's output. Leave this screen and come back to read the record again.";
 const PANE_REFUSED =
   "The machine closed this pane: it received a message a pane does not send, which is this page's bug rather than anything the session did.";
 const PANE_FAILED =
   "The machine could not write into the session's terminal, so it closed the pane. The session itself is untouched.";
 const PANE_DROPPED =
-  "The connection to the machine dropped, so the screen above is what arrived. Reload to connect again.";
+  "The connection to the machine dropped, so the screen above is what arrived. Leave this screen and come back to connect again.";
 const PANE_UNSERVED =
   "The machine opened no pane for this session: a session that never launched has no terminal, and a resume gives it one.";
 
@@ -1418,10 +1520,11 @@ type Connection = {
   report(): void;
 };
 
-// One per session, keyed by host and id. **The map holds one entry in this app's life**: every way into a session is a
-// page load — a row's link is an `<a href>` and the way back is `location.assign` — so the next page starts with an
-// empty map. What the keeping buys is one page's own two cases, and both are the report this exists for: a state change
-// that let the socket go, and a `1013` reconnect, each of which used to start a fresh emulator on the whole record.
+// One per session, keyed by host and id. **The map holds every session this page kept**: a press is a screen let go and
+// another drawn rather than a page load, so a session visited twice finds its own emulator again, and what empties the
+// map is the page's own end or a screen no return can reach (`dropScreen`). What the keeping buys is the three cases
+// ADR-0180 is about: a state change that let the socket go, a `1013` reconnect, and a press away and back — each of
+// which used to start a fresh emulator on the whole record.
 const keptScreens = new Map<string, KeptScreen>();
 
 function screenKey(host: string, id: string): string {
@@ -1463,7 +1566,8 @@ function keepScreen(host: string, id: string, into: HTMLElement): KeptScreen {
 
 // Let one session's terminal go: the emulator, the box and the bytes in it. Only where no screen can come back to it —
 // `deleting` (`keepsScreen`), a handshake the machine refused, and the page's own unload — because finding it again is
-// the whole point of keeping it.
+// the whole point of keeping it. The box takes the two listeners `keepScreen` put on it with it, which is why no screen
+// owns them and a screen that is merely swapped away releases none of them (ADR-0180).
 function dropScreen(host: string, id: string): void {
   const key = screenKey(host, id);
   const kept = keptScreens.get(key);
@@ -1509,6 +1613,10 @@ function openTerminal(host: string, id: string, kept: KeptScreen, news: PaneNews
   const path = `${scheme}//${location.host}${sessionActionPath(host, id, "terminal")}`;
 
   let socket: WebSocket | null = null;
+  // The reconnect a pane that fell behind waits on. It is this handle's to clear: a timer that outlived the screen
+  // would open a terminal on a box the page has thrown away (ADR-0181). The grid is not held here — it is the kept
+  // screen's, because a connection that opens later repeats it (ADR-0139, ADR-0180).
+  let reconnect: number | null = null;
   let reconnects = 0;
   // Whether this pane ever reached an upgrade. A close without one is the machine refusing the pane, and a close after
   // one is a connection that dropped: two states, and one sentence each.
@@ -1549,7 +1657,10 @@ function openTerminal(host: string, id: string, kept: KeptScreen, news: PaneNews
           return;
         }
         reconnects += 1;
-        window.setTimeout(connect, PANE_RECONNECT_MS);
+        reconnect = window.setTimeout(() => {
+          reconnect = null;
+          connect();
+        }, PANE_RECONNECT_MS);
         return;
       case CLOSE_REFUSED:
         say(PANE_REFUSED);
@@ -1631,6 +1742,12 @@ function openTerminal(host: string, id: string, kept: KeptScreen, news: PaneNews
       // that kept none of them would replay the session's whole record the next time it was opened (ADR-0180).
       released = true;
       kept.connection = null;
+      // And the reconnect it is waiting on, which is this handle's rather than the kept screen's: the emulator stays,
+      // and a timer that fired after this screen let go would open a terminal nobody is drawing into (ADR-0181).
+      if (reconnect !== null) {
+        window.clearTimeout(reconnect);
+        reconnect = null;
+      }
       if (socket !== null) {
         openSockets.delete(socket);
         socket.close();
@@ -2177,9 +2294,21 @@ async function postResume(host: string, id: string): Promise<ResumeAnswer> {
 //
 // Not a bare notice: the operator came here from the list, so the screen keeps the way back and the name of the
 // machine whose session it is, and says the machine's own sentence.
-function awayScreen(health: Health, host: string, code: string, message: string): void {
+//
+// Its two links are not alike: the way back to the list is a **press** like every other one on the page, while `Try
+// again` is a real navigation, because a retry of the address the page is already on is exactly what `navigationOf`'s
+// `noop` refuses — so it is the one press a load still answers (ADR-0181 D1). Its address is the one this screen was
+// **drawn for**, handed in rather than read from `location`: a press draws before it pushes, so while this screen is
+// built `location` is still the address the operator came from (ADR-0181).
+function awayScreen(
+  health: Health,
+  host: string,
+  address: string,
+  code: string,
+  message: string,
+): (() => void) | null {
   if (app === null) {
-    return;
+    return null;
   }
   const screen = make("div", "screen");
   const section = make("section", "session-screen");
@@ -2188,12 +2317,14 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 
   const back = document.createElement("a");
   back.className = "back";
-  back.href = "/";
+  back.href = HOME_PATH;
   back.textContent = "← All sessions";
+  onPress(back, HOME_PATH);
 
+  // A load and not a press: `navigationOf` calls this address a noop.
   const retry = document.createElement("a");
   retry.className = "back";
-  retry.href = location.pathname;
+  retry.href = address;
   retry.textContent = "Try again";
 
   const head = make("div", "session-head");
@@ -2206,8 +2337,10 @@ function awayScreen(health: Health, host: string, code: string, message: string)
     make("p", "notice", AWAY_DETAIL),
     retry,
   );
-  screen.append(appBar(health), section);
+  const top = appBar(health);
+  screen.append(top.element, section);
   app.replaceChildren(screen);
+  return top.leave;
 }
 
 // The session screen: the terminal, and the chrome the terminal does not draw. The box is drawn from the answer and
@@ -2222,9 +2355,13 @@ function awayScreen(health: Health, host: string, code: string, message: string)
 // **Resume is here** (ADR-0145): a session with no terminal has a box whose sentence is the whole of what the screen
 // can say about it, and an operator reading "a resume provisions it again" should not have to go back to the list to
 // act on it.
-function sessionScreen(health: Health, host: string, session: SessionDetail): void {
+function sessionScreen(
+  health: Health,
+  host: string,
+  session: SessionDetail,
+): (() => void) | null {
   if (app === null) {
-    return;
+    return null;
   }
   // The connection's handle, filled in once the box is in the document (see `drawBox`), and the screen the page keeps
   // under it: an emulator that outlives this screen's connection, or this screen (ADR-0180).
@@ -2293,6 +2430,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // the rule's sentence for the current state is `null`. A state that arrives with a sentence of its own says the same
   // fact better in the box's head, so `drawBox` takes the notice back when it sees this latch set.
   let noticeEnded = false;
+
+  // Whether the address has moved on. A frame or a request's answer can land after it did, and neither may open a
+  // terminal on a box the page has thrown away or ask a machine a second time about a screen nobody is looking at.
+  let gone = false;
 
   // The box's screen, drawn or not. Two paths decide it — the rule's answer, and a handshake the machine refused
   // (`giveUpScreen`) — and the two writes it owns are the set that has to agree about whether there is a terminal here.
@@ -2482,6 +2623,9 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // The one place a state change patches the screen: the Changes sheet and the box. The sheet is the reader that
   // *acts* on the transition: a turn ending is what moves the branch, so it re-reads.
   function showState(state: SessionState, reason: string | null, fetch: string | null): void {
+    if (gone) {
+      return;
+    }
     shown.status = state;
     shown.reason = reason;
     shown.fetch = fetch;
@@ -2554,13 +2698,19 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
     // How many POSTs this entry has made, which is what `resumeRetry` bounds.
     let posted = 0;
     for (;;) {
+      if (gone) {
+        return;
+      }
       posted += 1;
       const first = await resumeOnce();
-      if (first === null) {
+      if (first === null || gone) {
         return;
       }
       let trouble = first;
       for (;;) {
+        if (gone) {
+          return;
+        }
         const wait = resumeRetry({
           attempt: posted,
           accepted: trouble.accepted,
@@ -2579,6 +2729,9 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
           return;
         }
         await new Promise((done) => setTimeout(done, wait));
+        if (gone) {
+          return;
+        }
         // The row, not the POST, decides what is left to do.
         const next = resumeAfterWait(shown.status);
         if (next === "done") {
@@ -2604,11 +2757,12 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   section.append(drain, changes.element, lost, terminalNotice, terminal);
   app.replaceChildren(section);
   // The gesture listens on the document, because the edge it starts at is the viewport's and this screen's box is a
-  // centred column with the page's padding around it (ADR-0153).
-  onBackSwipe(document, () => location.assign("/"));
+  // centred column with the page's padding around it (ADR-0153). It answers the call that takes it back: a listener the
+  // document keeps outlives the screen that wanted it (ADR-0181).
+  const backSwipe = onBackSwipe(document, () => void navigate(HOME_PATH));
   // The other gesture — a drag in the pane is the notches a wheel would have sent (ADR-0159) — is registered by
   // `keepScreen`, with the element it belongs to: the box outlives this screen, and a listener per screen on one
-  // element would turn one drag into a notch for every visit.
+  // element would turn one drag into a notch for every visit (ADR-0180). So this screen has one listener to release.
   //
   // The box is decided here rather than with the nodes: a box that is not in the document has no size, and the grid is
   // what a size is divided by.
@@ -2622,6 +2776,22 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   });
   // The entry is the last thing this function does, so the box and the stream are in place before an answer arrives.
   void resumeOnEntry();
+
+  // What the screen leaves running, and the one call that undoes it: the pane's connection, the back swipe, and this
+  // entry's resume — which is a request about a session nobody is looking at once the address has moved. The stream, the
+  // sockets and the pane's emulator are not this screen's: `leaveScreen` takes the first two for every screen alike, and
+  // a swap empties no entry of the kept map — only the page's own end, a session that is `deleting` and a handshake the
+  // machine refused take one away (ADR-0180 D1).
+  return () => {
+    gone = true;
+    // A loop waiting on the stream's next frame is waiting for a screen that has gone: one `null` ends it without a
+    // sentence about a failure nobody saw.
+    const settle = settleResume;
+    settleResume = null;
+    settle?.(null);
+    releaseScreen();
+    backSwipe();
+  };
 }
 
 // ---- the shell ---------------------------------------------------------------------------------
@@ -2666,22 +2836,35 @@ async function getJson<T>(path: string): Promise<Answer<T>> {
 // run in parallel and each machine's rows are appended as its answer arrives; a machine that is away is a sentence
 // under the list rather than a group that vanished, and a machine that forwards nothing is not read at all
 // (ADR-0074's forwarding route exists only where a machine forwards).
-async function home(health: Health): Promise<void> {
-  const own = await getJson<SessionList>(apiPath(LOCAL_HOST, "sessions"));
+//
+// `own` is the list answer `draw` already asked for, beside the health one: the screen's own read is the load's, so
+// the second round trip a load used to spend waiting for health is gone (ADR-0181).
+async function home(health: Health, own: Answer<SessionList>): Promise<void> {
   if (!own.ok) {
     renderFailure(own.code, own.message);
     return;
   }
+  // Whether this screen has been left: the session screen's `gone` and the update screen's `released` under another
+  // name, because this screen returns before its peer reads answer. A late answer must append nothing — a row appended
+  // to a list nobody is looking at opens an `EventSource` (`sessionRow` → `syncStream`) and the machine counts those
+  // (ADR-0181 D2). Asked of this flag rather than of `row.isConnected`: `sessionRow` opens the row's stream before the
+  // row is appended, so a row outside the document is the ordinary case. `sessionsScreen` asks it for the third late
+  // answer — a create's 202, whose row arrives through the sheet's `created` callback.
+  let left = false;
   const projects = (): string[] =>
     Array.from(
       document.querySelectorAll<HTMLElement>(".session"),
       (row) => row.dataset.project ?? "",
     );
   const targets = createOffered(health.role) ? [LOCAL_HOST] : [];
-  const screen = sessionsScreen(health, own.value, targets, projects);
+  const screen = sessionsScreen(health, own.value, targets, projects, () => left);
   if (app !== null) {
     app.replaceChildren(screen.element);
   }
+  live = () => {
+    left = true;
+    screen.leave();
+  };
   if (own.value.sessions.length === 0) {
     screen.list.append(make("li", "empty", NO_SESSIONS_YET));
   }
@@ -2690,6 +2873,9 @@ async function home(health: Health): Promise<void> {
   }
 
   const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));
+  if (left) {
+    return;
+  }
   if (!hosts.ok) {
     // The registry is a second read and the sessions are the screen: a machine that cannot list its own peers still
     // shows its own, and the notice says the rest are missing for a reason rather than absent.
@@ -2715,6 +2901,9 @@ async function home(health: Health): Promise<void> {
   const answers = new Map<string, Answer<SessionList>>();
   let next = 0;
   const flush = (): void => {
+    if (left) {
+      return;
+    }
     while (next < others.length) {
       const row = others[next];
       const answer = row === undefined ? undefined : answers.get(row.name);
@@ -2739,66 +2928,201 @@ async function home(health: Health): Promise<void> {
   }
 }
 
-async function show(): Promise<void> {
-  const health = await getJson<Health>(apiPath(LOCAL_HOST, "health"));
-  if (!health.ok) {
-    renderFailure(health.code, health.message);
-    return;
-  }
-  // The path decides the screen. `/<hosts>/<host>/sessions/<id>` is read from the address rather than from a router:
-  // the server already answers the app shell for every non-`/api/` path (ADR-0007), so a reload of one session's
-  // screen lands here with nothing installed (ADR-0017).
-  const address = sessionIdFromPath(location.pathname);
-  if (address !== null) {
-    const session = await getJson<SessionDetail>(sessionPath(address.host, address.id));
+// ---- the address, and the one press that changes it --------------------------------------------
+
+// One address's screen, drawn: the branch, the reads, and the swap. This is what `show()` was, except that it starts no
+// navigation and touches no history — `navigate` runs it once the last screen has let go, and `show` runs it once for
+// the document the browser loaded.
+//
+// **The reads are the load's, and they are parallel.** The machine's health is asked on every draw — `version`, `role`
+// and `draining` are the machine's current answer, and one stale version on a screen is the update button offered over
+// a release that has already moved — and it runs beside the screen's own read because neither needs the other. That is
+// the second round trip a load used to spend in sequence, gone (ADR-0181).
+//
+// **A draw is one number's**, and the number is the draw's caller's: once a later press has taken the page, this draw
+// installs nothing at all — not a screen, and not the failure it read (see `takePage`).
+async function draw(address: string, mine: number): Promise<void> {
+  const screen = screenFor(address);
+  const health = getJson<Health>(apiPath(LOCAL_HOST, "health"));
+  if (screen.name === "session") {
+    // A session's address names the machine that owns it: `/<hosts>/<host>/sessions/<id>` is read from the address
+    // rather than from a router, and the server answers the app shell for every non-`/api/` path (ADR-0007, ADR-0017).
+    const [machine, session] = await Promise.all([
+      health,
+      getJson<SessionDetail>(sessionPath(screen.host, screen.id)),
+    ]);
+    if (!ownsPage(mine)) {
+      return;
+    }
+    if (!machine.ok) {
+      renderFailure(machine.code, machine.message);
+      return;
+    }
     if (!session.ok) {
       // A machine that is away is a **state of this session**, not a page that failed to load: the hub's own `502`
       // and `504` say the machine did not answer, and everything this page could offer is a request to that machine.
       if (isAwayCode(session.code)) {
-        awayScreen(health.value, address.host, session.code, session.message);
-        return;
+        live = awayScreen(machine.value, screen.host, address, session.code, session.message);
+      } else {
+        renderFailure(session.code, session.message);
       }
-      renderFailure(session.code, session.message);
       return;
     }
-    sessionScreen(health.value, address.host, session.value);
+    live = sessionScreen(machine.value, screen.host, session.value);
     return;
   }
-  // `/update` is this machine's own: what it is running, the commit a press would make live, one button, and the job's
-  // lines while it runs. Both reads are asked once — the candidate is five `git` children on the machine — and a
-  // refusal from either is a **state of this screen**, not a page that failed: a hub answers `403` and a machine that
-  // never updated answers `404`, and both are sentences the screen draws.
-  if (location.pathname === UPDATE_SCREEN_PATH) {
-    const [candidate, report] = await Promise.all([
+  if (screen.name === "update") {
+    // `/update` is this machine's own: what it is running, the commit a press would make live, one button, and the
+    // job's lines while it runs. Both reads are asked once — the candidate is five `git` children on the machine — and
+    // a refusal from either is a **state of this screen**, not a page that failed: a hub answers `403` and a machine
+    // that never updated answers `404`, and both are sentences the screen draws.
+    const [machine, candidate, report] = await Promise.all([
+      health,
       getJson<Candidate>(CANDIDATE_PATH),
       getJson<Report>(UPDATE_PATH),
     ]);
-    const screen = updateScreen(health.value, candidate, report);
-    app?.replaceChildren(screen);
+    if (!ownsPage(mine)) {
+      return;
+    }
+    if (!machine.ok) {
+      renderFailure(machine.code, machine.message);
+      return;
+    }
+    const drawn = updateScreen(machine.value, candidate, report);
+    app?.replaceChildren(drawn.element);
+    live = drawn.leave;
     return;
   }
   // Everything else — including an address from before the computers screen was removed — is the sessions screen.
-  await home(health.value);
+  const [machine, own] = await Promise.all([
+    health,
+    getJson<SessionList>(apiPath(LOCAL_HOST, "sessions")),
+  ]);
+  if (!ownsPage(mine)) {
+    return;
+  }
+  if (!machine.ok) {
+    renderFailure(machine.code, machine.message);
+    return;
+  }
+  await home(machine.value, own);
 }
 
-// Navigating away ends the streams and the panes: the server counts both, and a source or a socket the page forgets
-// would keep one open until the browser decides to drop it. The kept emulators go with them — a page that is being
-// unloaded keeps nothing, and a reload is the one case the keeping deliberately does not cover: it has no emulator, so
-// its pane replays from the session's first chunk (ADR-0180).
+// One press that changes the screen, drawn by the page rather than loaded: the drawn screen lets go, the address's
+// screen is read and drawn, and only then does history learn where the operator went.
+//
+// **The order is the decision** (ADR-0181). A push before the draw would leave the address describing a screen a failed
+// read never drew; a draw before the teardown would leave two screens' listeners on one document. A draw that threw
+// draws the failure it is and pushes nothing, so the address the operator can go back to is still the one they were on.
+//
+// **Two presses are the newer one's** (`takePage`): a press that a later one overtook installs nothing, pushes nothing and
+// leaves nothing of its own to release, so the address and the DOM cannot be describing different screens.
+async function navigate(address: string): Promise<void> {
+  const step = navigationOf(location.pathname, address);
+  if (step === "noop") {
+    // The bar on the screen it leads to: no read of the list underneath it, and no history entry (ADR-0161 D2).
+    return;
+  }
+  if (step === "replace") {
+    // The screen already drawn, under an address that is stale: the press canonicalises the address and reads nothing.
+    history.replaceState(null, "", address);
+    return;
+  }
+  const mine = takePage();
+  leaveScreen();
+  try {
+    await draw(address, mine);
+  } catch (error) {
+    if (ownsPage(mine)) {
+      renderFailure("unreachable", String(error));
+    }
+    return;
+  }
+  if (!ownsPage(mine)) {
+    // A later press took the page while this one read, and it has drawn its own screen and pushed its own entry.
+    return;
+  }
+  arrive();
+  history.pushState(null, "", address);
+}
+
+// A press on one of the app's links: the page draws the address rather than the browser loading it. A press that asks
+// the browser for something else — a modified click is another tab, not this page's move — is left alone, and so is one
+// a handler above has already answered.
+function onPress(anchor: HTMLAnchorElement, address: string): void {
+  anchor.addEventListener("click", (event) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    void navigate(address);
+  });
+}
+
+// After a draw: the page is at the top of what it now shows, and the focus is inside it. A load does both — the browser
+// restores the offset it recorded and focuses the document — and a swap does neither, so a screen reader left on a node
+// this draw removed would announce a screen that is not there. The first heading is the eyebrow; a screen that draws
+// none (a session's terminal, a failure) is focused itself.
+function arrive(): void {
+  window.scrollTo(0, 0);
+  const drawn = app?.firstElementChild;
+  if (!(drawn instanceof HTMLElement)) {
+    return;
+  }
+  const target = drawn.querySelector<HTMLElement>(".eyebrow") ?? drawn;
+  target.tabIndex = -1;
+  target.focus();
+}
+
+// The cold entry: the address the document was loaded with, drawn once. Every press after it is `navigate`, so the
+// load and the press differ in one thing — the load has nothing to let go of and no entry to push.
+//
+// The browser's own scroll restoration is a load's courtesy and it is taken away here: the page draws screens now, so
+// putting a swapped screen at its top is `arrive`'s, and a restored offset would belong to the screen before it.
+async function show(): Promise<void> {
+  history.scrollRestoration = "manual";
+  await draw(location.pathname, takePage());
+}
+
+// A document that is going away keeps nothing. **This is where the whole kept map goes** — `leaveScreen` is a swap's
+// teardown and empties no entry of it, because a press back to a session draws the bytes it already has rather than
+// replaying them (ADR-0180) — and a reload has no emulator at all, so its pane replays from the session's first chunk.
+//
+// The streams and the sockets are `leaveScreen`'s, so the two paths differ in one loop: a swap lets go of the
+// connection a screen was drawing through, and an unload lets go of the screen as well.
 window.addEventListener("beforeunload", () => {
-  for (const source of openSources) {
-    source.close();
-  }
-  openSources.clear();
-  for (const socket of openSockets) {
-    socket.close();
-  }
-  openSockets.clear();
+  leaveScreen();
   for (const kept of keptScreens.values()) {
     kept.connection = null;
     kept.pane.dispose();
   }
   keptScreens.clear();
+});
+
+// A back or forward press is the browser's own entry, already chosen: the address it landed on is drawn in place, and
+// nothing is pushed for it (ADR-0181). It takes the page like a press does, so a press still reading when the browser
+// went back is the one that loses.
+window.addEventListener("popstate", () => {
+  const mine = takePage();
+  leaveScreen();
+  draw(location.pathname, mine)
+    .then(() => {
+      if (ownsPage(mine)) {
+        arrive();
+      }
+    })
+    .catch((error: unknown) => {
+      if (ownsPage(mine)) {
+        renderFailure("unreachable", String(error));
+      }
+    });
 });
 
 // A page is an app to a browser when a worker with a `fetch` handler claims its scope, and until then a phone's

@@ -115,13 +115,18 @@ export const UPDATE_NOTE = "Idle sessions are stopped for the restart and resume
 export const UPDATE_FOOT =
   "The update is asked of this machine and runs in a transient unit, so it outlives the restart it performs.";
 export const UPDATE_FOOT_RUNNING =
-  "The page reads the run's log until it ends. Reload after the restart to see the machine it left behind.";
+  "The page reads the run's log until it ends. Leave this screen and come back to see the machine the restart leaves behind.";
 
 // The status line beside the button, one sentence per ending (ADR-0158): what a phone needs is whether the run is
 // still going and how it ended. The wait is not stated before the press any more — that paragraph went with the rest
 // of the screen's prose — and the running sentence carries no duration, because no rule here knows one.
+//
+// **The two sentences that name the way back to the machine** say leaving and coming back rather than a reload: a press
+// on the gear's one item is a `noop` on the screen it leads to, so what draws this screen's facts again is the mark
+// (the list) and then the gear, and a home-screen launch has no reload button to name at all (ADR-0181 D1).
 export const STATUS_RUNNING = "Update ongoing...";
-export const STATUS_LIVE = "Update complete, reload the page.";
+export const STATUS_LIVE =
+  "Update complete. Leave this screen and come back to see the machine it left behind.";
 export const STATUS_FAILED = "Update failed, see the log for more info.";
 
 // Why the button is off. Three of them are the page's own facts — a machine that refuses the route at all, one that is

@@ -4921,13 +4921,15 @@ PY
 # the installable app. "Installable" is a browser's judgement and **no gate may have one** (ADR-0046), so
 # this case measures the five things a browser would otherwise be the only witness of, as bytes:
 #
-#   1. the shell names the manifest and iOS's own PNG link;
+#   1. the shell names the manifest and iOS's own PNG link, and is answered under a `Cache-Control` a browser has to
+#      revalidate — the shell is the version this binary carries (ADR-0181);
 #   2. `/manifest.webmanifest` is this tree's file, served as a manifest, and carries the fields an install needs;
 #   3. `/sw.js` is this tree's worker, served as JavaScript rather than the shell, with the `fetch` listener the check
 #      reads;
 #   4. every icon the manifest names is the PNG this tree built;
-#   5. the shell's script is this tree's bundle, carrying every element the screen is made of and the page's
-#      registration of the worker.
+#   5. the shell's script is this tree's bundle — carrying every element the screen is made of and the page's
+#      registration of the worker — and is the one thing served with a year and `immutable`, because Vite put the hash
+#      of its bytes in its name (ADR-0181).
 #
 # The notification channel is still gone with the turn it existed for (ADR-0147). The worker that came back is the
 # install's rather than a push's: it caches nothing and answers no request, and what makes it worth a case is that a
@@ -4958,6 +4960,9 @@ case_pwa() {
   cmp -s "$WORK/responses/$name.body" web/dist/index.html ||
     fail "$name/index_html" "GET / is not this tree's web/dist/index.html"
   assertions=$((assertions + 1))
+  # The shell is the version this binary carries, so a browser keeps no copy it may use without asking again. A press
+  # that stays in the page never reads it at all, and a load has to take the one this machine is running (ADR-0181).
+  expect_header "$name" "$response" "Cache-Control" "no-cache"
   for needle in \
     '<link rel="manifest" href="/manifest.webmanifest"' \
     '<link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png"' \
@@ -5036,6 +5041,10 @@ case_pwa() {
   cmp -s "$WORK/responses/${name}_asset.body" "web/dist$asset" ||
     fail "${name}_asset/bytes" "the served bundle is not this tree's web/dist$asset"
   assertions=$((assertions + 1))
+  # And the bundle is the one thing the app serves that a browser may keep without asking again: Vite put the hash of
+  # its bytes in its name, so a changed bundle is a different name. This header is what stops the ~100 kB gzipped of JS
+  # being downloaded again on the way back from a session (ADR-0181).
+  expect_header "${name}_asset" "$response" "Cache-Control" "public, max-age=31536000, immutable"
   # These needles spell `id="…"` while the source spells `element.id = "…"`: they match because Vite minifies the app
   # bundle by default, which strips the spaces. `app-bar` is a **class** and not an id: the bar is drawn by the
   # sessions and update screens alike, and an id two screens share is not an id.

@@ -52,7 +52,11 @@ which screen it was drawn over.
 
 - **A press on the bar of the screen it leads to is a noop.** `location.pathname === HOME_PATH` prevents the default, so
   the sessions screen does not re-read its list because a thumb landed on the logo. Every other address navigates for
-  real, which is also what canonicalises an address from before the computers screen was removed.
+  real, which is also what canonicalises an address from before the computers screen was removed. **Amended by
+  ADR-0181:** "for real" is no longer a document load. `navigationOf` decides the press in three arms, and this
+  decision's two facts are the first two of them — `noop` for the address the page is at, and `replace` for a stale
+  address whose screen is already drawn, which is the canonicalisation this point asked for without the read it did
+  not want. A press onto another screen is `push`, and the page draws it.
 - **The two nodes became one link, and the gap is unchanged.** The bar's own `gap: 10px` is repeated inside the link, so
   the mark sits the same 10 px from the wordmark. `.brand-name` is a `<span>` now rather than a `<p>`: a paragraph in a
   link is legal and semantically wrong.
