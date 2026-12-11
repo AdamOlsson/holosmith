@@ -43,7 +43,8 @@
 # carries the cases it measured; ADR-0171, ADR-0173),
 # `case_gate_wrapper` (`scripts/verify-in-container.sh`'s own contract — the script every promotion's gate runs and
 # nothing else ran: every argument forwarded to the inner `scripts/verify.sh` and every status handed back, the
-# `docker run` it composes asserted flag by flag against a stand-in daemon and a socket this case binds, and the five
+# `docker run` it composes asserted flag by flag against a stand-in daemon and a socket this case binds, both branches
+# the image is decided by — a named one taken as it is, and this tree's own tag composed and built — and the eight
 # refusals that keep a broken wrapper from reading as a red tree),
 # `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
 # heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
@@ -16821,9 +16822,15 @@ case_gate_selection() {
 # case that ran the real thing would be this gate running itself, recursively, for nineteen minutes, and inside a
 # session it would want the daemon socket the wrapper exists to hand over. So the surface is faked the way the gate
 # already fakes a daemon: a `docker` on `PATH` that records every argv and then hands the run to the command after the
-# image, an image it says is on the daemon, a **real** unix socket this case binds so `--group-add` is asserted against
-# the socket's own group, and a **copy** of the shipped wrapper in a scratch tree whose `scripts/verify.sh` prints its
-# own argv and exits with a status this case chooses.
+# image, an image it says is on the daemon **or says nothing of**, a **real** unix socket this case binds so
+# `--group-add` is asserted against the socket's own group, and a **copy** of the shipped wrapper in a scratch tree whose
+# `scripts/verify.sh` prints its own argv and exits with a status this case chooses.
+#
+# **Both branches the image is decided by are measured**, because they are two files with two endings: a caller that
+# names `HOLOSMITH_VERIFY_IMAGE` gets that image as it is and this script builds nothing, and a promotion's gate — which
+# names none, `scripts/deploy.sh --with-gate` removes both variables — gets this tree's own tag composed through
+# `scripts/project-image.sh` and built when the daemon has no such image. The scratch tree carries the four tracked files
+# that composition reads, so the tag asserted here is the one this tree composes and not a fixture's (ADR-0174).
 #
 # The copy is the shipped bytes rather than a shim, because the bytes are the subject. The tree it sits in is a **linked
 # worktree** of a repository made here, which is the one shape that mounts all three of git's paths at once: `.git` is a
@@ -16833,15 +16840,15 @@ case_gate_selection() {
 # What it does not measure, and does not pretend to: every fact those flags produce. That the mounted CLI really reaches
 # a daemon, that the socket's group really lets it connect, that the tree really is a path the daemon resolves, and that
 # `--network host` really is what reaches a container's own address all stay a promotion's measurements — a stand-in
-# `docker` proves the argument list and not the namespace. Neither does it measure the tree with no git at all, or five
-# of the wrapper's ten refusals: a project tag that cannot be composed, a named image the daemon does not have, a project
-# image that could not be built, a work root that cannot be created, and one another account owns. Those need a file that
-# will not parse, a daemon's answer, a recipe that does not build, or a directory this account does not own (ADR-0174 D4).
+# `docker` proves the argument list and not the namespace. Neither does it measure the tree with no git at all, or two
+# of the wrapper's ten refusals: a work root that cannot be created, and one another account owns. Those need a directory
+# this account does not own, which no arm inside a case's own scratch tree can be (ADR-0174 D4).
 case_gate_wrapper() {
   local name=case_gate_wrapper root tree main engine plugin wrapper out err rc=0
   local image=holosmith-verify-standin test_image=holosmith-verify-test-image
   local uid gid socket socket_gid other git_dir git_common run_line real_id status
   local work_root expected_run expected_probe expected_argv expected_status
+  local tag version rust_image build_argv
   local before=$assertions withheld=0
   local -a forwarded=(--case case_health --keep)
   local -a status_argv=(--phase test '' 'a b')
@@ -16876,22 +16883,28 @@ case_gate_wrapper() {
     check "$name/refuse/$1/one-sentence" 1 "$(wc -l <"$err" | tr -d '[:space:]')"
     says "$3" "$(cat "$err")" "$name/refuse/$1/says"
   }
-  # standin_docker <info rc> <probe rc>: the `docker` every arm below is answered by, and nothing else. It records each
-  # argv before it answers, so a flag added to the wrapper is a red line here rather than a flag no assertion noticed;
-  # `info` and `probe` are the two answers an arm varies; and every other `run` is handed to the argv after the image,
-  # so the wrapper's forwarding reaches this case's inner gate and its status comes back out of the wrapper unchanged.
-  # An argv outside those three is recorded and answered 1.
+  # standin_docker <info rc> <probe rc> <image rc> <build rc>: the `docker` every arm below is answered by, and nothing
+  # else. It records each argv before it answers, so a flag added to the wrapper is a red line here rather than a flag no
+  # assertion noticed. The four answers an arm varies are the two `docker info` and tree-probe endings, whether the image
+  # the wrapper asked about is on the daemon — a named image and this tree's own composed tag are two different
+  # questions — and whether `docker build` succeeds. Every `run` is handed to the argv after the image, so the wrapper's
+  # forwarding reaches this case's inner gate and its status comes back out of the wrapper unchanged. An argv outside
+  # those four is recorded and answered 1.
   standin_docker() {
+    local info_rc="$1" probe_rc="$2" image_rc="$3" build_rc="$4"
     mkdir -p "$engine/bin" || fail "$name/standin" "could not create $engine/bin"
     cat >"$engine/bin/docker" <<SHIM
 #!/bin/sh
 printf '%s\n' "\$*" >>'$root/record'
 case "\${1:-}" in
   info)
-    exit $1
+    exit $info_rc
     ;;
   image)
-    exit 0
+    exit $image_rc
+    ;;
+  build)
+    exit $build_rc
     ;;
   run)
     ;;
@@ -16966,8 +16979,8 @@ SHIM
   chmod 0755 "$tree/scripts/verify.sh" || fail "$name/tree" "could not make $tree/scripts/verify.sh executable"
   : >"$root/record" || fail "$name/standin" "could not create $root/record"
 
-  # 2. The five refusals, each one sentence and exit 2 — so an arm that got past its own refusal reddens here naming the
-  # sentence it printed instead.
+  # 2. The refusals, cheapest question first — the CLI, then root — each one sentence and exit 2, so an arm that got past
+  # its own refusal reddens here naming the sentence it printed instead.
   #
   # The first needs a `PATH` with no docker at all, and there is no way to point `docker` away without pointing
   # everything else away too: `PATH=… command` is searched for the command itself, so the shell the arm is invoked with
@@ -16978,7 +16991,7 @@ SHIM
   # check had stopped firing, that arm finds a `docker` this case answers — a daemon that does not answer, which is the
   # cheapest ending — rather than the machine's own, which would reach a real `docker run` and possibly a real image
   # build out of a phase that promises to cost under a second.
-  standin_docker 1 0
+  standin_docker 1 0 0 0
   mkdir -p "$root/nodocker" "$root/rootbin" || fail "$name/refuse" "could not create the refusal PATHs"
   for program in bash dirname id; do
     ln -sf "$(command -v "$program")" "$root/nodocker/$program" ||
@@ -17017,14 +17030,14 @@ SHIM
   # 3. The context refusal, which needs a CLI and asks it nothing: a daemon named by context has no socket to mount, so
   # the container would dial the default one while the checks above measured the context's. Both variables are set on
   # every arm, so an arm's answer is this case's and not the caller's environment's.
-  standin_docker 0 0
+  standin_docker 0 0 0 0
   PATH="$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT=remote bash "$wrapper" >"$out" 2>"$err" || rc=$?
   refuses context "$rc" 'names a daemon this script cannot hand to a container, which would get the default socket instead'
   rc=0
 
   # 4. No daemon answering, whose sentence names the endpoint the CLI asked — which is the conventional socket, because
   # `DOCKER_HOST` empty is the unset the wrapper reads.
-  standin_docker 1 0
+  standin_docker 1 0 0 0
   PATH="$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
   refuses daemon "$rc" 'no Docker daemon answers at unix:///var/run/docker.sock: start it, or point DOCKER_HOST at the one'
   rc=0
@@ -17032,16 +17045,30 @@ SHIM
   # 5. A tree the daemon cannot see: the probe answers 1, which is an empty root-owned directory inside the container and
   # no error anywhere on this side of it (ADR-0035). The sentence names the tree, so this arm also asserts that the tree
   # it names is the one this case made.
-  standin_docker 0 1
+  standin_docker 0 1 0 0
   PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" DOCKER_HOST= DOCKER_CONTEXT= \
     bash "$wrapper" >"$out" 2>"$err" || rc=$?
   refuses tree "$rc" "the daemon cannot see $tree, so the tree would be an empty directory inside the container"
   rc=0
 
-  # 6. The run itself, over a tcp endpoint so that the flag list is measurable on a machine that cannot bind a socket;
+  # 6. A named image the daemon does not have, which is the first of the two branches the image is decided by: a caller
+  # that named one has resolved the candidate's image itself, and this script has no verb that would build it, so it
+  # refuses rather than composing a tag of its own. The stand-in's `image` answer is the one answer this arm turns, and
+  # the record is what proves the refusal comes before anything that could build: one `info` and one `inspect`, and not
+  # one `build` in between.
+  standin_docker 0 0 1 0
+  : >"$root/record"
+  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" DOCKER_HOST= DOCKER_CONTEXT= \
+    bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  refuses image "$rc" "the image $image is not on this daemon, and a run that names its image is not one this script builds"
+  rc=0
+  check "$name/refuse/image/no-build" "$(printf '%s\n' 'info' "image inspect $image" | tr '\n' '|')" \
+    "$(tr '\n' '|' <"$root/record")"
+
+  # 7. The run itself, over a tcp endpoint so that the flag list is measurable on a machine that cannot bind a socket;
   # the socket's own arm is below. `HOLOSMITH_VERIFY_IMAGE` names an image the stand-in has, because a named image is
   # taken as it is and nothing here builds or composes a tag.
-  standin_docker 0 0
+  standin_docker 0 0 0 0
   : >"$root/record"
   uid="$(id -u)"
   gid="$(id -g)"
@@ -17111,7 +17138,113 @@ SHIM
     "$(printf '%s\n' 'info' "image inspect $image" "$expected_probe" "$expected_run" | tr '\n' '|')" \
     "$(tr '\n' '|' <"$root/record")"
 
-  # 7. The socket endpoint, where this machine can bind one: `--group-add` is the socket's **own** group, read from the
+  # 8. The default path, which a promotion's gate takes and no arm above does: `HOLOSMITH_VERIFY_IMAGE` unset, so the
+  # wrapper composes this tree's tag through `scripts/project-image.sh tag` and builds it when the daemon has no such
+  # image. `scripts/deploy.sh --with-gate` removes both image variables, so this is the branch every press of the app's
+  # button runs, and three arms cover it without a daemon: the tag is composed and the build recorded, the build fails,
+  # and the tag cannot be composed at all.
+  #
+  # The scratch tree needs the four tracked files the two scripts read, at the paths a candidate tree carries them at:
+  # the recipe the digest is taken over, `VERSION` and `pins/rust.txt` the base and the rust stage come from, and
+  # `scripts/project-image.sh` itself. **Copied**, because the tag this case asserts is the one **this tree** composes —
+  # the recipe's own bytes are what the digest is over, and a fixture written here would be a second spelling of it that
+  # nothing compares, which is what `crates/holosmith/tests/images.rs` holds `scripts/project-image.sh` against.
+  mkdir -p "$tree/docker" "$tree/pins" || fail "$name/default" "could not create $tree/docker and $tree/pins"
+  install -m 0644 "$repo_root/docker/Dockerfile" "$tree/docker/Dockerfile" ||
+    fail "$name/default" "could not copy the project recipe into $tree"
+  install -m 0644 "$repo_root/VERSION" "$tree/VERSION" || fail "$name/default" "could not copy VERSION into $tree"
+  install -m 0644 "$repo_root/pins/rust.txt" "$tree/pins/rust.txt" ||
+    fail "$name/default" "could not copy pins/rust.txt into $tree"
+  install -m 0755 "$repo_root/scripts/project-image.sh" "$tree/scripts/project-image.sh" ||
+    fail "$name/default" "could not copy scripts/project-image.sh into $tree"
+  # The tag is **asked of the tree**, and every assertion below is against this answer: a literal would be a second
+  # spelling of a digest the wrapper already derives, and it would go stale on the recipe's first byte.
+  #
+  # `HOLOSMITH_BASE_IMAGE` is cleared for this one question, because `scripts/project-image.sh` prefers a caller's value
+  # over the `VERSION` every arm below composes over: a host that exports the knob would have the tree answer with a tag
+  # the wrapper never composes, and the arms below would redden a tree with nothing wrong in it. It is the rule the two
+  # arms above state — an arm's answer is this case's and not the caller's environment's — asked of the one call that is
+  # not the wrapper's own.
+  tag="$(HOLOSMITH_BASE_IMAGE= bash "$tree/scripts/project-image.sh" tag)" ||
+    fail "$name/default" "scripts/project-image.sh tag did not compose a tag in $tree"
+  version="$(tr -d '[:space:]' <"$tree/VERSION")"
+  rust_image="$(tr -d '[:space:]' <"$tree/pins/rust.txt")"
+  # The one `docker build` `scripts/project-image.sh ensure` makes, in its own argument order and out of this tree.
+  build_argv="build -f docker/Dockerfile -t $tag --build-arg HOLOSMITH_BASE_IMAGE=holosmith-base:$version --build-arg HOLOSMITH_RUST_IMAGE=$rust_image ."
+
+  # 8a. The tag is composed and its image built, and the gate runs in it. The stand-in answers `image …` 1, so the
+  # wrapper's own `inspect` fails and `ensure` reaches its build, which answers 0; the arm ends at the inner gate with
+  # exit 0, which is what makes this the branch end to end rather than a build that happened and then stopped.
+  #
+  # The record here is why the default path gets its own whole-record assertion and not a literal transcription of the
+  # arm above: its two `image inspect`s and its `build` sit in front of the same probe and the same run, and the lines
+  # after the build are the arm above's **with this tree's tag in place of the named image** — so the substitution is
+  # the assertion that the default path changes nothing but the image a promotion's gate runs in.
+  standin_docker 0 0 1 0
+  : >"$root/record"
+  rc=0
+  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE= HOLOSMITH_BASE_IMAGE= HOLOSMITH_TEST_IMAGE="$test_image" \
+    DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONTEXT= \
+    bash "$wrapper" "${forwarded[@]}" >"$out" 2>"$err" || rc=$?
+  check "$name/default/exit" 0 "$rc"
+  # The inner gate's whole stdout again, out of a wrapper that had to build its image first.
+  check "$name/default/forwarded" "$expected_argv" "$(cat "$out")"
+  # The progress line is this arm's own proof that the unknown-image branch was taken: a wrapper that composed the tag
+  # and found the image already there prints nothing, and its run would be the named-image arm's by another route.
+  says "verify-in-container: building $tag, which this tree has no image for yet" "$(cat "$err")" "$name/default/building"
+  # The build the wrapper asked for, exactly: the recipe, the composed tag and the two arguments that recipe declares.
+  check "$name/default/build-argv" "$build_argv" "$(grep '^build ' "$root/record")"
+  check "$name/default/record" \
+    "$(printf '%s\n' 'info' "image inspect $tag" "image inspect $tag" "$build_argv" \
+        "${expected_probe/$image/$tag}" "${expected_run/$image/$tag}" | tr '\n' '|')" \
+    "$(tr '\n' '|' <"$root/record")"
+
+  # 8b. The build fails, which is the other ending the composed tag has: the same absent image and the same tree, and
+  # the stand-in's `build` answers 1. This arm cannot use `refuses`: its stderr legitimately carries more than the
+  # refusal's own sentence — the progress line the wrapper prints before it builds, and `scripts/project-image.sh`'s own
+  # sentence for the failed build — so the shape asserted is the three facts that still hold, with the wrapper's
+  # sentence **last**, because that is the line a promotion's report reads (ADR-0166). That sentence points a reader at
+  # the cause above it, so the cause is asserted too: one that moved to the build's stdout, which the wrapper discards,
+  # would leave a report naming a line that is not there.
+  standin_docker 0 0 1 1
+  : >"$root/record"
+  rc=0
+  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE= HOLOSMITH_BASE_IMAGE= DOCKER_HOST= DOCKER_CONTEXT= \
+    bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  check "$name/refuse/build/exit" 2 "$rc"
+  check "$name/refuse/build/stdout" "" "$(cat "$out")"
+  says "this tree's project image $tag could not be built, and the build's own sentence above says why" \
+    "$(tail -n 1 "$err")" "$name/refuse/build/last-line"
+  says "the build of $tag failed, and its own output above says where" \
+    "$(cat "$err")" "$name/refuse/build/cause"
+  # One build was attempted and nothing came after it: the record is the wrapper's `inspect`, `ensure`'s, and the build,
+  # which is the whole of the branch and not one argv the refusal could have stopped before.
+  check "$name/refuse/build/record" \
+    "$(printf '%s\n' 'info' "image inspect $tag" "image inspect $tag" "$build_argv" | tr '\n' '|')" \
+    "$(tr '\n' '|' <"$root/record")"
+
+  # 8c. The tag cannot be composed: `VERSION` names no version, which `scripts/project-image.sh` refuses and the wrapper
+  # turns into its own refusal naming the file to fix. It is last of the three because it breaks this tree's `VERSION`
+  # for the arms above, and the arms below name an image and never compose one. Its stderr is two lines for 8b's reason
+  # — the inner script's cause and the wrapper's sentence — so the cause is asserted as the first line rather than
+  # assumed, and the shape is `refuses`' without the one-line count.
+  : >"$tree/VERSION"
+  standin_docker 0 0 0 0
+  : >"$root/record"
+  rc=0
+  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE= HOLOSMITH_BASE_IMAGE= DOCKER_HOST= DOCKER_CONTEXT= \
+    bash "$wrapper" >"$out" 2>"$err" || rc=$?
+  check "$name/refuse/compose/exit" 2 "$rc"
+  check "$name/refuse/compose/stdout" "" "$(cat "$out")"
+  says "this tree's project image tag could not be composed, and the sentence above says why" \
+    "$(tail -n 1 "$err")" "$name/refuse/compose/last-line"
+  says "VERSION names no version, so there is no base tag to compose this tree's project image over" \
+    "$(head -n 1 "$err")" "$name/refuse/compose/cause"
+  # And the daemon was asked nothing beyond `info`: the tag is composed before any image is looked for, which is what
+  # makes this a refusal about the tree and not about an image.
+  check "$name/refuse/compose/no-image-asked" "" "$(grep -v '^info$' "$root/record")"
+
+  # 9. The socket endpoint, where this machine can bind one: `--group-add` is the socket's **own** group, read from the
   # path exactly as the wrapper reads it, so the assertion is a `stat` of the socket this case made and not a number
   # written down here. A unix socket that is bound and no longer listening is the whole of what the flag needs — the
   # wrapper asks the path's group and connects to nothing — so no child is left behind for the trap to stop.
@@ -17148,7 +17281,7 @@ SHIM
     assertions=$((assertions + 1))
   fi
 
-  # 8. Every status comes back unchanged, which is the whole translation a promotion depends on: 0 verified, 1 the tree
+  # 10. Every status comes back unchanged, which is the whole translation a promotion depends on: 0 verified, 1 the tree
   # failed, and 4 a build that could not fetch a source it pins, which is a host that did not answer rather than a tree
   # nobody passed (ADR-0111). What `deploy.sh` does with each is that script's own case; this one is the wrapper's word.
   #

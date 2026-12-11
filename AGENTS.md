@@ -167,10 +167,11 @@ container and a session's container are one artifact on purpose. It mounts the t
 absolute paths, the invoking uid, `--network host`, and the host's `docker` CLI and socket for the run. It parses no
 argument of its own — every argument and every exit status is `scripts/verify.sh`'s, so `--help` there is the gate's
 usage — and it needs no host toolchain, because the image's is the gate's. Its refusals (root, no `docker` CLI, a
-`DOCKER_CONTEXT` with no `DOCKER_HOST`, no daemon, a tree the daemon cannot see, a work root it cannot create or does not
-own) are exit 2 with one sentence naming the
-fix, and this tree's own image, when it is not on the daemon, is **built** (`scripts/project-image.sh ensure`) rather
-than refused — an image a caller names (`HOLOSMITH_VERIFY_IMAGE`) must already exist. Its work root is
+`DOCKER_CONTEXT` with no `DOCKER_HOST`, no daemon, a tree the daemon cannot see, a tag that cannot be composed, a named
+image the daemon does not have, a project image that could not be built, a work root it cannot create or does not
+own) are exit 2 with the fix named on the last line, above `scripts/project-image.sh`'s own cause where that is the
+script that answered, and this tree's own image, when it is not on the daemon, is **built** (`scripts/project-image.sh
+ensure`) rather than refused — an image a caller names (`HOLOSMITH_VERIFY_IMAGE`) must already exist. Its work root is
 `/var/tmp/holosmith-verify-<6 hex of the tree's path>` — one short directory both sides of the container name, so a
 case's own scratch is a bind source the daemon resolves — and the gate's own `work dir kept:` line prints that same
 path, kept after a failed run for a reader to open (ADR-0169).

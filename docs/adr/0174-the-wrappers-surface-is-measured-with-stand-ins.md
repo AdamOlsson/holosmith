@@ -26,7 +26,8 @@ The case stands in for the wrapper's surface the way the gate already stands in 
 | --- | --- |
 | `command -v docker` | a `docker` on `PATH` in a directory this case makes |
 | `docker info` | that stand-in, answering 0 or 1 as the arm chooses |
-| `docker image inspect $image` | the same, answering 0, with `HOLOSMITH_VERIFY_IMAGE` naming an image — a named image is taken as it is, so nothing composes or builds a tag |
+| `docker image inspect $image` | the same, answering 0 or 1 as the arm chooses: a named `HOLOSMITH_VERIFY_IMAGE` the daemon does not have is one refusal, and an absent `hs-holosmith:<digest>` is the default path that builds it |
+| `docker build …` | the same, answering 0 or 1, with `scripts/project-image.sh`, the project recipe, `VERSION` and `pins/rust.txt` copied into the scratch tree so the tag is the one this tree composes |
 | `docker run … --entrypoint /bin/sh` (the tree probe) | the same, answering 0 or 1 as the arm chooses |
 | `stat -c %g $socket` | a real unix socket the case binds |
 | `exec docker run … "$repo_root/scripts/verify.sh" "$@"` | the stand-in records the argv and then `exec`s the command after the image, so the wrapper's forwarding reaches this case's own inner gate and its status comes back out of the wrapper unchanged |
@@ -56,19 +57,34 @@ the layout of the repository this case made, the ids of the account running it) 
 
 The last assertion in that arm is the **whole** argv, compared byte for byte, and it is last on purpose: the named
 assertions are the facts a reader looks for, and the whole line is what makes a flag *added* to the wrapper a red line
-rather than a flag no assertion noticed. The stand-in is strict in the same spirit — an argv outside `info`, `image`
-and `run` is recorded and answered 1.
+rather than a flag no assertion noticed. The stand-in is strict in the same spirit — an argv outside `info`, `image`,
+`build` and `run` is recorded and answered 1.
 
 **The work root**, which is the one path a failed run's evidence is under on both sides of the container: named by the
 digest the wrapper derives from the tree, created `0700`, and owned by the account running the gate. The case removes
 the directory its own runs made, because the wrapper creates it and never removes it (ADR-0169).
 
-**The five refusals**, each one sentence and exit 2: no `docker` CLI on `PATH`, a `DOCKER_CONTEXT` with no
-`DOCKER_HOST`, no daemon answering at the endpoint the CLI was asked about, a tree the probe cannot see (which is a bind
-source resolved to nothing rather than an error, ADR-0035), and a root invocation, which a case can reach only through a
-shimmed `id`. **A run of this case by uid 0 withholds the CLI arm** and counts its four assertions: the wrapper asks `id`
-before it asks for the CLI, so a root account cannot reach that refusal at all, and `case_gate_cleanup`'s as-root arm is
-the shape the gate already gives a fact it cannot measure there.
+**Both branches the image is decided by**, because they are two files with two endings and only one of them is a
+promotion's. A caller that names `HOLOSMITH_VERIFY_IMAGE` gets that image as it is; a promotion's gate names none —
+`scripts/deploy.sh --with-gate` removes both image variables — so the wrapper composes this tree's tag through
+`scripts/project-image.sh tag` and builds it when the daemon has no such image. Three arms cover the second branch with
+no daemon: the build answers 0 and the run reaches the inner gate with the composed tag on its argv, the build answers 1
+and the wrapper refuses, and `VERSION` names no version so the tag cannot be composed at all. The tag every assertion is
+against is `scripts/project-image.sh tag`'s answer **in that scratch tree**, and the tree carries the four tracked files
+those two scripts read, so a literal or a fixture would be the second spelling of a digest this repository already
+computes twice.
+
+**The eight refusals an arm can reach**, each exit 2 with nothing on stdout: no `docker` CLI on `PATH`, a
+`DOCKER_CONTEXT` with no `DOCKER_HOST`, no daemon answering at the endpoint the CLI was asked about, a tree the probe
+cannot see (which is a bind source resolved to nothing rather than an error, ADR-0035), a named image the daemon does not
+have, a tag that cannot be composed, a project image that could not be built, and a root invocation, which a case can
+reach only through a shimmed `id`. Five of them are one sentence on stderr and use the one-line shape; the three about
+the image cannot, and that is the wrapper's own design rather than an arm's leniency — `verify-in-container: building
+<tag> …` is printed before the build, and `scripts/project-image.sh` prints a cause of its own — so those arms assert
+exit 2, nothing on stdout, that cause above, the wrapper's sentence as the **last** line, and the daemon's recorded
+argv, which is what proves the branch was taken at all. **A run of this case by uid 0 withholds the CLI arm** and counts
+its four assertions: the wrapper asks `id` before it asks for the CLI, so a root account cannot reach that refusal at
+all, and `case_gate_cleanup`'s as-root arm is the shape the gate already gives a fact it cannot measure there.
 
 ## D3 — What was refused
 
@@ -91,9 +107,7 @@ connect, that the tree really is a path the daemon resolves, that `--network hos
 own address, and that `--init` really is what forwards a `TERM`. A stand-in `docker` proves the argument list and not the
 namespace, and the namespace is what a promotion on the machine that owns the daemon measures.
 
-Five of the wrapper's ten refusals stay unmeasured too, and the case says so rather than pretending: the three about
-the image (a tag that cannot be composed, a named image the daemon does not have, a project image that could not be
-built) and the two about the work root (one that cannot be created, one owned by another account). Those need a file
-that will not parse, a daemon's answer, a recipe that does not build, or a directory this account does not own. What the
-case does measure about the last pair is the shape of the work root it created — mode, owner, name — which is the half a
-case can hold.
+Two of the wrapper's ten refusals stay unmeasured too, and the case says so rather than pretending: the two about the
+work root (one that cannot be created, and one owned by another account). Those need a directory this account does not
+own, which no arm inside a case's own scratch tree can be. What the case does measure about that pair is the shape of the
+work root it created — mode, owner, name — which is the half a case can hold.
