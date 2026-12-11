@@ -98,11 +98,37 @@ measured the classification the arm would need.
 **Converted by ADR-0176:** the row carries the class (`sessions.status_fetch`), the app draws it, and the arm ends
 `UNREACHABLE` for a host that did not answer while a broken recipe still fails the case.
 
-**`run_build` is a helper a case opts into, not the gate's `run`/`check` path.** Three sites still read a build's status
-directly, and each is safe only for its own reason: `case_server_images`' second `image build --product` builds nothing
-because both tags are current, `case_project_image_failure`'s recipe fetches nothing and the case wants the failure, and
-`image run`'s implicit build is a `FROM` line with no fetch in it. A fourth spelling is the defect this decision is
-about, so a new case that builds an image reaches for `run_build`.
+**`run_build` is a helper a case opts into, and a marker is how a case that reads the status itself says why.** Six
+statements in `scripts/verify.sh` invoke an image verb outside the helper, and each is safe only for its own reason, in
+two groups. `case_base_image_fetch`'s `registry` and `version` arms *are* the classification: the code — `4` and then
+`1` — is what they assert, so `run_build` there would end the run instead of measuring it. `case_server_images`' second
+`image build --product` builds nothing, because `outstanding` reads both tags as current, so no fetch can answer 4; and
+`case_image_run`'s three `image run` calls sit on an implicit build that is a `FROM` line with no fetch in it, while the
+status each of them reads is the command's own.
+
+Each of those statements carries a `# build-status:` comment line directly above it, with its own reason in that line:
+the exemption lives at the site, so there is no second list of names to keep in step with the script. Directly above and
+not "somewhere in the paragraph", because an exemption is a decision about one invocation and a marker free to drift is
+one that ends up above a different statement.
+
+`scripts/verify.sh`'s `unchecked_build_sites` is the needle that reads them. It drops what a shell would not run —
+comments, the inside of quoted spans (a `$( … )` inside one is code again), heredoc bodies — joins a statement's
+continuations, and answers one line per statement that carries the verb without the helper or the marker: the file, the
+line, the function it sits in, and the statement. `case_gate_summary` runs it over this script, over five fixtures of
+its own, and over a copy of this script with one unmarked build appended after its last line — the fixtures are five to
+eight lines, so that copy is what measures the pass reaching the end of the real file — and holds a **floor** of five on
+the sites that do go through `run_build`: a floor rather than a count, so a new case's build through the helper costs
+nothing there while a wholesale move of the sites into a spelling the needle cannot see is red in the run that carries
+it. **A new case that builds an image therefore reaches for `run_build`**, and one that does not is red in the run that
+carries it, under a line naming what to change. A sentence is not a site: the verb appears in prose throughout that
+script, which is why the needle reads statements and the fixtures include one whose only mentions of it are a comment, a
+`fail` message and a row of a data table.
+
+What it cannot see is a verb spelled by a variable, a build another helper runs, and a second verb sharing a statement
+with a `run_build` call, because the exemption is a statement's first word; none of the three is a spelling that script
+has, and a site that arrived that way would answer neither this needle nor the floor. `case_project_image_failure` is no
+longer one of these sites at all: it creates a session whose build fails and reads the class off the row (ADR-0176), so
+it holds no marker and reads no status.
 
 ## D4 — The measurement: a sibling case, with no daemon and no network
 
@@ -160,3 +186,6 @@ signature names.
 - `images::BuildError` carries `fetch: Option<Fetch>` instead of a `bool`, so a caller that wants to say *which* fetch can,
   and the three callers that only need "was it one" ask `.is_some()`.
 - `docs/gate.md`'s serve-phase count moves by one case, and the images group names both pinned fetches.
+- A gate case that reads a build's status without `run_build` is red in `scripts/verify.sh`'s `summary` phase — naming the
+  file, the line, the function and the statement — unless it carries a `# build-status:` line saying why, and the run
+  that says so costs milliseconds and needs no daemon, no cargo and no artifact.
