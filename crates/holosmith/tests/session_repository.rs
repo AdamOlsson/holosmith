@@ -9,6 +9,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+use holosmith::images::Fetch;
 use holosmith::sessions::{NewSession, RepoError, Status};
 
 mod support;
@@ -85,6 +86,7 @@ fn the_table_has_every_column_the_spec_names() {
             "expected_stop",
             "turn_generation",
             "last_chunk_seq",
+            "status_fetch",
         ],
         "the sessions table is not the one the spec names: {columns:?}"
     );
@@ -141,8 +143,14 @@ fn the_table_has_every_column_the_spec_names() {
         assert!(column(name).2, "{name} must be NOT NULL");
     }
     assert!(column("id").4, "id must be the primary key");
-    // The four nullable columns.
-    for name in ["base_commit", "status_reason", "client_key", "stopped_at"] {
+    // The five nullable columns.
+    for name in [
+        "base_commit",
+        "status_reason",
+        "status_fetch",
+        "client_key",
+        "stopped_at",
+    ] {
         assert!(!column(name).2, "{name} must be nullable");
     }
     // The spec's three `DEFAULT 0` columns, `network` being the one the acceptance names, plus
@@ -444,7 +452,7 @@ fn live_count_counts_only_the_three_live_statuses() {
             .create(&new_session(Some(status.as_str())), NOW)
             .expect("a session is creatable");
         repository
-            .set_status(&created.id, status, None, NOW)
+            .set_status(&created.id, status, None, None, NOW)
             .expect("the update succeeds")
             .expect("the session exists");
     }
@@ -516,10 +524,10 @@ fn list_with_a_status_returns_only_that_status() {
         .create(&new_session(Some("idle")), NOW + 1)
         .expect("a session is creatable");
     repository
-        .set_status(&running.id, Status::Running, None, NOW)
+        .set_status(&running.id, Status::Running, None, None, NOW)
         .expect("the update succeeds");
     repository
-        .set_status(&idle.id, Status::Idle, None, NOW)
+        .set_status(&idle.id, Status::Idle, None, None, NOW)
         .expect("the update succeeds");
     let ids = |status| -> Vec<String> {
         repository
@@ -538,7 +546,7 @@ fn list_with_a_status_returns_only_that_status() {
 // ---- update --------------------------------------------------------------------------
 
 #[test]
-fn set_status_records_the_status_and_its_reason() {
+fn set_status_records_the_status_its_reason_and_the_build_that_did_not_answer() {
     let dir = TempDir::new("set-status");
     let database = open(&dir);
     let repository = database.sessions();
@@ -550,6 +558,7 @@ fn set_status_records_the_status_and_its_reason() {
             &created.id,
             Status::Error,
             Some("provisioning_failed"),
+            Some(Fetch::Pi),
             NOW + 5,
         )
         .expect("the update succeeds")
@@ -559,12 +568,47 @@ fn set_status_records_the_status_and_its_reason() {
         updated.status_reason.as_deref(),
         Some("provisioning_failed")
     );
+    // The class a failed build named is the row's, in `Fetch`'s own word: this is the one fact a reader of the row can
+    // act on without matching English — a host that was away rather than a recipe that is wrong (ADR-0111).
+    assert_eq!(updated.status_fetch, Some(Fetch::Pi));
     assert_eq!(updated.stopped_at, None, "error is not stopped");
     assert_eq!(
         repository.get(&created.id).expect("the read succeeds"),
         Some(updated),
         "the update did not reach the file"
     );
+
+    // And a failure the classification does not name carries none: a recipe that is wrong is the tree's own defect,
+    // and a row that said otherwise would excuse it as an outage.
+    let unclassified = repository
+        .set_status(
+            &created.id,
+            Status::Error,
+            Some("the recipe"),
+            None,
+            NOW + 6,
+        )
+        .expect("the update succeeds")
+        .expect("the session exists");
+    assert_eq!(unclassified.status_fetch, None);
+
+    // The class belongs to one failure: the move out of `error` — a resume — takes it away with the sentence, so a row
+    // that fails later for another reason cannot still be describing the build nobody is looking at.
+    repository
+        .set_status(
+            &created.id,
+            Status::Error,
+            Some("the build"),
+            Some(Fetch::Pi),
+            NOW + 7,
+        )
+        .expect("the update succeeds");
+    let resumed = repository
+        .set_status(&created.id, Status::Starting, None, None, NOW + 8)
+        .expect("the update succeeds")
+        .expect("the session exists");
+    assert_eq!(resumed.status_fetch, None);
+    assert_eq!(resumed.status_reason, None);
 }
 
 #[test]
@@ -576,7 +620,13 @@ fn set_status_sets_stopped_at_only_while_the_session_is_stopped() {
         .create(&new_session(Some("stopped-at")), NOW)
         .expect("a session is creatable");
     let stopped = repository
-        .set_status(&created.id, Status::Stopped, Some("idle_stop"), NOW + 60)
+        .set_status(
+            &created.id,
+            Status::Stopped,
+            Some("idle_stop"),
+            None,
+            NOW + 60,
+        )
         .expect("the update succeeds")
         .expect("the session exists");
     assert_eq!(stopped.stopped_at, Some(NOW + 60), "stopped_at was not set");
@@ -584,7 +634,7 @@ fn set_status_sets_stopped_at_only_while_the_session_is_stopped() {
 
     // Resume: `starting` clears it (item 15's "cleared on resume").
     let resumed = repository
-        .set_status(&created.id, Status::Starting, None, NOW + 120)
+        .set_status(&created.id, Status::Starting, None, None, NOW + 120)
         .expect("the update succeeds")
         .expect("the session exists");
     assert_eq!(resumed.stopped_at, None, "stopped_at was not cleared");
@@ -608,19 +658,31 @@ fn expired_before_answers_only_stopped_rows_oldest_first() {
         .create(&new_session(Some("failed")), NOW)
         .expect("a session is creatable");
     repository
-        .set_status(&error.id, Status::Error, Some("provisioning_failed"), NOW)
+        .set_status(
+            &error.id,
+            Status::Error,
+            Some("provisioning_failed"),
+            None,
+            NOW,
+        )
         .expect("the update succeeds");
     let young = repository
         .create(&new_session(Some("young")), NOW)
         .expect("a session is creatable");
     repository
-        .set_status(&young.id, Status::Stopped, Some("idle_stop"), NOW + 50)
+        .set_status(
+            &young.id,
+            Status::Stopped,
+            Some("idle_stop"),
+            None,
+            NOW + 50,
+        )
         .expect("the update succeeds");
     let old = repository
         .create(&new_session(Some("old")), NOW)
         .expect("a session is creatable");
     repository
-        .set_status(&old.id, Status::Stopped, Some("idle_stop"), NOW + 10)
+        .set_status(&old.id, Status::Stopped, Some("idle_stop"), None, NOW + 10)
         .expect("the update succeeds");
 
     // A cutoff past every `stopped_at`: only the two stopped rows, and the older stop first, so the queue a pass
@@ -668,7 +730,7 @@ fn set_status_leaves_last_active_at_alone() {
         .create(&new_session(Some("activity")), NOW)
         .expect("a session is creatable");
     let updated = repository
-        .set_status(&created.id, Status::Running, None, NOW + 600)
+        .set_status(&created.id, Status::Running, None, None, NOW + 600)
         .expect("the update succeeds")
         .expect("the session exists");
     assert_eq!(updated.last_active_at, NOW);
@@ -682,7 +744,7 @@ fn set_status_on_an_unknown_id_returns_none() {
     assert_eq!(
         database
             .sessions()
-            .set_status("no-such-id", Status::Stopped, None, NOW)
+            .set_status("no-such-id", Status::Stopped, None, None, NOW)
             .expect("the update succeeds"),
         None
     );
@@ -716,7 +778,13 @@ fn set_reason_writes_only_while_the_row_is_starting() {
     assert_eq!(noted.status, Status::Starting, "a note is not a state");
     // The other writer: the agent exited, so the row is stopped with its own reason.
     repository
-        .set_status(&created.id, Status::Stopped, Some("pi_exit"), NOW + 30)
+        .set_status(
+            &created.id,
+            Status::Stopped,
+            Some("pi_exit"),
+            None,
+            NOW + 30,
+        )
         .expect("the update succeeds")
         .expect("the session exists");
     // The note that was in flight when it moved, and the clear a finished step would follow it with: neither is
@@ -751,7 +819,7 @@ fn touch_moves_last_active_at_and_nothing_else() {
         .create(&new_session(Some("touch")), NOW)
         .expect("a session is creatable");
     repository
-        .set_status(&created.id, Status::Running, None, NOW + 10)
+        .set_status(&created.id, Status::Running, None, None, NOW + 10)
         .expect("the update succeeds")
         .expect("the session exists");
     repository
@@ -838,7 +906,7 @@ fn a_session_survives_a_restart_and_reads_back_identically() {
             .expect("a session is creatable");
         database
             .sessions()
-            .set_status(&created.id, Status::Idle, None, NOW + 1)
+            .set_status(&created.id, Status::Idle, None, None, NOW + 1)
             .expect("the update succeeds");
         created
     };

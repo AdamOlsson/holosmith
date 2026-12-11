@@ -89,11 +89,14 @@ forgot the arm is precisely the defect above: an outage recorded as a verdict. `
 marker token at column 0, exit 4 — and the deploy's image phase and `scripts/verify-in-container.sh` forward the code
 without knowing about it (ADR-0111 D4).
 
-**`case_base_image_lazy`'s lazy arm — the session create — is not converted.** Its build fails inside a session's start,
-which the API has already answered `202` for: the fact lands in the row's `status_reason` as a sentence and nowhere as a
-status, so the gate cannot read 4 there without either matching English or a structured field on the row. That is a
-product decision this change does not make; the arm still fails the case, and `case_base_image_fetch` measures the
-classification the arm would need.
+**`case_base_image_lazy`'s lazy arm — the session create — was not converted here.** Its build fails inside a session's
+start, which the API has already answered `202` for: the fact landed in the row's `status_reason` as a sentence and
+nowhere as a status, so the gate could not read 4 there without either matching English or a structured field on the
+row. That was a product decision this change did not make; the arm failed the case, and `case_base_image_fetch`
+measured the classification the arm would need.
+
+**Converted by ADR-0176:** the row carries the class (`sessions.status_fetch`), the app draws it, and the arm ends
+`UNREACHABLE` for a host that did not answer while a broken recipe still fails the case.
 
 **`run_build` is a helper a case opts into, not the gate's `run`/`check` path.** Three sites still read a build's status
 directly, and each is safe only for its own reason: `case_server_images`' second `image build --product` builds nothing

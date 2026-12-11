@@ -195,7 +195,7 @@ async fn a_closed_pane_leaves_the_row_alone_and_a_second_pane_reaches_the_same_t
     }
 
     // The browser went away — a closed tab, a reload, a dropped connection. The count is released and nothing else
-    // moved: the row is the same row, down to its fifteen columns' values.
+    // moved: the row is the same row, down to its column values.
     wait_until("the closed pane's count was released", || {
         state.panes.count(&id) == 0
     })

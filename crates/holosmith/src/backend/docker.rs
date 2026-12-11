@@ -653,7 +653,7 @@ impl DockerBackend {
                 "the container step: the images did not finish being built ({error})"
             ))
         })?
-        .map_err(|error| BackendError::failed(format!("the container step: {}", error.sentence)))?;
+        .map_err(build_failure)?;
         let home = container.home.clone();
         agent::ensure_home(&home, session).map_err(|error| {
             BackendError::failed(format!(
@@ -1313,11 +1313,67 @@ fn write_instructions(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, crate::agent::INSTRUCTIONS)
 }
 
+/// One failed image build as the container step's failure: the sentence the row keeps, and the pinned download the
+/// build named when one did not answer.
+///
+/// **The class survives here or nowhere.** [`crate::imagebuild::ensure`] carries `BuildError::fetch` all the way from
+/// the build's log, and `holosmith image build` turns it into exit 4; a create is the same build behind a request that
+/// was answered `202` before the build ran, so flattening the error into its sentence on this line is exactly what
+/// leaves a session's row unable to say that a host was away rather than a recipe wrong (ADR-0111, ADR-0167). A free
+/// function so a test can measure the mapping with no daemon.
+fn build_failure(error: crate::images::BuildError) -> BackendError {
+    BackendError::failed_by_fetch(
+        format!("the container step: {}", error.sentence),
+        error.fetch,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sessions::Status;
     use std::path::Path;
+
+    /// The container step's failure keeps **both** halves of a failed build: the sentence the row's reason carries and
+    /// the pinned download that did not answer, which is what the row's `status_fetch` records. A create takes the same
+    /// build `holosmith image build` does, and its request was answered `202` before the build ran, so this mapping is
+    /// the only chance the class has of reaching a reader (ADR-0111, ADR-0167).
+    #[test]
+    fn a_build_that_named_a_pinned_download_carries_it_beside_the_sentence() {
+        let error = build_failure(crate::images::BuildError {
+            sentence: "no new image was tagged holosmith-base:1.2.3: the build could not reach a host it pins"
+                .to_string(),
+            fetch: Some(crate::images::Fetch::Pi),
+        });
+        assert_eq!(
+            error.fetch(),
+            Some(crate::images::Fetch::Pi),
+            "the class a failed build named did not survive the container step"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the container step: no new image was tagged holosmith-base:1.2.3: the build could not reach a host it \
+             pins",
+            "the sentence the row's reason carries is not the build's, under the step's name"
+        );
+    }
+
+    /// And a build that is the tree's own failure carries no class: a recipe that will not compile, a file the context
+    /// does not carry, a tarball that failed its digest. Reading one of those as a host that was away is the one
+    /// outcome worse than the failure itself, which is why the row can tell them apart at all.
+    #[test]
+    fn a_build_that_is_the_trees_own_failure_carries_no_class() {
+        let error = build_failure(crate::images::BuildError {
+            sentence: "no new image was tagged holosmith-base:1.2.3: the recipe does not build"
+                .to_string(),
+            fetch: None,
+        });
+        assert_eq!(
+            error.fetch(),
+            None,
+            "a failure the classification refuses was recorded as a host that did not answer"
+        );
+    }
 
     /// A session with no row behind it, in a projects root that does not exist.
     fn session() -> Session {
@@ -1330,6 +1386,7 @@ mod tests {
             base_commit: None,
             status: Status::Starting,
             status_reason: None,
+            status_fetch: None,
             client_key: None,
             network: false,
             created_at: 1_760_000_000,

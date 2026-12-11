@@ -1031,7 +1031,7 @@ async fn retained_for(state: &AppState, session: &Session, landed: Option<&str>)
 /// The 202's body: the row's own keys, flattened, plus what the teardown leaves behind.
 ///
 /// The row is the API's body everywhere (ADR-0038), so the delete's extra answer is additive rather than
-/// a wrapper: `Session`'s fifteen columns stay exactly where they were and `kept` is one more key. That is
+/// a wrapper: `Session`'s columns stay exactly where they were and `kept` is one more key. That is
 /// also why `kept` is a field of this struct rather than of `Session` — no other route has anything to say
 /// about it.
 #[derive(Debug, Serialize)]
@@ -1323,7 +1323,7 @@ mod tests {
     }
 
     #[test]
-    fn the_response_is_the_fifteen_column_names_plus_events() {
+    fn the_response_is_the_row_plus_events() {
         let session = Session {
             id: "0123456789abcdef".to_string(),
             project: "holosmith".to_string(),
@@ -1333,6 +1333,7 @@ mod tests {
             base_commit: None,
             status: crate::sessions::Status::Starting,
             status_reason: None,
+            status_fetch: None,
             client_key: Some("the-key".to_string()),
             network: false,
             created_at: 1_760_000_000,
@@ -1347,7 +1348,7 @@ mod tests {
         let object = value.as_object().expect("the response is an object");
         assert_eq!(
             object.len(),
-            16,
+            17,
             "the response is the row plus one key: {json}"
         );
         assert_eq!(object["id"].as_str(), Some(session.id.as_str()));
@@ -1369,6 +1370,7 @@ mod tests {
             "base_commit",
             "status",
             "status_reason",
+            "status_fetch",
             "client_key",
             "network",
             "created_at",
@@ -1397,6 +1399,7 @@ mod tests {
             base_commit: None,
             status: Status::Deleting,
             status_reason: None,
+            status_fetch: None,
             client_key: None,
             network: false,
             created_at: 1_760_000_000,
@@ -1409,7 +1412,7 @@ mod tests {
 
     #[test]
     fn the_delete_answer_is_the_row_plus_what_the_teardown_keeps() {
-        // the 202: the fifteen keys a client already reads, plus one. The three shapes are all pinned
+        // the 202: the keys a client already reads, plus one. The three shapes are all pinned
         // here because the difference between them is the point — three nulls is "nothing survived", and
         // `kept: null` is "the repository could not answer", which is not the same thing to say.
         let nothing = serde_json::to_value(DeleteAnswer::of(a_row(), &Retained::nothing()))
@@ -1417,8 +1420,8 @@ mod tests {
         let object = nothing.as_object().expect("the answer is an object");
         assert_eq!(
             object.len(),
-            16,
-            "the answer is the row's fifteen columns plus `kept`: {nothing}"
+            17,
+            "the answer is the row's columns plus `kept`: {nothing}"
         );
         assert_eq!(
             object["kept"],

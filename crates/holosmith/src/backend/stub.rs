@@ -395,6 +395,7 @@ mod tests {
             base_commit: None,
             status: Status::Starting,
             status_reason: None,
+            status_fetch: None,
             client_key: Some("the-key".to_string()),
             network: false,
             created_at: 1_760_000_000,

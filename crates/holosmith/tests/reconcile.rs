@@ -93,7 +93,7 @@ fn force_with(state: &AppState, id: &str, status: Status, reason: Option<&str>) 
     let database = state.database.lock().expect("the lock is not poisoned");
     database
         .sessions()
-        .set_status(id, status, reason, NOW + 1)
+        .set_status(id, status, reason, None, NOW + 1)
         .expect("the row is written")
         .expect("the session exists");
 }
@@ -521,6 +521,7 @@ fn the_trigger_a_row_comes_back_with_is_chosen_by_the_state_it_died_in() {
         base_commit: None,
         status: Status::Stopped,
         status_reason: Some(holosmith::drain::SERVER_RESTART.to_string()),
+        status_fetch: None,
         client_key: None,
         network: false,
         created_at: NOW,

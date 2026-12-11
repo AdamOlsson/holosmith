@@ -46,6 +46,7 @@ fn session(id: &str, base_commit: Option<&str>) -> Session {
         base_commit: base_commit.map(str::to_string),
         status: Status::Starting,
         status_reason: None,
+        status_fetch: None,
         client_key: None,
         network: false,
         created_at: 1_760_000_000,

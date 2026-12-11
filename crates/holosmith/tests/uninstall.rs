@@ -279,6 +279,7 @@ fn seed_row(deployed: &Config, status: &str) -> String {
                 &row.id,
                 status.parse().expect("a status word"),
                 Some("test"),
+                None,
                 1,
             )
             .expect("the row moves");

@@ -28,6 +28,7 @@ use crate::backend::Step;
 use crate::clock;
 use crate::db::Database;
 use crate::events::{AppendError, EventWriter, NewEvent};
+use crate::images::Fetch;
 use crate::sessions::{RepoError, Status, TurnGeneration};
 
 /// The event type every state change and every provisioning step is reported as.
@@ -448,7 +449,31 @@ impl Transitioner {
         trigger: Trigger,
         reason: Option<&str>,
     ) -> Result<Applied, StateError> {
-        self.apply_while(session_id, trigger, reason, None).await
+        self.apply_while(session_id, trigger, reason, None, None)
+            .await
+    }
+
+    /// Apply the move a failed provisioning step makes, with the class the failure carries: `fetch` names the pinned
+    /// download that did not answer when an image build could tell, and is `None` when nothing classified it.
+    ///
+    /// Its own entry point rather than a fifth argument on [`Self::apply`], because one trigger is the only one whose
+    /// failure can be classified: `ProvisioningFailed` is what a container step's failed build makes, and a class on
+    /// any other move would be a fact nobody wrote. The class is the row's `status_fetch` and it is written with the
+    /// reason ([`super::repository::SessionRepository::set_status`]), which is what makes the two one failure.
+    pub async fn apply_failed(
+        &self,
+        session_id: &str,
+        reason: &str,
+        fetch: Option<Fetch>,
+    ) -> Result<Applied, StateError> {
+        self.apply_while(
+            session_id,
+            Trigger::ProvisioningFailed,
+            Some(reason),
+            None,
+            fetch,
+        )
+        .await
     }
 
     /// Apply `trigger` **only while the row still belongs to `turn`**, and refuse it as
@@ -465,17 +490,19 @@ impl Transitioner {
         reason: Option<&str>,
         turn: TurnGeneration,
     ) -> Result<Applied, StateError> {
-        self.apply_while(session_id, trigger, reason, Some(turn))
+        self.apply_while(session_id, trigger, reason, Some(turn), None)
             .await
     }
 
-    /// The one transition implementation: `turn` is `Some` when the move is only that turn's to make.
+    /// The one transition implementation: `turn` is `Some` when the move is only that turn's to make, and `fetch` is
+    /// the class a failed build carried, which every move but a failure leaves `None`.
     async fn apply_while(
         &self,
         session_id: &str,
         trigger: Trigger,
         reason: Option<&str>,
         turn: Option<TurnGeneration>,
+        fetch: Option<Fetch>,
     ) -> Result<Applied, StateError> {
         let (from, updated, turn) = {
             // One synchronous block: the guard is not `Send`, so it cannot outlive this scope and
@@ -522,7 +549,7 @@ impl Transitioner {
             };
             let to = transition.to;
             let updated = repository
-                .set_status(session_id, to, reason, clock::unix_now())
+                .set_status(session_id, to, reason, fetch, clock::unix_now())
                 .map_err(StateError::Repository)?
                 .ok_or_else(|| StateError::UnknownSession(session_id.to_string()))?;
             // A prompt takes the turn, inside the same critical section as the `running` above. The
@@ -573,7 +600,23 @@ impl Transitioner {
     /// rather than once in each. The turn runner's endings are [`Self::apply_for_turn_logged`]'s,
     /// because a runner that outlived its turn must not move the next turn's row.
     pub async fn apply_logged(&self, session_id: &str, trigger: Trigger, reason: Option<&str>) {
-        match self.apply(session_id, trigger, reason).await {
+        self.report(session_id, self.apply(session_id, trigger, reason).await);
+    }
+
+    /// [`Self::apply_failed`], reported the way a runner's state change is: the provisioner's failure ending, with the
+    /// class the failed build carried.
+    pub async fn apply_failed_logged(&self, session_id: &str, reason: &str, fetch: Option<Fetch>) {
+        self.report(
+            session_id,
+            self.apply_failed(session_id, reason, fetch).await,
+        );
+    }
+
+    /// One runner's transition, reported: a refusal the table does not have is a bug at the caller and a stopped
+    /// writer is a dying process, and neither may make the task lie about the outcome it already produced. One place
+    /// because every runner's ending logs the two the same way.
+    fn report(&self, session_id: &str, result: Result<Applied, StateError>) {
+        match result {
             Ok(_) => {}
             Err(error @ StateError::Illegal { .. }) => tracing::error!(
                 target: "holosmith::sessions::state",
@@ -939,7 +982,7 @@ mod tests {
         let planted = crate::sql::guard::TempDir::new("state-machine");
         planted.plant(
             "handler.rs",
-            "let row = database.sessions().set_status(id, status, None, now)?;\n",
+            "let row = database.sessions().set_status(id, status, None, None, now)?;\n",
         );
         planted.plant("harmless.rs", "let status = Status::Idle;\n");
         planted.plant(REPOSITORY, "fn set_status(&self) {}\n");

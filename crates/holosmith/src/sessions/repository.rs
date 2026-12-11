@@ -12,15 +12,12 @@ use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{NewSession, RepoError, Session, SessionTurn, Status, TurnGeneration};
+use crate::images::Fetch;
 
-/// Every column, in the order `row_to_session` reads them.
-///
-/// `usage_in` and `usage_out` are read and never added to: the tally they held was the event writer's, and
-/// the ceiling that compared against it is gone with the turn runner (ADR-0146). They stay because a schema
-/// is forward-only — a release that stops writing a column still has to read the rows the one before it
-/// wrote — so the row carries the two counts a session spent before this release, and the API's body keeps
-/// its pinned key set.
-const COLUMNS: &str = "id, project, model, thinking, worktree, base_commit, status, status_reason, \
+/// Every column, in the order `row_to_session` reads them, with the build's class beside the reason it is a code
+/// for: the `status_fetch` column is a migration's, so the table's own order puts it last, while every reader of a
+/// failure wants the two together (`Session`'s field set is this order, and so is the wire's).
+const COLUMNS: &str = "id, project, model, thinking, worktree, base_commit, status, status_reason, status_fetch, \
      client_key, network, created_at, last_active_at, stopped_at, usage_in, usage_out";
 
 /// The id: 16 lowercase hex characters from the database that stores them, so no crate is added
@@ -28,16 +25,19 @@ const COLUMNS: &str = "id, project, model, thinking, worktree, base_commit, stat
 const NEW_ID: &str = "SELECT lower(hex(randomblob(8)))";
 
 /// A new row: `worktree` is `''` until the provisioner runs, and `?9` is both `created_at` and
-/// `last_active_at`.
+/// `last_active_at`. A create's row has no reason and no class: nothing has failed yet.
 const INSERT: &str = "INSERT INTO sessions \
-     (id, project, model, thinking, worktree, base_commit, status, status_reason, client_key, \
+     (id, project, model, thinking, worktree, base_commit, status, status_reason, status_fetch, client_key, \
       network, created_at, last_active_at, stopped_at, usage_in, usage_out) \
-     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, NULL, ?7, ?8, ?9, ?9, NULL, 0, 0)";
+     VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, NULL, NULL, ?7, ?8, ?9, ?9, NULL, 0, 0)";
 
 /// A status change: `stopped_at` moves with the status, `last_active_at` does not (it is
 /// activity, and those stories own when it moves).
-const UPDATE_STATUS: &str =
-    "UPDATE sessions SET status = ?2, status_reason = ?3, stopped_at = ?4 WHERE id = ?1";
+///
+/// `status_fetch` is written in the same statement as the state and its reason, and never on its own: a class is one
+/// failure's, so the write that records the failure is the write that sets it, and the next state change is what
+/// takes it away — a row resuming out of `error` must not keep the class of the build that failed an hour ago.
+const UPDATE_STATUS: &str = "UPDATE sessions SET status = ?2, status_reason = ?3, status_fetch = ?4, stopped_at = ?5 WHERE id = ?1";
 
 /// What a step is doing while it takes minutes: the row's `status_reason` and nothing else. A step that
 /// spends ten minutes building an image writes this before each build, so a `starting` row says what it is
@@ -316,8 +316,14 @@ impl<'a> SessionRepository<'a> {
         )
     }
 
-    /// Set the status and its reason, and move `stopped_at` with it: `now` when the new status is
-    /// `stopped`, `NULL` otherwise, which is item 15's "cleared on resume".
+    /// Set the status, its reason and — when the failure was a pinned download that did not answer — its class, and
+    /// move `stopped_at` with it: `now` when the new status is `stopped`, `NULL` otherwise, which is item 15's
+    /// "cleared on resume".
+    ///
+    /// The three are one statement because they are one failure: a row whose reason and class could land apart would
+    /// be a row an operator reads as a broken image while the build that failed was a host that was away. `fetch` is
+    /// `None` for every failure the classification does not name, and it is `None` on every move that is not a
+    /// failure — which is also what clears a class a resume leaves behind.
     ///
     /// **Not the way to change a state.** Since the one production caller is
     /// [`super::state::Transitioner::apply`], which decides whether the move is in the table and
@@ -330,6 +336,7 @@ impl<'a> SessionRepository<'a> {
         id: &str,
         status: Status,
         status_reason: Option<&str>,
+        status_fetch: Option<Fetch>,
         now: i64,
     ) -> Result<Option<Session>, RepoError> {
         let stopped_at = (status == Status::Stopped).then_some(now);
@@ -337,7 +344,13 @@ impl<'a> SessionRepository<'a> {
             .connection
             .execute(
                 UPDATE_STATUS,
-                params![id, status.as_str(), status_reason, stopped_at],
+                params![
+                    id,
+                    status.as_str(),
+                    status_reason,
+                    status_fetch.map(Fetch::as_str),
+                    stopped_at
+                ],
             )
             .map_err(|error| RepoError::sqlite("set_status", error))?;
         if updated == 0 {
@@ -372,8 +385,8 @@ impl<'a> SessionRepository<'a> {
     /// provisioner's container step, which clears it: a fresh container has not been asked to stop, so
     /// carrying the flag over from the last one would misclassify its exit.
     ///
-    /// It is deliberately **not** a field of [`Session`](super::Session): the session object is the API's
-    /// body, pinned to fifteen keys, and phase 1b may not change the API (ADR-0038).
+    /// It is deliberately **not** a field of [`Session`](super::Session): the session object is the API's body,
+    /// pinned key by key, and phase 1b may not change the API (ADR-0038).
     ///
     /// A row that has gone is not an error, for [`Self::touch`]'s reason: a stop of a session that was
     /// deleted under it has nothing left to record.
@@ -628,6 +641,13 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Result<Session, RepoError>>
         base_commit: row.get("base_commit")?,
         status,
         status_reason: row.get("status_reason")?,
+        // An unknown word is `None`: a row a newer release wrote is still read here (the migration rule is additive
+        // so a rollback is safe), and a class this build cannot name is a sentence it cannot draw rather than a row it
+        // may refuse — the failure itself is `status_reason`'s.
+        status_fetch: row
+            .get::<_, Option<String>>("status_fetch")?
+            .as_deref()
+            .and_then(Fetch::parse),
         client_key: row.get("client_key")?,
         network: row.get("network")?,
         created_at: row.get("created_at")?,

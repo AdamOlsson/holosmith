@@ -143,13 +143,22 @@ type ErrorEnvelope = {
 // does not draw them any more, so the frame's `step` is read and dropped.
 type Step = "worktree" | "network" | "container" | "pi";
 
-// One list element: the columns this screen renders out of the row's fifteen.
+// One list element: the columns this screen renders out of the row.
 type Session = {
   id: string;
   project: string;
   model: string;
   status: SessionState;
   status_reason: string | null;
+  // The pinned download a failed build could not reach — `pi` or `cross_toolchain` — and `null` for every failure the
+  // machine's classification does not name. A create answers 202 before its image is built, so this is the only thing
+  // on the row that tells a host that was away from an image that is broken (ADR-0111); the sentence beside it names
+  // the host and is drawn as the box's detail.
+  //
+  // **Optional, because the key is this release's.** A hub forwards a peer's rows byte for byte, so a machine still on
+  // the previous release answers `error` rows with no `status_fetch` at all; `undefined` there means "no class" exactly
+  // as `null` does, which is what `paneText`'s rule says and why every read site normalises with `?? null`.
+  status_fetch?: string | null;
   last_active_at: number;
   // When the state became `stopped`, and `null` in every other state (ADR-0016's one writer keeps the two in step).
   // The row does not draw it — the design's row is one line — and a session's screen knows the state without it; it is
@@ -157,7 +166,7 @@ type Session = {
   stopped_at: number | null;
 };
 
-// One session's row as the session screen reads it: the same fifteen columns, of which the list draws four.
+// One session's row as the session screen reads it: the same columns, of which the list draws four.
 type SessionDetail = Session & {
   thinking: string;
   network: boolean;
@@ -1294,7 +1303,8 @@ function updateScreen(
 // screen shows for it is the box's — the row's `status_reason` (ADR-0149).
 type StreamTarget = {
   // The one way a `session.status` frame patches the screen: the Changes sheet and the box. The pane is not
-  // a reader: a terminal's state is its bytes.
+  // a reader: a terminal's state is its bytes. A frame carries a state and its reason and **no build class** — that
+  // is the row's, and the screen reads it for the one state that has one (see `showFrame`).
   showState: (state: SessionState, reason: string | null) => void;
   lost: HTMLElement;
 };
@@ -1329,6 +1339,8 @@ function openSessionStream(host: string, id: string, target: StreamTarget): void
     }
     // A step report is `from === to`: the state did not move, so there is nothing on the screen to patch.
     if (frame.from !== frame.to) {
+      // What a frame does not carry is the failed build's class, and the screen is where that gap is filled: it reads
+      // the row for a frame that lands in `error` (`main.ts`'s `showFrame`, ADR-0176).
       showState(frame.to, frame.reason);
     }
   });
@@ -2145,8 +2157,15 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   const changes = changesSection(host, session.id, session.status);
 
   // The state the screen is showing, so the box and the pane's notice can ask what the current state says without the
-  // frame's own copy of it. One value, written by `showState`.
-  const shown = { status: session.status, reason: session.status_reason };
+  // frame's own copy of it. One value, written by `showState`. `fetch` is the row's failed-build class, which a frame
+  // does not carry (a frame is a state change, and the class is a fact about one failure): `showFrame` reads the row for
+  // a failure and hands the class on with it, and every other state clears it. `?? null` because the key is this
+  // release's — a peer on the previous one sends no `status_fetch` at all.
+  const shown: { status: SessionState; reason: string | null; fetch: string | null } = {
+    status: session.status,
+    reason: session.status_reason,
+    fetch: session.status_fetch ?? null,
+  };
 
   // Whether the notice holds a sentence the *state* owns: `PANE_ENDED` or `PANE_UNSERVED`, each written only where
   // the rule's sentence for the current state is `null`. A state that arrives with a sentence of its own says the same
@@ -2172,8 +2191,8 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // every `session.status` transition come through here. The sentence is written on every call and not only when the
   // state changes, so a reason that has gone — a cut turn a later transition cleared — is taken back with it, and a
   // live session's `interrupted` sentence (`paneText`) is drawn above its terminal like any other.
-  function drawBox(state: SessionState, reason: string | null): void {
-    const text = paneText({ status: state, reason, draining: health.draining });
+  function drawBox(state: SessionState, reason: string | null, fetch: string | null): void {
+    const text = paneText({ status: state, reason, fetch, draining: health.draining });
     boxSentence.textContent = text.sentence ?? "";
     boxSentence.hidden = text.sentence === null;
     // The failed state's reason is the machine's own tail, whole.
@@ -2220,7 +2239,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   // Where the terminal's own *ending* goes: a stopped session's pane closes with code 1000 *after* sending its whole
   // record by design, so the box's own sentence has already said it.
   function endedFromPane(): void {
-    if (paneText({ status: shown.status, reason: shown.reason, draining: health.draining }).sentence !== null) {
+    if (
+      paneText({ status: shown.status, reason: shown.reason, fetch: shown.fetch, draining: health.draining })
+        .sentence !== null
+    ) {
       return;
     }
     noticeEnded = true;
@@ -2230,7 +2252,7 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
 
   // Where the machine *opening no pane at all* goes: a handshake that never upgraded is a session that never launched.
   function refusedFromPane(): void {
-    const text = paneText({ status: shown.status, reason: shown.reason, draining: health.draining });
+    const text = paneText({ status: shown.status, reason: shown.reason, fetch: shown.fetch, draining: health.draining });
     giveUpScreen();
     if (text.sentence !== null) {
       return;
@@ -2260,18 +2282,65 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
       return;
     }
     if (answer.session.status !== undefined) {
-      showState(answer.session.status, answer.session.status_reason ?? null);
+      showState(
+        answer.session.status,
+        answer.session.status_reason ?? null,
+        answer.session.status_fetch ?? null,
+      );
     }
+  }
+
+  // One frame, as the screen shows it: the reader in front of `showState`, for the one state whose sentence is not in
+  // the frame. A frame carries the state and its reason and no build class — the payload does not grow a field for a
+  // fact that only ever follows one failure (ADR-0176) — so a frame that lands in `error` reads the row **once** and
+  // shows that row's state, reason and class together.
+  //
+  // **Why the read, and not the frame.** A replay is the whole log (`resume_point` answers 0 without a `Last-Event-ID`),
+  // so opening a screen on a session that is still `error` replays the transition that failed it: painting that frame
+  // as it came would draw the unclassified sentence over the classified one the row was just read in. Reading the row
+  // is what makes a replay and a live failure one answer — a resume whose build fails again lands in `error`, reads the
+  // row the resume wrote, and draws the new class — and it costs one request for each `error` frame and nothing on any
+  // other frame, which is the difference between this and a poll of a machine that is already talking to the screen.
+  //
+  // A row that has left `error` paints nothing: it moved on because a later transition said so (the resume's own 202,
+  // or a frame already shown), so an old failure's frame is not news about the state the row holds now.
+  function showFrame(state: SessionState, reason: string | null): void {
+    if (state !== "error") {
+      showState(state, reason, null);
+      return;
+    }
+    void getJson<SessionDetail>(sessionPath(host, session.id)).then((answer) => {
+      if (!answer.ok) {
+        // The machine did not answer the read, so the frame is the last thing it said about this session — **unless the
+        // box is already showing this failure**, which on a replay is the row's own classified sentence painted before
+        // the stream opened. The read failing is not news that the sentence was wrong, so it must not replace it; the
+        // live case is unaffected, because a resume whose build fails leaves the box `starting` when the frame lands.
+        if (shown.status === "error") {
+          return;
+        }
+        showState(state, reason, null);
+        return;
+      }
+      if (answer.value.status !== "error") {
+        return;
+      }
+      showState(
+        "error",
+        answer.value.status_reason ?? null,
+        answer.value.status_fetch ?? null,
+      );
+    });
   }
 
   // The one place a state change patches the screen: the Changes sheet and the box. The sheet is the reader that
   // *acts* on the transition: a turn ending is what moves the branch, so it re-reads.
-  function showState(state: SessionState, reason: string | null): void {
+  function showState(state: SessionState, reason: string | null, fetch: string | null): void {
     shown.status = state;
     shown.reason = reason;
+    shown.fetch = fetch;
     changes.update(state);
     changes.refresh();
-    drawBox(state, reason);
+    drawBox(state, reason, fetch);
   }
 
   // ---- entering the session resumes it (ADR-0154) --------------------------------------------
@@ -2321,7 +2390,11 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
       return { accepted: false, code: answer.code, message: answer.message, status: answer.status, reason: null };
     }
     if (answer.session.status !== undefined) {
-      showState(answer.session.status, answer.session.status_reason ?? null);
+      showState(
+        answer.session.status,
+        answer.session.status_reason ?? null,
+        answer.session.status_fetch ?? null,
+      );
     }
     return await resumeSettled();
   }
@@ -2391,10 +2464,10 @@ function sessionScreen(health: Health, host: string, session: SessionDetail): vo
   onTouchScroll(boxScreen, (ticks) => view?.pane()?.wheel(ticks));
   // The box is decided here rather than with the nodes: a box that is not in the document has no size, and the grid is
   // what a size is divided by.
-  drawBox(session.status, session.status_reason);
+  drawBox(session.status, session.status_reason, session.status_fetch ?? null);
   openSessionStream(host, session.id, {
     showState: (state, reason) => {
-      showState(state, reason);
+      showFrame(state, reason);
       watchResume(state, reason);
     },
     lost,
