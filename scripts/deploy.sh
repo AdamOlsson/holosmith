@@ -430,11 +430,19 @@ report_gate_skips=0
 # none, which is every verified gate; a refused one quotes it, so a phone reading `detail` names the case (ADR-0166).
 report_gate_failure=""
 # The refusal's repair (ADR-0175): empty `report_repair_class` is the file's `repair: null`, which is every verified gate
-# and every report whose gate never ran. The other three are the class's nullable half and are `null` when the class
-# named no such thing — a `tree fact`'s case and replay, a `machine state`'s one verb.
+# and every report whose gate never ran. The other five are the class's nullable half and are `null` when the class named
+# no such thing — a `tree fact`'s case, its tier and its two commands, a `machine state`'s one verb. **The two commands
+# are the two tiers' spellings of one re-run** (ADR-0177): `replay` is the wrapper's, which is what the promotion ran and
+# what a host runs, and `tree_replay` is the gate's own, which is what a session — no Docker daemon in its container —
+# can run. `tier` says which of the two belongs to the case, and it is the gate's answer, read from the candidate tree's
+# `--list`: `session`, `host`, or `null` when the candidate's gate is too old to answer (two columns) or the name is a
+# phase its list does not carry. `null` is therefore not a third tier but the absence of an answer, which is why the app
+# draws the tree's command for it — that command is the one a session can run whatever the case's tier is.
 report_repair_class=""
 report_repair_case=""
+report_repair_tier=""
 report_repair_replay=""
+report_repair_tree_replay=""
 report_repair_verb=""
 report_artifact=0
 report_artifact_path=""
@@ -473,7 +481,7 @@ report_write() {
     gate_failure="$(json_string "$report_gate_failure")"
   fi
   if [ -n "$report_repair_class" ]; then
-    repair="{\"class\":$(json_string "$report_repair_class"),\"case\":$(json_string_or_null "$report_repair_case"),\"replay\":$(json_string_or_null "$report_repair_replay"),\"verb\":$(json_string_or_null "$report_repair_verb")}"
+    repair="{\"class\":$(json_string "$report_repair_class"),\"case\":$(json_string_or_null "$report_repair_case"),\"tier\":$(json_string_or_null "$report_repair_tier"),\"replay\":$(json_string_or_null "$report_repair_replay"),\"tree_replay\":$(json_string_or_null "$report_repair_tree_replay"),\"verb\":$(json_string_or_null "$report_repair_verb")}"
   fi
   if [ "$report_gate" = 1 ]; then
     gate="{\"command\":$(json_string "$report_gate_command"),\"image\":$(json_string "$report_gate_image"),\"exit_code\":$report_gate_exit,\"ending\":$(json_string "$report_gate_ending"),\"skips\":$report_gate_skips,\"failure\":$gate_failure,\"repair\":$repair}"
@@ -1394,8 +1402,8 @@ gate_refuse() {
 # twice.
 #
 # **`<name>` is a case or a phase, and which one is the gate's answer rather than a list kept here.** `--list` prints
-# one `<phase> <case>` line per case and exits before a run exists, so its second column is a name `--case` accepts and
-# its first a phase `--phase` accepts. The phases that are a command and not a case — `fmt`, `clippy`, `web`, `test`,
+# one `<phase> <case> <tier>` line per case and exits before a run exists, so its second column is a name `--case` accepts
+# and its first a phase `--phase` accepts. The phases that are a command and not a case — `fmt`, `clippy`, `web`, `test`,
 # `migrations`, `build`, `embed` — appear in no `--list` line, so the second ask is the phase refusal, which names all
 # thirteen and answers to the same rule: both of them are bash that reads no toolchain, claims no run record and sweeps
 # nothing, so they cost milliseconds in a failure path.
@@ -1404,6 +1412,14 @@ gate_refuse() {
 # `FAIL <case>-<label>/no_cors` has, where the gate spells an assertion that belongs to no case name — and so does a
 # `--list` that cannot be read, which is why neither ask leaves a guess behind it. An empty field gets nothing at all:
 # the sentence above it already points a reader at the log.
+#
+# **The tier is the third column of that same list** (ADR-0177). `--list` prints `<phase> <case> <tier>`, and a case's
+# line says `session` when its measurement needs no Docker daemon and `host` when its subject is one of ADR-0171 D3's 26
+# — so the gate that knows which case it dropped is the one that says who can pick it up, and no list of daemon-shaped
+# cases is kept here. A phase is `host` when any case the list credits to it is, which is what makes
+# `serve` a host's and `quick` a session's; a phase the list does not carry (the seven that are a command and no case) is
+# neither, and neither is any case on a checkout whose `--list` still prints two columns. Those are `null` in the
+# report, which is the absence of an answer and not a third tier.
 #
 # **`scripts/verify-in-container.sh` in the candidate tree** is what the clause names, because that is the script the
 # promotion ran: `scripts/verify.sh`'s `build` phase refuses a rustc that is not `pins/rust.txt`'s, which is the reason
@@ -1418,7 +1434,9 @@ gate_refuse() {
 gate_replay() {
   local tree="$1" rest="" name="" listed="" cases="" phase_column="" phases="" verb="" noun="case"
   replay_name=""
+  replay_tier=""
   replay_command=""
+  replay_tree=""
   replay_clause=""
   case "$report_gate_failure" in
     'FAIL '*)
@@ -1454,6 +1472,23 @@ gate_replay() {
     if [ -n "$verb" ]; then
       replay_name="$name"
       replay_command="cd '$tree' && scripts/verify-in-container.sh $verb $name"
+      replay_tree="cd '$tree' && scripts/verify.sh $verb $name"
+      # The tier, from the list's third column and nothing else (ADR-0177): a case's is its own line's, and a phase's is
+      # `host` when any case its list credits to it is. A list that prints two columns is an older checkout and a phase
+      # the list does not carry is a command rather than a case, so both leave the field empty — the file's `null`, and
+      # not a guess that would tell a session to run a command it cannot. The names are matched as words and not as
+      # lines, because a case is a name and not a pattern.
+      # A here-string and not a pipe, the way `scripts/verify.sh` reads its own lists: an `awk` that answers at its first
+      # match leaves the read end closed while the writer may still be writing, and under `pipefail` that writer's SIGPIPE
+      # is the whole run's exit — a refusal turned into a 141 by its own repair. A here-string has no writer to signal.
+      if [ "$verb" = --case ]; then
+        replay_tier="$(awk -v n="$name" '$2 == n && ($3 == "session" || $3 == "host") { print $3; exit }' <<<"$listed")"
+      else
+        replay_tier="$(awk -v p="$name" '$1 == p && $3 == "host" { host = 1; next }
+          $1 == p && $3 == "session" { seen = 1; next }
+          $1 == p { other = 1 }
+          END { if (host) print "host"; else if (seen && !other) print "session" }' <<<"$listed")"
+      fi
       replay_clause="To re-run just that $noun, in the candidate tree: $replay_command"
     fi
   fi
@@ -1490,17 +1525,20 @@ machine_state_verb() {
 # the gate's whole cost again (ADR-0173). `gate_replay` derives it from the line itself and from the gate's own
 # vocabulary, so the sentence cannot name a case the gate did not and cannot name a phase the gate would refuse.
 #
-# **The same call fills the report's `gate.repair`** (ADR-0175): the class says who can repair the refusal, and the three
-# fields are the ones this verdict already knows. A verified gate's object is `null` — `report_repair_class` stays empty
-# — and a gate that never reached a verdict is the machine's or, when its status is one this run cannot read, nobody's
-# this run can name.
+# **The same call fills the report's `gate.repair`** (ADR-0175): the class says who can repair the refusal, and the
+# fields are the ones this verdict already knows — the case or phase, the tier the gate credits it to, and the two
+# commands that re-run it, one per tier (ADR-0177). A verified gate's object is `null` — `report_repair_class` stays
+# empty — and a gate that never reached a verdict is the machine's or, when its status is one this run cannot read,
+# nobody's this run can name.
 gate_verdict() {
   local code="$1" tree="${2:-}" reason=""
   # Rebuilt for this verdict, because empty is the report's `null` and no other ending's object may survive into this
   # one's file.
   report_repair_class=""
   report_repair_case=""
+  report_repair_tier=""
   report_repair_replay=""
+  report_repair_tree_replay=""
   report_repair_verb=""
   case "$code" in
     0)
@@ -1516,16 +1554,20 @@ gate_verdict() {
       if [ -n "$report_gate_failure" ]; then
         gate_said="the gate ran and the tree failed it (exit 1), so nothing was promoted: nothing was asked of the machine — no smoke run, no drain, nothing switched. The gate's own line is: $report_gate_failure"
       fi
-      # The one field a reader acts on. Empty when there is nothing to replay: no red line at all, or one whose name is
+      # The fields a reader acts on. Empty when there is nothing to replay: no red line at all, or one whose name is
       # neither a case nor a phase — `gate_replay` says which, in a sentence, rather than inventing a name.
       gate_replay "$tree"
       if [ -n "$replay_clause" ]; then
         gate_said="$gate_said. $replay_clause"
       fi
       # A tree failed the gate, so a session can repair it when the gate named what to re-run. A red line that named
-      # neither leaves this run unable to say whose the refusal is, which is the fourth class rather than a guess.
+      # neither leaves this run unable to say whose the refusal is, which is the fourth class rather than a guess. The
+      # tier and the tree's own command are what makes the object answer the actor it names (ADR-0177): `replay` is the
+      # wrapper's and stays the host's spelling, and `tree_replay` is the one a session's container can run.
       report_repair_case="$replay_name"
+      report_repair_tier="$replay_tier"
       report_repair_replay="$replay_command"
+      report_repair_tree_replay="$replay_tree"
       if [ -n "$replay_command" ]; then
         report_repair_class="tree fact"
       else

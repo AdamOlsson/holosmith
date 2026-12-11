@@ -11,8 +11,10 @@
 # assertions over <k> of <m> cases, ok` — which is not the sentinel `verify: <n> assertions, ok` and is not read as one
 # (ADR-0171, ADR-0173). A case selected on its own measures only what it can set up itself: a later case reads what an
 # earlier one left, so naming both replays them in the order this script reaches them, not in the order they were typed.
-# `--list` prints one `<phase> <case>` line per case and exits; a name that is not a case or a phase exits 2 and prints
-# the names.
+# `--list` prints one `<phase> <case> <tier>` line per case and exits; a name that is not a case or a phase exits 2 and
+# prints the names. The tier is the one fact a replay's reader needs and this script is the only place that has it
+# (ADR-0177): `session` when the case measures something a container without a Docker daemon can, `host` when its subject
+# is one of the 26 in ADR-0171 D3 and only a host can run it.
 #
 # Before the first phase it cleans up what killed runs left behind (`scripts/gate-cleanup.sh`, ADR-0089), and claims
 # the record that names this run: a run that is killed does not run its trap, so its descendants — a `serve`, a
@@ -48,8 +50,9 @@
 # refusals that keep a broken wrapper from reading as a red tree),
 # `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
 # heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
-# `case_gate_selection` (the selection itself — `--list`, the refusals that name what it accepts, and the two lines a
-# selected run ends with, measured by running this script's own cases through it),
+# `case_gate_selection` (the selection itself — `--list`, the tier its third column states measured against the case
+# bodies that answer it, the refusals that name what it accepts, and the two lines a selected run ends with, measured by
+# running this script's own cases through it),
 # scripts/build.sh (which runs scripts/build-web.sh and scripts/check-static.sh),
 # scripts/check-embed.sh, then serve: dist/<host-triple>/holosmith on a random port with a temp
 # config and a temp data dir, answering /api/health, the schema version, the app shell, the 404
@@ -89,13 +92,13 @@
 # whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
 # byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
 # container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
-# nineteen runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
+# twenty-one runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
 # eight in a table) answered by a stand-in that records its argv, its
 # working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
 # answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
 # runs at all, every ending's `update.json` parsed by
 # python3 (seven keys, the state, the gate's seven fields, the `SKIP ` count at column 0, the steps against the run's own
-# phase lines, a detail that is one sentence, the failing line five of the arms put in that field, and the `repair` object
+# phase lines, a detail that is one sentence, the failing line seven of the arms put in that field, and the `repair` object
 # every gated ending earns — the class its exit code and red line decide, the case the gate named, the replay command and
 # the one verb the stale crate set names, the last two of them the replay a phase's line earns and the sentence a line
 # naming neither a case nor a phase earns), a drain socket
@@ -271,16 +274,63 @@ serve_cases=(
   case_doctor_full
 )
 
-# Every case this gate counts, as one `<phase> <case>` line each, in the order the run reaches them: the phases that
-# are one case, then the serve phase's list. One derivation, read four times — `--list` prints these lines, `--case`
-# is checked against their second column, the last line's `<m>` counts them, and a selected run's `SKIP` lines name
-# the phases they belong to — so a new case is one line in one of the two lists above and nothing here.
+# The serve cases a session's container cannot measure: its subject is a container, a session network, an image or a
+# machine deployed in one, so the case opens with the `command -v docker` / `docker info` guard that prints one `SKIP`
+# and returns before it measures anything. The 26 are ADR-0171 D3's, and this array is where they are named (ADR-0177):
+# the reason each one is here is its body, and `case_gate_selection` holds the two to each other in both directions — a
+# name here whose body has no such guard is red, and so is a `serve_cases` entry whose body has one and is not here.
+#
+# The guard shapes are the three the body uses — `! command -v docker` then `! docker info`, one line holding both, and
+# `docker version` where the case asks the daemon for its version — which is why the measurement looks for the CLI test
+# and for the daemon question beside it rather than for one literal line.
+daemon_cases=(
+  case_agent_launch
+  case_base_image_lazy
+  case_container_mounts
+  case_delete_keeps_the_work
+  case_deploy_dry_run
+  case_deploy_install
+  case_deploy_repair
+  case_deploy_rollback
+  case_deploy_upgrade
+  case_disk_quota
+  case_docker_resume
+  case_doctor_full
+  case_image_run
+  case_internet_toggle
+  case_network_selftest
+  case_project_image
+  case_project_image_failure
+  case_reconcile_orphans
+  case_root_refusal
+  case_server_images
+  case_session_build
+  case_stopped_expiry
+  case_terminal_chunks
+  case_terminal_pane
+  case_uninstall
+  case_web_update
+)
+
+# Every case this gate counts, as one `<phase> <case> <tier>` line each, in the order the run reaches them: the phases
+# that are one case, then the serve phase's list. One derivation, read four times — `--list` prints these lines,
+# `--case` is checked against their second column, the last line's `<m>` counts them, and a selected run's `SKIP` lines
+# name the phases they belong to — so a new case is one line in one of the two lists above and nothing here. The third
+# column is the gate's answer to *can a session measure this?*: `host` for a `daemon_cases` name, `session` for every
+# other case this script has.
 listed_cases() {
-  printf '%s\n' 'quick case_gate_quick' 'summary case_gate_summary' 'wrapper case_gate_wrapper' \
-    'cleanup case_gate_cleanup' 'selection case_gate_selection'
-  local name
+  printf '%s\n' 'quick case_gate_quick session' 'summary case_gate_summary session' \
+    'wrapper case_gate_wrapper session' 'cleanup case_gate_cleanup session' \
+    'selection case_gate_selection session'
+  # The host names as one space-padded string and a whole-word match against it: a name is a word and not a pattern, and
+  # no fork per line — this function is read by a refusal's failure path, which is the wrong place to spend a process.
+  local name tier hosts=" ${daemon_cases[*]} "
   for name in "${serve_cases[@]}"; do
-    printf 'serve %s\n' "$name"
+    tier=session
+    case "$hosts" in
+      *" $name "*) tier=host ;;
+    esac
+    printf 'serve %s %s\n' "$name" "$tier"
   done
 }
 
@@ -313,7 +363,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --case)
-      [ $# -ge 2 ] || misuse "--case needs a case name: --list prints them, one 'phase case' line each"
+      [ $# -ge 2 ] || misuse "--case needs a case name: --list prints them, one 'phase case tier' line each"
       selected_cases+=("$2")
       selection="${selection:+$selection }--case $2"
       shift 2
@@ -373,7 +423,7 @@ if [ -n "$selection" ]; then
     fi
   fi
   if [ "${#selected_cases[@]}" -gt 0 ]; then
-    known_cases="$(listed_cases | sed 's/^[a-z]* //')"
+    known_cases="$(listed_cases | awk '{ print $2 }')"
     for asked in ${selected_cases[@]+"${selected_cases[@]}"}; do
       # A here-string rather than a pipe, for `scripts/gate-quick.sh`'s reason: `grep -q` closes early, and under
       # `pipefail` the writer's SIGPIPE would turn a match into a 141.
@@ -383,7 +433,7 @@ if [ -n "$selection" ]; then
       # 0 cases that would otherwise end `ok`. And a name spelled `-e` is a name and not an option.
       if ! grep -qxF -- "$asked" <<<"$known_cases"; then
         printf 'verify.sh: no case named %s\n' "$asked" >&2
-        printf 'verify.sh: these are the cases, one <phase> <case> line each (scripts/verify.sh --list prints them too):\n' >&2
+        printf 'verify.sh: these are the cases, one <phase> <case> <tier> line each (scripts/verify.sh --list prints them too):\n' >&2
         listed_cases | sed 's/^/  /' >&2
         exit 2
       fi
@@ -12206,13 +12256,14 @@ exit 0
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
   # The candidate tree's **vocabulary**, which is the only thing `gate_replay` asks it: `--list` prints the `<phase>
-  # <case>` lines the gate prints and the phase refusal gives the same answer the real gate does, so the replay a red
-  # line earns is derived here exactly as it is on an operator's checkout. Both answer before a run exists and need no
-  # toolchain.
+  # <case> <tier>` lines the gate prints and the phase refusal gives the same answer the real gate does, so the replay
+  # and the tier a red line earns are derived here exactly as they are on an operator's checkout. Both answer before a
+  # run exists and need no toolchain. The case is a session's: its tier is what tells the app which of the two commands
+  # below is the one that re-runs it (ADR-0177).
   cat >"$source/scripts/verify.sh" <<SHIM
 #!/bin/sh
 case "\$1" in
-  --list) printf '%s\n' 'serve case_fixture' ;;
+  --list) printf '%s\n' 'serve case_fixture session' ;;
   --phase)
     printf 'verify.sh: no phase named %s\n' "\$2" >&2
     printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
@@ -12615,7 +12666,8 @@ SHIM
   check "$name/refused/state" "refused" "$report_state"
   # The object, compared as one value and not as a serialization: the route relays the report through `serde_json`'s
   # `Value`, which orders an object's keys, and asserting that order would measure the relay (arm 1's comment says the
-  # same about the steps). What is asserted is the field set and the three facts a session would start from.
+  # same about the steps). What is asserted is the field set and the facts a session would start from — the tier the
+  # fixture's gate credits the case to, and the tree's own command beside the wrapper's (ADR-0177).
   python3 - "$WORK/responses/${name}_report_c.body" "$source" <<'PY' || fail "$name/refused/repair" "the refusal's report does not carry the repair its gate named: $(cat "$WORK/responses/${name}_report_c.body")"
 import json, sys
 
@@ -12624,11 +12676,19 @@ source = sys.argv[2]
 want = {
     "class": "tree fact",
     "case": "case_fixture",
+    "tier": "session",
     "replay": "cd '%s' && scripts/verify-in-container.sh --case case_fixture" % source,
+    "tree_replay": "cd '%s' && scripts/verify.sh --case case_fixture" % source,
     "verb": None,
 }
 sys.exit(0 if report["gate"]["repair"] == want else 1)
 PY
+  assertions=$((assertions + 1))
+  # The tree's command is a run a **session** can make and the wrapper's is not — a session's container has no Docker
+  # daemon — so the class names the actor and the tier names which spelling that actor runs, which is the whole of what
+  # the app needs to pick one out of the object (ADR-0175, ADR-0177).
+  grep -qF '"tree_replay":"cd ' "$WORK/responses/${name}_report_c.body" ||
+    fail "$name/refused/tree-replay" "the refusal's report carries no tree-tier command: $(cat "$WORK/responses/${name}_report_c.body")"
   assertions=$((assertions + 1))
   # The line the class was derived from is the report's own, and the sentence a phone polls quotes it and names the
   # command beside it — the two readers of one derivation.
@@ -14572,10 +14632,10 @@ DRIVER
 # closes — and it is probed **once by the case itself**, so "the drain never ran" is a fact about the run and not about a
 # recorder that never worked.
 #
-# Seventeen runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
+# Twenty-one runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
 # `<machine>/gate.exit`, so no arm can be a different gate, and its recorder logs the argv, the cwd and whether
 # `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
-# value that was there. Its body is a second file, `<machine>/gate.body`, so the three arms whose subject is the *line*
+# value that was there. Its body is a second file, `<machine>/gate.body`, so the arms whose subject is the *line*
 # the gate printed are the same stand-in printing something else. Every arm's report is parsed by python3: the seven keys,
 # the state, `since`, the gate's own seven fields — `failure` among them, the field a refused promotion names its case in
 # (ADR-0166) — the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one
@@ -14657,13 +14717,21 @@ exit "\$code"
 SHIM
   chmod 0755 "$source/scripts/verify-in-container.sh"
   # The candidate tree's **vocabulary**, which is the only thing `gate_replay` asks it: `--list` prints the
-  # `<phase> <case>` lines the gate prints, and the phase refusal prints the thirteen in the gate's own sentence. Both
-  # answer before a run exists and need no toolchain, so a stand-in this small is the right size — the arms below are
-  # about the clause a red line earns, not about the gate.
+  # `<phase> <case> <tier>` lines the gate prints, and the phase refusal prints the thirteen in the gate's own sentence.
+  # Both answer before a run exists and need no toolchain, so a stand-in this small is the right size — the arms below
+  # are about the clause a red line earns, not about the gate. Two cases and both tiers, because the tier is what the
+  # arms of section 3b are separated by; the `two-column` file makes the same list answer in the shape a checkout older
+  # than this gate's third column prints, which is the one ending that must leave the tier unsaid (ADR-0177).
   cat >"$source/scripts/verify.sh" <<SHIM
 #!/bin/sh
 case "\$1" in
-  --list) printf '%s\n' 'quick case_gate_quick' 'serve case_x' ;;
+  --list)
+    if [ -f "$machine/two-column" ]; then
+      printf '%s\n' 'quick case_gate_quick' 'serve case_x'
+    else
+      printf '%s\n' 'quick case_gate_quick session' 'serve case_x session' 'serve case_daemon host'
+    fi
+    ;;
   --phase)
     printf 'verify.sh: no phase named %s\n' "\$2" >&2
     printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
@@ -14726,8 +14794,8 @@ PY
   # The report, read as one value with the words this case compares: the seven keys, the state, the gate's seven fields,
   # the steps as `step ending` pairs and the detail as a sentence or `null`. `gate.failure` is printed as `null` or as
   # `text:` and the gate's own line, so an arm can name the line it made the gate print, and `gate.repair` as `null` or as
-  # the class it earned with its three fields beside it (ADR-0175). A file that is not one object is this program's
-  # raised exception, which is the arm's own failure line.
+  # the class it earned with its five fields beside it (ADR-0175, ADR-0177). A file that is not one object is this
+  # program's raised exception, which is the arm's own failure line.
   cat >"$machine/read_report.py" <<'PY'
 import json, sys
 
@@ -14750,7 +14818,7 @@ else:
     repair = gate["repair"]
     print("gate.repair=" + ("null" if repair is None else repair["class"]))
     if repair is not None:
-        for field in ("case", "replay", "verb"):
+        for field in ("case", "tier", "replay", "tree_replay", "verb"):
             print("gate.repair.%s=%s" % (field, "null" if repair[field] is None else repair[field]))
 for key in ("candidate", "artifact"):
     value = report[key]
@@ -14884,9 +14952,13 @@ PY
         ;;
     esac
   }
-  # assert_repair <label> <path> <class|null> [<case>] [<replay>] [<verb>]: the refusal's repair object, which the
-  # script derives from the ending, the exit code and the red line (ADR-0175). `null` is a gate that verified, and the
-  # three fields are `null` unless the class named one — a `tree fact`'s case and command, a `machine state`'s verb.
+  # assert_repair <label> <path> <class|null> [<case>] [<replay>] [<verb>] [<tier>] [<tree_replay>]: the refusal's
+  # repair object, which the script derives from the ending, the exit code and the red line (ADR-0175), and the tier plus
+  # the second command that make the object answer the actor its class names (ADR-0177). `null` is a gate that verified,
+  # and the five fields are `null` unless the class named one — a `tree fact`'s case, tier and two commands, a
+  # `machine state`'s verb. The defaults are load-bearing: every `machine state`, `host fact` and `unattributed` object
+  # is asserted here to carry **no** tier and **no** tree command, which is what keeps a session from being handed a
+  # command for a class that is not a session's.
   assert_repair() {
     local label="$1" path="$2" class="$3" facts
     facts="$(python3 "$machine/read_report.py" "$path" 2>&1)" ||
@@ -14898,6 +14970,8 @@ PY
     check "$name/$label/repair/case" "${4-null}" "$(fact "$facts" gate.repair.case)"
     check "$name/$label/repair/replay" "${5-null}" "$(fact "$facts" gate.repair.replay)"
     check "$name/$label/repair/verb" "${6-null}" "$(fact "$facts" gate.repair.verb)"
+    check "$name/$label/repair/tier" "${7-null}" "$(fact "$facts" gate.repair.tier)"
+    check "$name/$label/repair/tree-replay" "${8-null}" "$(fact "$facts" gate.repair.tree_replay)"
   }
 
   gate_args=(--root "$tree" --config "$config" --binary "$artifact" --role hub --wait 10s --with-gate --report "$report")
@@ -14982,7 +15056,8 @@ ROWS
   #
   # The field a refused promotion carries so a reader learns what broke without opening a log of fourteen thousand
   # lines (ADR-0166). One stand-in and one file for the body, as for the status: `<machine>/gate.body` is printed before
-  # the exit, so the three arms below are the same gate printing a different red line.
+  # the exit, so the arms below are the same gate printing a different red line — and, in the last two, the same line
+  # under a candidate tree whose `--list` answers with another tier, or with no tier at all (ADR-0177).
   #
   # The first is `scripts/verify.sh`'s own shape — the assertion at column 0 and the detail `fail` prints five columns
   # in — and the report is the two of them on one line, because `json_string` flattens a break and the sentence is read
@@ -14999,9 +15074,12 @@ BODY
     "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-assertion.out")"
   assert_report failure-assertion "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
   # A case's line is a session's fact, and the replay is the command the report carries rather than only the sentence
-  # `detail` prints (ADR-0175): `gate.repair` is the same derivation, told twice to two readers.
+  # `detail` prints (ADR-0175): `gate.repair` is the same derivation, told twice to two readers. The tier is the gate's
+  # own third column, so this case — which the fixture credits to a session — carries the tree's command beside the
+  # wrapper's (ADR-0177).
   assert_repair failure-assertion "$report" "tree fact" case_x \
-    "cd '$source' && scripts/verify-in-container.sh --case case_x"
+    "cd '$source' && scripts/verify-in-container.sh --case case_x" null session \
+    "cd '$source' && scripts/verify.sh --case case_x"
   grep -qF "The gate's own line is: FAIL case_x/y expected '0', got '1'" "$machine/failure-assertion.out" ||
     fail "$name/failure-assertion/line" "the run's line does not quote the failing assertion: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
   assertions=$((assertions + 1))
@@ -15084,7 +15162,8 @@ BODY
   check "$name/failure-precedence/exit" 1 "$(cat "$machine/failure-precedence.status")"
   assert_report failure-precedence "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
   assert_repair failure-precedence "$report" "tree fact" case_x \
-    "cd '$source' && scripts/verify-in-container.sh --case case_x"
+    "cd '$source' && scripts/verify-in-container.sh --case case_x" null session \
+    "cd '$source' && scripts/verify.sh --case case_x"
   check "$name/failure-precedence/detail" 1 \
     "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "The gate's own line is: FAIL case_x/y expected '0', got '1'" || true)"
   check "$name/failure-precedence/drain" 1 "$(connections)"
@@ -15106,9 +15185,11 @@ BODY
     "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-phase.out")"
   assert_report failure-phase "$report" refused refused 1 2 "text:FAIL test/failed cargo test exited non-zero"
   # A phase's line is a case's neighbour and not a case: the class is the same tree fact, and the command the report
-  # carries is the `--phase` spelling the sentence prints.
+  # carries is the `--phase` spelling the sentence prints. `test` is one of the seven phases the list does not carry, so
+  # the tier is unsaid — `null` — and the tree's command is still the one a session can run (ADR-0177).
   assert_repair failure-phase "$report" "tree fact" test \
-    "cd '$source' && scripts/verify-in-container.sh --phase test"
+    "cd '$source' && scripts/verify-in-container.sh --phase test" null null \
+    "cd '$source' && scripts/verify.sh --phase test"
   grep -qF "To re-run just that phase, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --phase test" \
     "$machine/failure-phase.out" ||
     fail "$name/failure-phase/replay" "the refusal does not name the phase's replay: $(grep '^deploy: gate:' "$machine/failure-phase.out")"
@@ -15145,10 +15226,55 @@ BODY
   check "$name/failure-unnameable/current" "releases/old" "$(readlink "$tree/current")"
   check "$name/failure-unnameable/phases" "gate failed" "$(phase_steps "$machine/failure-unnameable.out")"
 
+  # The sixth is the other tier: the same red line, naming a case the candidate tree's own `--list` credits to a host.
+  # A session's container has no Docker daemon, so the case whose subject is a container is a host's to re-run
+  # (ADR-0171 D3, ADR-0177) — and the report is what says so, twice: the tier, and the tree's command beside the
+  # wrapper's. The sentence `detail` carries is unchanged, byte for byte, and still quotes the wrapper's: the object
+  # learned a second reader and the line every existing reader parses did not move.
+  cat >"$bodyfile" <<'BODY'
+FAIL case_daemon/exit
+     expected '0', got '1'
+BODY
+  run_arm failure-host-tier "${gate_args[@]}"
+  check "$name/failure-host-tier/exit" 1 "$(cat "$machine/failure-host-tier.status")"
+  assert_report failure-host-tier "$report" refused refused 1 2 "text:FAIL case_daemon/exit expected '0', got '1'"
+  assert_repair failure-host-tier "$report" "tree fact" case_daemon \
+    "cd '$source' && scripts/verify-in-container.sh --case case_daemon" null host \
+    "cd '$source' && scripts/verify.sh --case case_daemon"
+  # The one command `detail` names is the wrapper's, whatever the tier is: that sentence belongs to the promotion's
+  # reader, and the tree's spelling is the report's structured half.
+  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_daemon" \
+    "$machine/failure-host-tier.out" ||
+    fail "$name/failure-host-tier/replay" "the refusal's sentence names no replay: $(grep '^deploy: gate:' "$machine/failure-host-tier.out")"
+  assertions=$((assertions + 1))
+  check "$name/failure-host-tier/tree-replay" 0 \
+    "$(grep -cF "scripts/verify.sh --case case_daemon" "$machine/failure-host-tier.out" || true)"
+  check "$name/failure-host-tier/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-host-tier/phases" "gate failed" "$(phase_steps "$machine/failure-host-tier.out")"
+
+  # The seventh is a candidate tree older than this gate: its `--list` still prints two columns, so it cannot say
+  # whether a session can measure the case. The name is still one `--case` accepts, so both commands are written — but
+  # the tier is `null` and not a guess, because guessing `session` there would hand a session a case only a host can
+  # measure, which is the refusal this whole field exists to stop repeating (ADR-0177).
+  : >"$machine/two-column"
+  cat >"$bodyfile" <<'BODY'
+FAIL case_x/y
+     expected '0', got '1'
+BODY
+  run_arm failure-old-list "${gate_args[@]}"
+  rm -f "$machine/two-column"
+  check "$name/failure-old-list/exit" 1 "$(cat "$machine/failure-old-list.status")"
+  assert_report failure-old-list "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
+  assert_repair failure-old-list "$report" "tree fact" case_x \
+    "cd '$source' && scripts/verify-in-container.sh --case case_x" null null \
+    "cd '$source' && scripts/verify.sh --case case_x"
+  check "$name/failure-old-list/current" "releases/old" "$(readlink "$tree/current")"
+  check "$name/failure-old-list/phases" "gate failed" "$(phase_steps "$machine/failure-old-list.out")"
+
   # The last arm of the field is the green one below, whose report carries `failure: null` — `assert_report`'s default.
   rm -f "$bodyfile"
 
-  # How the stand-in was called, across the thirteen arms: no argument (a full gate, never `--no-build`), the checkout as
+  # How the stand-in was called, across the fifteen arms: no argument (a full gate, never `--no-build`), the checkout as
   # the working directory, and no image named — the value the caller exported never reached it.
   check "$name/gate/argv" "" \
     "$(sed -n 's/^argv //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
@@ -15156,7 +15282,7 @@ BODY
     "$(sed -n 's/^cwd //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
   check "$name/gate/image" "<unset>" \
     "$(sed -n 's/^image //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/gate/runs" 13 "$(gate_runs)"
+  check "$name/gate/runs" 15 "$(gate_runs)"
   # And nothing was asked of the account's manager programs: this tree's unit is not the one that manager loads, so the
   # run says so and commands nothing.
   check "$name/manager" "" "$(cat "$machine/manager.argv" 2>/dev/null || true)"
@@ -15192,7 +15318,7 @@ BODY
   : >"$machine/watch.stop"
   wait "$watcher" 2>/dev/null || true
   check "$name/verified/exit" 0 "$(cat "$machine/verified.status")"
-  check "$name/verified/gate-runs" $((13 + 1)) "$(gate_runs)"
+  check "$name/verified/gate-runs" $((15 + 1)) "$(gate_runs)"
   check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
     "$(phase_steps "$machine/verified.out")"
   assert_report verified "$report" live verified 0 2
@@ -15252,7 +15378,7 @@ BODY
     "$(python3 "$machine/read_report.py" "$repair_report" | sed -n 's/^artifact=//p')"
   check "$name/repair/phases" "build skipped|preflight ok|health failed" \
     "$(phase_steps "$machine/repair.out")"
-  # A run that asked no gate asked the stand-in nothing: the count is the one the eight arms and the green one left.
+  # A run that asked no gate asked the stand-in nothing: the count is the one the fifteen arms and the green one left.
   check "$name/repair/gate-runs" "$seen" "$(gate_runs)"
 
   # ---- 6. `--with-gate` on a mode that promotes nothing: the phase says so and goes on ------------------
@@ -16599,7 +16725,7 @@ case_gate_summary() {
 case_gate_selection() {
   local name=case_gate_selection root="$repo_root/target/verify-gate-selection-$$"
   local script="$repo_root/scripts/verify.sh" out="$root/out" err="$root/err" rc=0
-  local listed names total before after record last phases_count asked owner phase case_name
+  local listed names total before after record last phases_count asked owner phase case_name tier tiers_by_body
 
   # carries <snippet> <assertion>: the script carries the snippet, and it is one assertion — the shape
   # `case_gate_summary` uses for the footer, and the only measurement a plan that builds can have here.
@@ -16622,29 +16748,65 @@ case_gate_selection() {
   mkdir -p "$root"
   before="$(records)"
 
-  # 1. `--list` is every case this gate counts, one `<phase> <case>` line each — the shape a ticket, a report and the
-  # app can all name — and it exits before the run exists: no record claimed, nothing swept.
+  # 1. `--list` is every case this gate counts, one `<phase> <case> <tier>` line each — the shape a ticket, a report and
+  # the app can all name — and it exits before the run exists: no record claimed, nothing swept.
   rc=0
   "$script" --list >"$out" 2>"$err" || rc=$?
   check "$name/list/exit" 0 "$rc"
   check "$name/list/stderr" "" "$(cat "$err")"
   check "$name/list/record" "$before" "$(records)"
   listed="$(wc -l <"$out" | tr -d '[:space:]')"
-  # Every line is a phase this gate runs and a case name, and nothing else: a header, a count or a warning fails here.
-  check "$name/list/shape" 0 "$(grep -cvE '^(quick|summary|wrapper|cleanup|selection|serve) case_[a-z0-9_]+$' "$out" || true)"
+  # Every line is a phase this gate runs, a case name and one of the two tiers, and nothing else: a header, a count, a
+  # warning or a third word in the tier column fails here.
+  check "$name/list/shape" 0 \
+    "$(grep -cvE '^(quick|summary|wrapper|cleanup|selection|serve) case_[a-z0-9_]+ (session|host)$' "$out" || true)"
   # The names are the ones the script's own `case_*` functions are, less the sweep — which is the serve phase's last act
   # rather than a case. One list, read by all four readers of it: a case function added and not listed is red here, and
   # so is a name listed twice.
   names="$(grep -oE '^case_[a-z0-9_]+\(\) \{' "$script" | sed 's/() {//' | grep -vx case_no_cors_header | sort)"
-  check "$name/list/names" "$names" "$(sed 's/^[a-z]* //' "$out" | sort)"
+  check "$name/list/names" "$names" "$(awk '{ print $2 }' "$out" | sort)"
   check "$name/list/count" "$(printf '%s\n' "$names" | wc -l | tr -d '[:space:]')" "$listed"
-  # And every phase that is one case is listed with its own phase: `--case` and `--phase` have to agree about which
-  # phase a case belongs to, and this is the one place the two spellings are compared.
+  # And every phase that is one case is listed with its own phase and its tier: `--case` and `--phase` have to agree
+  # about which phase a case belongs to, and this is the one place the two spellings are compared.
   last="$(cat "$out")"
-  for record in 'quick case_gate_quick' 'summary case_gate_summary' 'wrapper case_gate_wrapper' \
-    'cleanup case_gate_cleanup' 'selection case_gate_selection'; do
+  for record in 'quick case_gate_quick session' 'summary case_gate_summary session' \
+    'wrapper case_gate_wrapper session' 'cleanup case_gate_cleanup session' \
+    'selection case_gate_selection session'; do
     says "$record" "$last" "$name/list/phase-case"
   done
+  # The tier is the answer to a question only this script can answer — which of its cases a container without a Docker
+  # daemon cannot measure — so it is measured against the answer itself and not against a second list (ADR-0177). A
+  # case's tier is `host` when its own body holds the guard ADR-0171 D3's table names: the CLI asked for, the daemon
+  # asked, and the `SKIP` that condition prints — read as one statement, in the window of the CLI test's `if` and the few
+  # lines under it, and not as three words that need only co-exist somewhere in the body. `case_container_mounts` and
+  # `case_root_refusal` ask the two questions in two statements and `case_web_update` prints its `SKIP` over two lines,
+  # which is what the window's slack is for; `case_smoke` is the near miss it keeps out, with the CLI and daemon tests on
+  # one line and a `printf note` where the others `skip`. A comment is not code, so the comments are dropped before the
+  # body is read — the wrapper's case discusses both tests in prose and skips for neither. Both directions are this one
+  # comparison: a `daemon_cases` name whose body has no such guard is red here, and so is a serve case a session cannot
+  # measure that the declaration left out — and the bodies are the script's own bytes, so a case that gained or lost its
+  # guard without the declaration moving is red too.
+  tiers_by_body="$(awk '
+    FNR == NR { wanted[$2] = 1; next }
+    /^case_[a-z0-9_]+\(\) \{$/ { name = $1; sub(/\(\)/, "", name); guard = 0; win = ""; left = 0; next }
+    /^}$/ {
+      if (name in wanted) print name, (guard ? "host" : "session")
+      name = ""; guard = 0; win = ""; left = 0
+      next
+    }
+    {
+      if (name == "" || $0 ~ /^[ \t]*#/) next
+      if (left > 0) {
+        if ($0 ~ /^[ \t]*skip /) sawskip = 1
+        win = win "\n" $0
+        if (sawskip && win ~ /docker (info|version)/) guard = 1
+        left--
+        next
+      }
+      if ($0 ~ /^[ \t]*if ! command -v docker/) { win = $0; left = 6; sawskip = 0; next }
+    }
+  ' "$out" "$script" | sort)"
+  check "$name/list/tier" "$(awk '{ print $2, $3 }' "$out" | sort)" "$tiers_by_body"
   total="$listed"
 
   # 2. A name that is not a case is misuse: 2, the name, the list, and nothing else — before this run exists, so a typo
@@ -16756,15 +16918,15 @@ case_gate_selection() {
   carries 'build | embed) [ "$selected_phase" = serve ] && return 0 ;;' "$name/plan/serve-needs-artifact"
   carries 'phase_or_skip fmt "${GATE_FMT[@]}"' "$name/plan/fmt"
 
-  # 9. And the half of the mapping a `grep` cannot see: **every** `<phase> <case>` line `--list` prints is a line `--case`
-  # dispatches. `reaches` is a third place a case's phase is spelled — the list, the phase sequence and this mapping — and a
-  # case added to the first two and forgotten in the third would print `ok` over `0 of <m> cases` with no red line
-  # anywhere. Measured by setting the three globals the parser sets and asking `reaches` itself in a subshell, so this
+  # 9. And the half of the mapping a `grep` cannot see: **every** `<phase> <case> <tier>` line `--list` prints is a line
+  # `--case` dispatches. `reaches` is a third place a case's phase is spelled — the list, the phase sequence and this
+  # mapping — and a case added to the first two and forgotten in the third would print `ok` over `0 of <m> cases` with no
+  # red line anywhere. Measured by setting the three globals the parser sets and asking `reaches` itself in a subshell, so this
   # run's own selection is untouched and the answer is the gate's rather than a copy of its plan.
   rc=0
   "$script" --list >"$out" 2>"$err" || rc=$?
   check "$name/reaches/list" 0 "$rc"
-  while read -r phase case_name; do
+  while read -r phase case_name tier; do
     [ -n "$phase" ] || continue
     ( selection="--case $case_name"; selected_cases=("$case_name"); selected_phase="";
       reaches "$phase" ) ||

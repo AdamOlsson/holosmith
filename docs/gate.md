@@ -32,9 +32,10 @@ verdict about the artifact rather than about the tree.
 `--case <name>` (repeatable) and `--phase <name>` run a **selection** instead: the phases those cases belong to, plus
 the two artifact phases when one of them is a serve case, with every phase the selection does not reach printing one
 `SKIP <phase>:` line that names it rather than a phase mark. `--list` prints the selection's vocabulary — one
-`<phase> <case>` line per case — and a name that is neither a case nor a phase exits 2 with the names, before the run
-claims anything. A selected run is a smaller run and its two last lines say so; "Three shapes of run" below is what
-that means, and why it is never the proof.
+`<phase> <case> <tier>` line per case, where the tier is `session` for a case whose measurement needs no Docker daemon
+and `host` for one of ADR-0171 D3's — and a name that is neither a case nor a phase exits 2 with the names,
+before the run claims anything. A selected run is a smaller run and its two last lines say so; "Three shapes of run"
+below is what that means, and why it is never the proof.
 
 ## Before the first phase
 
@@ -58,7 +59,7 @@ Both run ahead of the phases, and neither is counted as one.
 | `summary` | `case_gate_summary` | under 1 s | this run's own last line in every shape, the sentence a selected run prints above it, the counts it is built from, the signal the mode is read from, and the honesty of the `SKIP` count — no daemon, no cargo, no artifact |
 | `wrapper` | `case_gate_wrapper` | under 1 s — measured by hand on this host, by running that case alone | `scripts/verify-in-container.sh`'s own contract, which nothing else measured (ADR-0174): every argument forwarded to the inner gate and three exit statuses — 0, 1 and 4 — handed back unchanged, the `docker run` it composes asserted flag by flag against a stand-in daemon (the socket's own gid, the tree and its git paths at their own absolute paths, the work root both namespaces name, `/etc/group`, the endpoint either mounted or named), both branches the image is decided by (a named image taken as it is, and this tree's own tag composed through `scripts/project-image.sh` and built, with the build's argv asserted), and the eight refusals that end as 2. What it does **not** measure is what those flags produce — a promotion's measurement — and that is stated where the case is |
 | `cleanup` | `case_gate_cleanup` | 6 s | the cleanup script's contract: the marker it kills by, the prefix it does not, the lock, and a registered checkout this host cannot see skipped rather than refused |
-| `selection` | `case_gate_selection` | about 11 s — measured by hand on this host, not by the run above | the selection itself (ADR-0173): `--list` against the script's own `case_*` functions, the three refusals that name what it accepts, and the two lines a selected run ends with — measured by running this script's own cases through it, which is why a filtered run's footer and its `SKIP <phase>:` lines are facts rather than text |
+| `selection` | `case_gate_selection` | about 11 s — measured by hand on this host, not by the run above | the selection itself (ADR-0173, ADR-0177): `--list` against the script's own `case_*` functions, the tier its third column states against the case bodies that answer it, the three refusals that name what it accepts, and the two lines a selected run ends with — measured by running this script's own cases through it, which is why a filtered run's footer and its `SKIP <phase>:` lines are facts rather than text |
 | `build` | `scripts/build.sh` | 80 s | `npm test`, the web build, the musl artifact, and `check-static.sh` (statically linked, empty `readelf -d`, plus the empty-root container run) |
 | `embed` | `scripts/check-embed.sh` | 45 s | app present, app absent (placeholder), app required and absent (red) |
 | `serve` | every case in `serve_cases` against `dist/<host-triple>/holosmith` | 619 s | the shipped artifact serves: the boot, the API, the event log, the container paths, every proxy, the deploy script's four modes |
@@ -114,12 +115,13 @@ the `printf` the helper replaced, apart from the three statements that are not a
 
 What a session's run can **never** measure is the 26 serve-phase cases whose subject is a container, a session
 network, an image, or a machine deployed in one; ADR-0171 D3 lists them by name with the guard each one skips at, and
-says why handing a session a daemon stays refused. The rest of the phase depends on what its image carries: a case that
-needs python3, `openssl`, `git` or `setsid` prints its own `SKIP` where the image has none of it — this repository's own
-project recipe installs python3 for that reason, so a session here skips these 26 and a project whose image carries less
-skips more. The same facts are also what
-`cargo test`'s daemon-shaped integration binaries skip there, so the gap is at both layers. A session's proof of the
-tree is therefore still `scripts/gate-quick.sh` over the binaries a change touched, plus the host's run of this gate.
+it says why handing a session a daemon stays refused. `--list`'s third column says the same thing one case at a time,
+which is where a refusal's reader gets it (ADR-0177). The rest of the phase depends on what its image carries: a case
+that needs python3, `openssl`, `git` or `setsid` prints its own `SKIP` where the image has none of it — this
+repository's own project recipe installs python3 for that reason, so a session here skips these 26 and a project whose
+image carries less skips more. The same facts are also what `cargo test`'s daemon-shaped integration binaries skip
+there, so the gap is at both layers. A session's proof of the tree is therefore still `scripts/gate-quick.sh` over the
+binaries a change touched, plus the host's run of this gate.
 
 ### The selected shape, and what it may never claim
 
@@ -188,13 +190,25 @@ an invented name, and so does a line whose vocabulary the candidate tree cannot 
 line at all gets neither, because the refusal it records already points at the log. `gate.failure` stays the gate's line
 verbatim: the replay is this run's prose, and the field a phone reads beside it is the gate's.
 
+**That command is a host's, and a session cannot run it.** `scripts/verify-in-container.sh` is what a promotion runs, so
+it is the right spelling for the machine that will re-run the case there — and it refuses with exit 2 in a session's
+container, which has no Docker daemon to hand a gate (ADR-0105 D6, ADR-0171). A case whose subject is a container, a
+network, an image or a deployed machine is a **host's** measurement whatever command is printed for it, so the sentence
+kept the wrapper's and the report learned a second spelling (ADR-0177): `gate.repair` also carries `tree_replay`,
+`cd '<tree>' && scripts/verify.sh --case <case>` — the gate's own selection, which needs no daemon — and `tier`, the
+gate's answer to which of the two belongs to the case. Both come from the candidate tree's `--list`, which prints the
+tier as its third column; a checkout too old to print one, and a phase the list does not carry (`test` and the six
+other commands), leave the tier `null` and still get their tree command, because that is the spelling a session can
+run either way. Nothing here lists the daemon-shaped cases: the gate that skips one is the gate that says so.
+
 **The same derivation is the report's structured half.** `gate.repair` names the class the refusal belongs to — a
 `tree fact` a session can repair, a `host fact` that a re-run settles, `machine state` this machine's own image or setup
-is, or `unattributed` when the gate named nothing a reader can act on — and carries the case, the replay command and, for
-the exit-3 stale crate set, the one verb (`holosmith image build holosmith --force`). It is `null` for a verified gate
-and for a run whose gate never ran, and it is derived from the ending, the exit code and the red line, never from a second
-read of the log. The app draws it: a session's issue as a copy-ready title and body, a host's sentence, or the one command
-with what running it does (ADR-0175).
+is, or `unattributed` when the gate named nothing a reader can act on — and carries the case, its tier, the two
+commands that re-run it and, for the exit-3 stale crate set, the one verb (`holosmith image build holosmith --force`).
+It is `null` for a verified gate and for a run whose gate never ran, and it is derived from the ending, the exit code and
+the red line, never from a second read of the log. The app draws it: a session's issue as a copy-ready title and body —
+with the replay command the class's actor can actually run, the tree's for a session and the wrapper's for a `host`
+tier — a host's sentence, or the one command with what running it does (ADR-0175, ADR-0177).
 
 ## The serve phase: one booted artifact, 98 cases
 

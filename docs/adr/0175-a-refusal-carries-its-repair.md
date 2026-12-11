@@ -28,6 +28,10 @@ The report's `gate` object gains `repair`, one object or `null`:
  "verb":   "holosmith image build holosmith --force" | null}
 ```
 
+**Two fields were added by ADR-0177** — `tier`, saying which of the machine's two shapes can re-run the case, and
+`tree_replay`, that tier's command — and nothing else about the object moved: the class, the case, the wrapper's
+`replay` and the verb are this ADR's, and the block above is their shape.
+
 It sits **inside `gate`** because the class is the gate's verdict: a run whose gate never ran has no gate object and
 therefore no repair, and a verified gate's object is `null` in the same field. The route needed no change — it relays
 the file's own JSON — and the app declares the object as one type. That last one amends ADR-0166 D3: the type declares
@@ -114,7 +118,7 @@ nothing in this one forecloses it.
 - **`case_deploy_with_gate`** is where the class is measured against every status the wrapper can answer: its table of
   eight non-zero statuses gained a class column (and the exit-3 row its verb), and each red-line arm asserts the object
   its line earns — a case's, a phase's, and the two that name nothing (`unattributed`) — while the green arm and the
-  second promotion assert `null`. That case's `read_report.py` reads `gate.repair` and its three fields, and its
+  second promotion assert `null`. That case's `read_report.py` reads `gate.repair` and its five fields, and its
   `assert_report` now requires the key.
 - **`case_web_update`** measures the half the file cannot: a refused press whose stand-in gate exits 1 with a real
   `FAIL <case>/<assertion>` line comes back out of `GET /api/update` with the class, the case and the replay command —
