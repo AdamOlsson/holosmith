@@ -116,10 +116,24 @@
   --column: 27.5rem;
 }
 
-/* The page is the screen: `height` is the *visible* page rather than the layout viewport, because a phone's on-screen
-   keyboard shrinks only the former and a terminal under the keyboard is a grid taller than the screen (ADR-0142).
-   `terminal.ts` writes the two numbers and `100dvh` — the dynamic viewport — is the answer for a browser that cannot
-   say. */
+/* The page is a fixed frame, and `height` is the *visible* page rather than the layout viewport, because a phone's
+   on-screen keyboard shrinks only the former and a terminal under the keyboard is a grid taller than the screen
+   (ADR-0142). `viewport.ts` writes the two numbers and `100dvh` — the dynamic viewport — is the answer for a browser
+   that cannot say.
+
+   **The root is fixed as well as clipped, and the two are not the same rule.** `overflow: hidden` takes the scrollbar
+   away and leaves a box a browser may still scroll: a focused field under a keyboard is scrolled into view by the
+   platform itself, past any `overflow` a page sets, and the scroll is what it does not give back when the keyboard goes
+   — a shell drawn off the top of the screen. A fixed, inset-zero root has nowhere to be scrolled to, which is what
+   makes the app a frame rather than a page that happens not to be scrollable. */
+html {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  /* The rubber band and the pull-to-refresh are the same gesture as a scroll this page does not have. */
+  overscroll-behavior: none;
+}
+
 html,
 body {
   height: 100%;
@@ -133,27 +147,35 @@ body {
   font-size: 16px;
   -webkit-font-smoothing: antialiased;
   /* No page-level scroll: every screen scrolls its own list or its own terminal, and two scrollers for one gesture is
-     the bug `terminal.ts` and `swipe.ts` both exist to avoid (ADR-0143, ADR-0153). */
+     the bug `viewport.ts` and `swipe.ts` both exist to avoid (ADR-0143, ADR-0153). */
   overflow: hidden;
 }
 
-/* A double tap on this surface is nothing, not a zoom (ADR-0161). `manipulation` is the one value that takes only that
-   gesture away: the page still pans and pinches, and the delay a browser holds a tap for in case a second one is coming
-   goes with it. It is on every element rather than on the root because a browser intersects the value down from the one
-   that was touched, and the list's scroller and the terminal's pane each own a gesture of their own — neither asks for
-   the zoom this takes away. */
+/* A pinch and a double tap on this surface are both nothing (ADR-0161). The app is a fixed frame and not a page to move
+   about inside: on the session screen a page zoom lands on a grid of cells the pty has already sized, and the pane and
+   the screen then disagree about how wide a cell is until the operator pinches back out. `pan-x pan-y` is the value that
+   keeps the two gestures this app is made of — a list that scrolls and a pane that scrolls — and drops the zoom's two.
+   The tap delay a browser holds a tap for in case a second one is coming goes with them.
+
+   It is on every element rather than on the root because `touch-action` is not inherited and a browser intersects the
+   value down from the element that was touched: the list's scroller and the terminal's pane each own a gesture of their
+   own, and a rule on the root alone is one each of them can be the end of. */
 * {
-  touch-action: manipulation;
+  touch-action: pan-x pan-y;
 }
 
 /* The shell: one column, the visible page's rectangle, with the device's own insets as its padding so neither the
    notch nor the home indicator sits over a row of text or a button.
 
-   `top` is the second number the pane writes. A phone's keyboard pans the visible page into the layout as well as
-   shrinking it, so a shell that followed only the height sat above the page an operator was looking at: the top of the
-   terminal slid under the status bar, and the bar's own glass showed it as a blur. The shell is offset by the pan
-   instead, so its box is the visible page — with `top` rather than a transform because nothing here may become the
-   containing block of a dialog, and with `100dvh` and a zero offset as the answer for a browser that cannot say. */
+   `top` is the second number, written by `viewport.ts`'s `follow` on every screen and by the pane before its fit. A
+   phone's keyboard pans the visible page into the layout as well as shrinking it, so a shell that followed only the
+   height sat above the page an operator was looking at: the top of the terminal slid under the status bar, and the bar's
+   own glass showed it as a blur. The shell is offset by the pan instead, so its box is the visible page — with `top`
+   rather than a transform because nothing here may become the containing block of a dialog, and with `100dvh` and a zero
+   offset as the answer for a browser that cannot say.
+
+   `overflow: hidden` makes the column a clipping box as well as a box: a row wider than the column is clipped rather
+   than a document wider than the screen, and the document is the one box with no scroll of its own (`html`). */
 #app {
   box-sizing: border-box;
   position: relative;
@@ -164,6 +186,7 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   min-height: 0;
 }
 
@@ -573,11 +596,21 @@ a:focus-visible {
 
 /* A native `<dialog>`: `showModal()` brings the focus trap, Escape and the top layer with no dependency, and these
    rules are the sheet — the design's bottom sheet, the width of the column, with the device's bottom inset as its
-   padding. `::backdrop` dims the screen behind it rather than hiding it: the sessions are still readable. */
+   padding. `::backdrop` dims the screen behind it rather than hiding it: the sessions are still readable.
+
+   **The sheet is the visible page's, not the layout viewport's.** A top-layer element is positioned against the layout
+   viewport and cannot inherit `#app`'s own `top` — a dialog's containing block is the viewport, and `#app` is not it —
+   so the two numbers are spent here a second time: `bottom` lifts the sheet's edge off the layout viewport's bottom by
+   the part of it the visible page does not cover, which is the keyboard's height when one is up. That is what keeps a
+   sheet's lower half — its Git URL, its *Add project* — out from behind the keyboard, where the browser's own scroll
+   into view put the page and could not get it back from. `max-height` is the visible page's height less the 2 rem of
+   gap the design leaves above a sheet, so a sheet that outgrows its content is bounded by the page it is drawn in
+   rather than by the screen behind the keyboard. */
 .sheet-dialog {
   box-sizing: border-box;
   position: fixed;
-  inset: auto 0 0;
+  inset: auto 0 auto 0;
+  bottom: calc(100dvh - var(--screen-visible-top, 0px) - var(--screen-visible-height, 100dvh));
   margin: 0 auto;
   width: 100%;
   max-width: var(--column);
@@ -591,6 +624,10 @@ a:focus-visible {
   color: var(--ink);
 }
 
+/* The dimming stays the layout viewport's, and that is deliberate: the visible page is always a sub-rectangle of it, so
+   the pixels an operator can see are dimmed either way and a second copy of the sheet's `bottom` would buy nothing. What
+   that lift buys is the sheet's own reach — a box whose content would otherwise sit behind the keyboard — and a backdrop
+   has no content to lose. */
 .sheet-dialog::backdrop {
   background: rgb(0 2 28 / 0.65);
 }
@@ -662,7 +699,13 @@ a:focus-visible {
 
 /* The new-project sheet's well: one line of text on the paper, the same 44 pixels and 10 radius a picker has, so a
    form of pickers and a form of typing are one control. The caret is the action's blue, and the placeholder is the
-   faintest ink — a word the field is not yet. */
+   faintest ink — a word the field is not yet.
+
+   **16 pixels, because below 16 is a zoom.** WebKit scrolls a focused field into view by zooming the page when the
+   field's text is under 16 px — and the zoom is the *page's*: the visible page becomes smaller than the layout viewport,
+   which is a page that can be panned and a shell drawn inside the wrong rectangle, long after the keyboard has gone. So
+   no control a finger can type into is under the threshold — this well's own copy included — and `index.html`'s viewport
+   meta carries `maximum-scale=1` as the second half of the same rule. */
 .well {
   box-sizing: border-box;
   width: 100%;
@@ -674,7 +717,7 @@ a:focus-visible {
   color: var(--ink);
   caret-color: var(--action);
   font-family: var(--ui);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 400;
 }
 
@@ -682,10 +725,11 @@ a:focus-visible {
   color: var(--ink-faint);
 }
 
-/* The address is a machine fact, read better in the mono face — a URL's own punctuation is what the eye is checking. */
+/* The address is a machine fact, read better in the mono face — a URL's own punctuation is what the eye is checking. Its
+   size is the well's: the mono face is the only thing this field changes, because the 16-pixel threshold is a fact about
+   the keyboard and not about the type. */
 .well-address {
   font-family: var(--mono);
-  font-size: 13px;
 }
 
 /* A refused field: the well turns the danger ink and the sentence that says why sits under it, where the field it is
@@ -756,7 +800,8 @@ select {
   background-position: right 12px center;
   color: var(--ink);
   font-family: var(--ui);
-  font-size: 15px;
+  /* The well's 16 pixels, for the well's reason: a picker under the threshold is a page WebKit zooms into. */
+  font-size: 16px;
   font-weight: 400;
 }
 

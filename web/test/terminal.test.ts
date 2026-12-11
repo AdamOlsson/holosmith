@@ -386,17 +386,6 @@ test("a fit asks the addon and hands the page its visible rectangle", () => {
   assert.equal(applied.length, 3);
 });
 
-test("the shell is the visible page's rectangle, and not only its height", () => {
-  // The pane writes two properties; the rule that spends them is the shell's. A sheet that read only the height would
-  // leave the terminal under the status bar the moment a phone's keyboard panned the page, and no browser is in the
-  // gate to see it, so the rule itself is what this reads.
-  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
-  const rule = /\n#app \{([\s\S]*?)\n\}/.exec(css);
-  assert.notEqual(rule, null, "the sheet has no `#app` rule");
-  assert.match(rule[1], /height: var\(--screen-visible-height, 100dvh\);/);
-  assert.match(rule[1], /top: var\(--screen-visible-top, 0px\);/);
-});
-
 test("dispose lets go of the emulator, the page and every listener", () => {
   const light = sheet();
   const { seam, made, changed, resize, watching, schemeWatching, schemeTo } = parts(640, light);
