@@ -23,9 +23,11 @@
 //!    10 step 6: "sessions that were live before the drain return to `idle` on startup").
 //! 2. **The names no row owns.** A container `s_<id>` is removed unless `<id>` is a `deleting` row (every
 //!    other container is stale or about to be replaced, and a stranded pi must stop before a new one starts
-//!    on the same worktree); an `agents_<id>` network and a `.worktrees/<id>` directory are removed only when
-//!    **no row** has that id. **Never a branch, never a ref** (ADR-0052): the worktree's directory and
-//!    its registration go, the branch and `refs/holosmith/wip/<id>` stay.
+//!    on the same worktree); an `agents_<id>` network, a `<data>/sessions/<id>` directory and a
+//!    `.worktrees/<id>` directory are removed only when **no row** has that id, and a
+//!    `refs/holosmith/wip/<id>` ref with no row goes with them. **Never a branch**: a branch is the work, and a
+//!    branch with no row is one an operator may still merge — but a directory and a ref nothing can name are
+//!    artifacts a delete failed to reach, and a delete takes every one of them.
 //! 3. **The restarts.** After the sweep, so no new container races a stale one.
 //!
 //! The pass is awaited **before the listener answers anything and before either policy starts** (`serve`
@@ -55,7 +57,7 @@ use crate::provisioner::Provisioner;
 use crate::runtime::Backend;
 use crate::sessions::state::{Transitioner, Trigger};
 use crate::sessions::{Session, Status};
-use crate::worktree::{self, Retained, WORKTREES, Worktree};
+use crate::worktree::{self, WORKTREES, Worktree};
 
 /// The reason a row that was `running` carries after the restart (spec item 8).
 ///
@@ -185,13 +187,97 @@ pub fn orphan_worktrees(projects_root: &Path, rows: &[Session]) -> Vec<String> {
     orphans
 }
 
-/// What one pass over the projects root removed.
+/// What one pass over the machine removed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Swept {
-    /// The directories that are gone, in the order they were taken.
+    /// The names that are gone, in the order they were taken: paths, and refs spelled as paths of their repository
+    /// joined with the ref's name.
     pub directories: Vec<PathBuf>,
-    /// The directories that could not be taken, with git's or the filesystem's sentence.
+    /// The names that could not be taken, with git's or the filesystem's sentence. A session directory the daemon
+    /// made as root is one of these: the boot logs it and carries on.
     pub failures: Vec<(PathBuf, String)>,
+}
+
+/// The session directories **no row** has, under `<data>/sessions`.
+///
+/// The naming rule is the row's and the reader is the directory listing, for [`orphan_worktrees`]'s reason: a
+/// directory the build cannot name is not the build's, and a directory whose row is gone is one a delete did not
+/// finish.
+pub fn orphan_session_dirs(data_root: &Path, rows: &[Session]) -> Vec<String> {
+    let root = data_root.join(crate::exit::SESSIONS);
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut orphans: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| crate::sessions::is_id(name) && status_of(rows, name).is_none())
+        .collect();
+    orphans.sort();
+    orphans
+}
+
+/// Remove the session directories no row owns.
+///
+/// A directory that cannot be removed is a **failure** and not a refused boot: the daemon can make a missing bind
+/// source as root, so a session directory nobody can delete is a shape this pass has to survive — it logs the
+/// sentence and the next boot tries again.
+pub fn sweep_session_dirs(data_root: &Path, orphans: &[String]) -> Swept {
+    let mut swept = Swept::default();
+    for id in orphans {
+        let directory = crate::exit::session_dir(data_root, id);
+        if !directory.exists() {
+            continue;
+        }
+        match std::fs::remove_dir_all(&directory) {
+            Ok(()) => swept.directories.push(directory),
+            Err(error) => swept.failures.push((directory, error.to_string())),
+        }
+    }
+    swept
+}
+
+/// The WIP refs **no row** has, project by project: the repository each lives in and the id it names.
+///
+/// A project directory git cannot read is skipped rather than reported, for [`sweep_worktrees`]'s reason.
+pub fn orphan_wip_refs(projects_root: &Path, rows: &[Session]) -> Vec<(PathBuf, String)> {
+    let Ok(entries) = std::fs::read_dir(projects_root) else {
+        return Vec::new();
+    };
+    let mut orphans: Vec<(PathBuf, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let project = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) || !project.join(".git").exists() {
+            continue;
+        }
+        let Ok(ids) = worktree::wip_ids(&project) else {
+            continue;
+        };
+        for id in ids {
+            if status_of(rows, &id).is_none() {
+                orphans.push((project.clone(), id));
+            }
+        }
+    }
+    orphans.sort();
+    orphans
+}
+
+/// Remove the WIP refs no row owns.
+///
+/// A ref git could not take is a failure with its sentence, like a directory that would not go.
+pub fn sweep_wip_refs(refs: &[(PathBuf, String)]) -> Swept {
+    let mut swept = Swept::default();
+    for (repository, id) in refs {
+        let named = repository.join(worktree::WIP_PREFIX).join(id);
+        match worktree::drop_wip(repository, id) {
+            Ok(true) => swept.directories.push(named),
+            Ok(false) => {}
+            Err(error) => swept.failures.push((named, error.to_string())),
+        }
+    }
+    swept
 }
 
 /// Remove the worktree directories no row owns, and **never a branch or a ref** (ADR-0052).
@@ -199,8 +285,8 @@ pub struct Swept {
 /// Two shapes, because the repository is what decides which one applies:
 ///
 /// - **registered**: git has an administrative entry for the path, so `worktree remove --force` takes both the
-///   directory and the entry. [`Worktree::remove`] is told [`Retained::Unknown`], which keeps the branch —
-///   "cannot tell" must never mean "delete", and the same is true of "there is no row to ask".
+///   directory and the entry with [`Worktree::unregister`], and the branch stays: a branch is the work, and one
+///   whose row is gone is still a branch an operator may merge.
 /// - **unregistered**: nothing registered it, so nothing needs cleaning up but the files. A crashed start can
 ///   leave the directory before git ever heard of it.
 ///
@@ -236,7 +322,7 @@ pub fn sweep_worktrees(projects_root: &Path, orphans: &[String]) -> Swept {
                     continue;
                 };
                 let worktree = Worktree::of(projects_root, name, &id);
-                match worktree.remove(&Retained::Unknown) {
+                match worktree.unregister() {
                     Ok(()) => swept.directories.push(worktree.path),
                     Err(error) => swept.failures.push((worktree.path, error.to_string())),
                 }
@@ -295,6 +381,8 @@ pub struct Reconciler {
     backend: Backends,
     docker: Docker,
     projects_root: PathBuf,
+    /// `<data>`: `<data>/sessions/<id>` is a delete's to remove, and a directory no row owns is this pass's.
+    data_root: PathBuf,
     /// `container_prefix` + `s_`: the prefix this run's own containers carry, and the prefix its sweep
     /// strips. Composed once here, because the two halves must be the same string — a sweep that listed with one and
     /// stripped with another would either miss its own leftovers or take somebody else's container.
@@ -332,6 +420,7 @@ impl Reconciler {
             backend,
             docker: Docker::new(config.docker_host.clone()),
             projects_root: config.projects_root.clone(),
+            data_root: config.data_root.clone(),
             container_prefix,
             network_prefix,
             kind,
@@ -399,7 +488,8 @@ impl Reconciler {
         }
     }
 
-    /// Remove what no row owns: containers, then networks, then worktree directories.
+    /// Remove what no row owns: containers, then networks, then worktree directories, then session directories,
+    /// then WIP refs.
     async fn sweep(&self, rows: &[Session]) {
         let containers = match self.docker.container_names(&self.container_prefix, BOUND) {
             Ok(names) => containers_to_remove(rows, &names, &self.container_prefix),
@@ -453,34 +543,65 @@ impl Reconciler {
                 );
             }
         }
-        let orphans = orphan_worktrees(&self.projects_root, rows);
-        if orphans.is_empty() {
-            return;
-        }
-        let root = self.projects_root.clone();
-        let swept = tokio::task::spawn_blocking(move || sweep_worktrees(&root, &orphans)).await;
-        match swept {
-            Ok(swept) => {
-                for directory in swept.directories {
+        let projects = self.projects_root.clone();
+        let data = self.data_root.clone();
+        let rows = rows.to_vec();
+        let swept = tokio::task::spawn_blocking(move || {
+            let mut swept = Swept::default();
+            let worktrees = orphan_worktrees(&projects, &rows);
+            if !worktrees.is_empty() {
+                let taken = sweep_worktrees(&projects, &worktrees);
+                for directory in taken.directories {
                     tracing::info!(
                         target: "holosmith::reconcile",
                         directory = %directory.display(),
                         "removed a worktree directory no session row owns, and kept its branch"
                     );
                 }
-                for (directory, sentence) in swept.failures {
-                    tracing::warn!(
+                swept.failures.extend(taken.failures);
+            }
+            let refs = orphan_wip_refs(&projects, &rows);
+            if !refs.is_empty() {
+                let taken = sweep_wip_refs(&refs);
+                for name in taken.directories {
+                    tracing::info!(
+                        target: "holosmith::reconcile",
+                        reference = %name.display(),
+                        "removed a WIP ref no session row owns"
+                    );
+                }
+                swept.failures.extend(taken.failures);
+            }
+            let sessions = orphan_session_dirs(&data, &rows);
+            if !sessions.is_empty() {
+                let taken = sweep_session_dirs(&data, &sessions);
+                for directory in taken.directories {
+                    tracing::info!(
                         target: "holosmith::reconcile",
                         directory = %directory.display(),
+                        "removed a session directory no session row owns, and its record is archive-only"
+                    );
+                }
+                swept.failures.extend(taken.failures);
+            }
+            swept
+        })
+        .await;
+        match swept {
+            Ok(swept) => {
+                for (path, sentence) in swept.failures {
+                    tracing::warn!(
+                        target: "holosmith::reconcile",
+                        path = %path.display(),
                         sentence = %sentence,
-                        "a worktree directory no row owns could not be removed"
+                        "a name no session row owns could not be removed; the next boot tries again"
                     );
                 }
             }
             Err(error) => tracing::warn!(
                 target: "holosmith::reconcile",
                 %error,
-                "the worktree sweep did not finish"
+                "the sweep did not finish"
             ),
         }
     }

@@ -217,10 +217,15 @@ async fn a_create_at_the_cap_stops_the_idle_session_and_takes_its_slot() {
         lifecycle(&stub, &first).contains(&Call::Stop)
     })
     .await;
-    assert_eq!(lifecycle(&stub, &first), [Call::Snapshot, Call::Stop]);
+    assert_eq!(lifecycle(&stub, &first), [Call::Stop]);
     assert_eq!(lifecycle(&stub, &second), []);
+    // The victim's own settle may land after the eviction's transition and be committed in the same tick, so the
+    // wait is for the transition itself rather than for "the log grew": two events in one batch is a fact about the
+    // writer, and the assertion below is about the eviction's own line.
     wait_until("the eviction's event is committed", || {
-        events(&state, &first).len() > before.len()
+        events(&state, &first)
+            .last()
+            .is_some_and(|(_, _, payload)| payload["to"] == "stopped")
     })
     .await;
     let after = events(&state, &first);
@@ -366,7 +371,7 @@ async fn a_resume_at_the_cap_stops_the_least_recently_active_idle_session() {
         lifecycle(&stub, &newer).contains(&Call::Stop)
     })
     .await;
-    assert_eq!(lifecycle(&stub, &newer), [Call::Snapshot, Call::Stop]);
+    assert_eq!(lifecycle(&stub, &newer), [Call::Stop]);
     assert_eq!(lifecycle(&stub, &older), []);
     // And the target is live with the slot the victim gave up, so the machine is at the cap and not over it.
     wait_status(&state, &stopped, Status::Idle).await;

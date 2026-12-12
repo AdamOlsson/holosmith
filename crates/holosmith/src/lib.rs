@@ -11,6 +11,7 @@
 pub const VERSION: &str = env!("HOLOSMITH_VERSION");
 
 pub mod agent;
+pub mod archive;
 pub mod backend;
 pub mod backup;
 pub mod builder;
@@ -65,7 +66,6 @@ pub mod schema;
 pub mod selftest;
 pub mod serve;
 pub mod sessions;
-pub mod snapshot;
 mod sql;
 pub mod status;
 pub mod stop;

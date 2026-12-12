@@ -121,14 +121,26 @@ pub const GIT_CONFIG_FILE: &str = "gitconfig";
 /// pi-home composes and no other module spells.
 pub const GIT_CONFIG_ENV: &str = "GIT_CONFIG_GLOBAL";
 
-/// What [`GIT_CONFIG_FILE`] holds: one `[user]` section, from [`crate::snapshot::IDENTITY`].
+/// The author pair this build gives every commit: a session's own, a merge's, and the identity a container's
+/// terminal commits with.
 ///
-/// The pair a **WIP snapshot** and a **Merge** commit already carry, so a session's history and the snapshots
-/// beside it name one author. It is not a credential: `user.name` and `user.email` are two strings every `git log`
+/// One constant because one build stamps one author: [`git_config`] writes it for every git process in a session's
+/// container ([`GIT_CONFIG_FILE`]), and [`crate::merge`] passes it as `-c user.name=… -c user.email=…` on the commit
+/// it makes, so a session's history and the merge that lands it name the same author (ADR-0103). It is not a
+/// credential: `user.name` and `user.email` are two strings every `git log` prints.
+pub const IDENTITY: [(&str, &str); 2] = [
+    ("user.name", "holosmith"),
+    ("user.email", "holosmith@localhost"),
+];
+
+/// What [`GIT_CONFIG_FILE`] holds: one `[user]` section, from [`IDENTITY`].
+///
+/// The pair a **Merge** commit already carries, so a session's history and the commit that lands it name one
+/// author. It is not a credential: `user.name` and `user.email` are two strings every `git log`
 /// prints, and this file holds those two and nothing else (ADR-0103).
 pub fn git_config() -> String {
     let mut text = String::from("[user]\n");
-    for (key, value) in crate::snapshot::IDENTITY {
+    for (key, value) in IDENTITY {
         let name = key.strip_prefix("user.").unwrap_or(key);
         text.push_str(&format!("\t{name} = {value}\n"));
     }

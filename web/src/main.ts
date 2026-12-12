@@ -21,9 +21,11 @@
 import {
   CLOSE_LABEL,
   DEFAULT_THINKING,
+  COMMITS_TITLE,
+  DELETE_COMMITS_LABEL,
   DELETE_LABEL,
   DELETE_TITLE,
-  FORCED_DELETE_LABEL,
+  DELETED_NOTICE,
   HOME_PATH,
   KEEP_LABEL,
   LIVE_STATES,
@@ -50,8 +52,8 @@ import {
   createFailure,
   createOffered,
   createTargets,
+  commitsQuestion,
   deleteQuestion,
-  deletedNotice,
   deleteSessionLabel,
   diffPath,
   dotIndex,
@@ -85,10 +87,8 @@ import {
   STREAM_LOST,
   targetOptions,
   streamPath,
-  unsavedWorkNotice,
   uptimeText,
   type Changes,
-  type Kept,
   type Merged,
   type Published,
   type ResumeFailure,
@@ -1047,16 +1047,16 @@ function textWell(name: string, id: string, placeholder: string, extra: string):
 
 // ---- the delete sheet --------------------------------------------------------------------------
 
-// The delete sheet's three buttons, so the two presses that send a request hand `sendDelete` the same set it enables
-// and disables: the third is hidden until a refusal reveals it.
-type DeleteButtons = { yes: HTMLButtonElement; keep: HTMLButtonElement; anyway: HTMLButtonElement };
+// The delete sheet's two buttons, so the presses that send a request hand `sendDelete` the same set it disables.
+type DeleteButtons = { yes: HTMLButtonElement; keep: HTMLButtonElement };
 
 // One row's click: the design's confirmation, over a dimmed list. Nothing is requested until *Delete session*, and
 // *Keep session*, Escape or a tap on the backdrop leave the session exactly as it was.
 //
-// The third button is the refusal's answer: a delete the machine refuses for uncommitted work draws its own sentence
-// in the sheet and reveals *Delete anyway*, which is the same request with `?force=true` (ADR-0164). It is hidden
-// until then, because a button that discards work must not be the one a thumb finds first.
+// **The second dialog is a read, not a guess.** *Delete session* asks `GET …/commits` first and keeps both buttons
+// disabled until the answer lands, so a fast thumb cannot press past it; `ahead > 0` opens the second confirmation,
+// and zero sends the request. There is no second confirmation for uncommitted work: the first sentence says the
+// worktree goes and what it holds goes with it.
 function openDeleteSheet(row: HTMLLIElement): void {
   const id = row.dataset.session;
   const host = row.dataset.host;
@@ -1076,14 +1076,10 @@ function openDeleteSheet(row: HTMLLIElement): void {
   const keep = make("button", "button button-secondary");
   keep.type = "button";
   keep.textContent = KEEP_LABEL;
-  const anyway = make("button", "button button-secondary");
-  anyway.type = "button";
-  anyway.textContent = FORCED_DELETE_LABEL;
-  anyway.hidden = true;
   const notice = make("p", "error");
   notice.hidden = true;
 
-  actions.append(yes, keep, anyway);
+  actions.append(yes, keep);
   dialog.append(
     make("div", "sheet-handle"),
     make("h2", "sheet-title", DELETE_TITLE),
@@ -1096,10 +1092,88 @@ function openDeleteSheet(row: HTMLLIElement): void {
     dialog.close();
   });
   yes.addEventListener("click", () => {
-    void sendDelete(row, host, id, { yes, keep, anyway }, notice, dialog, false);
+    void confirmDelete(row, host, id, { yes, keep }, notice, dialog);
   });
-  anyway.addEventListener("click", () => {
-    void sendDelete(row, host, id, { yes, keep, anyway }, notice, dialog, true);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) {
+      dialog.close();
+    }
+  });
+  dismissOnClose(dialog);
+
+  document.body.append(dialog);
+  dialog.showModal();
+  keep.focus();
+}
+
+// The first sheet's press: one cheap read, then either the second dialog or the request.
+//
+// *Delete session* stays disabled from the press to the answer, which is what makes the second dialog unskippable.
+// A read that fails is not a refusal and not a reason to keep a session: it answers zero, the log says why, and the
+// delete goes — a repository the machine cannot read is one of the things a delete must not be blocked by.
+async function confirmDelete(
+  row: HTMLLIElement,
+  host: string,
+  id: string,
+  buttons: DeleteButtons,
+  notice: HTMLElement,
+  dialog: HTMLDialogElement,
+): Promise<void> {
+  buttons.yes.disabled = true;
+  buttons.keep.disabled = true;
+  notice.hidden = true;
+  const counted = await getJson<{ ahead: number }>(sessionActionPath(host, id, "commits"));
+  if (!counted.ok) {
+    // The read's failure is the page's to report: a delete that cannot tell how many commits there are still
+    // proceeds, and the sentence says the count is unknown rather than zero.
+    notice.textContent = sheetFailure(counted.code, counted.message);
+    notice.hidden = false;
+  }
+  buttons.yes.disabled = false;
+  buttons.keep.disabled = false;
+  const ahead = counted.ok ? counted.value.ahead : 0;
+  if (ahead > 0) {
+    dialog.close();
+    openCommitsSheet(row, host, id, ahead);
+    return;
+  }
+  await sendDelete(row, host, id, buttons, notice, dialog);
+}
+
+// The second confirmation: the commits the branch holds that its base does not, and the two answers.
+//
+// A dialog of its own rather than a step inside the first, because the operator is being asked a different question —
+// not "delete this session" but "delete these commits" — and two questions in one sheet is how the second one gets
+// answered by a thumb that meant the first.
+function openCommitsSheet(row: HTMLLIElement, host: string, id: string, ahead: number): void {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.id = "delete-commits-dialog";
+  const actions = make("div", "sheet-body");
+
+  const yes = make("button", "button button-danger");
+  yes.type = "button";
+  yes.append(glyphOf(TRASH, 15, 16), make("span", "", DELETE_COMMITS_LABEL));
+  const keep = make("button", "button button-secondary");
+  keep.type = "button";
+  keep.textContent = KEEP_LABEL;
+  const notice = make("p", "error");
+  notice.hidden = true;
+
+  actions.append(yes, keep);
+  dialog.append(
+    make("div", "sheet-handle"),
+    make("h2", "sheet-title", COMMITS_TITLE),
+    make("p", "sheet-sentence", commitsQuestion(ahead)),
+    actions,
+    notice,
+  );
+
+  keep.addEventListener("click", () => {
+    dialog.close();
+  });
+  yes.addEventListener("click", () => {
+    void sendDelete(row, host, id, { yes, keep }, notice, dialog);
   });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
@@ -1114,11 +1188,8 @@ function openDeleteSheet(row: HTMLLIElement): void {
 }
 
 // One DELETE, with the two headers every mutating request carries (the guard reads the content type as well). The
-// 202's body is the row plus `kept`; a refusal is ADR-0008's envelope, and its words are the sheet's notice.
-//
-// `force` is the operator's second answer rather than a first guess, so it is the *Delete anyway* press's argument and
-// the only place the query is spelled: the first press sends none, the machine refuses, and the button that appears is
-// the request with `?force=true` (ADR-0164).
+// 202's body is the row; a refusal is ADR-0008's envelope, and its words are the sheet's notice. There is no query:
+// a delete has nothing for a caller to say beyond "this one", and nothing that can refuse it for the work it takes.
 async function sendDelete(
   row: HTMLLIElement,
   host: string,
@@ -1126,54 +1197,41 @@ async function sendDelete(
   buttons: DeleteButtons,
   notice: HTMLElement,
   dialog: HTMLDialogElement,
-  force: boolean,
 ): Promise<void> {
-  for (const button of [buttons.yes, buttons.keep, buttons.anyway]) {
+  for (const button of [buttons.yes, buttons.keep]) {
     button.disabled = true;
   }
   notice.hidden = true;
   try {
-    const path = force ? `${sessionPath(host, id)}?force=true` : sessionPath(host, id);
-    const response = await fetch(path, {
+    const response = await fetch(sessionPath(host, id), {
       method: "DELETE",
       headers: { "content-type": "application/json", "x-holosmith-client": "1" },
     });
-    const body = (await response.json()) as Partial<Session> &
-      Partial<ErrorEnvelope> & { kept?: Kept | null };
+    const body = (await response.json()) as Partial<Session> & Partial<ErrorEnvelope>;
     if (!response.ok) {
-      // One refusal is the sheet's own: `409 unsaved_work` carries an envelope whose message names the snapshot's
-      // cause and then the `?force=true` the button beside it sends, so the notice keeps the cause alone
-      // (`unsavedWorkNotice`) and the button appears. Every other refusal is the pair `sheetFailure` prints
-      // everywhere else.
-      const code = body.code ?? null;
-      const message = body.message ?? "the delete did not answer";
-      if (code === "unsaved_work") {
-        notice.textContent = unsavedWorkNotice(message);
-        buttons.anyway.hidden = false;
-      } else {
-        notice.textContent = sheetFailure(code, message);
-      }
+      notice.textContent = sheetFailure(body.code ?? null, body.message ?? "the delete did not answer");
       notice.hidden = false;
       return;
     }
     // Accepted: the row is `deleting`, so its stream closes with the state (`deleting` is not live), its trash goes
-    // with it, and the answer's `kept` is what the row says under its facts. The list is **not** re-read — the page
-    // holds no state of its own, and the next visit to the list is the honest way to see a finished teardown's row gone.
+    // with it, and the row says what a delete kept — its record, and nothing else. The list is **not** re-read — the
+    // page holds no state of its own, and the next visit to the list is the honest way to see a finished teardown's
+    // row gone.
     patchRowState(row, "deleting");
     syncStream(row, "deleting");
-    showRowNotice(row, deletedNotice(body.kept ?? null));
+    showRowNotice(row, DELETED_NOTICE);
     dialog.close();
   } catch (failure) {
     notice.textContent = `unreachable: ${String(failure)}`;
     notice.hidden = false;
   } finally {
-    for (const button of [buttons.yes, buttons.keep, buttons.anyway]) {
+    for (const button of [buttons.yes, buttons.keep]) {
       button.disabled = false;
     }
   }
 }
 
-// A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal.
+// A row's own sentence, under its facts: a delete's `DELETED_NOTICE`, and a resume's refusal.
 // The row is the sentence's home because the row is what stays until the next read (ADR-0133 D4).
 function showRowNotice(row: HTMLLIElement, text: string): void {
   const existing = row.querySelector<HTMLElement>(".row-notice");

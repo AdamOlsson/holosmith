@@ -394,6 +394,10 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
     // a failure — a project with no recipe runs the base image and one with an unbuilt recipe is built on its first
     // session — so they never refuse a boot (ADR-0123).
     findings.extend(project_images(config, machine, docker_ok, because));
+    // The record a delete keeps, after the projects: ten sessions a project and no other way to see them, so the
+    // line names the directory and what it costs. A fact and never a refusal — the corpus is prunable by hand and
+    // `serve` does not care about it.
+    findings.push(archive(config));
     if depth == Depth::Full {
         // `openssl` is the first `--full` question, and it is **not** asked by `--quick`: `--quick` is the unit's
         // `ExecStartPre` (item 10 §5), and a machine whose `holosmith proxy key` cannot run must still boot.
@@ -433,6 +437,61 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
         findings.push(linear(config));
     }
     Report { depth, findings }
+}
+
+/// How much disk the sessions' record holds, named once so a corpus nothing else reads is not invisible disk.
+///
+/// A `Pass` in both depths: the archive is not a requirement (`serve` never reads it), and a project with none is a
+/// machine where nothing has been deleted yet. One line for the whole archive rather than one per project, because
+/// the number an operator acts on is the total.
+fn archive(config: &Config) -> Finding {
+    let root = crate::archive::root(&config.data_root);
+    let sizes = crate::archive::sizes(&config.data_root);
+    if sizes.is_empty() {
+        return Finding::pass(
+            Check::Archive,
+            format!(
+                "there is no archived session record at {} yet; a delete keeps one session.log and pi's transcript \
+                 per session, ten per project",
+                root.display()
+            ),
+        );
+    }
+    let total: u64 = sizes.iter().map(|(_, bytes)| *bytes).sum();
+    let projects: Vec<String> = sizes
+        .iter()
+        .map(|(project, bytes)| format!("{project} {}", bytes_amount(*bytes)))
+        .collect();
+    Finding::pass(
+        Check::Archive,
+        format!(
+            "{} holds {} in {} ({}); the ten most recent sessions of each project are kept and the rest pruned",
+            root.display(),
+            bytes_amount(total),
+            if projects.len() == 1 {
+                "one project".to_string()
+            } else {
+                format!("{} projects", projects.len())
+            },
+            projects.join(", ")
+        ),
+    )
+}
+
+/// A byte count as a person reads it: whole units, one decimal at most, because a `doctor` line is a sentence.
+fn bytes_amount(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    if bytes >= GIB {
+        format!("{:.1} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{} KiB", bytes / KIB)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// Whether `openssl` runs, which `holosmith proxy key` needs: the artifact is static and has no TLS stack, so the

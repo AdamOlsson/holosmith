@@ -3,7 +3,7 @@
 //! order together with the machine's network default (ADR-0017); `GET /api/sessions/{id}`
 //! answers one row, which is what the session screen opens with;
 //! `POST /api/sessions/{id}/resume` brings a stopped (or failed) session back through the provisioner
-//! and `DELETE /api/sessions/{id}` removes a session once its uncommitted work is safe.
+//! and `DELETE /api/sessions/{id}` removes a session and everything it owns.
 //!
 //! There is no prompt, abort or steer: typing reaches a session through its terminal's one WebSocket
 //! (ADR-0138), and the turn the server used to run has no producer (ADR-0147).
@@ -19,14 +19,12 @@ use std::sync::PoisonError;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::RawQuery;
 use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::backend::{BackendError, SessionBackend};
 use crate::backup::Backups;
 use crate::clock;
 use crate::http::app::AppState;
@@ -35,7 +33,7 @@ use crate::key;
 use crate::sessions::activity;
 use crate::sessions::state::{StateError, Trigger};
 use crate::sessions::{NewSession, RepoError, Session, Status};
-use crate::worktree::{Refusal, Retained};
+use crate::worktree::{Refusal, Worktree};
 
 /// The header a create's idempotency key travels in.
 const KEY_HEADER: &str = "idempotency-key";
@@ -861,48 +859,39 @@ fn live_at_cap(state: &AppState) -> Result<bool, ApiError> {
 
 /// Answer `DELETE /api/sessions/{id}`: 202 and the row, now `deleting`, or ADR-0008's envelope.
 ///
-/// The query's `force` and [`deletion`], which is the flow itself: the merge's `delete_session` runs the same
-/// half with `force` false and the fact that it has just landed the branch (spec item 12's rule 5).
-pub async fn delete(state: &AppState, id: &str, query: RawQuery) -> Response {
-    // Read before anything else, so a typo in the query cannot delete work it was not forced to.
-    let force = force_requested(query.0.as_deref());
-    match deletion(state, id, force, None).await {
-        Ok(answer) => (StatusCode::ACCEPTED, Json(answer)).into_response(),
+/// The request carries nothing: no query, no flag and no body. A delete is never refused, so there is nothing for a
+/// caller to say beyond "this one", and a `?force=true` that stopped being read is a query the API no longer has.
+pub async fn delete(state: &AppState, id: &str) -> Response {
+    match deletion(state, id).await {
+        Ok(row) => (StatusCode::ACCEPTED, Json(row)).into_response(),
         Err(error) => error.into_response(),
     }
 }
 
-/// The delete flow's request half, in four steps, and the order is the decision (ADR-0023):
+/// The delete flow's request half, in three steps, and the order is the decision (ADR-0023):
 ///
 /// 1. **The row** (`not_found`), and whether it is already `deleting`. A repeat request for a row in
 ///    that state answers 202 and re-runs the removal, which is how a removal that failed half way is
 ///    retried; a request after the row is gone is `not_found`. Both are deterministic on the row a
 ///    client can see.
-/// 2. **The snapshot**, which is why this endpoint can answer `409 unsaved_work` at all: the row is
-///    still as step 1 read it, so a refused snapshot leaves nothing half-done. `?force=true`
-///    forgives the failure but does not skip the attempt — spec item 9 says the snapshot runs before
-///    a delete, and a caller asking to force has already been told it fails. A session with no worktree
-///    at all is not a failure and needs neither (ADR-0164).
-/// 3. **The transition** (`any + delete → deleting`), the answer, and then the removal off the
+/// 2. **The transition** (`any + delete → deleting`), the answer, and then the removal off the
 ///    request's task. From here the client has a `deleting` row and the 202 never waits for a
 ///    `docker rm`.
+/// 3. **The archive and the teardown**, which are the background task's ([`crate::deleter`]).
+///
+/// **Nothing here can refuse a delete for the work it destroys.** The flow used to take a WIP snapshot first and
+/// answer `409 unsaved_work` when it failed; that is gone, and with it the question. A worktree that is not there, a
+/// worktree that is dirty, a branch with commits no target has and a repository git cannot read are all answers the
+/// teardown meets after this function has answered — with the archive's warn line and the removal's own log, never
+/// with a refusal. What the operator confirms in the app is the whole of the warning: the second dialog names the
+/// commits when there are any, and the first says the worktree goes.
 ///
 /// A delete has no turn to end first: nothing produces `running` any more (ADR-0147), and the agent's own
 /// work is on the terminal it is attached to.
 ///
 /// A `deleting` row is the one state no other request in this file accepts, so a delete cannot race a
 /// resume: that is refused with `409 session_deleting`.
-///
-/// **`landed`** is the one thing that changes the keep-rule's answer, and only for the merge's rule 5
-/// when it is `Some(commit)`, the request that is asking is the one that measured that commit and
-/// put it in a target, so a branch whose tip is still that commit is not kept — see [`retained_for`]. Every
-/// other caller passes `None`.
-pub(crate) async fn deletion(
-    state: &AppState,
-    id: &str,
-    force: bool,
-    landed: Option<&str>,
-) -> Result<DeleteAnswer, ApiError> {
+pub(crate) async fn deletion(state: &AppState, id: &str) -> Result<Session, ApiError> {
     let current = match one_locked(state, id) {
         Ok(Some(row)) => row,
         Ok(None) => return Err(ApiError::unknown_session()),
@@ -910,80 +899,37 @@ pub(crate) async fn deletion(
     };
     if current.status == Status::Deleting {
         // Already asked, not yet removed: answer the row the client can see and give the removal
-        // another run. No snapshot and no second event — the point of no return was crossed by the
-        // request that moved the row here.
-        let retained = retained_for(state, &current, landed).await;
-        state.deleter().spawn(current.clone(), retained.clone());
-        return Ok(DeleteAnswer::of(current, &retained));
+        // another run. No second event — the point of no return was crossed by the request that moved
+        // the row here.
+        state.deleter().spawn(current.clone());
+        return Ok(current);
     }
-    complete_deletion(state, current, Trigger::Delete, force, landed).await
+    complete_deletion(state, current, Trigger::Delete).await
 }
 
-/// The delete flow's **second half**, from a row nobody's turn is running to the spawned removal: the
-/// snapshot, the keep-rule, the transition into `deleting`, and the task.
+/// The delete flow's **second half**, from a row nobody's turn is running to the spawned removal: the transition
+/// into `deleting`, the answer, and the task.
 ///
-/// One function because there are two callers and they must not be two flows (spec item 15): the
-/// operator's request ([`deletion`]) and the stopped-session expiry's daily job ([`crate::expiry`]). Everything
-/// that makes a delete safe lives here — the snapshot before anything is removed, the keep-rules
-/// ([`retained_for`], ADR-0052/ADR-0065), the row's removal and its event log in one transaction
-/// ([`Deleter::remove`](crate::deleter::Deleter::remove)) and the closing of the session's streams — so a
-/// second implementation would be the same promises written twice, and the day they disagreed one of them would
-/// be wrong about somebody's work.
+/// One function because there are two callers and they must not be two flows (spec item 15): the operator's
+/// request ([`deletion`]) and the stopped-session expiry's daily job ([`crate::expiry`]). The removal itself —
+/// the archive, the key, the backend's resources, the row and its event log
+/// ([`Deleter::remove`](crate::deleter::Deleter::remove)) and the closing of the session's streams — is
+/// [`crate::deleter`]'s, so a second implementation would be the same promises written twice, and the day they
+/// disagreed one of them would be wrong.
 ///
 /// `trigger` is the only thing the two callers do not share, and it is the difference between a request and a
 /// policy: [`Trigger::Delete`] admits any row, while [`Trigger::Expire`] admits `stopped` only — so a row the operator resumed in the window
 /// is refused by the table rather than removed under them (ADR-0016, ADR-0070).
 ///
-/// The snapshot's failure is [`ApiError::unsaved_work`] for both: the request answers the `409` that names the
-/// cause and `?force=true`, and the job reads the code and treats it as "skip this row and ask again tomorrow".
-/// `force` is the request's query and is always `false` for the job: **a policy must not force**, because
-/// "discard the work" is a decision only an operator can make.
-///
-/// **A worktree that is not there is not that failure.** [`BackendError::NothingToSnapshot`] means the path holds no
-/// files, so a delete has nothing to discard and the flow carries on: a session whose provision never made a
-/// worktree, or whose worktree an operator removed, is a session one DELETE removes (ADR-0164).
+/// **A delete has no refusal of its own.** The only `Err` this can answer is the table's (a row that left the
+/// state the caller read it in) and a database failure; "the work could not be saved" is not among them, because
+/// nothing is saved.
 pub(crate) async fn complete_deletion(
     state: &AppState,
     current: Session,
     trigger: Trigger,
-    force: bool,
-    landed: Option<&str>,
-) -> Result<DeleteAnswer, ApiError> {
+) -> Result<Session, ApiError> {
     let id = current.id.as_str();
-    match state.backend.snapshot(&current).await {
-        Ok(()) => {}
-        Err(BackendError::NothingToSnapshot { detail }) => tracing::info!(
-            target: "holosmith::http::sessions",
-            session = id,
-            detail = %detail,
-            "the session has no worktree to snapshot, so the delete had nothing to save"
-        ),
-        Err(error) => {
-            if !force {
-                // Logged as well as answered: the sheet shows one sentence to the operator, and the machine's own
-                // record is what says which session's snapshot failed and why, for the operator who is not in front
-                // of the sheet (a promoted release's log, a refusal the merge route hit after landing).
-                tracing::warn!(
-                    target: "holosmith::http::sessions",
-                    session = id,
-                    %error,
-                    "the WIP snapshot refused the delete; the row is where the operator left it"
-                );
-                return Err(ApiError::unsaved_work(&error.to_string()));
-            }
-            // Forced: the operator asked for the work to go anyway. The failure is still the log's,
-            // because a snapshot that fails every time is a broken image rather than a decision.
-            tracing::warn!(
-                target: "holosmith::http::sessions",
-                session = id,
-                %error,
-                "deleting a session past a failed snapshot because the request forced it"
-            );
-        }
-    }
-    // *after* the snapshot, because the snapshot is what writes or removes the ref this answers
-    // about, and *before* the transition, so a refusal there leaves the row where the operator found it.
-    let retained = retained_for(state, &current, landed).await;
     apply_trigger(state, id, trigger, NOT_DELETABLE, trigger.as_str()).await?;
     // `deleting` now, and the removal runs off this task: the answer is the row as the table has
     // just written it, and the refetch only makes sure nothing about it is stale.
@@ -993,107 +939,77 @@ pub(crate) async fn complete_deletion(
     if let Ok(Some(row)) = one_locked(state, id) {
         deleting = row;
     }
-    state.deleter().spawn(deleting.clone(), retained.clone());
-    Ok(DeleteAnswer::of(deleting, &retained))
+    state.deleter().spawn(deleting.clone());
+    Ok(deleting)
 }
 
-/// The keep-rule's answer for `session`, or [`Retained::Unknown`] with the reason in the log.
+/// Answer `GET /api/sessions/{id}/commits`: `{"ahead": <n>}`, the count the delete sheet's second dialog reads.
 ///
-/// A keep-rule that cannot answer — a repository git cannot read, or a row with no `base_commit` — must not
-/// block a delete: the request's job is to remove a session, and the operator's next `DELETE` is the retry.
-/// It must not turn into a claim either, so the teardown keeps the branch (`Retained::Unknown`'s own rule)
-/// and the 202 carries `kept: null`.
+/// **One number, and not `GET …/changes`.** The sheet asks this before it enables *Delete session*, so it must be
+/// cheap and it must not refuse: `…/changes` runs `merge-tree`, the full diff and the file list, and every one of
+/// those can fail for a reason that has nothing to do with deleting (a target that moved, a checkout that is
+/// somewhere else). This route asks one question of one repository and answers it.
 ///
-/// **`landed`** is the merge's own fact handed through, and the rule that uses it is `worktree.rs`'s (,
-/// spec item 12's rule 5): a branch whose tip *is* the commit that request landed has nothing a target lacks, so
-/// it is not kept — and one that has moved since is the ordinary question's, because the merge never saw that
-/// commit (ADR-0065 D6). It overrides nothing here: the keep-rule lives in the module that already answers "is
-/// this branch in a target?", and a second answer in a handler is how two rules drift apart.
-async fn retained_for(state: &AppState, session: &Session, landed: Option<&str>) -> Retained {
-    match state
-        .backend
-        .retained(session, &state.config.merge.targets, landed)
-        .await
-    {
-        Ok(retained) => retained,
+/// `ahead` is `Worktree::ahead` — `git rev-list --count <base_commit>..agent/<id>` — so it counts every commit the
+/// branch has that its base does not, whatever a target holds: a branch whose work was landed elsewhere still counts,
+/// because "this session has N commits" is a true statement about the branch. The dialog is look-before-you-leap and
+/// not proof that work would be lost.
+///
+/// **Every way the question cannot be asked answers `0`.** No `base_commit` (a provision that never made a worktree)
+/// and no branch are not failures — a session with no branch has no commits of its own, and the answer is the same one
+/// a branch at its base gets — so they answer `0` and say nothing. A repository git cannot read, or a task that did not
+/// finish, answers `0` with one `warn` line, because those two are failures and the line is where a reader learns the
+/// difference. Zero is what the sheet reads as "no second dialog" either way: a delete is never refused, so a repository
+/// that cannot answer must not leave the sheet's button disabled for ever.
+pub async fn commits(state: &AppState, id: &str) -> Response {
+    let session = match one_locked(state, id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return ApiError::unknown_session().into_response(),
+        Err(error) => return error.into_response(),
+    };
+    let Some(base) = session.base_commit.clone() else {
+        return Json(Ahead { ahead: 0 }).into_response();
+    };
+    let worktree = Worktree::of(&state.config.projects_root, &session.project, &session.id);
+    let counted = tokio::task::spawn_blocking(move || {
+        // A branch that is not there has no commits of its own, and `ahead` would be a git failure rather than the
+        // zero that fact is.
+        let head = worktree.branch_head()?;
+        match head {
+            Some(_) => worktree.ahead(&base),
+            None => Ok(0),
+        }
+    })
+    .await;
+    let ahead = match counted {
+        Ok(Ok(ahead)) => ahead,
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "holosmith::http::sessions",
+                session = %session.id,
+                %error,
+                "the repository could not count the session's commits, so the delete sheet is told zero"
+            );
+            0
+        }
+        // A task that panicked has said nothing about the repository, and the sheet still needs an answer.
         Err(error) => {
             tracing::warn!(
                 target: "holosmith::http::sessions",
                 session = %session.id,
                 %error,
-                "the repository could not say what a delete should keep; the branch is kept and the answer claims nothing"
+                "counting the session's commits did not finish, so the delete sheet is told zero"
             );
-            Retained::Unknown
+            0
         }
-    }
+    };
+    Json(Ahead { ahead }).into_response()
 }
 
-/// The 202's body: the row's own keys, flattened, plus what the teardown leaves behind.
-///
-/// The row is the API's body everywhere (ADR-0038), so the delete's extra answer is additive rather than
-/// a wrapper: `Session`'s columns stay exactly where they were and `kept` is one more key. That is
-/// also why `kept` is a field of this struct rather than of `Session` — no other route has anything to say
-/// about it.
+/// The delete sheet's one fact: how many commits the session's branch has that its base does not.
 #[derive(Debug, Serialize)]
-pub(crate) struct DeleteAnswer {
-    #[serde(flatten)]
-    session: Session,
-    /// `null` when the keep-rule had no answer (an unreadable repository, a row with no base commit): a claim
-    /// nobody can make is worse than no claim.
-    kept: Option<Kept>,
-}
-
-impl DeleteAnswer {
-    fn of(session: Session, retained: &Retained) -> Self {
-        Self {
-            session,
-            kept: Kept::of(retained),
-        }
-    }
-}
-
-/// What a teardown leaves in the repository, as the 202 and the page spell it.
-///
-/// Three keys and explicit nulls, for the reason `session.status`'s payload states its nulls: a client
-/// should not have to tell "the answer is missing" from "nothing survived". `recovery` is the spec's
-/// command built once (`Retained::recovery`), so the page shows what the answer carried instead of
-/// spelling it a second time.
-#[derive(Debug, Serialize)]
-pub(crate) struct Kept {
-    branch: Option<String>,
-    wip: Option<String>,
-    recovery: Option<String>,
-}
-
-impl Kept {
-    fn of(retained: &Retained) -> Option<Self> {
-        match retained {
-            Retained::Known { branch, wip } => Some(Self {
-                branch: branch.clone(),
-                wip: wip.clone(),
-                recovery: retained.recovery(),
-            }),
-            Retained::Unknown => None,
-        }
-    }
-}
-
-/// Whether the request carried `force=true`.
-///
-/// Two routes read it: this session's `DELETE` and (since) the host registry's, whose row can also be removed
-/// over a refusal. One spelling of the query, because a second reader that accepted `?force=1` would make the same
-/// mistake mean two different things in one API.
-///
-/// The spec names one spelling, `?force=true`, and this accepts exactly that among the query's
-/// pairs. Everything else — no query, a bare `?force`, `?force=1`, `?force=TRUE`, a typo — is not
-/// force, so a mistake fails safe with the 409 rather than discarding uncommitted work. There is no
-/// error code for an unrecognised query in the spec, and inventing one would make a typo louder
-/// than the work it was about to destroy.
-pub(crate) fn force_requested(query: Option<&str>) -> bool {
-    query
-        .unwrap_or_default()
-        .split('&')
-        .any(|pair| pair == "force=true")
+pub(crate) struct Ahead {
+    ahead: u64,
 }
 
 #[cfg(test)]
@@ -1289,39 +1205,6 @@ mod tests {
         );
     }
 
-    /// a delete's only query is `force=true`, and everything else fails safe.
-    #[test]
-    fn force_is_the_literal_force_true_and_nothing_else() {
-        for query in [
-            "force=true",
-            "force=true&x=y",
-            "x=y&force=true",
-            // A repeated parameter is a client bug either way; one `force=true` among them is the
-            // caller saying it, which is what the matcher reads.
-            "force=true&force=false",
-        ] {
-            assert!(force_requested(Some(query)), "{query:?}");
-        }
-        // A typo must not delete uncommitted work: `?force`, `?force=1` and a case variant are all
-        // "not forced", so the answer is the 409 rather than the removal.
-        for query in [
-            None,
-            Some(""),
-            Some("force"),
-            Some("force="),
-            Some("force=false"),
-            Some("force=1"),
-            Some("force=TRUE"),
-            Some("Force=true"),
-            Some("FORCE=true"),
-            Some("force=truex"),
-            Some("notforce=true"),
-            Some("force=false&force=false"),
-        ] {
-            assert!(!force_requested(query), "{query:?}");
-        }
-    }
-
     #[test]
     fn the_response_is_the_row_plus_events() {
         let session = Session {
@@ -1386,72 +1269,5 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing or out of order in {json}"));
             at += found + needle.len();
         }
-    }
-
-    /// A row for the delete's answer, spelled once: the shape `DeleteAnswer` flattens.
-    fn a_row() -> Session {
-        Session {
-            id: "0123456789abcdef".to_string(),
-            project: "holosmith".to_string(),
-            model: "claude-sonnet-4.5".to_string(),
-            thinking: "high".to_string(),
-            worktree: String::new(),
-            base_commit: None,
-            status: Status::Deleting,
-            status_reason: None,
-            status_fetch: None,
-            client_key: None,
-            network: false,
-            created_at: 1_760_000_000,
-            last_active_at: 1_760_000_000,
-            stopped_at: None,
-            usage_in: 0,
-            usage_out: 0,
-        }
-    }
-
-    #[test]
-    fn the_delete_answer_is_the_row_plus_what_the_teardown_keeps() {
-        // the 202: the keys a client already reads, plus one. The three shapes are all pinned
-        // here because the difference between them is the point — three nulls is "nothing survived", and
-        // `kept: null` is "the repository could not answer", which is not the same thing to say.
-        let nothing = serde_json::to_value(DeleteAnswer::of(a_row(), &Retained::nothing()))
-            .expect("the delete's answer serialises");
-        let object = nothing.as_object().expect("the answer is an object");
-        assert_eq!(
-            object.len(),
-            17,
-            "the answer is the row's columns plus `kept`: {nothing}"
-        );
-        assert_eq!(
-            object["kept"],
-            serde_json::json!({"branch": null, "wip": null, "recovery": null}),
-            "nothing kept is three explicit nulls: {nothing}"
-        );
-        // The row's own keys are siblings of `kept`, not children of it: the body is not a wrapper.
-        assert_eq!(object["id"].as_str(), Some("0123456789abcdef"));
-        assert_eq!(object["status"].as_str(), Some("deleting"));
-
-        let unknown = serde_json::to_value(DeleteAnswer::of(a_row(), &Retained::Unknown))
-            .expect("the delete's answer serialises");
-        assert_eq!(
-            unknown["kept"],
-            Value::Null,
-            "a repository that could not answer claims nothing: {unknown}"
-        );
-
-        let reference = crate::snapshot::reference("0123456789abcdef");
-        let kept = Retained::Known {
-            branch: Some("agent/0123456789abcdef".to_string()),
-            wip: Some(reference.clone()),
-        };
-        let both = serde_json::to_value(DeleteAnswer::of(a_row(), &kept)).expect("it serialises");
-        assert_eq!(both["kept"]["branch"], "agent/0123456789abcdef", "{both}");
-        assert_eq!(both["kept"]["wip"], reference, "{both}");
-        assert_eq!(
-            both["kept"]["recovery"],
-            format!("git branch rescue {reference}"),
-            "the command is the spec's, with this session's id: {both}"
-        );
     }
 }

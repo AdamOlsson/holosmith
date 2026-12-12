@@ -224,7 +224,7 @@ with the replay command the class's actor can actually run, the tree's for a `sa
 `daemon` or `network` one
 tier — a host's sentence, or the one command with what running it does (ADR-0175, ADR-0177).
 
-## The serve phase: one booted artifact, 98 cases
+## The serve phase: one booted artifact, 97 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
 `backend = "stub"`, `idle_stop_min = 1`) and a temp data root, runs `serve_cases` in order, and
@@ -236,10 +236,10 @@ passed, so the log names the check behind every verdict.
 | --- | --- | --- | --- |
 | boot and shell | 6 | under 1 s | `/api/health`, the schema version in the banner and the DB, both tables, the app shell, the 404 envelope |
 | browser-facing guards | 7 | under 1 s | `bad_host`, `bad_origin`, `bad_client`, `bad_owner`, the pass, the loopback spelling, and `health` exempt |
-| event log | 3 | ~6 s | the stream, a boot over a newer schema, and a snapshot |
-| session lifecycle over HTTP | 23 | ~90 s | create/202/409/422, idempotence, list, detail, the session screen, a resume's refusals and an unknown id's, delete and what it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction by a create and by a resume, the cap's refusal, exit classification |
+| event log | 2 | ~6 s | the stream, and a boot over a newer schema |
+| session lifecycle over HTTP | 23 | ~90 s | create/202/409/422, idempotence, list, detail, the session screen, a resume's refusals and an unknown id's, delete and the record it keeps, stopped expiry, an idle stop by the sweeper, the drain, the cap's eviction by a create and by a resume, the cap's refusal, exit classification |
 | pwa and machines | 6 | 18 s | the manifest, the icons, the shell and the cache-less worker an install needs (ADR-0163), `hosts`, forwarding, machine trust, the host registry whose screen retired (ADR-0160), a cross-machine read. There is no subscription store: Web Push retired with the turn it existed for (ADR-0147) |
-| git and worktree | 11 | 13 s | a real repository: worktree and its refusals, changes, diffs, the screen, merge and its three strategies and guards, publish, backup, and a delete that keeps the work |
+| git and worktree | 11 | 13 s | a real repository: worktree and its refusals, changes, diffs, the screen, merge and its three strategies and guards, publish, backup, and a delete that takes everything the session named |
 | docker backend | 9 | ~50 s | the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), the terminal's recorded chunks, a pane on a real pty — typed bytes and the command they run, a resize read back with `stty size`, a reconnect's replay, a resume from the seq a pane drew, two panes at two widths, and the pane a stopped session ends and a resume brings back (`case_terminal_pane`, ADR-0144) — a resume, reconcile and its orphan sweep, the isolation selftest |
 | proxies | 6 | 12 s | key, MCP and egress proxies by their bytes (with a stand-in `openssl`), the Internet-access toggle on two real networks |
 | doctor and disk | 5 | 22 s | `--quick`, the tool-key and `linear` findings, `--full`, the disk floor and the disk quota |

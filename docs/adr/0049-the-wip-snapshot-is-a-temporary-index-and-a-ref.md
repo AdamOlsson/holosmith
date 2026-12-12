@@ -1,5 +1,13 @@
 # The WIP snapshot is a temporary index and a ref, and "nothing to save" removes the ref
 
+**Superseded by ADR-0182.** The whole of this record retires: `crates/holosmith/src/snapshot.rs`, the
+`SessionBackend::snapshot` method, `holosmith container snapshot`, the `409 unsaved_work` the delete answered when it
+failed, the two stub knobs that produced that refusal in a test, and the keep rule that told the operator which branch
+and which ref survived. A delete is never refused, it removes `refs/holosmith/wip/<id>` with every other name the
+session had, and the only thing it keeps is the session's record under `<data>/archive` — which is not kept work. What
+survives from here is one fact the reference no longer needs: a machine that ran this release may carry a WIP ref, and
+the startup sweep removes one whose row is gone.
+
 Spec item 9's script is the whole design: seed a temporary index from `HEAD`, `git add -A` into it,
 `write-tree`, `commit-tree` with the holosmith identity, and point `refs/holosmith/wip/<id>` at the
 commit. makes that script a module (`src/snapshot.rs`), a container mode

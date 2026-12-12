@@ -108,8 +108,8 @@ image have" stays one answer that `Expectation::mismatches`, `server deploy`'s s
 
 **The binary is not copied in, and that is proven rather than assumed.** `images::BINARY_IN_IMAGE` is reached by three
 `--entrypoint` sites and all three are the proxy containers; the one in-container entry point left, `holosmith
-container snapshot`, has no caller in the product path, because the Docker backend runs `snapshot::take` itself in
-`spawn_blocking` (`backend/docker.rs`). So the recipe has no `COPY` at all.
+container fake-pi`, is the stand-in the gate and the smoke run start rather than a product path, and a session's binary
+is mounted read-only at its own path for the pty helper (ADR-0136). So the recipe has no `COPY` at all.
 
 The digest label is still there, and it is the **build's** fact rather than the image's contents: these bytes went into
 this recipe. Without it a rebuilt artifact would leave every label equal and the skip rule would answer `satisfied`

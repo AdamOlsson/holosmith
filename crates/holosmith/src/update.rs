@@ -47,7 +47,7 @@
 //! about what runs behind it, which is what makes it measurable with a stand-in; the verb, the candidate, the
 //! free-space check and the route that answers "started, here is the log" are the update route's.
 //!
-//! **It blocks on two children.** Like [`crate::disk`], [`crate::trust`] and [`crate::snapshot`], the route that
+//! **It blocks on two children.** Like [`crate::disk`] and [`crate::archive`], the route that
 //! starts a promotion runs [`start`] on `spawn_blocking`.
 //!
 //! **It refuses nothing at boot.** A LAN-only or hand-run `serve` that never promotes must start, so a machine with no

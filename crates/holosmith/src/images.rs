@@ -76,7 +76,7 @@ pub type Context = [(&'static str, &'static str)];
 /// Where the binary lives inside the proxy image (`--entrypoint`).
 ///
 /// Neither product image carries a binary: the three `--entrypoint` sites are all proxy containers, and the one
-/// in-container entry point left, `holosmith container snapshot`, has no caller in the product path.
+/// in-container entry point left, `holosmith container fake-pi`, exists for the smoke run.
 pub const BINARY_IN_IMAGE: &str = "/usr/local/bin/holosmith";
 
 /// The build argument a recipe with a rust stage reads its base's reference from. Its value is

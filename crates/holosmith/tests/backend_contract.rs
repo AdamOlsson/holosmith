@@ -5,10 +5,10 @@
 //! trait makes, not a story's demo, so a backend that adds a step adds its case here and the other backend
 //! is asked the same question.
 //!
-//! Today it holds three promises: **`undo` and `delete` are infallible for a session nothing was
-//! provisioned for** (teardown of work that was never done is not a failure), **a failure names the thing
-//! it could not do** (that sentence reaches the row's `status_reason` and the transcript), and **a worktree
-//! step that fails names the worktree**. (container) and (pi) add the cases their behaviour
+//! Today it holds two promises: **`undo` and `delete` are infallible for a session nothing was
+//! provisioned for** (teardown of work that was never done is not a failure), and **a failure names the thing
+//! it could not do** (that sentence reaches the row's `status_reason` and the transcript), which for the
+//! worktree step means naming the worktree. (container) and (pi) add the cases their behaviour
 //! needs; a case that only one backend can satisfy is written with a note saying so, never silently
 //! skipped — and so far there is none: the worktree step's *effects* are one backend's, and they are
 //! tested in `tests/worktree.rs`, while the promise both backends keep about it is the sentence.
@@ -19,7 +19,6 @@
 use holosmith::backend::{BackendError, DockerBackend, Provisioned, SessionBackend, Step};
 use holosmith::container::ContainerSettings;
 use holosmith::sessions::{Session, Status};
-use holosmith::worktree::Retained;
 
 mod support;
 use support::{TempDir, fast_stub};
@@ -74,12 +73,9 @@ async fn conformance<B: SessionBackend>(backend: &B, label: &str, failures: Fail
         }
     }
     for _ in 0..2 {
-        backend
-            .delete(&session(), &Retained::nothing())
-            .await
-            .unwrap_or_else(|error| {
-                panic!("{label}: deleting a session that owns nothing failed: {error}")
-            });
+        backend.delete(&session()).await.unwrap_or_else(|error| {
+            panic!("{label}: deleting a session that owns nothing failed: {error}")
+        });
     }
     // Case 2: a failure names the step or operation it could not do, because the sentence is what the row
     // and the transcript show the operator.
@@ -92,20 +88,7 @@ async fn conformance<B: SessionBackend>(backend: &B, label: &str, failures: Fail
         "{label}: the refusal does not name {:?}: {error}",
         failures.named
     );
-    // Case 3: a backend with no repository keeps nothing and claims nothing. Both answer it — the
-    // stub mounts no repository at all (ADR-0015), and this suite's Docker backend has a projects root with
-    // none in it — so the delete's answer is three nulls rather than a promise about names that do not exist.
-    assert_eq!(
-        backend
-            .retained(&session(), &[], None)
-            .await
-            .unwrap_or_else(|error| panic!(
-                "{label}: the keep-rule could not answer for a session with no repository: {error}"
-            )),
-        Retained::nothing(),
-        "{label}: a repository that is not there keeps nothing"
-    );
-    // Case 4: a worktree step that fails says so in its own sentence. Both backends can answer this — the
+    // Case 3: a worktree step that fails says so in its own sentence. Both backends can answer this — the
     // stub by being told to fail there, the Docker backend by having no repository — and the sentence is
     // what the row keeps.
     let error = match failures.worktree {

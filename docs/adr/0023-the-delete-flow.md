@@ -9,6 +9,12 @@ past it in the app; and a worktree that is not there at all is not that refusal 
 holds no work, so that delete carries on. Everything below about the order and about `?force=true` being a literal is
 unchanged.
 
+**Superseded in its first half by ADR-0182.** There is no snapshot and no `409 unsaved_work`: a delete is never refused,
+it takes every name the session had (the branch and the WIP ref included) and it keeps only the session's record under
+`<data>/archive`. The point of no return this file describes still holds — the request moves the row to `deleting` and
+the task does the removal — so what survives is the split, and what retired is the refusal that gave the split its
+reason. Read "the snapshot" below as "the archive", and read the `?force=true` literal as history.
+
 This is the first story that destroys something, and the spec's one sentence about it (item 9's
 "Delete flow (returns 202, state `deleting`): abort if running; snapshot; `docker stop`; `git worktree
 remove --force`; remove the session directory and network; delete the row. If the snapshot fails,

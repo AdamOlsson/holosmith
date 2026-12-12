@@ -6,11 +6,11 @@ build starts and controls. An earlier change measured the first half. This is th
 `holosmith proxy egress` subcommand, and the container that runs it (`hs_egress`, item 10 §3's deploy step
 names it). This records the five decisions that were not forced, and the one gap it deliberately leaves to
 
-
 ## The proxy is a second mode of the binary, and the container runs *this* image
 
 The spec's own list of internal subcommands — "used inside containers" — is `holosmith proxy egress`,
-`holosmith proxy key`, `holosmith container snapshot`, `holosmith container fake-pi`. So the proxy is a
+`holosmith proxy key`, `holosmith container snapshot`, `holosmith container fake-pi`. (The snapshot mode retired with
+ADR-0182; the other three are what this build has.) So the proxy is a
 `clap` subcommand, not a second program: one artifact to build, one to ship, and nothing that can drift out of
 step with the server it belongs to.
 

@@ -24,7 +24,6 @@ use holosmith::backend::{BackendError, DockerBackend, ProcessEnd, SessionBackend
 use holosmith::config::LinearMcp;
 use holosmith::container::{ContainerSettings, Limits};
 use holosmith::sessions::{Session, Status};
-use holosmith::worktree::Retained;
 
 /// One id per test: a container is `s_<id>` and a network is `agents_<id>`, and these two run in parallel.
 const ID: &str = "0a1b2c3d4e5f6a7b";
@@ -319,7 +318,7 @@ fn a_real_session_runs_the_helper_and_pi_draws_in_the_session_log() {
     );
 
     runtime
-        .block_on(backend.delete(&session, &Retained::nothing()))
+        .block_on(backend.delete(&session))
         .expect("the teardown works");
 }
 
@@ -361,9 +360,6 @@ fn an_image_whose_pi_cannot_answer_fails_the_session_at_the_container_step() {
             reason.contains("which pi it runs"),
             "the sentence does not say what could not be answered: {reason}"
         );
-        backend
-            .delete(&session, &Retained::nothing())
-            .await
-            .expect("the teardown works");
+        backend.delete(&session).await.expect("the teardown works");
     });
 }

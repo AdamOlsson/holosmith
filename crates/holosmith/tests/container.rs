@@ -34,7 +34,7 @@ use holosmith::container::{
 };
 use holosmith::docker::Docker;
 use holosmith::sessions::{Session, Status};
-use holosmith::worktree::{Retained, Worktree};
+use holosmith::worktree::Worktree;
 
 /// The session ids the tests use: 16 lowercase hex, the shape the database generates (ADR-0011).
 ///
@@ -549,10 +549,7 @@ fn a_commits_author_is_the_builds_and_a_plain_git_commit_works_in_the_container(
     );
 
     runtime.block_on(async {
-        backend
-            .delete(&session, &Retained::nothing())
-            .await
-            .expect("the teardown works");
+        backend.delete(&session).await.expect("the teardown works");
     });
 }
 
@@ -712,7 +709,7 @@ fn the_container_step_runs_a_limited_container_with_no_way_out() {
     // container and the network go away, and asking twice is not a failure.
     runtime.block_on(async {
         backend
-            .delete(&session, &Retained::nothing())
+            .delete(&session)
             .await
             .expect("the delete removes what the session owns");
     });
@@ -968,10 +965,7 @@ fn a_second_start_never_fails_on_a_leftover_name() {
     );
 
     runtime.block_on(async {
-        backend
-            .delete(&session, &Retained::nothing())
-            .await
-            .expect("the teardown works");
+        backend.delete(&session).await.expect("the teardown works");
     });
 }
 
@@ -1053,10 +1047,7 @@ fn removing_the_container_loses_nothing_the_worktree_holds() {
     );
 
     runtime.block_on(async {
-        backend
-            .delete(&session, &Retained::nothing())
-            .await
-            .expect("the teardown works");
+        backend.delete(&session).await.expect("the teardown works");
     });
 }
 
@@ -1128,7 +1119,7 @@ async fn two_starts_of_one_session_do_not_race() {
     );
 
     backend
-        .delete(&session(ID_RACE), &Retained::nothing())
+        .delete(&session(ID_RACE))
         .await
         .expect("the teardown works");
 }

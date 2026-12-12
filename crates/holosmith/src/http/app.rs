@@ -159,6 +159,7 @@ impl AppState {
             Arc::clone(&self.database),
             self.streams.clone(),
             self.config.secrets_path(),
+            self.config.data_root.clone(),
         )
     }
 
@@ -528,6 +529,7 @@ pub fn router(state: AppState) -> Routes {
     let stream_state = Arc::clone(&state);
     let changes_state = Arc::clone(&state);
     let changes_diff_state = Arc::clone(&state);
+    let commits_state = Arc::clone(&state);
     let merge_state = Arc::clone(&state);
     let publish_state = Arc::clone(&state);
     let resume_state = Arc::clone(&state);
@@ -641,6 +643,18 @@ pub fn router(state: AppState) -> Routes {
                 async move { changes::respond(&state, &id).await }
             },
         )
+        // The commit count the delete sheet's second dialog reads: one number, one `rev-list --count`, and no
+        // refusal for any way the question cannot be asked. Read-only like its neighbours, and deliberately
+        // **not** `…/changes` — that route is `merge-tree`, the diff and the file list, and every one of those can
+        // fail for a reason that has nothing to do with deleting.
+        .get(
+            "/api/sessions/{id}/commits",
+            move |id: Result<Path<String>, PathRejection>| {
+                let state = Arc::clone(&commits_state);
+                let id = id.map(|Path(id)| id).unwrap_or_default();
+                async move { sessions::commits(&state, &id).await }
+            },
+        )
         // The unified diff: spec item 12's second bullet, `…/changes`'s read with a `path` to narrow it.
         // Read-only on the same terms as its neighbours — a `GET`, so the manifest records `ReadOnly` and every
         // guard applies — and host git in the project repository like the summary beside it. The query is taken
@@ -693,14 +707,13 @@ pub fn router(state: AppState) -> Routes {
         )
         // The delete: the one route in this table whose method is not `GET` or `POST`, and
         // `Routes::delete` already records it `Mutating`, so the guards apply as they do to a
-        // resume. The query is taken as `RawQuery`, whose rejection is `Infallible`: `?force=true`
-        // is the only thing a delete's query can say, and it is the handler's to read.
+        // resume. It takes nothing but the path: a delete is never refused, so it has no query to read.
         .delete(
             "/api/sessions/{id}",
-            move |id: Result<Path<String>, PathRejection>, query: RawQuery| {
+            move |id: Result<Path<String>, PathRejection>| {
                 let state = Arc::clone(&delete_state);
                 let id = id.map(|Path(id)| id).unwrap_or_default();
-                async move { sessions::delete(&state, &id, query).await }
+                async move { sessions::delete(&state, &id).await }
             },
         )
         // The **host registry** (spec items 4 and 16): three routes whose subject is a machine rather than a

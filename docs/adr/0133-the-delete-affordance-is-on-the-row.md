@@ -1,5 +1,12 @@
 # The delete affordance is on the row, behind one dialog
 
+**Amended by ADR-0160 and ADR-0182.** The affordance is still the row's, and it is still behind confirmations; what has
+retired is every refusal this record's words were built around. There is no snapshot before a delete and no
+`409 unsaved_work`, so `UNSAVED_WORK_NOTICE`, `FORCED_DELETE_LABEL`, the sheet's second request and
+`deletedNotice(kept)` are all gone: the 202 carries no `kept`, and the row's sentence is `DELETED_NOTICE` (ADR-0160's
+rebuilt app draws it, and the second dialog now counts the branch's commits). The decisions below are kept as the
+record of what was built and why the affordance is where it is.
+
 The session screen's last section was a `.danger-zone`: a *Delete session* button, an inline `.confirm`, and a
 *Delete anyway* button for the refused snapshot. So an operator who wanted to delete a session had to open it first,
 and an operator looking at the list — the screen the sessions are actually on — had no way to delete anything at all.

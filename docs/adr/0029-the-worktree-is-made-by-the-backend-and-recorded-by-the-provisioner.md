@@ -100,7 +100,7 @@ increment, delete and see it gone". Nothing can show the middle: the step after 
 network, it belongs and it refuses, so the provisioner undoes the worktree milliseconds after making
 it. What the shipped artifact *can* show — and `scripts/verify.sh`'s `case_worktree` asserts — is the row's two
 columns, the refusal's own reason, the worktree and branch gone afterwards, the registration pruned, and a
-`DELETE ?force=true` that answers 202 and leaves a `404`. What it cannot show is a live worktree with commits
+`DELETE` that answers 202 and leaves a `404`. What it cannot show is a live worktree with commits
 on it, and `ahead` has no publisher until the `GET /changes`. `tests/worktree.rs` is where those two are
 proven, against a real repository: `the_worktree_step_makes_the_branch_and_names_the_commit_it_starts_from`
 and `ahead_counts_the_commits_the_branch_has_that_the_base_does_not`. A later reader should not read "

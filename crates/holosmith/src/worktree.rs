@@ -19,12 +19,11 @@
 //! they run before the first `worktree add`, so a refused create leaves nothing behind. They are not
 //! one of the five commands, and they write nothing.
 //!
-//! Since the module also holds the rule that says what a **teardown** leaves in the repository
-//! ([`Retained`], [`Worktree::retained`]): branch `agent/<id>` when it has commits beyond its base and
-//! is not merged into a target branch, and `refs/holosmith/wip/<id>` when its tree differs from the
-//! branch's. It is here rather than in the delete flow for the reason ADR-0029 gives: `remove` is the
-//! function that deletes the branch, so the rule that says "not this one" has to be answered beside it —
-//! and then a real repository in a `TempDir` can prove it with no daemon, no backend and no request.
+//! Since the module also holds the sweep that takes what no row owns ([`registrations`], [`wip_ids`],
+//! [`drop_wip`]): the startup reconcile asks it, and it is here because those are questions about the
+//! repository and this is the module that runs git. A teardown keeps nothing: [`Worktree::remove`] takes the
+//! directory, the registration, the branch and the WIP ref a previous release's snapshot left, because a delete
+//! is never refused and the only thing a delete keeps is the session's record ([`crate::archive`]).
 //!
 //! Three things this module measured, and each of them is a bug if it is forgotten:
 //!
@@ -57,6 +56,14 @@ pub const WORKTREES: &str = ".worktrees";
 /// The prefix of every session branch: `agent/<id>` (the glossary's **Session branch**).
 pub const BRANCH_PREFIX: &str = "agent/";
 
+/// The ref namespace a session's **WIP ref** lives under: `refs/holosmith/wip/<id>`.
+///
+/// Nothing in this build writes one — the snapshot that did retired, and a delete takes the ref away with
+/// everything else the session named. The prefix is here because two things still read it: a teardown removes
+/// the ref, and the startup sweep removes one whose row is gone. A machine that ran a previous release may
+/// carry one for a session that release left behind, which is what the sweep is for.
+pub const WIP_PREFIX: &str = "refs/holosmith/wip/";
+
 /// One session's worktree, named but not necessarily made: the repository its branch lives in, the
 /// directory the agent edits, and the branch the commit goes to.
 ///
@@ -65,9 +72,9 @@ pub const BRANCH_PREFIX: &str = "agent/";
 /// in exactly one place (`Session`'s own doc spells the same rule).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
-    /// 16 lowercase hex characters: what the branch, the directory and the snapshot ref are named for.
+    /// 16 lowercase hex characters: what the branch, the directory and the WIP ref are named for.
     ///
-    /// Kept as a field as well as the branch, because the snapshot ref
+    /// Kept as a field as well as the branch, because the WIP ref
     /// (`refs/holosmith/wip/<id>`) is the one name this struct does not carry in `branch` or `path`.
     pub id: String,
     /// `<projects_root>/<project>`: the repository the branch lives in, and where git runs.
@@ -158,9 +165,9 @@ impl Worktree {
     /// How many commits the branch has that `base_commit` does not: the story's second command.
     ///
     /// The story's own demonstration — "commit in it, see `ahead` increment" — is this number, and the
-    /// surface that publishes it is `GET /api/sessions/:id/changes` (spec item 12), which is why
-    /// the number is neither a column nor an endpoint here: a list endpoint that ran git per row would be
-    /// a second data path over the same repository.
+    /// surfaces that publish it are `GET /api/sessions/:id/changes` (spec item 12) and the delete sheet's own
+    /// `GET /api/sessions/:id/commits`, which is the cheap read of this one number: a list endpoint that ran git
+    /// per row would be a second data path over the same repository.
     pub fn ahead(&self, base_commit: &str) -> Result<u64, GitError> {
         let range = format!("{base_commit}..{}", self.branch);
         let text = self.run(&["rev-list", "--count", &range])?;
@@ -170,68 +177,16 @@ impl Worktree {
         })
     }
 
-    /// What a teardown of this session must leave in the repository (spec item 9).
+    /// Remove every name this session has in the repository: the directory and its registration, the branch,
+    /// and the WIP ref a snapshot left.
     ///
-    /// Two questions, each answered by the repository itself:
+    /// **Nothing here asks whether the branch is worth keeping**, because a delete keeps nothing. A branch with
+    /// commits no target has is deleted by the request that deleted the session, and the commit confirmation the
+    /// operator saw is the whole of the warning they get. What survives a delete is the session's record under
+    /// `<data>/archive` ([`crate::archive`]), and that record cannot restore a worktree: it is a log and pi's own
+    /// transcript, not a copy of the repository.
     ///
-    /// - **the branch**, kept when it has commits beyond `base` and the work is in no target. `base` is the row's
-    ///   `base_commit`; a row without one never finished its worktree step, so the question is unanswerable and
-    ///   the answer is [`Retained::Unknown`] — which keeps.
-    /// - **the snapshot ref**, kept when it exists and its tree differs from the branch's. Nothing here
-    ///   deletes that ref; the answer decides whether the operator is *told* about it (and given the
-    ///   recovery command), which is why a session that settled with nothing uncommitted names nothing
-    ///   (ADR-0049 removes the ref in exactly that case).
-    ///
-    /// **`landed`** is a request's own knowledge, not a second question (spec item 12's rule 5): the
-    /// commit a **merge** measured and put in a target. A branch whose tip *is* that commit has nothing the
-    /// target lacks, so it is not kept — `git merge-base --is-ancestor` cannot see a `squash` (its commit has
-    /// only the old target as a parent) and the request is better placed than the ref to say so. Comparing the
-    /// **tip** is what makes this safe: a branch that has moved since the merge measured it is a branch with
-    /// commits nothing landed, so the ordinary question answers for it, and an agent's commit during the merge
-    /// cannot be deleted by the request that missed it (ADR-0065 D6).
-    ///
-    /// A repository that is not there has none of this session's names in it, and that is not an error:
-    /// teardown's job is to leave nothing behind, and [`Retained::nothing`] is the answer (ADR-0023).
-    pub fn retained(
-        &self,
-        base: Option<&str>,
-        targets: &[String],
-        landed: Option<&str>,
-    ) -> Result<Retained, GitError> {
-        if !self.repository.is_dir() {
-            return Ok(Retained::nothing());
-        }
-        let Some(base) = base else {
-            return Ok(Retained::Unknown);
-        };
-        let head = self.branch_head()?;
-        let branch = match head.as_deref() {
-            // A branch that is not there is nothing to keep, and there is no merge to ask about.
-            None => None,
-            Some(_) if self.ahead(base)? == 0 => None,
-            // The commit a request landed, and the branch has not moved since: the work is in the target, whatever
-            // the ancestry question would say (a `squash`'s commit is nobody's ancestor). `landed` is the request's
-            // fact and the tip comparison is what keeps it from covering a commit the merge never saw.
-            Some(tip) if landed == Some(tip) => None,
-            Some(_) => match self.merged_into(targets)? {
-                Merged::Yes => None,
-                Merged::No | Merged::Unasked => Some(self.branch.clone()),
-            },
-        };
-        Ok(Retained::Known {
-            branch,
-            wip: self.differing_ref(head.as_deref())?,
-        })
-    }
-
-    /// Remove the worktree, its branch and its registration: the story's teardown.
-    ///
-    /// `retained` is [`Worktree::retained`]'s answer: the branch it names is **not** deleted, because it
-    /// holds work nothing else has. The registration and the directory go either way — a branch
-    /// is a name in the repository, not a copy of the worktree, and the files the agent left are the
-    /// snapshot's subject rather than the branch's.
-    ///
-    /// **A missing worktree is not an error, and neither is a missing branch or a missing project
+    /// **A missing worktree is not an error, and neither is a missing branch, a missing ref or a missing project
     /// repository.** Teardown's job is to leave nothing behind, and a thing that is not there is nothing
     /// behind. This is not politeness: the delete flow keeps the row `deleting` when a backend fails
     /// (ADR-0023), so a teardown that refused over an already-absent directory would leave a session that
@@ -240,17 +195,35 @@ impl Worktree {
     /// A *directory* that exists but is not registered as a worktree is left alone: git will not remove
     /// it, and an orphan from a crashed run is the to prune. Every path this module drives leaves
     /// the registration clean, which is what that story starts from.
-    pub fn remove(&self, retained: &Retained) -> Result<(), GitError> {
+    pub fn remove(&self) -> Result<(), GitError> {
         if !self.repository.is_dir() {
             return Ok(());
         }
         if self.registered()? {
             self.run(&["worktree", "remove", "--force", &self.path_arg()])?;
         }
-        if !retained.keeps_branch() && self.branch_exists()? {
+        if self.branch_exists()? {
             self.run(&["branch", "-D", &self.branch])?;
         }
+        drop_wip(&self.repository, &self.id)?;
         // Last, and always: a registration whose directory a crash left behind is what `prune` is for.
+        self.run(&["worktree", "prune"])?;
+        Ok(())
+    }
+
+    /// Remove the directory and its registration, and **leave the branch**: the startup sweep's half.
+    ///
+    /// A branch is the work, and a branch whose row is gone is one an operator may still merge, so the sweep that
+    /// takes what no row owns takes the directory and the registration and stops there. This is not `remove` with a
+    /// flag: a delete destroys every name and a sweep may not, and two functions that say which is which are one
+    /// place each rather than a parameter whose wrong answer is somebody's commit.
+    pub fn unregister(&self) -> Result<(), GitError> {
+        if !self.repository.is_dir() {
+            return Ok(());
+        }
+        if self.registered()? {
+            self.run(&["worktree", "remove", "--force", &self.path_arg()])?;
+        }
         self.run(&["worktree", "prune"])?;
         Ok(())
     }
@@ -307,62 +280,6 @@ impl Worktree {
         }
     }
 
-    /// Whether `agent/<id>` is already merged into one of the configured targets.
-    ///
-    /// One `merge-base --is-ancestor` per target, and **only per target this repository has**: the
-    /// config's default list names both `main` and `master` because a machine has one of them, so a name
-    /// that is not there is not a merge. A repository with none of them cannot answer at all, and an
-    /// unanswerable question keeps the branch ([`Merged::Unasked`]).
-    fn merged_into(&self, targets: &[String]) -> Result<Merged, GitError> {
-        let mut asked = false;
-        for target in targets {
-            let reference = format!("refs/heads/{target}");
-            let exists = ["rev-parse", "--verify", "--quiet", reference.as_str()];
-            let output = self.output(&exists)?;
-            match output.status.code() {
-                Some(0) => {}
-                Some(1) => continue,
-                _ => return Err(self.error(&exists, &output)),
-            }
-            asked = true;
-            let args = ["merge-base", "--is-ancestor", &self.branch, &reference];
-            let output = self.output(&args)?;
-            match output.status.code() {
-                Some(0) => return Ok(Merged::Yes),
-                Some(1) => {}
-                _ => return Err(self.error(&args, &output)),
-            }
-        }
-        Ok(if asked { Merged::No } else { Merged::Unasked })
-    }
-
-    /// `refs/holosmith/wip/<id>` when it exists and holds work the branch does not.
-    ///
-    /// `git diff --quiet <ref> <branch>` is the whole question, and git spells it as one: exit 0 means the
-    /// two revisions have the same tree, exit 1 means they differ. With no branch there is nothing to be
-    /// equal to, so the ref is a difference. Nothing deletes the ref either way — this decides only
-    /// whether the operator is told about it.
-    fn differing_ref(&self, branch_head: Option<&str>) -> Result<Option<String>, GitError> {
-        let reference = crate::snapshot::reference(&self.id);
-        let verify = ["rev-parse", "--verify", "--quiet", reference.as_str()];
-        let output = self.output(&verify)?;
-        match output.status.code() {
-            Some(0) => {}
-            Some(1) => return Ok(None),
-            _ => return Err(self.error(&verify, &output)),
-        }
-        let Some(branch_head) = branch_head else {
-            return Ok(Some(reference));
-        };
-        let args = ["diff", "--quiet", reference.as_str(), branch_head];
-        let output = self.output(&args)?;
-        match output.status.code() {
-            Some(0) => Ok(None),
-            Some(1) => Ok(Some(reference)),
-            _ => Err(self.error(&args, &output)),
-        }
-    }
-
     /// `refs/heads/agent/<id>`, the fully qualified name `rev-parse --verify` needs so that a branch name
     /// and a tag of the same name cannot be confused for one another.
     fn branch_ref(&self) -> String {
@@ -395,83 +312,6 @@ impl Worktree {
         git_command(&self.repository, args)
     }
 }
-/// What a teardown leaves in the repository, and — when it can say — what is there.
-///
-/// Two answers, because the rule and the report are the same decision:
-///
-/// - [`Retained::Known`] is the repository's answer. Either name may be `None`, and `None` for both is the
-///   ordinary case — a session that committed nothing worth keeping.
-/// - [`Retained::Unknown`] is "this question has no answer here": a repository git cannot read, or a row
-///   with no `base_commit` to measure ahead from. **It keeps the branch**, because "cannot tell" must never
-///   mean "delete", and the delete's answer claims nothing rather than claiming something it does not know.
-///
-/// The names are spelled fully (`agent/<id>`, `refs/holosmith/wip/<id>`) because they are what the
-/// operator is told and what the recovery command runs against; a short name would be a second spelling.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Retained {
-    /// The repository answered: these names survive.
-    Known {
-        /// `agent/<id>` when it holds work nothing else has.
-        branch: Option<String>,
-        /// `refs/holosmith/wip/<id>` when it holds work the branch does not.
-        wip: Option<String>,
-    },
-    /// The question has no answer: the repository could not be read, or the row has no base commit.
-    ///
-    /// Both keep the branch and make the delete's answer `kept: null`, because neither is evidence that there
-    /// is nothing to keep.
-    Unknown,
-}
-
-impl Retained {
-    /// Nothing survives: a repository that is not there, a session that never had a worktree, and a
-    /// backend that keeps no repository at all (the stub, ADR-0015).
-    pub fn nothing() -> Self {
-        Self::Known {
-            branch: None,
-            wip: None,
-        }
-    }
-
-    /// Whether [`Worktree::remove`] must leave `agent/<id>` alone.
-    ///
-    /// [`Retained::Unknown`] answers `true`: a branch deleted because a repository could not be read is
-    /// work lost to a filesystem problem, which is the one thing a delete must not do.
-    pub fn keeps_branch(&self) -> bool {
-        match self {
-            Self::Known { branch, .. } => branch.is_some(),
-            Self::Unknown => true,
-        }
-    }
-
-    /// The spec's recovery command, when a snapshot ref survives the teardown.
-    ///
-    /// One spelling, here, because two — the answer's and the page's — is how a command an operator copies
-    /// stops being the command that works. `?force=true` does not change it.
-    pub fn recovery(&self) -> Option<String> {
-        match self {
-            Self::Known {
-                wip: Some(reference),
-                ..
-            } => Some(format!("git branch rescue {reference}")),
-            _ => None,
-        }
-    }
-}
-
-/// The answer to "is this branch already in a target?", with the third answer the two booleans
-/// cannot carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Merged {
-    /// It is an ancestor of a target this repository has: the work is already where it belongs.
-    Yes,
-    /// It is not an ancestor of any target, and at least one was asked.
-    No,
-    /// The repository has none of the configured targets, so nothing answered — and an unanswerable
-    /// question keeps the branch.
-    Unasked,
-}
-
 /// The project repository `project` lives in, under the machine's projects root: `<projects>/<project>`.
 ///
 /// A function rather than a second `join` at each site, because a create needs the repository *before* a
@@ -561,12 +401,53 @@ pub fn refuse(repository: &Path) -> Result<(), Refusal> {
     }
 }
 
+/// The id of every WIP ref `repository` carries: the `<id>` in `refs/holosmith/wip/<id>`.
+///
+/// The startup reconcile's second reader. A ref whose id no row names is one a delete could not reach — a
+/// crash between a repository's write and a row's — and the sweep takes it: a delete removes every name a
+/// session had, so a name nothing owns is work left behind. A name that is not 16 hex characters is not this
+/// build's and is not reported at all.
+pub fn wip_ids(repository: &Path) -> Result<Vec<String>, GitError> {
+    let listing = git_run(
+        repository,
+        &["for-each-ref", "--format=%(refname)", WIP_PREFIX],
+    )?;
+    let mut ids: Vec<String> = listing
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(WIP_PREFIX))
+        .filter(|id| crate::sessions::is_id(id))
+        .map(str::to_string)
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// Delete the WIP ref `id` names in `repository`, answering whether there was one.
+///
+/// `git update-ref -d` on a ref that is not there exits 0 and says nothing, so existence is asked first: the
+/// answer is what tells a teardown's log line whether it removed anything, and `false` is not a failure.
+pub fn drop_wip(repository: &Path, id: &str) -> Result<bool, GitError> {
+    if !repository.is_dir() {
+        return Ok(false);
+    }
+    let reference = format!("{WIP_PREFIX}{id}");
+    let verify = ["rev-parse", "--verify", "--quiet", reference.as_str()];
+    let output = git_output(repository, &verify)?;
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(false),
+        _ => return Err(git_error(repository, &verify, &output)),
+    }
+    git_run(repository, &["update-ref", "-d", &reference])?;
+    Ok(true)
+}
+
 /// Every worktree path `repository` registers, in git's own (resolved) spelling.
 ///
 /// The startup reconcile's reader. A directory under `<projects>/.worktrees/` that no row owns is an orphan,
 /// and whether a repository registered it decides how it goes: a registered one is taken with
-/// `git worktree remove` (which cleans the administrative entry too, and with [`Retained::Unknown`] keeps the
-/// branch), an unregistered one is left to the filesystem because nothing registered anything.
+/// `git worktree remove` (which cleans the administrative entry too), an unregistered one is left to the
+/// filesystem because nothing registered anything.
 ///
 /// A path is printed raw and unquoted by `--porcelain`, which is why the caller
 /// compares canonicalised parents rather than trusting one spelling of the projects root.

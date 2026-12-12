@@ -187,7 +187,7 @@ async fn a_quiet_idle_session_is_stopped_and_its_slot_is_freed() {
     .await;
     assert_eq!(
         lifecycle(&stub, &id),
-        [Call::Snapshot, Call::Stop],
+        [Call::Stop],
         "the idle stop took a snapshot and then stopped"
     );
 

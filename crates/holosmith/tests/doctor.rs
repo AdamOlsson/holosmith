@@ -306,7 +306,9 @@ fn a_clean_machine_passes_quick_with_its_whole_list_in_order() {
             "ports",
             "database",
             "release",
-            "perms"
+            "perms",
+            // The archive last, and a pass: it is a fact about the data root, not a boot question.
+            "archive"
         ],
         "the quick list is not the spec's list, in the spec's order:\n{}",
         report.render()
@@ -344,7 +346,7 @@ fn a_clean_machine_passes_quick_with_its_whole_list_in_order() {
     );
     assert_eq!(
         report.render().lines().last(),
-        Some("doctor: 10 findings: 8 pass, 0 fail, 2 unknown, 0 info"),
+        Some("doctor: 11 findings: 9 pass, 0 fail, 2 unknown, 0 info"),
         "the tally is not one line of the report"
     );
 }
@@ -436,7 +438,7 @@ fn every_project_is_one_line_saying_which_image_its_sessions_run() {
     let tally = report.render();
     let tally = tally.lines().last().unwrap_or_default();
     assert!(
-        tally.ends_with("14 findings: 8 pass, 0 fail, 2 unknown, 4 info"),
+        tally.ends_with("15 findings: 9 pass, 0 fail, 2 unknown, 4 info"),
         "the tally does not count the four informations: {tally}"
     );
     assert!(
