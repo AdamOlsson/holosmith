@@ -2,9 +2,8 @@
 //! hand (spec item 15, decision D3).
 //!
 //! Item 15's retention bullet is a policy, not an endpoint: "a daily job deletes sessions that have been stopped
-//! for more than 7 days (config `stopped_ttl_days`, default 7), using the delete flow from item 9. A snapshot
-//! runs first; if it fails, the session is skipped and retried the next day. Sessions in error are never
-//! auto-deleted." This module is the job, and it is the build's **fourth** periodic policy — after the idle stop
+//! for more than 7 days (config `stopped_ttl_days`, default 7), using the delete flow from item 9. Sessions in
+//! error are never auto-deleted." This module is the job, and it is the build's **fourth** periodic policy — after the idle stop
 //! the idle stop and the disk soft cap — and the first that *destroys* something on a
 //! timer, so where it refuses is most of the work.
 //!
@@ -15,19 +14,18 @@
 //!   sentence) and a `deleting` row is never a job's — that removal is the delete flow's in-flight work, and a
 //!   second attempt at it would be two removals of one session.
 //! - **It runs the delete flow, not a second removal.** [`complete_deletion`] is the same function the operator's
-//!   `DELETE` goes through: the snapshot first, then the keep-rules (so a branch an agent committed to survives,
-//!   ADR-0052/ADR-0065), then `deleting`, then the removal task. Nothing about keeping work is re-decided here,
-//!   which is what "using the delete flow from item 9" means.
-//! - **A snapshot that fails skips the row, and the skip is the retry.** The flow refuses with
-//!   `409 unsaved_work`; a request would answer that and name `?force=true`, and a policy must not force — so it
-//!   logs an `info` line and moves on, and the row is still a candidate tomorrow because nothing about it moved.
-//!   That skip is for a snapshot that *failed*: a session whose worktree is not there has nothing to save, so the
-//!   flow removes it and the pass has no row to skip (ADR-0164).
+//!   `DELETE` goes through: `deleting`, then the removal task, which archives the session's record before it takes
+//!   everything away. Nothing about the flow is re-decided here, which is what "using the delete flow from item 9"
+//!   means.
+//! - **There is no confirmation and no refusal.** Spec item 9's snapshot-then-skip is retired with the snapshot: an
+//!   expiry is a path with nobody to answer a dialog, so it removes what it found — the commits on the branch and any
+//!   uncommitted work go with the worktree, and the record under `<data>/archive` is what is left. A row the table
+//!   refuses (it left `stopped` in the window) is the only thing this pass skips.
 //! - **A row that left `stopped` is refused by the table.** The move into `deleting` is the transition table's
 //!   narrow [`Trigger::Expire`] row (`stopped` only), so a resume that lands between this pass's read and its
 //!   write is a refusal rather than a session removed under the operator (ADR-0016, ADR-0070).
 //! - **The row moves before the container, and no lock spans the work.** The row is read in one short scope, the
-//!   guard is dropped, and the snapshot and the backend's teardown are subprocess and daemon work outside it —
+//!   guard is dropped, and the archive and the backend's teardown are file and daemon work outside it —
 //!   the discipline the delete flow already keeps, and the reason a pass cannot stall every request.
 //! - **It emits nothing of its own.** The flow already reports `session.status → deleting` (usually dropped,
 //!   because the removal finishes inside the writer's tick), and item 9's "a delete is not a state change anyone
@@ -46,7 +44,6 @@ use tokio::task::JoinHandle;
 
 use crate::clock;
 use crate::http::AppState;
-use crate::http::error::UNSAVED_WORK;
 use crate::sessions::Session;
 use crate::sessions::state::Trigger;
 
@@ -135,7 +132,7 @@ impl Expiry {
             cutoff,
             "swept for sessions stopped past their retention window"
         );
-        // Serial, and therefore bounded: a pass costs one snapshot plus one teardown per candidate, and nothing
+        // Serial, and therefore bounded: a pass costs one archive plus one teardown per candidate, and nothing
         // anybody waits on is behind it — the tick is a day and the removal is the policy's answer, not a
         // request's. Awaiting it is also what lets a test assert the row the pass wrote instead of racing a
         // task.
@@ -192,22 +189,14 @@ impl Expiry {
             );
             return;
         }
-        // `force` is false and must stay false: the request's `?force=true` discards work the operator has been
-        // told about, and a job has nobody to tell. The flow's refusal *is* the story's "skip and retry the next
-        // day" — nothing about the row moves, so it is a candidate again tomorrow.
-        match crate::http::complete_deletion(&self.state, current, Trigger::Expire, false, None)
-            .await
-        {
+        // No confirmation is asked, because there is nobody to ask: this is a policy, and the app's second dialog is
+        // the manual path's. The flow's only refusal is the table's, for a row that left `stopped` in the window.
+        match crate::http::complete_deletion(&self.state, current, Trigger::Expire).await {
             Ok(_) => tracing::info!(
                 target: "holosmith::expiry",
                 session = %session.id,
                 ttl_days = self.ttl_days,
                 "a session stopped past its retention window was handed to the delete flow"
-            ),
-            Err(error) if error.body.code == UNSAVED_WORK => tracing::info!(
-                target: "holosmith::expiry",
-                session = %session.id,
-                "the snapshot failed, so the session was not expired; it is a candidate again tomorrow"
             ),
             // Anything else is a machine failure rather than a decision — a state the table refused in the
             // window, a repository or a teardown that broke — so it is a `warn`: a `stopped` row this job can
@@ -364,12 +353,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_row_resumed_after_the_pass_read_it_is_left_alone_and_never_snapshotted() {
+    async fn a_row_resumed_after_the_pass_read_it_is_left_alone() {
         // The interleaving the policy has to survive, made deterministic: the pass reads a candidate, the
         // operator resumes it, and the row the pass is holding is handed to `expire` anyway.
         //
         // What this isolates is the **status re-read**, and only that: deleting it makes `expire` hand a
-        // `starting` row to the delete flow, the stub records a `Snapshot` of a session that is being
+        // `starting` row to the delete flow, the stub records a `Delete` of a session that is being
         // re-provisioned, and the first assertion goes red. (The move itself would still be refused — by
         // `Trigger::Expire`'s `stopped`-only row — so the second assertion is the backstop and not this test's
         // witness; `tests/state_machine.rs`'s `the_expirys_row_admits_stopped_and_nothing_else` is.)
@@ -403,11 +392,6 @@ mod tests {
             row.status,
             Status::Starting,
             "the expiry moved a row it did not own"
-        );
-        assert!(
-            !stub.calls().contains(&Call::Snapshot),
-            "the flow snapshotted a session it was not going to remove: {:?}",
-            stub.calls()
         );
         assert!(
             !stub.calls().contains(&Call::Delete),

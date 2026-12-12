@@ -70,8 +70,8 @@
 # two joins' own endpoint count after a resume), a `kill -9` of the server mid-turn and a restart (the row comes back
 # idle with
 # `interrupted`, the seqs stay unique and the counter is the log's highest), the names a crash leaves behind
-# swept on a real daemon (a leftover container, an orphan network and worktree directory gone, a kept branch
-# and ref kept, the session's container replaced under the same name), a boot over a database from a newer
+# swept on a real daemon (a leftover container, an orphan network, worktree directory, session directory and WIP ref
+# gone, the branch kept, the session's container replaced under the same name), a boot over a database from a newer
 # release (which continues and says who refuses), the root refusal (`case_root_refusal`: the shipped artifact run as
 # uid 0 in a container made from its own bytes, answering the one sentence), and the deploy script's own cases —
 # the whole lifecycle, because the script is it (`case_deploy_install`: `scripts/deploy.sh install` on a machine of its own
@@ -260,7 +260,7 @@ serve_cases=(
   case_terminal_chunks
   case_terminal_pane
   case_docker_resume
-  case_delete_keeps_the_work
+  case_delete_takes_everything
   case_reconcile
   case_reconcile_orphans
   case_network_selftest
@@ -268,7 +268,6 @@ serve_cases=(
   case_key_proxy_request
   case_mcp_proxy
   case_mcp_proxy_request
-  case_snapshot
   case_egress_proxy
   case_internet_toggle
   case_schema_newer
@@ -288,7 +287,7 @@ daemon_cases=(
   case_agent_launch
   case_base_image_lazy
   case_container_mounts
-  case_delete_keeps_the_work
+  case_delete_takes_everything
   case_deploy_dry_run
   case_deploy_install
   case_deploy_repair
@@ -1394,7 +1393,7 @@ case_agent_launch() {
   assertions=$((assertions + 1))
 
   # The delete takes the row, the event log, the worktree and the session's own directory.
-  fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
+  fetch "${name}_delete" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_delete/no_answer" "DELETE did not answer"
@@ -2148,7 +2147,7 @@ case_docker_resume() {
 
   # Cleaning up its own session: the gate's cap is one live session, and this case's would otherwise be the
   # next case's eviction victim.
-  fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
+  fetch "${name}_delete" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_delete/no_answer" "DELETE did not answer"
@@ -2175,24 +2174,31 @@ case_docker_resume() {
   rm -rf "$root"
 }
 
-# the real half: a session with a commit on `agent/<id>` and an uncommitted change, deleted from the
-# shipped artifact against a real repository. The branch and the snapshot ref survive, the worktree and the
-# session directory do not, and the command the 202 carried recovers the work — the story's demo, as a gate.
+# the real half: a session with a commit on `agent/<id>`, an uncommitted change and a WIP ref a previous release
+# left, deleted from the shipped artifact against a real repository. **Every name goes** — the branch, the ref, the
+# worktree and the session directory — and the only thing kept is the session's record under `<data>/archive`, which
+# holds `session.log` and pi's transcripts, flattened, and no key material.
+#
+# **The transcript is this case's own.** Nothing is typed at this session, and pi writes no session file at launch, so
+# the case writes the files where pi would have put them (`<pi-home>/sessions/<cwd>--work--/<uuid>.jsonl`) and a second
+# one a level deeper, beside a key-carrying `auth.json`. What pi does with a real terminal is `case_terminal_pane`'s
+# subject and what an archive of pi's own files holds is `tests/delete.rs`'s; this case's subject is the record a
+# delete leaves.
 #
 # It needs the daemon and `base_image` for the session to reach `idle` (a create provisions a real
-# container), so a machine without them prints one SKIP line; the keep-rule is still proven there by
-# `tests/worktree.rs`, which needs no daemon at all. The cleanup is explicit rather than a trap because a
+# container), so a machine without them prints one SKIP line; the same facts are proven without a daemon by
+# `tests/worktree.rs` and `tests/delete.rs`. The cleanup is explicit rather than a trap because a
 # gate case that fails should still not leave the next run a container to trip over.
-case_delete_keeps_the_work() {
+case_delete_takes_everything() {
   # daemon-only: the row's container is gone because the daemon says so, and the worktree is what is left
-  local name=case_delete_keeps_the_work body id response head show
+  local name=case_delete_takes_everything body id response head record pi_home level names transcripts
   local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
   local root="$repo_root/target/verify-keeps-$$" projects="$repo_root/target/verify-keeps-$$/projects"
   local repo="$repo_root/target/verify-keeps-$$/projects/holosmith"
   local data="$repo_root/target/verify-keeps-$$/data"
   local worktree branch ref
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/worktree.rs proves the rule without one)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/worktree.rs and tests/delete.rs prove the same facts without one)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -2237,8 +2243,8 @@ case_delete_keeps_the_work() {
     fail "${name}_row/status" "the session did not become idle: $body"
   assertions=$((assertions + 1))
 
-  # The agent's work, simulated — this case is about what a delete keeps, not about what an agent writes:
-  # one commit on the branch, and one change the delete's own snapshot is what saves.
+  # The agent's work, simulated — this case is about what a delete takes, not about what an agent writes:
+  # one commit on the branch, one uncommitted change, and the WIP ref a previous release's snapshot would have left.
   printf 'committed\n' >"$worktree/work.txt" || fail "${name}/commit" "could not write in the worktree"
   git -C "$worktree" -c user.name=verify -c user.email=verify@example add work.txt ||
     fail "${name}/commit" "git add did not work in the worktree"
@@ -2246,6 +2252,22 @@ case_delete_keeps_the_work() {
     -m "the agent's commit" || fail "${name}/commit" "git commit did not work in the worktree"
   printf 'uncommitted\n' >"$worktree/tracked.txt"
   head="$(git -C "$worktree" rev-parse HEAD)"
+  git -C "$repo" update-ref "$ref" "$head" || fail "${name}/ref" "could not write the WIP ref"
+
+  # The record's transcript half, written where pi would have put it: pi's own directory level (the container's
+  # working directory, `--work--`) and, one level deeper, a second session file — so the flattening is measured
+  # rather than asserted. `auth.json` beside them is what the allow-list has to refuse: it holds the session's dummy
+  # key and every session's `pi-home` has one.
+  pi_home="$data/sessions/$id/pi-home"
+  level="$pi_home/sessions/a4f1--work--"
+  mkdir -p "$level/deeper" || fail "${name}/pi_home" "could not make pi's sessions directory"
+  printf '%s\n' '{"type":"session","version":3,"id":"9c1e"}' \
+    '{"type":"message","role":"user"}' '{"type":"message","role":"assistant"}' \
+    >"$level/9c1e.jsonl" || fail "${name}/transcript" "could not write pi's session file"
+  printf '%s\n' '{"type":"session","version":3,"id":"7b2d"}' \
+    >"$level/deeper/7b2d.jsonl" || fail "${name}/transcript" "could not write the second session file"
+  printf '%s\n' '{"key":"sk-dummy"}' >"$pi_home/auth.json" ||
+    fail "${name}/pi_home" "could not write the pi-home's auth.json"
 
   fetch "${name}_deleted" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -2255,29 +2277,54 @@ case_delete_keeps_the_work() {
   expect_status "${name}_deleted" "$response" 202
   body="$(cat "$WORK/responses/${name}_deleted.body")"
   case "$body" in
-    *"\"kept\":{\"branch\":\"$branch\",\"wip\":\"$ref\",\"recovery\":\"git branch rescue $ref\"}"*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}/kept" "the 202 does not name the branch, the ref and the command: $body"
-      ;;
+    *'"kept"'*) fail "${name}/kept" "the 202 still carries a keep-rule's answer: $body" ;;
+    *) assertions=$((assertions + 1)) ;;
   esac
   wait_for_gone "${name}_gone" "$id"
 
-  check "${name}/branch" "$head" "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch")"
-  git -C "$repo" rev-parse --verify --quiet "$ref" >"$WORK/responses/$name.ref"
-  [ -s "$WORK/responses/$name.ref" ] ||
-    fail "${name}/ref" "the snapshot ref did not survive the delete"
+  # Every name the session had is gone: the branch with the agent's commit on it, the WIP ref, the worktree and
+  # the session's own directory.
+  if git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then
+    fail "${name}/branch" "the branch outlived the delete: $branch"
+  fi
+  assertions=$((assertions + 1))
+  if git -C "$repo" rev-parse --verify --quiet "$ref" >/dev/null; then
+    fail "${name}/ref" "the WIP ref outlived the delete"
+  fi
   assertions=$((assertions + 1))
   [ ! -e "$worktree" ] || fail "${name}/worktree" "the worktree is still there: $worktree"
   assertions=$((assertions + 1))
   [ ! -e "$data/sessions/$id" ] || fail "${name}/session_dir" "the session directory is still there"
   assertions=$((assertions + 1))
 
-  # The command the answer printed is the command that works.
-  git -C "$repo" branch rescue "$ref" || fail "${name}/rescue" "the recovery command failed"
-  show="$(git -C "$repo" show "rescue:tracked.txt")"
-  check "${name}/rescue-content" "uncommitted" "$show"
+  # What is left is the record: one directory named for the session, holding `session.log` and pi's transcripts
+  # flattened into a single `transcript/` level — pi's working-directory level is a name about the container and it
+  # does not reach the corpus — and no file from the pi-home that carries key material.
+  record="$(find "$data/archive/holosmith" -mindepth 1 -maxdepth 1 -type d -name "*-$id" 2>/dev/null | head -n 1)"
+  [ -n "$record" ] || fail "${name}/archive" "the delete archived no record for the session"
+  [ -f "$record/session.log" ] || fail "${name}/log" "the record holds no session.log: $record"
+  assertions=$((assertions + 1))
+  # The listing, exactly. A `--work--` directory left in the record would be a name from this line.
+  names="$(cd "$record" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | sort | tr '\n' ' ')"
+  [ "$names" = "session.log transcript " ] ||
+    fail "${name}/record" "the record is not the log and one transcript directory: $names"
+  assertions=$((assertions + 1))
+  transcripts="$(cd "$record/transcript" && find . -mindepth 1 | sed 's|^\./||' | sort | tr '\n' ' ')"
+  [ "$transcripts" = "7b2d.jsonl 9c1e.jsonl " ] ||
+    fail "${name}/transcript" "the record's transcripts are not two flattened files: $transcripts"
+  assertions=$((assertions + 1))
+  for forbidden in auth.json models.json models-store.json mcp.json; do
+    if [ -e "$record/$forbidden" ] || [ -e "$record/transcript/$forbidden" ]; then
+      fail "${name}/key_material" "the record carries $forbidden: $record"
+    fi
+  done
+  assertions=$((assertions + 1))
+  # ...and the same names under the whole corpus, which is the tree a later reader opens.
+  if find "$data/archive" \( -name 'auth.json' -o -name 'models.json' -o -name 'models-store.json' -o -name 'mcp.json' \) \
+    -print 2>/dev/null | grep -q .; then
+    fail "${name}/corpus_key_material" "the corpus carries a file that holds the session's key"
+  fi
+  assertions=$((assertions + 1))
 
   docker_session_id=""
   docker network rm "agents_$id" >/dev/null 2>&1 || true
@@ -2930,9 +2977,10 @@ case_session_detail() {
 }
 
 # the other half, on a real daemon: the names a crash leaves behind that no row owns. The live session's
-# container is replaced under the same name (which is what "no name conflict" means), a container and a network
-# with no row go, and a worktree directory no row owns goes **while its branch and its snapshot ref stay**
-# (ADR-0052). The machine's own `hs_egress`/`hs_key`/`hs_mcp` are not the build's session names and are left.
+# container is replaced under the same name (which is what "no name conflict" means), and a container, a network, a
+# worktree directory, a session directory and a WIP ref with no row all go — **while the branch stays**, because a
+# branch is the work an operator may still merge (ADR-0182). The machine's own
+# `hs_egress`/`hs_key`/`hs_mcp` are not the build's session names and are left.
 #
 # What the SKIP line costs, said out loud: on a machine with no daemon (a hub, which is supported) the container
 # and network halves of acceptance bullets 1 and 3 cannot be measured at all — there is nothing to measure — so
@@ -3011,7 +3059,11 @@ case_reconcile_orphans() {
   branch="$(git -C "$repo" rev-parse "agent/$fake")"
   wip="refs/holosmith/wip/$fake"
   git -C "$repo" update-ref "$wip" "$branch" ||
-    fail "$name/orphan_ref" "could not write the snapshot ref"
+    fail "$name/orphan_ref" "could not write the WIP ref"
+  mkdir -p "$data/sessions/$fake/pi-home" ||
+    fail "$name/orphan_session_dir" "could not make the orphan session directory"
+  printf 'a session no row names\n' >"$data/sessions/$fake/session.log" ||
+    fail "$name/orphan_session_dir" "the orphan session directory is not writable"
 
   # The crash, then the restart.
   kill -9 "$serve_pid" || fail "$name/kill" "could not kill the server (pid $serve_pid)"
@@ -3039,9 +3091,20 @@ case_reconcile_orphans() {
   [ ! -e "$projects/.worktrees/$fake" ] ||
     fail "$name/orphan_worktree/gone" "the reconcile left a worktree directory no row owns"
   assertions=$((assertions + 1))
-  # **What a crash must never cost**: the branch and the snapshot ref.
+  # **What a crash must never cost**: the branch. It is the work, so no sweep takes it.
   check "$name/branch" "$branch" "$(git -C "$repo" rev-parse --verify --quiet "agent/$fake")"
-  check "$name/ref" "$branch" "$(git -C "$repo" rev-parse --verify --quiet "$wip")"
+  # ...and what a delete should have reached and did not: the WIP ref and the session directory go with the rest.
+  if git -C "$repo" rev-parse --verify --quiet "$wip" >/dev/null; then
+    fail "$name/ref/gone" "the reconcile left a WIP ref no row owns"
+  fi
+  assertions=$((assertions + 1))
+  [ ! -e "$data/sessions/$fake" ] ||
+    fail "$name/orphan_session_dir/gone" "the reconcile left a session directory no row owns"
+  assertions=$((assertions + 1))
+  # The live session's own directory is not the sweep's to take.
+  [ -d "$data/sessions/$id" ] ||
+    fail "$name/live_session_dir" "the reconcile took a live session's directory"
+  assertions=$((assertions + 1))
 
   # The session that was live came back: same name, a **new** container, and the daemon accepted the name —
   # which is what "no name conflict" means.
@@ -3072,7 +3135,7 @@ case_reconcile_orphans() {
   assertions=$((assertions + 1))
 
   # Cleaning up: the session's row, container and network, and the fake pair (already gone).
-  fetch "${name}_delete" DELETE "/api/sessions/$id?force=true" \
+  fetch "${name}_delete" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
     fail "${name}_delete/no_answer" "DELETE did not answer"
@@ -3150,55 +3213,6 @@ case_network_selftest() {
     fail "$name/left-behind" "the probe network outlived the boot"
   fi
   assertions=$((assertions + 1))
-}
-
-# the WIP snapshot as the shipped artifact runs it. No daemon, no server: a real repository and a
-# real linked worktree, one uncommitted change, and then the four questions the story's acceptance asks —
-# the ref points at the change, the branch and HEAD did not move, the index is untouched, and a tree equal
-# to HEAD removes the ref. `tests/snapshot.rs` covers the same function; this is the gate's use of it.
-case_snapshot() {
-  local name=case_snapshot root="$repo_root/target/verify-snapshot-$$" id=0123456789abcdef
-  local project="$root/project" worktree="$root/worktree" out head
-  rm -rf "$root"
-  mkdir -p "$project" || fail "$name/mkdir" "could not create $project"
-  git -C "$project" init --quiet -b main . || fail "$name/git" "git init did not work"
-  git -C "$project" config user.name verify
-  git -C "$project" config user.email verify@example
-  printf 'base\n' >"$project/tracked.txt"
-  git -C "$project" add tracked.txt
-  git -C "$project" commit --quiet -m base || fail "$name/git" "git commit did not work"
-  git -C "$project" worktree add --quiet -b "agent/$id" "$worktree" HEAD ||
-    fail "$name/worktree" "git worktree add did not work"
-  head="$(git -C "$worktree" rev-parse HEAD)"
-  printf 'changed but not committed\n' >"$worktree/tracked.txt"
-  printf 'new file\n' >"$worktree/new.txt"
-
-  out="$(cd "$worktree" && HS_SESSION_ID="$id" "$artifact" container snapshot)" ||
-    fail "$name/take" "container snapshot failed: $out"
-  check "$name/take-output" "written refs/holosmith/wip/$id" "$out"
-  check "$name/ref-tracked" "changed but not committed" \
-    "$(git -C "$project" show "refs/holosmith/wip/$id:tracked.txt")"
-  check "$name/ref-new" "new file" \
-    "$(git -C "$project" show "refs/holosmith/wip/$id:new.txt")"
-  check "$name/branch" "$head" "$(git -C "$worktree" rev-parse HEAD)"
-  [ -z "$(git -C "$worktree" diff --cached --name-only)" ] ||
-    fail "$name/index" "the snapshot moved the worktree's index"
-  assertions=$((assertions + 1))
-  git -C "$worktree" status --porcelain | grep -q 'tracked.txt' ||
-    fail "$name/worktree" "the snapshot changed the working tree"
-  assertions=$((assertions + 1))
-
-  # A tree equal to HEAD is "nothing to keep": the ref goes instead of another commit.
-  printf 'base\n' >"$worktree/tracked.txt"
-  rm "$worktree/new.txt"
-  out="$(cd "$worktree" && HS_SESSION_ID="$id" "$artifact" container snapshot)" ||
-    fail "$name/remove" "container snapshot failed on a clean tree: $out"
-  check "$name/remove-output" "removed refs/holosmith/wip/$id" "$out"
-  if git -C "$project" rev-parse --verify --quiet "refs/holosmith/wip/$id" >/dev/null; then
-    fail "$name/ref-left" "the ref survived a clean tree"
-  fi
-  assertions=$((assertions + 1))
-  rm -rf "$root"
 }
 
 # the key store and the key proxy's refusal path, with no daemon and no internet. The forwarding half
@@ -4627,16 +4641,11 @@ wait_for_stopped_id() {
   fail "$label/status" "the session never reached stopped: $body"
 }
 
-# remove_session <label> <id> [force]: delete a session and wait for its row to be gone, so a case
-# that made one of its own leaves the machine as it found it.
-#
-# `force` is the `?force=true`, and a Docker run needs it: the WIP snapshot the delete asks the backend
-# for before it removes anything is that story's, so a Docker session with a worktree answers `409 unsaved_work`
-# until then — and the reason the stub is where the snapshot's own refusal is exercised.
+# remove_session <label> <id>: delete a session and wait for its row to be gone, so a case
+# that made one of its own leaves the machine as it found it. There is no flag: a delete is never refused.
 remove_session() {
-  local label="$1" id="$2" force="${3:-}" response path
+  local label="$1" id="$2" response path
   path="/api/sessions/$id"
-  [ -z "$force" ] || path="$path?force=true"
   fetch "$label" DELETE "$path" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -4689,16 +4698,16 @@ case_delete_session() {
   esac
 }
 
-# the delete's own answer, and the page that shows it. Two facts are worth asserting on every
-# machine and neither needs a repository: the 202 carries `kept` — three explicit nulls when nothing
-# survived, because a stub session has no repository at all (ADR-0015) and a client must be able to tell
-# "nothing was kept" from `kept: null`, which is "the repository could not answer" — and the page the
-# artifact embeds carries the affordance, the sheet's `Keep session` button and the sentence that puts the answer's
-# own command on screen. The keep-rule itself, against a real repository, is `case_delete_keeps_the_work`
-# (daemon and image) and `tests/worktree.rs` (no daemon at all).
+# the delete's own answer, and the page that asks for it. Two facts are worth asserting on every machine and
+# neither needs a repository: the 202 is the row and **carries no keep-rule's answer** (a delete keeps only its
+# record, ADR-0182), and the page the artifact embeds carries the affordance and the two dialogs' words — the
+# commits' title and button, and the sentence that says the record and nothing else is kept. What the delete removes
+# against a real repository is `case_delete_takes_everything` (daemon and image) and `tests/delete.rs` (no daemon).
 #
 # It makes its own session, because `case_delete_session` removed the shared one, and it removes it again:
-# `case_idle_stop` (next) assumes an empty table and the cap is one.
+# `case_idle_stop` (next) assumes an empty table and the cap is one. The name is the question it asks rather than the
+# answer: what a delete keeps is the session's record, and what this case asserts is that the 202 carries no
+# keep-rule's answer and that the page asks both of its questions.
 case_delete_keeps() {
   local name=case_delete_keeps body id response needle
   fetch_body "${name}_created" POST /api/sessions \
@@ -4722,20 +4731,16 @@ case_delete_keeps() {
   expect_header "${name}_deleted" "$response" content-type "application/json"
   body="$(cat "$WORK/responses/${name}_deleted.body")"
   case "$body" in
-    *'"kept":{"branch":null,"wip":null,"recovery":null}'*)
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "${name}/kept" "the 202 does not carry the keep-rule's answer: $body"
-      ;;
+    *'"kept"'*) fail "${name}/kept" "the 202 still carries a keep-rule's answer: $body" ;;
+    *) assertions=$((assertions + 1)) ;;
   esac
   wait_for_gone "${name}_gone" "$id"
 
-  # The page in bytes. `case_app_shell` proves the served page is `web/dist`; these are the story's own
-  # strings: the affordance, the answer the sheet's second button gives, the sentence that renders the
-  # answer's command, the notice for a delete that kept nothing, and the third button a refusal reveals
-  # (ADR-0164). A page without them is the gap this story closes, whatever the API answers.
-  for needle in "Delete session" "Keep session" "recover it with" "nothing was kept" "Delete anyway"; do
+  # The page in bytes. `case_app_shell` proves the served page is `web/dist`; these are the two dialogs' words and
+  # the sentence the row keeps afterwards: the affordance, the cancel button, the second dialog's title and button,
+  # the notice that says only the record was kept, and the first sentence's promise that the worktree goes.
+  for needle in "Delete session" "Keep session" "Delete this session's commits?" "Delete commits too" \
+    "only the session's record was kept" "along with any uncommitted work in it"; do
     grep -qF -- "$needle" web/dist/assets/*.js ||
       fail "${name}/page" "the shipped page does not carry \"$needle\" in web/dist/assets/*.js"
     assertions=$((assertions + 1))
@@ -4743,8 +4748,10 @@ case_delete_keeps() {
 }
 
 # the stopped-session expiry. A session stopped longer than `stopped_ttl_days` is removed by the
-# artifact's own daily job, through the delete flow — so this case measures the *removal* and, because a
-# delete's whole promise is what it keeps, the branch and the WIP ref that survive it.
+# artifact's own daily job, through the delete flow — so this case measures the *removal* and, because an expiry is a
+# delete (ADR-0182), what that removal takes: the branch with the agent's commit on it, the WIP ref a previous release
+# left, the worktree and the session directory. What it leaves is the session's record under the archive, exactly as
+# a manual delete's does.
 #
 # It boots its own server over a real repository and the daemon, for `case_disk_quota`'s reason: the worktree
 # and the branch have to be real for "using the delete flow" to mean anything, and a stub session has neither.
@@ -4761,9 +4768,9 @@ case_stopped_expiry() {
   local repo="$root/projects/holosmith"
   local data="$root/data"
   local database="$root/data/app.db"
-  local response body id other head branch ref wt stale needle
+  local response body id other head branch ref wt stale needle record
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/expiry.rs covers the policy, tests/worktree.rs the keep-rules)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (tests/expiry.rs covers the policy, tests/delete.rs and tests/worktree.rs the removal)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -4799,9 +4806,9 @@ case_stopped_expiry() {
   ref="refs/holosmith/wip/$id"
   wait_for_idle_docker "${name}_create" "$id"
 
-  # The agent's work, simulated — this case is about what the *expiry* keeps, not about what an agent writes:
-  # one commit on the branch (so the branch is ahead of its base and in no target, and is therefore kept) and
-  # one change the flow's own snapshot is what saves (so the WIP ref exists too).
+  # The agent's work, simulated — this case is about what the *expiry* takes, not about what an agent writes:
+  # one commit on the branch (ahead of its base and in no target, so a manual delete would ask the second question)
+  # and one uncommitted change, and the WIP ref a previous release's snapshot would have left.
   printf 'committed\n' >"$wt/work.txt" || fail "${name}/commit" "could not write in the worktree"
   git -C "$wt" -c user.name=verify -c user.email=verify@example add work.txt ||
     fail "${name}/commit" "git add did not work in the worktree"
@@ -4809,6 +4816,7 @@ case_stopped_expiry() {
     -m "the agent's commit" || fail "${name}/commit" "git commit did not work in the worktree"
   head="$(git -C "$wt" rev-parse HEAD)"
   printf 'uncommitted\n' >"$wt/notes.txt"
+  git -C "$repo" update-ref "$ref" "$head" || fail "${name}/ref" "could not write the WIP ref"
 
   # A second session, which the case then writes into a shape no writer of this build produces: `error` with a
   # stale `stopped_at`. Item 15 says an `error` session is never auto-deleted, and the candidate query's status
@@ -4858,11 +4866,20 @@ PY
     fail "${name}/ttl" "the list does not carry the machine's retention window: $body"
   assertions=$((assertions + 1))
 
-  # 2. What the delete flow kept: the branch at the commit the agent made, and the WIP ref the snapshot wrote.
-  #    This is the "using the delete flow from item 9" claim, measured rather than asserted.
-  check "${name}/branch" "$head" "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch")"
-  git -C "$repo" rev-parse --verify --quiet "$ref" >"$WORK/responses/$name.ref" ||
-    fail "${name}/ref" "the snapshot ref did not survive the expiry"
+  # 2. What the delete flow took: the branch with the agent's commit on it, and the WIP ref. An expiry is a delete
+  #    (ADR-0182), and a delete keeps nothing a repository holds.
+  if git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then
+    fail "${name}/branch" "the expired session's branch survived it: $branch at $head"
+  fi
+  assertions=$((assertions + 1))
+  if git -C "$repo" rev-parse --verify --quiet "$ref" >/dev/null; then
+    fail "${name}/ref" "the expired session's WIP ref survived it"
+  fi
+  assertions=$((assertions + 1))
+  # ...and what it kept is the record, under the archive, exactly as a manual delete's is.
+  record="$(find "$data/archive/holosmith" -mindepth 1 -maxdepth 1 -type d -name "*-$id" 2>/dev/null | head -n 1)"
+  [ -n "$record" ] || fail "${name}/archive" "the expiry archived no record for the session"
+  [ -f "$record/session.log" ] || fail "${name}/log" "the record holds no session.log: $record"
   assertions=$((assertions + 1))
 
   # 3. What it left behind: nothing. The worktree, the session's directory, the container and the network are all
@@ -7872,11 +7889,9 @@ case_worktree() {
   assertions=$((assertions + 1))
   check "${name}/registration" 1 "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')"
 
-  # A delete whose worktree is already gone is not a refusal: the snapshot answers that there is nothing to
-  # save and the teardown runs over an absent worktree and branch, so this delete carries no `?force=true` —
-  # a force here would forgive nothing and the unforced path would go unmeasured. It is the only host-side
-  # place that measures that over a real `DockerBackend`: the stub's is `tests/delete.rs`'s, and turning a
-  # missing directory into "nothing to save" is the backend's own mapping.
+  # A delete whose worktree is already gone is not a refusal and needs no flag: a delete is never refused, so the
+  # teardown runs over an absent worktree and branch and the row goes. It is the only host-side place that measures
+  # that over a real `DockerBackend`; the stub's is `tests/delete.rs`'s.
   fetch "${name}_delete" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -8831,7 +8846,7 @@ connection.close()
 PY
 }
 
-# the proof from the artifact: rule 1's two guards and rule 5's `delete_session`, over its own repository,
+# the proof from the artifact: rule 1's two guards, and the delete that follows a landing, over its own repository,
 # projects root and **data root** — `<data>/merge` is what a refused merge must not make and what a landing must
 # leave empty — and its own `_ping` socket. Six arms, in the order each one needs:
 #
@@ -8842,13 +8857,13 @@ PY
 #   * a row whose turn is running is `409 session_running` (its one column written by hand), and the same row in
 #     the `error` state its failed provision left **merges**: the negative half, which an `!= Idle` guard would
 #     refuse;
-#   * `delete_session: true` after a **squash** answers `200` with rule 6's three keys and then removes the row,
-#     the worktree and `agent/<id>` — the branch is deleted *because this request merged it*, which the ordinary
-#     keep-rule would not do for a squash (ADR-0064 D11, ADR-0065 D6);
-#   * a second session's squash **without** the flag keeps the branch, and the ordinary `DELETE` afterwards answers
-#     `kept.branch` naming it — so the flag is what deleted the first one;
-#   * a `delete_session` whose delete cannot snapshot (its `sessions` directory made read-only) still answers `200`
-#     with the three keys and leaves the row: a landed merge is not retracted by a failed delete (ADR-0065 D7).
+#   * a squash **lands and answers rule 6's three keys**, and the row, the worktree and `agent/<id>` are still there
+#     afterwards: a merge is neither a transition nor an event, and `delete_session` is not a field of this route
+#     any more — a second request does the delete (ADR-0182);
+#   * a body carrying `delete_session` is `422 bad_body`: the field is named only so it can be refused, because a
+#     `200` that ignored it would tell the operator something happened that did not;
+#   * the ordinary `DELETE` afterwards takes the row, the worktree and the branch — the same delete as any other,
+#     and the one that measures "a landing and a delete are two requests".
 case_merge_guards() {
   local name=case_merge_guards response body id id2 base wt wt2 tip main branch2
   # Two statements, not one, for the reason `case_changes` gives: in a single `local` every right-hand side expands
@@ -9007,64 +9022,85 @@ case_merge_guards() {
   expect_status "${name}_error_row" "$response" 200
   check "${name}_error_row/ref" "$tip" "$(git -C "$repo" rev-parse refs/heads/main)"
 
-  # 5. **`delete_session: true` after a squash**: the work lands, the row goes, the worktree goes, and
-  # `agent/<id>` goes — a squash leaves the branch a non-ancestor of the target, so this is the rule that story's
-  # keep-rule would *not* delete on its own (ADR-0064 D11, ADR-0065 D6).
+  # 5. **A squash lands and changes nothing about the row.** Rule 5's delete retired with its field (ADR-0182): a
+  # landing is a merge, and a delete is the request after it. The branch is a non-ancestor of the target after a
+  # squash, so nothing here could delete it but the delete that follows.
   printf 'three\n' >"$wt/third.txt" || fail "${name}/write" "third.txt is not writable"
   git -C "$wt" add third.txt || fail "${name}/add" "git add did not work in $wt"
   git -C "$wt" -c user.name=verify -c user.email=verify@example commit --quiet -m "a third change" ||
     fail "${name}/commit" "git commit did not work in $wt"
   tip="$(git -C "$wt" rev-parse HEAD)" || fail "${name}/head" "git rev-parse did not work in $wt"
-  fetch_body "${name}_squash_delete" POST "/api/sessions/$id/merge" \
-    '{"target":"main","strategy":"squash","delete_session":true}' \
+  fetch_body "${name}_squash" POST "/api/sessions/$id/merge" \
+    '{"target":"main","strategy":"squash"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_squash_delete/no_answer" "the squash-and-delete did not answer"
-  response="$(answer "${name}_squash_delete")"
-  expect_status "${name}_squash_delete" "$response" 200
-  expect_header "${name}_squash_delete" "$response" "Content-Type" "application/json"
-  body="$(cat "$WORK/responses/${name}_squash_delete.body")"
+    fail "${name}_squash/no_answer" "the squash did not answer"
+  response="$(answer "${name}_squash")"
+  expect_status "${name}_squash" "$response" 200
+  expect_header "${name}_squash" "$response" "Content-Type" "application/json"
+  body="$(cat "$WORK/responses/${name}_squash.body")"
   main="$(git -C "$repo" rev-parse refs/heads/main)" || fail "${name}/rev" "git rev-parse did not work"
   printf '%s\n' "$body" | grep -qF "\"merged_commit\":\"$main\"" ||
-    fail "${name}_squash_delete/commit" "the answer does not name where the target is: $body"
+    fail "${name}_squash/commit" "the answer does not name where the target is: $body"
   assertions=$((assertions + 1))
   printf '%s\n' "$body" | grep -qF '"strategy":"squash"' ||
-    fail "${name}_squash_delete/strategy" "the answer does not name the strategy that ran: $body"
+    fail "${name}_squash/strategy" "the answer does not name the strategy that ran: $body"
   assertions=$((assertions + 1))
-  # Rule 6's answer, exactly: the delete is not a fourth key.
+  # Rule 6's answer, exactly: three keys.
   case "$body" in
     *'"merged_commit"'*'"target"'*'"strategy"'*'"kept"'*)
-      fail "${name}_squash_delete/keys" "the answer gained a key: $body"
+      fail "${name}_squash/keys" "the answer gained a key: $body"
       ;;
     *)
       assertions=$((assertions + 1))
       ;;
   esac
   # The squash's commit has the old target as its only parent and the tree of the commit this request landed —
-  # the branch's work is in the target even though the branch's own commits are not. `$tip` and not
-  # `agent/<id>^{tree}`: the delete this answer started is already removing the worktree and the branch, so
-  # reading through either is a race, and a commit object outlives the branch that named it.
-  check "${name}_squash_delete/tree" "$(git -C "$repo" rev-parse "$tip^{tree}")" \
+  # the branch's work is in the target even though the branch's own commits are not.
+  check "${name}_squash/tree" "$(git -C "$repo" rev-parse "$tip^{tree}")" \
     "$(git -C "$repo" rev-parse "refs/heads/main^{tree}")"
-  wait_for_gone "${name}_squash_delete_row" "$id"
-  if [ -e "$wt" ]; then
-    fail "${name}_squash_delete/worktree" "the worktree is still there after the delete"
-  fi
+  # The row, the worktree and the branch are all still there: a merge deletes nothing.
+  fetch "${name}_after_squash" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
+    fail "${name}_after_squash/no_answer" "GET /api/sessions/$id did not answer"
+  body="$(cat "$WORK/responses/${name}_after_squash.body")"
+  case "$body" in
+    *'"status":"deleting"'*) fail "${name}_after_squash/status" "a merge moved the row to deleting: $body" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  [ -e "$wt" ] || fail "${name}_squash/worktree" "a merge removed the worktree"
   assertions=$((assertions + 1))
-  check "${name}_squash_delete/branch" "" "$(git -C "$repo" branch --list 'agent/*')"
-  # Rule 2's last sentence, again: a landing leaves no temporary worktree behind, and neither does its delete.
-  # The `-d` arm is `case_merge_strategies`' and it is load-bearing: a missing directory makes `find` print
-  # nothing, so the count is `0` and this assertion would pass over nothing at all.
-  if [ -d "$data/merge" ]; then
-    check "${name}/temporary" "0" "$(find "$data/merge" -mindepth 1 | wc -l | tr -d ' ')"
-  else
-    fail "${name}/temporary" "the merge never made $data/merge, so this case measured nothing"
-  fi
+  check "${name}_squash/branch" "$tip" "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/agent/$id")"
 
-  # 6. **The contrast, in a second session**: the same squash *without* the flag keeps the branch — and the
-  # ordinary delete afterwards says so in its `kept`, which is the answer unchanged by this story. In between,
-  # a `delete_session` whose delete cannot snapshot answers `200` with the three keys and leaves the row: a landed
-  # merge is not retracted by a failed delete (ADR-0065 D7).
+  # 6. **A body carrying `delete_session` is `bad_body`**, which is what this route answers for a request it cannot
+  # make. It is checked here because the field used to be read, and a `200` for it would be silence.
+  fetch_body "${name}_retired_field" POST "/api/sessions/$id/merge" \
+    '{"target":"main","strategy":"squash","delete_session":true}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_retired_field/no_answer" "the retired-field merge did not answer"
+  response="$(answer "${name}_retired_field")"
+  expect_status "${name}_retired_field" "$response" 422
+  expect_code "${name}_retired_field" "$response" bad_body
+
+  # 7. **The ordinary delete**, which is the request that does remove it: the row, the worktree and the branch.
+  fetch "${name}_deleted" DELETE "/api/sessions/$id" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_deleted/no_answer" "DELETE /api/sessions/$id did not answer"
+  response="$(answer "${name}_deleted")"
+  expect_status "${name}_deleted" "$response" 202
+  body="$(cat "$WORK/responses/${name}_deleted.body")"
+  case "$body" in
+    *'"kept"'*) fail "${name}_deleted/kept" "the 202 still carries a keep-rule's answer: $body" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  wait_for_gone "${name}_deleted_row" "$id"
+  [ ! -e "$wt" ] || fail "${name}_deleted/worktree" "the delete left the worktree"
+  assertions=$((assertions + 1))
+  check "${name}_deleted/branch" "" "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/agent/$id")"
+
+  # 8. **A second session's own delete**, which is the same request over a row nothing landed on: the row goes and
+  # the branch goes with it.
   fetch_body "${name}_create2" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -9094,70 +9130,13 @@ case_merge_guards() {
   git -C "$wt2" add four.txt || fail "${name}/add" "git add did not work in $wt2"
   git -C "$wt2" -c user.name=verify -c user.email=verify@example commit --quiet -m "the fourth change" ||
     fail "${name}/commit" "git commit did not work in $wt2"
-  fetch_body "${name}_squash_keep" POST "/api/sessions/$id2/merge" '{"target":"main","strategy":"squash"}' \
+  fetch "${name}_deleted2" DELETE "/api/sessions/$id2" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_squash_keep/no_answer" "the keeping squash did not answer"
-  response="$(answer "${name}_squash_keep")"
-  expect_status "${name}_squash_keep" "$response" 200
-  branch2="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/agent/$id2" || true)"
-  [ -n "$branch2" ] || fail "${name}_squash_keep/branch" "a squash with no delete_session deleted the branch"
-  assertions=$((assertions + 1))
-  # ... and the row is still there, which is the other half of "the flag is what deletes".
-  fetch "${name}_kept_row" GET "/api/sessions/$id2" "Host: 127.0.0.1" ||
-    fail "${name}_kept_row/no_answer" "GET /api/sessions/$id2 did not answer"
-  expect_status "${name}_kept_row" "$(answer "${name}_kept_row")" 200
-
-  # 6a. **A delete that cannot snapshot does not retract the merge**: the session's own directory cannot be made,
-  # so `snapshot::take` fails and the delete answers `unsaved_work` — which the merge route logs rather than
-  # answering, because the work landed. The row is still there afterwards.
-  # `snapshot::take` creates `<data>/sessions/<id>` and then its temporary index, so the failure this arm needs is
-  # the first write: the parent exists, the session's own directory must not, and the parent refuses creates. The
-  # assertion is here because the arm is otherwise indirect — a later story whose boot writes `session.log` for
-  # this session would make the chmod a no-op that still passed.
-  if [ -e "$data/sessions/$id2" ]; then
-    fail "${name}/sessions" "$data/sessions/$id2 exists, so the read-only parent would not fail the snapshot"
-  fi
-  assertions=$((assertions + 1))
-  mkdir -p "$data/sessions" || fail "${name}/sessions" "$data/sessions is not creatable"
-  chmod 0555 "$data/sessions" || fail "${name}/chmod" "$data/sessions is not chmoddable"
-  fetch_body "${name}_delete_refused" POST "/api/sessions/$id2/merge" \
-    '{"target":"main","strategy":"squash","delete_session":true}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_delete_refused/no_answer" "the refused-delete merge did not answer"
-  response="$(answer "${name}_delete_refused")"
-  expect_status "${name}_delete_refused" "$response" 200
-  body="$(cat "$WORK/responses/${name}_delete_refused.body")"
-  printf '%s\n' "$body" | grep -qF '"merged_commit"' ||
-    fail "${name}_delete_refused/keys" "the landed merge's answer does not name the commit: $body"
-  assertions=$((assertions + 1))
-  fetch "${name}_after_refused" GET "/api/sessions/$id2" "Host: 127.0.0.1" ||
-    fail "${name}_after_refused/no_answer" "GET /api/sessions/$id2 did not answer"
-  response="$(answer "${name}_after_refused")"
-  expect_status "${name}_after_refused" "$response" 200
-  body="$(cat "$WORK/responses/${name}_after_refused.body")"
-  case "$body" in
-    *'"status":"deleting"'*) fail "${name}_after_refused/status" "the row is deleting after a failed delete: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  chmod 0755 "$data/sessions" || fail "${name}/chmod" "$data/sessions is not chmoddable"
-
-  # 6b. **The ordinary delete keeps the squashed branch**, which is the rule unchanged by this story.
-  fetch "${name}_deleted" DELETE "/api/sessions/$id2" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_deleted/no_answer" "DELETE /api/sessions/$id2 did not answer"
-  response="$(answer "${name}_deleted")"
-  expect_status "${name}_deleted" "$response" 202
-  body="$(cat "$WORK/responses/${name}_deleted.body")"
-  printf '%s\n' "$body" | grep -qF "\"kept\":{\"branch\":\"agent/$id2\"" ||
-    fail "${name}_deleted/kept" "the 202 does not name the branch it keeps: $body"
-  assertions=$((assertions + 1))
-  wait_for_gone "${name}_deleted_row" "$id2"
-  branch2="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/agent/$id2" || true)"
-  [ -n "$branch2" ] || fail "${name}_deleted/branch" "the ordinary delete took a branch it said it kept"
-  assertions=$((assertions + 1))
+    fail "${name}_deleted2/no_answer" "DELETE /api/sessions/$id2 did not answer"
+  expect_status "${name}_deleted2" "$(answer "${name}_deleted2")" 202
+  wait_for_gone "${name}_deleted2_row" "$id2"
+  check "${name}_deleted2/branch" "" "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/agent/$id2")"
 
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true

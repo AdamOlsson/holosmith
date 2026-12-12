@@ -419,75 +419,21 @@ export function sheetFailure(code: string | null, message: string): string {
   return code === null ? message : `${code}: ${message}`;
 }
 
-// Where the machine's message stops being about the failure and starts being about the way past it.
-//
-// One spelling of the split, beside the function that reads it and beside `FORCED_DELETE_LABEL`, the button that is
-// that way past: the envelope's own words are the server's (`http/error.rs`), so a notice that drifted would silently
-// keep the advice a phone cannot type.
-const FORCE_ADVICE = "repeat the delete with";
-
-// What the delete sheet says for `409 unsaved_work`, where every other refusal is `sheetFailure`'s.
-//
-// The machine's message for this refusal ends "repeat the delete with `?force=true` to discard it", and the sheet has
-// a button for exactly that (`sendDelete`'s second request), so the advice is the button's and the notice is the cause.
-// The message is cut at the advice rather than split on its `;`, because the cause in front of it is the snapshot's own
-// words and may hold a semicolon or a path with a `?` in it: everything before the last clause is kept whole, and the
-// `code: ` prefix `sheetFailure` puts in front of a refusal is dropped with the advice — `unsaved_work` is a word to
-// look up, and this arm has a whole sentence.
-export function unsavedWorkNotice(message: string): string {
-  const advice = message.indexOf(FORCE_ADVICE);
-  const explanation = advice === -1 ? message : message.slice(0, advice);
-  // The `; ` that introduced the advice goes with it: the sheet draws one sentence, and a separator with nothing after
-  // it would be punctuation about a clause the sheet does not print.
-  return explanation.replace(/;\s*$/, "").trim();
-}
-
-// What a delete's 202 carries about the work it keeps (spec item 9).
-//
-// Three keys, and every one may be `null`. `kept` itself is `null` when the keep-rule had no answer — an
-// unreadable repository, or a row with no base commit — which is *not* the same as answering "nothing
-// survived", and the two sentences below keep them apart.
-export type Kept = {
-  branch: string | null;
-  wip: string | null;
-  recovery: string | null;
-};
-
 // What the session screen says after a delete was accepted.
 //
-// The story's fourth bullet is that the delete response **and the UI** show the recovery command, so this
-// function takes the command from the answer (`kept.recovery`) and never spells it: two spellings of one
-// command is how the copy an operator taps stops being the command that works. Three shapes, and none of
-// them is `stoppedNotice`'s "nothing was deleted" — that promise belongs to a stop, not to a delete.
-export function deletedNotice(kept: Kept | null): string {
-  if (kept === null) {
-    // The repository did not answer, so the page says the one thing it knows. Claiming "nothing was kept"
-    // here would be a claim the server refused to make.
-    return "deleted";
-  }
-  const names: string[] = [];
-  if (kept.branch !== null) {
-    names.push(`branch ${kept.branch}`);
-  }
-  if (kept.wip !== null) {
-    names.push(`uncommitted work at ${kept.wip}`);
-  }
-  if (names.length === 0) {
-    return "deleted — nothing was kept";
-  }
-  const sentence = `deleted — ${names.join(" and ")} kept`;
-  return kept.recovery === null ? sentence : `${sentence}; recover it with ${kept.recovery}`;
-}
+// One sentence and no names: a delete keeps the session's record — pi's transcript and the launch/exit log, under the
+// data root — and nothing else. The record is not a backup and cannot restore a worktree, so a sentence promising
+// recovery would be the promise this build retired.
+export const DELETED_NOTICE = "deleted — only the session's record was kept";
 
 // What a delete's confirmation asks, and the words on its buttons.
 //
 // The sentence names the session, because a sheet that covers the list has no row under it to point at. The order is
-// the request's own — the stop, the container, the worktree — and the second button is what a refusal has to earn: a
-// delete refused for uncommitted work is answered with the machine's own sentence and *Delete anyway*, which is the
-// same request with `?force=true` (ADR-0164). The sentence needs no word about forcing, because "this can't be
-// undone" is already true of the forced delete too.
+// the request's own — the stop, the container, the worktree — and the worktree clause says the *uncommitted* work goes
+// with it, because that is where an operator is told once: there is no second confirmation for a dirty worktree, so
+// the one sentence has to carry it.
 export function deleteQuestion(project: string): string {
-  return `${project} will be stopped, its container removed and its worktree deleted. This can't be undone.`;
+  return `${project} will be stopped, its container removed and its worktree deleted, along with any uncommitted work in it. This can't be undone.`;
 }
 
 export const DELETE_LABEL = "Delete session";
@@ -498,12 +444,26 @@ export const DELETE_TITLE = "Delete this session?";
 
 export const KEEP_LABEL = "Keep session";
 
-// The delete sheet's third button, drawn only when the machine refused the delete for uncommitted work.
+// The second confirmation's words, drawn only when the session's branch has commits its base does not.
 //
-// The word ADR-0133 used, back for the one refusal that has a second answer: the sheet's *Delete session* sent a
-// request the machine refused, and this sends the same request with `?force=true`. It is hidden until a refusal
-// arrives, because a button that discards uncommitted work must not be the thing a thumb finds first.
-export const FORCED_DELETE_LABEL = "Delete anyway";
+// The first sheet's *Delete session* reads `/commits` before it sends anything, and a count above zero is what earns
+// this second dialog: the count is the operator's own look before the leap, and it is **not** a claim that the work
+// is lost anywhere else — a branch whose work was landed in a target still counts, and the sentence says what it
+// counts rather than what it means. There is no dialog for a dirty worktree, which is the first sheet's sentence.
+export const COMMITS_TITLE = "Delete this session's commits?";
+
+/// The count as the second dialog says it: one commit is a commit, and everything else is commits — the verb and the
+/// pronoun follow the count for the same reason, because a sentence in front of a destructive press that says "1
+/// commit that are ahead" is a sentence the operator has to read twice.
+export function commitsQuestion(commits: number): string {
+  const one = commits === 1;
+  const many = one ? "1 commit" : `${commits} commits`;
+  const verb = one ? "is" : "are";
+  const pronoun = one ? "it" : "them";
+  return `This session has ${many} that ${verb} ahead of its base. Deleting the session deletes ${pronoun} too. This can't be undone.`;
+}
+
+export const DELETE_COMMITS_LABEL = "Delete commits too";
 
 // The trash button's accessible name, with its row's id in it.
 //

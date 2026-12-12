@@ -15,11 +15,6 @@
 //! records it and hands the backend a stop that has already been announced — which is also the order
 //! every caller already uses for the *state*: the row moves before the container does (ADR-0020).
 //!
-//! Since the snapshot runs **before** the flag and the container stop, because spec item 9 says so.
-//! It is not that the worktree would disappear with the container — it lives on the host — but that the
-//! spec's order is "snapshot, then stop", and a stop that returned before the ref existed would be a stop
-//! whose promise depended on a later task.
-//!
 //! A flag write that fails is logged and does not stop the stop. The policy asked for a container to be
 //! stopped, and a row write that failed is not a reason to keep a runaway session alive; the price is a
 //! misclassified exit, and the log line is what an operator has to go on.
@@ -56,26 +51,6 @@ impl Stopper {
     /// exit that follows either way is one we asked for. Only a *row* failure is logged here — the
     /// backend's failure is the caller's to report, exactly as it was before this routine existed.
     pub async fn stop(&self, session: &Session) -> Result<(), BackendError> {
-        // Spec item 9's "a stop never loses uncommitted work": take the snapshot before the flag and the
-        // container, because after the stop there may be no process left to write the worktree. A failure is
-        // logged and the stop goes ahead — the stop's caller asked for a container to be stopped, not for a
-        // git command to veto it. A session with no worktree at all has nothing to save, which is an `info` line
-        // and not an `error!` claiming a snapshot failed (ADR-0164).
-        match self.backend.snapshot(session).await {
-            Ok(()) => {}
-            Err(BackendError::NothingToSnapshot { detail }) => tracing::info!(
-                target: "holosmith::stop",
-                session = %session.id,
-                detail = %detail,
-                "the session has no worktree to snapshot, so there is nothing to save before the stop"
-            ),
-            Err(error) => tracing::error!(
-                target: "holosmith::stop",
-                session = %session.id,
-                %error,
-                "the WIP snapshot failed before a stop; the worktree still holds the work"
-            ),
-        }
         self.record(session);
         self.backend.stop(session).await
     }

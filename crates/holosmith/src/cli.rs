@@ -341,8 +341,6 @@ pub enum ProxyAction {
 /// The container helpers.
 #[derive(Debug, Subcommand)]
 pub enum ContainerAction {
-    /// Save the worktree's uncommitted work at `refs/holosmith/wip/<HS_SESSION_ID>`.
-    Snapshot,
     /// Be pi, for the smoke run: draw one line on a terminal.
     ///
     /// The smoke image's `/usr/local/bin/pi` is a two-line wrapper around this, so a session's container runs this

@@ -47,9 +47,10 @@
 # recipe that is this project's**: it and the `sha256sum` clause below are the whole pattern a project that vendors
 # content copies, and Holosmith reads neither (ADR-0127).
 #
-# **The binary is not here.** A session's image runs no `holosmith`: the three `--entrypoint` sites are the proxy
-# containers, and the in-container `container snapshot` entry point has no caller in the product path. An image that
-# carried one would be a copy of a program the container never runs.
+# **The binary is not here.** A session's image carries no `holosmith`: the three `--entrypoint` sites are the proxy
+# containers, and the one in-container entry point left, `container fake-pi`, is the stand-in the gate and the smoke run
+# start in a container rather than a product path. The binary a session does run is mounted read-only at its own path for
+# the pty helper (ADR-0136). An image that carried one would be a copy of a program the container never runs.
 #
 # **The toolchain is what `scripts/build.sh` and `scripts/verify.sh` need, which is why `file` is in the apt line.**
 # `scripts/check-static.sh` reads an artifact's link state with `file -b` and `scripts/build.sh` ends in it, so a

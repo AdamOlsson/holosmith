@@ -147,8 +147,9 @@ the fork this decision exists to prevent.
 
 Removal is a request to **this** machine's registry and never a forwarded one — a registry is each machine's own,
 and the hub's route refuses to relay `hosts/…` (ADR-0074). `409 host_busy` shows its message *and* offers one forced
-retry (`?force=true`), which is a session delete's `unsaved_work` arm one registry out: the API's sentence names the
-sessions that are still live, and the button is the operator saying they meant it.
+retry (`?force=true`), which is the API's one forced spelling left — a session's delete has no refusal to force past
+(ADR-0182), so this registry's is the whole of the query: the API's sentence names the sessions that are still live,
+and the button is the operator saying they meant it.
 
 The screen redraws from the server after an add or a remove rather than patching a card from a guess: the probe's
 verdict is an answer the server already has, and the page holds no state (ADR-0017).

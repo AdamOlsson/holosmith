@@ -1,5 +1,11 @@
 # A missing worktree is nothing to save, and a refusal names its cause
 
+**Retired by ADR-0182.** There is no snapshot before a delete and therefore no `409 unsaved_work` for a missing
+worktree to be exempt from, and no refusal whose sentence needed a cause: a worktree that is not there, a worktree that
+is dirty and a repository git cannot read are all things the delete's removal meets after it has answered 202. What
+this record decided about the *shape* of a brief (`SnapshotError::brief`) went with the module; what it decided about
+where a failure is reported — the log, for the operator who is not in front of the sheet — is ADR-0182's too.
+
 A delete snapshots the session's uncommitted work before it removes anything, which is what makes `409 unsaved_work`
 mean something. Two things about that refusal were wrong, and both were about the cases its one sentence covered:
 

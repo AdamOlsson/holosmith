@@ -25,7 +25,6 @@ use super::{BackendError, Provisioned, SessionBackend, Step, StepNotes};
 use crate::agent::{StandIn, Terminal};
 use crate::recording::Recording;
 use crate::sessions::Session;
-use crate::worktree::Retained;
 
 /// The stub's pace: how long one provisioning step takes under `serve --backend stub`. Long enough that the
 /// four provisioning events are visible moments on a phone, short enough that a session is idle in a couple of
@@ -44,7 +43,6 @@ pub enum Call {
     Stop,
     Resume,
     Delete,
-    Snapshot,
 }
 
 /// What one call carried, for the calls whose arguments a test cares about.
@@ -68,11 +66,6 @@ pub struct StubBackend {
 struct StubState {
     step_delay: Duration,
     fail_at: Option<Step>,
-    /// Whether a `snapshot` fails, which is how a test produces the `409 unsaved_work`.
-    fails_snapshot: bool,
-    /// Whether a `snapshot` finds no worktree at all, which the delete flow forgives rather than refuses
-    /// ([`super::BackendError::NothingToSnapshot`]).
-    snapshot_without_worktree: bool,
     /// A scripted process end for [`SessionBackend::supervise`], if a test asked for one.
     exits: Mutex<Option<super::ProcessEnd>>,
     /// Sessions this stub has already handed a watcher for: one process, one exit.
@@ -101,8 +94,6 @@ impl StubBackend {
             state: Arc::new(StubState {
                 step_delay,
                 fail_at: None,
-                fails_snapshot: false,
-                snapshot_without_worktree: false,
                 exits: Mutex::new(None),
                 supervised: Mutex::new(HashSet::new()),
                 terminals: Mutex::new(None),
@@ -122,34 +113,6 @@ impl StubBackend {
         Arc::get_mut(&mut self.state)
             .expect("a stub that has not been cloned yet is mutable")
             .fail_at = Some(step);
-        self
-    }
-
-    /// The same stub, told to fail its `snapshot` — the session with uncommitted work the delete flow
-    /// refuses to remove (spec item 9).
-    ///
-    /// `delete` still works, so a test can prove that `?force=true` is what turns the refusal into a
-    /// removal. Like [`Self::failing_at`] this is a constructor argument
-    /// and not a config key: nothing an operator runs should be able to sabotage a snapshot, and the
-    /// refusal's path is proved by a test rather than by a demo. Like [`Self::failing_at`] this is a constructor
-    /// argument and not a config key.
-    pub fn failing_snapshot(mut self) -> Self {
-        Arc::get_mut(&mut self.state)
-            .expect("a stub that has not been cloned yet is mutable")
-            .fails_snapshot = true;
-        self
-    }
-
-    /// The same stub, whose `snapshot` answers [`super::BackendError::NothingToSnapshot`] — the session whose
-    /// worktree is gone, which a delete carries past instead of refusing (ADR-0164).
-    ///
-    /// A second knob rather than a mode of [`Self::failing_snapshot`] because the two are the two halves of the
-    /// delete's snapshot question: one is work that could not be saved, and the other is no work at all. A stub told
-    /// both fails, so a test that sets one is never silently reading the other.
-    pub fn snapshot_without_worktree(mut self) -> Self {
-        Arc::get_mut(&mut self.state)
-            .expect("a stub that has not been cloned yet is mutable")
-            .snapshot_without_worktree = true;
         self
     }
 
@@ -272,17 +235,6 @@ impl StubBackend {
             )),
             _ => Ok(()),
         }
-        .and_then(|()| match call {
-            Call::Snapshot if self.state.fails_snapshot => Err(BackendError::failed(
-                "the stub backend was told to fail its snapshot",
-            )),
-            Call::Snapshot if self.state.snapshot_without_worktree => {
-                Err(BackendError::nothing_to_snapshot(
-                    "there is no worktree for this session to snapshot",
-                ))
-            }
-            _ => Ok(()),
-        })
     }
 }
 
@@ -318,23 +270,8 @@ impl SessionBackend for StubBackend {
         self.note(Call::Resume, session, "")
     }
 
-    async fn delete(&self, session: &Session, _retained: &Retained) -> Result<(), BackendError> {
-        // The keep-rule is a repository question and this backend has no repository (ADR-0015), which is
-        // also why `retained` answered `nothing` — a promise the ledger of calls does not need to repeat.
+    async fn delete(&self, session: &Session) -> Result<(), BackendError> {
         self.note(Call::Delete, session, "")
-    }
-
-    async fn retained(
-        &self,
-        _session: &Session,
-        _targets: &[String],
-        _landed: Option<&str>,
-    ) -> Result<Retained, BackendError> {
-        Ok(Retained::nothing())
-    }
-
-    async fn snapshot(&self, session: &Session) -> Result<(), BackendError> {
-        self.note(Call::Snapshot, session, "")
     }
 
     /// A stand-in terminal per session, when [`Self::with_terminals`] asked for them.
@@ -423,10 +360,7 @@ mod tests {
         }
         stub.stop(&session).await.expect("stop");
         stub.resume(&session).await.expect("resume");
-        stub.delete(&session, &Retained::nothing())
-            .await
-            .expect("delete");
-        stub.snapshot(&session).await.expect("snapshot");
+        stub.delete(&session).await.expect("delete");
 
         let recorded = stub.recorded();
         assert!(
@@ -448,7 +382,6 @@ mod tests {
                 Call::Stop,
                 Call::Resume,
                 Call::Delete,
-                Call::Snapshot,
             ]
         );
     }

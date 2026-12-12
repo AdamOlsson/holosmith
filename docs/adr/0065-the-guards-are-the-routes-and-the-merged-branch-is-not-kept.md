@@ -1,5 +1,10 @@
 # The merge's guards are the route's, and the branch a `delete_session` merge leaves is the one it landed
 
+**Superseded in its rule-5 half by ADR-0182.** `delete_session` is no longer a field of `POST
+/api/sessions/{id}/merge`: a landing and a delete are two requests, the branch a delete takes is taken whatever a
+target holds, and the keep rule this record's D4–D7 describe retired with the refusal that made it exist. What survives
+is rule 1's two guards (D2, D3) and the answer's three keys (D7's shape), both unchanged.
+
 **Amended by ADR-0147:** the delete's bounded wait — the reason a blanket `5 s` `fetch` timeout is wrong here — is no
 longer a wait. A delete ends no turn (nothing produces `running`), so its request is the snapshot and the transition; the
 merge's own 60 seconds is what the two numbers below still describe.

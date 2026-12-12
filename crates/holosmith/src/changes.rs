@@ -30,8 +30,7 @@
 //!   the commit the branch was created from, so the two spellings agree; if an agent rewrote history inside
 //!   `/work` they would not, and then "these two trees" is still the honest answer to "what did it change".
 //! - **`dirty`** is `status --porcelain` *in the worktree*, and it counts an untracked file and not an
-//!   ignored one — exactly the definition of "work" the WIP snapshot's `add -A` (ADR-0049) and the delete's
-//!   `unsaved_work` already use, so `dirty: true` means "the merge's rule 1 would refuse".
+//!   ignored one, so `dirty: true` means "the merge's rule 1 would refuse".
 //! - **`mergeable`** is `merge-tree --write-tree`, item 12's own command, which writes a tree object and
 //!   touches no working tree. It is a **fallible** question — no target, a conflict, a git too old, a
 //!   repository git cannot read — so the field is a `bool | null` with a sibling sentence, never a `false`

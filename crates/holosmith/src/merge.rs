@@ -44,7 +44,7 @@
 //!   hands it to rule 4's two paths, unchanged: the commit descends from the target, so the target's move is
 //!   still a fast-forward and this module does not learn a second write.
 //!
-//! What this module does not do: none of rule 1's guards and no `delete_session` — both are the *route's*
+//! What this module does not do: none of rule 1's guards and no delete — both are the *route's*
 //! (ADR-0065: a session row is not this module's to read), no publish, and no UI (a later change owns
 //! the Changes sheet and the Resolve-with-agent affordance — ADR-0064). It also does not touch the database: a
 //! merge is neither a state transition nor an event, and the changes view is **unchanged** by one — `ahead`
@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Serialize;
 
 use crate::changes::{ChangesError, basis, dirty};
-use crate::snapshot::IDENTITY;
+use crate::container::IDENTITY;
 use crate::worktree::{
     Checkout, GitError, Worktree, checkouts, git_command, git_error, git_output,
 };
@@ -182,7 +182,7 @@ fn hooks_flag() -> Vec<String> {
 /// The `-c` options every command the **landing** runs carries: hooks never run, and a commit this build
 /// makes carries holosmith's identity rather than the machine's git config.
 ///
-/// The identity is [`IDENTITY`] — the WIP snapshot's own pair — for the reason it exists there: a merge commit
+/// The identity is [`IDENTITY`] — the container's own author pair — for the reason it exists there: a merge commit
 /// is written by this build on an operator's behalf, and a machine whose git has no `user.name` (a fresh
 /// container, a bare server) would otherwise fail to write one at all. `-c` on the command, never a config
 /// write.
@@ -957,7 +957,7 @@ mod tests {
     fn the_landing_prefix_disables_hooks_and_carries_this_build_s_identity() {
         // Every command the temporary worktree runs can run a hook — `worktree add` runs `post-checkout`, a
         // `merge` runs four of them, a `commit` four more — and hooks live in the **common** git directory, so a
-        // project's hook is reachable from the temporary worktree. The identity is `snapshot::IDENTITY`: a
+        // project's hook is reachable from the temporary worktree. The identity is `container::IDENTITY`: a
         // commit this build writes is holosmith's, and a machine whose global git config has no `user.name`
         // (a fresh container, a bare server) would otherwise fail to write one at all.
         assert_eq!(

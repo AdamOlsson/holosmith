@@ -21,7 +21,6 @@ use holosmith::keyproxy;
 use holosmith::mcpproxy;
 use holosmith::runtime::Backend;
 use holosmith::sessions::{Session, Status};
-use holosmith::worktree::Retained;
 
 struct TempDir {
     path: PathBuf,
@@ -188,8 +187,9 @@ async fn the_delete_flow_revokes_the_sessions_dummy_key() {
         Arc::new(std::sync::Mutex::new(database)),
         StreamRegistry::new(),
         store.path().to_path_buf(),
+        directory.path.join("data"),
     );
-    deleter.remove(&session, &Retained::nothing()).await;
+    deleter.remove(&session).await;
     let secrets = store.load().expect("the store reads after the delete");
     assert!(
         Store::session_of(&secrets, &dummy).is_none(),

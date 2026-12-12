@@ -3,8 +3,7 @@
 //! It exists so the trait has the implementation the product actually ships with, and so `--backend
 //! docker` — which is the default (ADR-0001) — answers honestly instead of pretending a session is
 //! provisioned. **All four provisioning steps are real:** the worktree, the session's private network, the container
-//! and the agent inside it. The WIP snapshot is real (ADR-0049): the delete flow's `SessionBackend::snapshot` call is
-//! its `409 unsaved_work` guard, and `Stopper` takes one before the work can be lost.
+//! and the agent inside it.
 //!
 //! **The backend runs no turn.** pi runs on the session's terminal, which typing reaches through a pane (ADR-0138),
 //! and the prompt route that used to ask for one is gone with the transcript (ADR-0147): what a session's container
@@ -31,7 +30,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{BackendError, ExitWatcher, ProcessEnd, Provisioned, SessionBackend, Step, StepNotes};
@@ -46,8 +44,7 @@ use crate::key::{self, Store as KeyStore};
 use crate::mcpproxy;
 use crate::recording::Recording;
 use crate::sessions::Session;
-use crate::snapshot;
-use crate::worktree::{Refusal, Retained, Worktree, refuse, repository_of};
+use crate::worktree::{Refusal, Worktree, refuse, repository_of};
 
 /// The Docker backend: one machine's container settings.
 ///
@@ -102,9 +99,6 @@ pub struct DockerBackend {
     subagents: Arc<tokio::sync::Mutex<HashMap<String, bool>>>,
     /// `<data>/sessions/<id>/session.log`: the launch line and the terminal's bytes (spec item 15).
     log: SessionLog,
-    /// How many names this process has made unique: a snapshot's index file, which two turns of one session must not
-    /// share. A counter rather than a clock, so two snapshots in one millisecond are still two files.
-    commands: Arc<AtomicU64>,
     /// The session's recorder: the terminal's reader writes every chunk of the helper's stdout through it, so the
     /// bytes are durable whether or not a pane is attached (ADR-0140).
     ///
@@ -143,7 +137,6 @@ impl DockerBackend {
             agents: Arc::new(Mutex::new(HashMap::new())),
             version: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             subagents: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            commands: Arc::new(AtomicU64::new(1)),
             recording,
             helper: None,
         }
@@ -850,19 +843,14 @@ impl DockerBackend {
         })
     }
 
-    /// The worktree's teardown: the directory, the branch and the registration.
+    /// The worktree's teardown: the directory, the branch, the WIP ref and the registration.
     ///
     /// Shared by [`SessionBackend::undo`] and [`SessionBackend::delete`], because "this step is being
     /// taken back" and "this session is going away" leave the same thing behind. The container and the
     /// network are removed by their own callers, in that order.
-    async fn remove_worktree(
-        &self,
-        session: &Session,
-        retained: &Retained,
-    ) -> Result<(), BackendError> {
+    async fn remove_worktree(&self, session: &Session) -> Result<(), BackendError> {
         let worktree = self.worktree(session);
-        let retained = retained.clone();
-        Self::blocking(Step::Worktree, move || worktree.remove(&retained)).await
+        Self::blocking(Step::Worktree, move || worktree.remove()).await
     }
 
     /// **Remove** the session's container by force, ignoring "no such container" (spec item 6's `--rm` rule,
@@ -1015,10 +1003,9 @@ impl SessionBackend for DockerBackend {
 
     async fn undo(&self, session: &Session, step: Step) -> Result<(), BackendError> {
         match step {
-            // `Retained::nothing()` on purpose: an undo takes back what *this provision* made (ADR-0029),
-            // which is a worktree with no commits beyond its base — so the keep-rule would keep nothing
-            // either, and the rule's business is the delete's.
-            Step::Worktree => self.remove_worktree(session, &Retained::nothing()).await,
+            // An undo takes back what *this provision* made (ADR-0029): a worktree with no commits beyond its
+            // base, so there is no work a teardown could destroy.
+            Step::Worktree => self.remove_worktree(session).await,
             // The container first when it is undone on its own (its network is not a dependency of
             // removing it, but a container holding a network up would make the network's removal fail).
             Step::Container => {
@@ -1103,11 +1090,12 @@ impl SessionBackend for DockerBackend {
     ///
     /// Answering `Ok` for a session nothing was provisioned for is deliberate: teardown of a session that never
     /// got that far must not leave a `deleting` row behind (ADR-0023).
-    async fn delete(&self, session: &Session, retained: &Retained) -> Result<(), BackendError> {
-        // The container, then its network, then the worktree and the branch. Each is best-effort except
-        // the worktree: a container or a network the daemon has already forgotten is a fact, and a
-        // remaining row is what ADR-0023 refuses. The order matters — a container still attached to the
-        // network keeps it busy.
+    async fn delete(&self, session: &Session) -> Result<(), BackendError> {
+        // The container, then its network, then the worktree and the branch. Every one of them is
+        // best-effort, and the row is what must go: a container or a network the daemon has already
+        // forgotten is a fact, a repository git cannot read is a machine problem the log names, and a
+        // delete that kept its row over either would leave a session nothing can remove (ADR-0023). The
+        // order matters — a container still attached to the network keeps it busy.
         //
         // Under the start lock, because a delete can arrive while a start is in flight (a create's provisioner
         // and a delete of the same session): without it, the delete removes the network between the start's
@@ -1120,27 +1108,18 @@ impl SessionBackend for DockerBackend {
         self.forget_agent(&session.id);
         self.remove_container(session).await;
         self.remove_network(session).await;
-        self.remove_worktree(session, retained).await?;
+        // The worktree's failure is the log's and not the row's: a branch, a ref or a registration git could not
+        // take is something the startup sweep finds later, and a delete never leaves a session behind over it.
+        if let Err(error) = self.remove_worktree(session).await {
+            tracing::warn!(
+                target: "holosmith::backend",
+                session = %session.id,
+                %error,
+                "the session's worktree and branch could not all be removed; the row goes and the startup sweep takes what is left"
+            );
+        }
         self.remove_session_dir(session);
         Ok(())
-    }
-
-    /// What this teardown must leave in the project's repository: the rule is
-    /// [`Worktree::retained`]'s, and this is the off-worker call it needs.
-    async fn retained(
-        &self,
-        session: &Session,
-        targets: &[String],
-        landed: Option<&str>,
-    ) -> Result<Retained, BackendError> {
-        let worktree = self.worktree(session);
-        let base = session.base_commit.clone();
-        let targets = targets.to_vec();
-        let landed = landed.map(str::to_string);
-        Self::blocking(Step::Worktree, move || {
-            worktree.retained(base.as_deref(), &targets, landed.as_deref())
-        })
-        .await
     }
 
     /// Hand the server the exit of the agent this session's container is running.
@@ -1201,42 +1180,6 @@ impl SessionBackend for DockerBackend {
         // the delete forgot — and answers `None`, which is the one code the route turns into a sentence (ADR-0138).
         self.agent(&session.id).map(crate::agent::Terminal::of)
     }
-
-    async fn snapshot(&self, session: &Session) -> Result<(), BackendError> {
-        let worktree = self.worktree(session).path;
-        let index = self
-            .settings
-            .data_root
-            .join("sessions")
-            .join(&session.id)
-            .join(format!(
-                "wip-{}.index",
-                self.commands.fetch_add(1, Ordering::Relaxed)
-            ));
-        let id = session.id.clone();
-        let taken = tokio::task::spawn_blocking(move || snapshot::take(&worktree, &index, &id))
-            .await
-            .map_err(|error| {
-                BackendError::failed(format!("the snapshot: git did not finish ({error})"))
-            })?
-            // The failure is the snapshot's brief, not its whole display: one sentence is what an `info` line and a
-            // refusal's envelope can carry, and git's stderr after its first line is advice nobody asked for. A
-            // worktree that is not there is not a failure at all — a session with no worktree has nothing a delete
-            // could discard — so it answers the delete flow's own variant (ADR-0164).
-            .map_err(|error| match error {
-                snapshot::SnapshotError::NotAWorktree(_) => {
-                    BackendError::nothing_to_snapshot(error.brief())
-                }
-                error => BackendError::failed(error.brief()),
-            })?;
-        tracing::debug!(
-            target: "holosmith::backend",
-            session = %session.id,
-            result = taken.as_str(),
-            "the WIP snapshot is taken"
-        );
-        Ok(())
-    }
 }
 
 /// What one start did with the session's MCP configuration.
@@ -1286,8 +1229,8 @@ fn write_mcp_config(path: &Path, mode: LinearMcp, dummy: &str) -> std::io::Resul
 /// A session's container has a working repository and no git author — measured in the agent image, `git var
 /// GIT_AUTHOR_IDENT` answers `Author identity unknown`, there is no `/etc/gitconfig` and `$HOME` is the image's —
 /// so every `git commit` an agent makes fails until it passes `-c user.name=… -c user.email=…` itself. The file is
-/// [`crate::container::git_config`] from [`crate::snapshot::IDENTITY`], the pair a WIP snapshot and a merge commit
-/// already carry, so one build stamps one author (ADR-0103). It is not a credential: `user.name` and `user.email` are
+/// [`crate::container::git_config`] from [`crate::container::IDENTITY`], the pair a merge commit already carries, so
+/// one build stamps one author (ADR-0103). It is not a credential: `user.name` and `user.email` are
 /// two strings the resulting `git log` shows to everybody, and this file holds nothing else.
 fn write_git_config(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, crate::container::git_config())

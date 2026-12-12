@@ -76,7 +76,7 @@ The agent image is `node:24-bookworm-slim@sha256:…`, because **pi is a node CL
 `/usr/local/bin/pi` is a symlink into the npm global tree, and an image without node is exit 127 at launch,
 not a test failure. It installs `git ca-certificates openssl` and the configured
 toolchains, `npm install -g "@earendil-works/pi-coding-agent@<pin>"`, copies the binary in for the helper
-subcommands (`container snapshot`, `proxy`), and keeps the base's `node` user — uid 1000, the host user's —
+subcommands (`container fake-pi`, `proxy`), and keeps the base's `node` user — uid 1000, the host user's —
 because a session that wrote its worktree as root leaves files nobody on the host can commit to (ADR-0035).
 `PI_CODING_AGENT_DIR=/tmp/pi-agent` is the shape `pi-agent:local` is measured with; a session's launch
 overrides it.
@@ -229,7 +229,8 @@ running container pins the image it was started from, so an untag with them up f
 `docker image inspect` must answer "no such image" for both before the deploy — because "the image was already
 there" is exactly the state that would make its `changed` meaningless. It then asserts the five labels, the
 agent image's contents (`pi --version` = `pins/pi.txt`, `git --version`, each configured toolchain, `id -u`
-equal to the **invoking** user's and not zero, `holosmith container snapshot --help`), all three proxies answering
+equal to the **invoking** user's and not zero, `holosmith container snapshot --help` — a mode since retired with
+ADR-0182), all three proxies answering
 from the image with **no** binary bind in `docker inspect`, a second deploy saying `satisfied` with unchanged
 image ids, and `doctor --full`'s `image: pass:` line naming the labels. It keeps the two images at the end,
 because the cases after it boot servers that start proxies from them, and removes only its own containers and

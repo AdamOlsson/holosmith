@@ -3,9 +3,9 @@
 //! These tests are the daemon-free half, and deliberately so: the row a crash leaves is a *row*, and the
 //! sweep's repository rules are host `git`. A machine without Docker is a supported machine (a hub), and it
 //! must be able to prove that a `running` row comes back, that a `starting` one is resumed or fails with a
-//! sentence, that a delete's row is left alone, and that a worktree no row owns goes while its branch and its
-//! snapshot ref stay (ADR-0052). The container half is the gate's `case_reconcile_orphans` and the
-//! story's demo, on a real daemon.
+//! sentence, that a delete's row is left alone, and that a worktree, a session directory and a WIP ref that no
+//! row owns all go while the branch — which is the work — stays. The container half is the gate's
+//! `case_reconcile_orphans` and the story's demo, on a real daemon.
 //!
 //! The crash itself is a **write**, not a kill: `set_status` is the state the process died in, and that is the
 //! only thing the reconcile can see.
@@ -36,6 +36,9 @@ const NOW: i64 = 1_760_000_000;
 fn config(root: &Path) -> Config {
     Config {
         projects_root: root.to_path_buf(),
+        // The data root is the test's own: the sweep removes session directories under it, and one of these tests
+        // writes one to remove.
+        data_root: root.join("data"),
         docker_host: Some(NO_DAEMON.to_string()),
         ..Config::default()
     }
@@ -368,10 +371,10 @@ async fn a_recovery_never_resets_the_seq_counter() {
     );
 }
 
-/// The sweep's worktree half on a real repository: an orphan directory goes, its registration goes, and the
-/// two names a delete keeps survive (ADR-0052).
+/// The sweep's worktree half on a real repository: an orphan directory goes, its registration goes, and the branch
+/// — the work an operator may still merge — stays.
 #[tokio::test]
-async fn an_orphan_worktree_goes_and_its_branch_and_snapshot_ref_stay() {
+async fn an_orphan_worktree_goes_and_its_branch_stays() {
     let dir = TempDir::new("reconcile-worktree");
     let repo = project(&dir);
     let root = dir.file("projects");
@@ -409,10 +412,96 @@ async fn an_orphan_worktree_goes_and_its_branch_and_snapshot_ref_stay() {
         support::branch_exists(&repo, &format!("agent/{id}")),
         "the sweep deleted the branch, which is the agent's work"
     );
+    // The ref is a different question and has its own sweep: this one never touches a ref.
     assert_eq!(
         git(&repo, &["rev-parse", "--verify", &wip]),
         snapshot,
-        "the sweep moved or deleted the snapshot ref"
+        "the worktree sweep moved or deleted the snapshot ref"
+    );
+}
+
+/// The sweep's ref half: a WIP ref whose row is gone is one a delete could not reach, and it goes.
+#[tokio::test]
+async fn an_orphan_wip_ref_goes_and_a_live_sessions_stays() {
+    let dir = TempDir::new("reconcile-wip-ref");
+    let repo = project(&dir);
+    let root = dir.file("projects");
+    let state = stub_state(&dir, &root);
+    let orphan = "0123456789abcdef";
+    let live = create(&state, "holosmith");
+    for id in [orphan, live.id.as_str()] {
+        git(
+            &repo,
+            &["update-ref", &format!("refs/holosmith/wip/{id}"), "HEAD"],
+        );
+    }
+    let rows = {
+        let database = state.database.lock().expect("the lock is not poisoned");
+        database.sessions().list(None).expect("the rows read")
+    };
+
+    let orphans = reconcile::orphan_wip_refs(&root, &rows);
+    assert_eq!(
+        orphans,
+        vec![(repo.clone(), orphan.to_string())],
+        "the sweep's ref set is not the ids no row names"
+    );
+    let swept = reconcile::sweep_wip_refs(&orphans);
+    assert_eq!(swept.failures, vec![], "a sweep reported a failure");
+    assert_eq!(
+        git(
+            &repo,
+            &["for-each-ref", "--format=%(refname)", "refs/holosmith/wip/"]
+        ),
+        format!("refs/holosmith/wip/{}", live.id),
+        "the sweep took the wrong ref"
+    );
+    // The repository's own branch is still there: a ref is not the work, and this sweep touches no branch.
+    assert!(
+        !support::git(
+            &repo,
+            &["for-each-ref", "--format=%(refname)", "refs/heads/"]
+        )
+        .is_empty(),
+        "the ref sweep deleted a branch"
+    );
+}
+
+/// The sweep's session-directory half: a directory whose row is gone is a delete that did not finish, and it goes
+/// — and a live session's stays, which is the half that must never be wrong.
+#[tokio::test]
+async fn an_orphan_session_directory_goes_and_a_live_sessions_stays() {
+    let dir = TempDir::new("reconcile-session-dir");
+    let root = dir.file("projects");
+    let state = stub_state(&dir, &root);
+    let live = create(&state, "holosmith");
+    let orphan = "0123456789abcdef";
+    let data_root = state.config.data_root.clone();
+    for id in [orphan, live.id.as_str()] {
+        let home = holosmith::agent::home(&data_root, id);
+        std::fs::create_dir_all(&home).expect("the session directory is creatable");
+        std::fs::write(home.join("settings.json"), "{}").expect("the seed is writable");
+    }
+    let rows = {
+        let database = state.database.lock().expect("the lock is not poisoned");
+        database.sessions().list(None).expect("the rows read")
+    };
+
+    let orphans = reconcile::orphan_session_dirs(&data_root, &rows);
+    assert_eq!(
+        orphans,
+        vec![orphan.to_string()],
+        "the sweep's set is not the ids no row names"
+    );
+    let swept = reconcile::sweep_session_dirs(&data_root, &orphans);
+    assert_eq!(swept.failures, vec![], "a sweep reported a failure");
+    assert!(
+        !holosmith::exit::session_dir(&data_root, orphan).exists(),
+        "the orphan directory is still there"
+    );
+    assert!(
+        holosmith::exit::session_dir(&data_root, &live.id).exists(),
+        "the sweep took a live session's directory"
     );
 }
 

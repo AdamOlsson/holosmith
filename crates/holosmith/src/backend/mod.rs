@@ -27,7 +27,6 @@ use crate::container::ContainerSettings;
 use crate::recording::Recording;
 use crate::runtime::Backend;
 use crate::sessions::Session;
-use crate::worktree::Retained;
 
 /// One stage of provisioning, in the order the spec names them (item 7).
 ///
@@ -111,14 +110,6 @@ pub enum BackendError {
         reason: String,
         fetch: Option<crate::images::Fetch>,
     },
-    /// A snapshot found nothing to save: the session's worktree is not there at all.
-    ///
-    /// Its own variant rather than `Failed` because the delete flow does not treat it as a failure. A path with no
-    /// directory under it holds no files, so removing the session discards nothing — the flow carries on, the
-    /// keep-rule answers about the branch as it always does, and the `info` line says the worktree was already gone
-    /// (ADR-0164). `detail` is the snapshot's one-sentence brief ([`crate::snapshot::SnapshotError::brief`]) because
-    /// the line and any refusal built from it are read by a person.
-    NothingToSnapshot { detail: String },
 }
 
 impl BackendError {
@@ -170,14 +161,7 @@ impl BackendError {
     pub fn fetch(&self) -> Option<crate::images::Fetch> {
         match self {
             Self::Failed { fetch, .. } => *fetch,
-            Self::Unsupported { .. } | Self::NothingToSnapshot { .. } => None,
-        }
-    }
-
-    /// A snapshot with no worktree to take it from, described in `detail`.
-    pub fn nothing_to_snapshot(detail: impl Into<String>) -> Self {
-        Self::NothingToSnapshot {
-            detail: detail.into(),
+            Self::Unsupported { .. } => None,
         }
     }
 }
@@ -191,7 +175,6 @@ impl fmt::Display for BackendError {
             } => write!(f, "the {step} step: {detail}"),
             Self::Unsupported { step: None, detail } => f.write_str(detail.as_ref()),
             Self::Failed { reason, .. } => f.write_str(reason),
-            Self::NothingToSnapshot { detail } => f.write_str(detail),
         }
     }
 }
@@ -340,35 +323,12 @@ pub trait SessionBackend {
     /// Bring a stopped session back, with the same id.
     async fn resume(&self, session: &Session) -> Result<(), BackendError>;
 
-    /// Remove everything the session owns, keeping what `retained` names.
+    /// Remove everything the session owns: the container, its network, the worktree, the branch, the WIP ref
+    /// a previous release left, and the session's directory.
     ///
-    /// `retained` is [`Self::retained`]'s answer, handed rather than recomputed: the request that answered
-    /// 202 is what told the operator what survives, so the teardown must apply *that* decision or the two
-    /// can disagree about a commit that landed between them.
-    async fn delete(&self, session: &Session, retained: &Retained) -> Result<(), BackendError>;
-
-    /// What a teardown of `session` must leave in its repository (spec item 9).
-    ///
-    /// `targets` is the config's `[merge] targets` — the branches a merge would land in, and therefore the
-    /// branches that answer "is this already merged?". It travels as an argument because the answer is the
-    /// repository's (a backend question) and the list is the machine's (a config question).
-    ///
-    /// `landed` is a request's own knowledge rather than a question for the repository: the commit a **merge**
-    /// measured and put in a target, when the request that is deleting is the one that landed it (, spec
-    /// item 12's rule 5). [`Worktree::retained`] decides what it is worth — a branch whose tip is that commit is
-    /// not kept, and one that has moved since is the ordinary question's (ADR-0065 D6).
-    ///
-    /// A backend with no repository answers [`Retained::nothing`]: the stub mounts nothing, so it keeps
-    /// nothing, and a machine with no project has nothing of this session's to keep either.
-    async fn retained(
-        &self,
-        session: &Session,
-        targets: &[String],
-        landed: Option<&str>,
-    ) -> Result<Retained, BackendError>;
-
-    /// Record uncommitted work without touching the branch or the working tree.
-    async fn snapshot(&self, session: &Session) -> Result<(), BackendError>;
+    /// **Nothing is kept.** A delete keeps only the session's record ([`crate::archive`]), which is written
+    /// before this call and cannot restore a worktree, so a backend's teardown has nothing to decide.
+    async fn delete(&self, session: &Session) -> Result<(), BackendError>;
 
     /// The session's terminal, for one pane to attach to (ADR-0138).
     ///
@@ -488,29 +448,10 @@ impl SessionBackend for Backends {
         }
     }
 
-    async fn delete(&self, session: &Session, retained: &Retained) -> Result<(), BackendError> {
+    async fn delete(&self, session: &Session) -> Result<(), BackendError> {
         match self {
-            Self::Stub(backend) => backend.delete(session, retained).await,
-            Self::Docker(backend) => backend.delete(session, retained).await,
-        }
-    }
-
-    async fn retained(
-        &self,
-        session: &Session,
-        targets: &[String],
-        landed: Option<&str>,
-    ) -> Result<Retained, BackendError> {
-        match self {
-            Self::Stub(backend) => backend.retained(session, targets, landed).await,
-            Self::Docker(backend) => backend.retained(session, targets, landed).await,
-        }
-    }
-
-    async fn snapshot(&self, session: &Session) -> Result<(), BackendError> {
-        match self {
-            Self::Stub(backend) => backend.snapshot(session).await,
-            Self::Docker(backend) => backend.snapshot(session).await,
+            Self::Stub(backend) => backend.delete(session).await,
+            Self::Docker(backend) => backend.delete(session).await,
         }
     }
 

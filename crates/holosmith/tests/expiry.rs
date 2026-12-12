@@ -94,16 +94,23 @@ fn stub() -> StubBackend {
 }
 
 /// The state a test drives: its own database, its own directory, the stub it can still ask.
+///
+/// The data root is the test's own too, whatever the caller's config says: a delete archives the session's record
+/// under it, and a test must not write into the machine's own data root.
 fn state(dir: &TempDir, stub: &StubBackend, config: Config) -> AppState {
+    let config = Config {
+        data_root: dir.file("data"),
+        ..config
+    };
     let state = state_with_writer(dir, config, WriterOptions::default());
     support::with_stub(state, stub.clone())
 }
 
 #[tokio::test]
-async fn the_pass_removes_a_row_stopped_past_its_window_and_the_snapshot_ran_first() {
+async fn the_pass_removes_a_row_stopped_past_its_window_and_leaves_its_record() {
     // Acceptance bullets 2 and 3, in the success arm: a row stopped eight days ago on the default seven-day
-    // window is gone after one pass, and the two calls the stub recorded are the delete flow's — the snapshot
-    // *before* the removal, which is item 9's order and the reason a removal cannot lose work.
+    // window is gone after one pass, the call the stub recorded is the delete flow's, and the session's record is
+    // under the archive — an expiry is a delete, and an expiry archives like any other.
     let dir = TempDir::new("expiry-removes");
     let stub = stub();
     let state = state(&dir, &stub, Config::default());
@@ -116,23 +123,31 @@ async fn the_pass_removes_a_row_stopped_past_its_window_and_the_snapshot_ran_fir
     wait_gone(&state, &session.id).await;
 
     let calls = stub.calls();
-    let snapshot = calls
-        .iter()
-        .position(|call| *call == Call::Snapshot)
-        .expect("the flow never took a snapshot");
-    let delete = calls
-        .iter()
-        .position(|call| *call == Call::Delete)
-        .expect("the flow never removed the session");
     assert!(
-        snapshot < delete,
-        "the removal ran before the snapshot: {calls:?}"
+        calls.contains(&Call::Delete),
+        "the flow never removed the session: {calls:?}"
     );
     // The transition the flow wrote is the story's: `stopped -> deleting`, with no reason (the row is about to
-    // stop existing, so nothing could read one).
+    // stop existing, so nothing could read one). An expiry does not stop a container on its way.
     assert!(
         !calls.contains(&Call::Stop),
         "the expiry stopped a container instead of running the delete flow: {calls:?}"
+    );
+    // The record exists, named for the session, under the archive the pass's data root holds.
+    let records: Vec<String> =
+        std::fs::read_dir(state.config.data_root.join("archive").join("holosmith"))
+            .expect("the expiry archived the session")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+    assert_eq!(
+        records.len(),
+        1,
+        "the expiry left no record, or more than one"
+    );
+    assert!(
+        records[0].ends_with(&session.id),
+        "the record is not named for the expired session: {records:?}"
     );
 }
 
@@ -193,75 +208,22 @@ async fn the_window_is_the_configs_and_a_long_one_keeps_an_eight_day_old_row() {
 }
 
 #[tokio::test]
-async fn a_failed_snapshot_skips_the_row_and_leaves_it_a_candidate_for_tomorrow() {
-    // Acceptance bullet 3's refusal arm, and the story's own contract: "if it fails, the session is skipped and
-    // retried the next day". A policy must not force — `?force=true` discards work the operator has been told
-    // about and a job has nobody to tell — so nothing about the row moves, which is *why* tomorrow's pass finds
-    // it: the retry is the candidate set, not a second attempt inside this pass.
-    let dir = TempDir::new("expiry-snapshot");
-    let stub = stub().failing_snapshot();
+async fn a_stopped_row_is_removed_with_nothing_asked_of_it_first() {
+    // The refusal this policy used to have retired with the snapshot: an expiry has nobody to confirm with, so it
+    // is a path where the delete simply runs. What the stub records is one removal and nothing before it.
+    let dir = TempDir::new("expiry-no-question");
+    let stub = stub();
     let state = state(&dir, &stub, Config::default());
     let now = clock::unix_now();
-    let session = session_at(&state, "expiry-snapshot", Status::Stopped, now - 8 * DAY);
-
-    state.expiry().sweep().await;
-
-    let database = state.database.lock().expect("the lock is not poisoned");
-    let after = database
-        .sessions()
-        .get(&session.id)
-        .expect("the table is readable")
-        .expect("the row was removed past a failed snapshot");
-    assert_eq!(after.status, Status::Stopped, "the row left `stopped`");
-    assert_eq!(
-        after.stopped_at,
-        Some(now - 8 * DAY),
-        "the skip touched the clock, so the row's window restarted"
-    );
-    // And it is still the repository's candidate: that *is* "retried the next day".
-    let candidates = database
-        .sessions()
-        .expired_before(now - 7 * DAY)
-        .expect("the table is readable");
-    assert!(
-        candidates.iter().any(|row| row.id == session.id),
-        "the skipped row is no longer a candidate, so nothing would retry it"
-    );
-    drop(database);
-
-    let calls = stub.calls();
-    assert!(
-        calls.contains(&Call::Snapshot),
-        "the snapshot was not even attempted: {calls:?}"
-    );
-    assert!(
-        !calls.contains(&Call::Delete),
-        "a failed snapshot was forced through to the removal: {calls:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_row_whose_worktree_is_gone_is_expired_by_the_pass() {
-    // The other half of the snapshot question: a worktree that is not there holds no work, so the delete flow
-    // carries on and the pass removes the row rather than skipping it (ADR-0164). A failed provision leaves rows
-    // exactly like this one, and a policy that skipped them for ever would grow a table nothing removes.
-    let dir = TempDir::new("expiry-no-worktree");
-    let stub = stub().snapshot_without_worktree();
-    let state = state(&dir, &stub, Config::default());
-    let now = clock::unix_now();
-    let session = session_at(&state, "expiry-no-worktree", Status::Stopped, now - 8 * DAY);
+    let session = session_at(&state, "expiry-no-question", Status::Stopped, now - 8 * DAY);
 
     state.expiry().sweep().await;
     wait_gone(&state, &session.id).await;
 
-    let calls = stub.calls();
-    assert!(
-        calls.contains(&Call::Snapshot),
-        "the pass did not attempt the snapshot: {calls:?}"
-    );
-    assert!(
-        calls.contains(&Call::Delete),
-        "a session with no worktree to save was not removed: {calls:?}"
+    assert_eq!(
+        stub.calls(),
+        [Call::Delete],
+        "the expiry asked something of the session before removing it"
     );
 }
 

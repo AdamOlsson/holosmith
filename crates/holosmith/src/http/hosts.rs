@@ -39,7 +39,6 @@ use serde_json::Value;
 use crate::hosts::{self, Host, Refusal};
 use crate::http::AppState;
 use crate::http::error::{ApiError, NOT_FOUND, internal};
-use crate::http::sessions::force_requested;
 
 /// The two fields a registration carries, and the whole of what it may carry.
 const FIELDS: [&str; 2] = ["name", "url"];
@@ -111,6 +110,19 @@ pub async fn register(state: &AppState, body: Result<Bytes, BytesRejection>) -> 
         Ok(row) => (StatusCode::CREATED, Json(row)).into_response(),
         Err(error) => internal("hosts.upsert", error).into_response(),
     }
+}
+
+/// Whether the request carried `force=true`.
+///
+/// One spelling of the query, here because this route is its one reader: a second reader that accepted `?force=1`
+/// would make the same mistake mean two different things in one API. The spec names `?force=true`, and this accepts
+/// exactly that among the query's pairs — everything else (no query, a bare `?force`, `?force=1`, `?force=TRUE`, a
+/// typo) is not force, so a mistake fails safe with the `409` rather than removing a row that has live sessions.
+fn force_requested(query: Option<&str>) -> bool {
+    query
+        .unwrap_or_default()
+        .split('&')
+        .any(|pair| pair == "force=true")
 }
 
 /// Answer `DELETE /api/hosts/{name}`: `204`, `404`, or the `409` that `?force=true` lifts.

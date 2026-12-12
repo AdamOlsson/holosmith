@@ -52,7 +52,8 @@ use crate::preflight::Tools;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the two routes that legitimately take their time get (spec item 3's "merge and publish use 60 s"), plus a
-/// delete, which is slow because its snapshot is git in the peer's repository. The number is this machine's constant,
+/// delete, which is slow because its removal is a container and a repository in the peer's own machine. The number is
+/// this machine's constant,
 /// not the peer's config, so a peer whose work outlasts its arm answers `504` — recorded in ADR-0074.
 pub const SLOW_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -92,8 +93,9 @@ impl Forwarding {
     /// What one forwarded call gets, by the method and the path this machine is relaying.
     ///
     /// Three arms, and each is a route this build has: `merge` and `publish` (the spec's own pair), and a `DELETE` of
-    /// one session, which is slow because the **peer** is slow — its delete takes a worktree snapshot before it
-    /// removes anything ([`crate::http::sessions::deletion`]). A blanket five seconds would answer `504` for a delete
+    /// one session, which is slow because the **peer** is slow — its delete archives the record and then removes a
+    /// container and a worktree ([`crate::http::sessions::deletion`]). A blanket five seconds would answer `504` for a
+    /// delete
     /// the peer is executing, which is the failure an earlier development note predicted when ADR-0065 D8 left rule 6
     /// to this story.
     pub fn timeout(&self, method: &str, rest: &str) -> Duration {

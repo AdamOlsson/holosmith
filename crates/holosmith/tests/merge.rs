@@ -26,7 +26,7 @@
 //! The unrelated [identity] claim is measured the only way it can be on a machine that has a global `user.name`:
 //! by reading `%an <%ae>` off the commit this build wrote.
 //!
-//! [identity]: holosmith::snapshot::IDENTITY
+//! [identity]: holosmith::container::IDENTITY
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,7 +41,7 @@ use holosmith::merge::{FF_ONLY, MergeError, Merged, Request, Strategy, merge};
 use holosmith::sessions::NewSession;
 use holosmith::sessions::Status;
 use holosmith::sessions::state::{Transitioner, Trigger};
-use holosmith::worktree::{Retained, Worktree};
+use holosmith::worktree::Worktree;
 use serde_json::Value;
 
 mod support;
@@ -659,7 +659,7 @@ fn a_merge_makes_one_commit_with_two_parents_the_old_target_first() {
     assert_ne!(merged.merged_commit, before);
     assert_eq!(fixture.rev("refs/heads/main"), merged.merged_commit);
     assert_eq!(fixture.parents("refs/heads/main"), vec![before, tip]);
-    // The commit this build wrote is holosmith's, not the machine's: `snapshot::IDENTITY`, carried by `-c` on the
+    // The commit this build wrote is holosmith's, not the machine's: `container::IDENTITY`, carried by `-c` on the
     // command rather than read from a git config (a fresh container or a bare server has none). Dropping the two
     // `-c user.*` pairs makes this assertion name whoever the machine's config does.
     assert_eq!(
@@ -921,105 +921,6 @@ fn the_fast_forward_refusal_comes_before_the_checkout_one_and_the_landings_do_no
         !other.join("a.txt").exists(),
         "the refusal wrote into the working tree it said it would not touch"
     );
-}
-
-#[test]
-fn a_squash_keeps_the_branch_a_merge_does_not() {
-    // the keep-rule, asked after each strategy — the interaction the handoff's notes named and this story
-    // has to decide rather than discover. `Worktree::merged_into` is `git merge-base --is-ancestor agent/<id>
-    // <target>`, and a **squash** writes a commit whose only parent is the old target, so the branch's tip is not
-    // an ancestor and the branch is *kept* — which is honest (the branch carries the session's own history, and
-    // the target does not have it) and which makes rule 5's "the branch is deleted because it is merged" a fact
-    //  must decide for this strategy, not a fact it can read off git. A `merge` commit, by contrast, has the
-    // branch's tip as a parent, so the same question answers yes and the branch is not kept.
-    let merged = Fixture::new("keep-rule-merge");
-    merged.commit("a.txt", b"a\n", "the session's change");
-    merged
-        .land_by(Strategy::Merge, None)
-        .expect("a merge commit lands");
-    let targets = ["main".to_string(), "master".to_string()];
-    match merged
-        .worktree()
-        .retained(Some(&merged.base), &targets, None)
-        .expect("the keep-rule can be asked")
-    {
-        Retained::Known { branch, .. } => assert_eq!(branch, None),
-        other => panic!("a merged branch's keep-rule is not `Known`: {other:?}"),
-    }
-
-    let squashed = Fixture::new("keep-rule-squash");
-    squashed.commit("a.txt", b"a\n", "the session's change");
-    squashed
-        .land_by(Strategy::Squash, None)
-        .expect("a squashed commit lands");
-    match squashed
-        .worktree()
-        .retained(Some(&squashed.base), &targets, None)
-        .expect("the keep-rule can be asked")
-    {
-        Retained::Known { branch, .. } => assert_eq!(
-            branch,
-            Some(squashed.branch()),
-            "a squashed branch is not an ancestor of the target, so the keep-rule must keep it"
-        ),
-        other => panic!("a kept branch's keep-rule is not `Known`: {other:?}"),
-    }
-}
-
-#[test]
-fn the_commit_a_merge_landed_is_not_a_branch_to_keep_and_one_that_moved_is() {
-    // Rule 5's rule, at the function that answers it (ADR-0065 D6): the commit a request **landed** is
-    // not work to keep, whatever the ancestry question says — and the comparison is against the branch's **tip**,
-    // so a branch that moved after the merge measured it is the ordinary question's and is kept. Both halves are
-    // here because only the pair distinguishes "the request's fact" from "keep everything" and from "delete
-    // everything": a `squash` is the strategy the ancestry question answers wrong, and a moved tip is the case a
-    // `landed: bool` would get wrong.
-    let targets = ["main".to_string(), "master".to_string()];
-    let fixture = Fixture::new("keep-rule-landed");
-    fixture.commit("a.txt", b"a\n", "the session's change");
-    let squashed = fixture
-        .land_by(Strategy::Squash, None)
-        .expect("a squashed commit lands");
-    let tip = fixture.rev(&fixture.branch());
-    assert_ne!(
-        squashed.merged_commit, tip,
-        "the squash wrote the target's commit, not the branch's"
-    );
-    // The branch is a non-ancestor, so the ordinary question keeps it...
-    match fixture
-        .worktree()
-        .retained(Some(&fixture.base), &targets, None)
-        .expect("the keep-rule can be asked")
-    {
-        Retained::Known { branch, .. } => assert_eq!(branch, Some(fixture.branch())),
-        other => panic!("a squashed branch's keep-rule is not `Known`: {other:?}"),
-    }
-    // ... and the request that landed this exact commit is not what keeps it.
-    match fixture
-        .worktree()
-        .retained(Some(&fixture.base), &targets, Some(&tip))
-        .expect("the keep-rule can be asked")
-    {
-        Retained::Known { branch, .. } => assert_eq!(branch, None),
-        other => panic!("a landed branch's keep-rule is not `Known`: {other:?}"),
-    }
-    // A branch that has moved since is work nothing landed, so it is kept even though a commit of its own was
-    // landed once.
-    fixture.commit("b.txt", b"b\n", "a commit the merge never saw");
-    let moved = fixture.rev(&fixture.branch());
-    assert_ne!(moved, tip);
-    match fixture
-        .worktree()
-        .retained(Some(&fixture.base), &targets, Some(&tip))
-        .expect("the keep-rule can be asked")
-    {
-        Retained::Known { branch, .. } => assert_eq!(
-            branch,
-            Some(fixture.branch()),
-            "a branch that moved past the landed commit must be kept"
-        ),
-        other => panic!("a moved branch's keep-rule is not `Known`: {other:?}"),
-    }
 }
 
 #[test]
@@ -1348,8 +1249,8 @@ async fn an_explicit_ff_only_is_the_same_request_as_no_strategy() {
 async fn every_bad_request_moves_no_ref() {
     // The acceptance's first two bullets and the request's own refusals, at the wire: the codes are the machine's
     // and the refs are the repository's, and neither a refused strategy nor a bad target moves anything.
-    // `delete_session: true` used to be one of these (`422 unsupported`) and is rule 5 now, so it left this table
-    // for `delete_session_runs_the_delete_flow_and_the_answer_keeps_three_keys`.
+    // The key this route retired is refused on presence whatever its value — `true`, `false` and `null` alike,
+    // because no request may make a merge delete a session — and a landing and a delete are two requests.
     let fixture = Fixture::new("merge-wire-refusals");
     fixture.commit("a.txt", b"a\n", "the session's change");
     git(&fixture.repo, &["branch", "trunk"]);
@@ -1370,6 +1271,11 @@ async fn every_bad_request_moves_no_ref() {
         (r#"{"target":"main","strategy":3}"#, "bad_body"),
         (r#"{"target":"main","message":""}"#, "bad_body"),
         (r#"{"target":"main","force":true}"#, "unknown_field"),
+        // The key this route retired is refused on presence, whatever its value: a `false` and a `null` are not
+        // "not asked", and the session is still there after each one.
+        (r#"{"target":"main","delete_session":true}"#, "bad_body"),
+        (r#"{"target":"main","delete_session":false}"#, "bad_body"),
+        (r#"{"target":"main","delete_session":null}"#, "bad_body"),
         (r#"{"strategy":"ff-only"}"#, "bad_body"),
     ] {
         let response = post_merge(served.addr, &fixture.id, body).await;
@@ -1720,7 +1626,7 @@ async fn a_target_checked_out_in_another_worktree_is_a_409_at_the_wire() {
     served.finish().await.expect("the server stops");
 }
 
-// --- rule 1's two guards, and rule 5's `delete_session` -------------------------------------------
+// --- rule 1's two guards --------------------------------------------------------------------------
 
 /// One state change through the table's own function, the way `tests/delete.rs` drives a row it must hold in a
 /// state no request of its own would produce: a running turn and a `deleting` row are both things the API
@@ -1743,24 +1649,6 @@ fn status_of(state: &AppState, id: &str) -> Status {
         .expect("the row reads")
         .expect("the row is there")
         .status
-}
-
-/// Wait (bounded) until the row is gone, which is what a delete's removal off the request's task reaches.
-async fn wait_gone(served: &Served, id: &str) -> bool {
-    for _ in 0..100 {
-        let response = request(
-            served.addr,
-            &format!(
-                "GET /api/sessions/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-            ),
-        )
-        .await;
-        if response.status == 404 {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    false
 }
 
 /// Whether the merge's temporary directory exists at all — the measure of "a refused merge costs no directory",
@@ -1923,42 +1811,5 @@ async fn a_session_with_no_worktree_is_refused_before_the_dirty_check() {
     let response = post_merge(served.addr, &fixture.id, r#"{"target":"main"}"#).await;
     assert_eq!(response.status, 409, "{}", response.body);
     assert_eq!(envelope(&response)["code"], "no_worktree");
-    served.finish().await.expect("the server stops");
-}
-
-#[tokio::test]
-async fn delete_session_runs_the_delete_flow_and_the_answer_keeps_three_keys() {
-    // Rule 5's field, at the wire: the row is gone afterwards, and the answer is still exactly rule 6's three
-    // keys — a merge that also deleted the session says nothing additive (ADR-0065 D7). This fixture's backend
-    // keeps no repository, so what the *branch* becomes after a landing is `case_merge_guards`' to measure; what
-    // this asserts is that the field reaches the delete flow and that the delete flow runs.
-    let fixture = Fixture::new("merge-wire-delete");
-    fixture.commit("a.txt", b"a\n", "the session's change");
-    let tip = fixture.rev(&fixture.branch());
-
-    let served = fixture.served().await;
-    let response = post_merge(
-        served.addr,
-        &fixture.id,
-        r#"{"target":"main","strategy":"merge","delete_session":true}"#,
-    )
-    .await;
-    assert_eq!(response.status, 200, "{}", response.body);
-    let body: Value = serde_json::from_str(&response.body).expect("the answer is JSON");
-    // A `merge` writes a commit, so what the answer names is the target's *new* commit — the same commit the
-    // target points at, read by the test — and the branch's tip is one of its parents.
-    assert_eq!(body["merged_commit"], fixture.rev("refs/heads/main"));
-    assert!(fixture.parents("refs/heads/main").contains(&tip));
-    assert_eq!(body["target"], "main");
-    assert_eq!(body["strategy"], "merge");
-    assert_eq!(
-        body.as_object().expect("an object").len(),
-        3,
-        "the answer gained a key: {body}"
-    );
-    assert!(
-        wait_gone(&served, &fixture.id).await,
-        "the session was not deleted"
-    );
     served.finish().await.expect("the server stops");
 }

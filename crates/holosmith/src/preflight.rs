@@ -126,6 +126,12 @@ pub enum Check {
     /// verdict nor, ever, a failure, because a project with no recipe runs the base image and one with an unbuilt
     /// recipe will be built on its first session ([`crate::projectimage`], ADR-0123).
     Project,
+    /// The sessions' record: how much disk `<data>/archive` holds.
+    ///
+    /// Not a verdict and never a failure, like [`Project`](Self::Project): a delete keeps ten records a project
+    /// ([`crate::archive`]), and the one thing an operator needs from a corpus they cannot see is its size. Asked in
+    /// **both** depths, because it is a fact about the data root rather than a question `serve` refuses on.
+    Archive,
 }
 
 impl Check {
@@ -149,6 +155,7 @@ impl Check {
             Self::ToolKey => "tool-key",
             Self::Linear => "linear",
             Self::Project => "project",
+            Self::Archive => "archive",
         }
     }
 }

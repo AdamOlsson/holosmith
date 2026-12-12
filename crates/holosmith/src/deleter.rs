@@ -1,23 +1,25 @@
 //! The delete flow's background half: what happens after the row is `deleting`.
 //!
-//! `DELETE /api/sessions/{id}` does everything a client must be able to *see* the result of —
-//! ending a running turn, taking the WIP snapshot, applying the transition — and then hands the
-//! session to this task and answers 202. Removing what the backend owns, the key and the row is
-//! off the request's task for the same reason provisioning is: a `docker rm` must never be
+//! `DELETE /api/sessions/{id}` does everything a client must be able to *see* the result of — applying the
+//! transition — and then hands the session to this task and answers 202. Removing what the backend owns, the key
+//! and the row is off the request's task for the same reason provisioning is: a `docker rm` must never be
 //! something a tap waits for.
 //!
-//! Four steps, in this order, and each one is a decision:
+//! Five steps, in this order, and each one is a decision:
 //!
 //! 1. **Revoke the session's dummy key.** First, because a key that spends money should stop
 //!    working the moment the operator asked [(`revoke_key`)](revoke_key).
-//! 2. **Remove what the backend owns** — [`SessionBackend::delete`], which is the container, the
-//!    worktree, the session directory and the network in one call, and which is handed the keep-rule's
-//!    answer so the branch and the snapshot ref it names survive. A backend that *cannot* delete
-//!    has created nothing to remove, so the flow carries on; any other failure means resources may
-//!    still be there, so the row stays `deleting` and a repeat request retries this task.
-//! 3. **Remove the row and its event log**, in one transaction: the row is what names the
+//! 2. **Archive the session's record** ([`crate::archive`]): `session.log` and pi's transcript, under
+//!    `<data>/archive/<project>/`. Before the removal, because the removal takes the files it copies. Its failure
+//!    is one `warn` and nothing else — the corpus can have holes, and a delete is never blocked by its own
+//!    archive. This is a record for later analysis and never a backup: nothing in it can restore a worktree.
+//! 3. **Remove what the backend owns** — [`SessionBackend::delete`], which is the container, its network, the
+//!    worktree, the branch, the WIP ref and the session directory in one call. A backend that *cannot* delete
+//!    has created nothing to remove, so the flow carries on; any other failure means resources may still be
+//!    there, so the row stays `deleting` and a repeat request retries this task.
+//! 4. **Remove the row and its event log**, in one transaction: the row is what names the
 //!    resources, so nothing before it may claim the session is gone.
-//! 4. **Close the session's streams.** Last, so that a backend whose teardown outlives the writer's
+//! 5. **Close the session's streams.** Last, so that a backend whose teardown outlives the writer's
 //!    25 ms tick still lets a client already watching see `deleting` before the stream ends; a client
 //!    that reconnects afterwards opens a stream for a row that is gone and is answered `not_found`.
 //!    (With the stub, and with today's Docker backend, the removal finishes inside that tick, so the
@@ -25,18 +27,18 @@
 //!    that takes real time, not for these.)
 //!
 //! This is not a state machine: the row is `deleting` before this task exists, and the table has no
-//! way out of `deleting` — the only exit is the removal, which is step 3.
+//! way out of `deleting` — the only exit is the removal, which is step 4.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::task::JoinHandle;
 
+use crate::archive;
 use crate::backend::{BackendError, Backends, SessionBackend};
 use crate::db::Database;
 use crate::events::StreamRegistry;
 use crate::sessions::Session;
-use crate::worktree::Retained;
 
 /// The reason the ladder records when a delete had to force-stop a running turn.
 ///
@@ -57,6 +59,9 @@ pub struct Deleter {
     /// `<data>/secrets/keys.toml`: the session's dummy key is removed here before the backend tears anything
     /// down. A key that spends money must stop working the moment the operator asked.
     secrets: PathBuf,
+    /// The machine's data root: `<data>/sessions/<id>` is what the record is copied out of, and
+    /// `<data>/archive/<project>/` is where it is copied to.
+    data_root: PathBuf,
 }
 
 impl Deleter {
@@ -65,20 +70,20 @@ impl Deleter {
         database: Arc<Mutex<Database>>,
         streams: StreamRegistry,
         secrets: PathBuf,
+        data_root: PathBuf,
     ) -> Self {
         Self {
             backend,
             database,
             streams,
             secrets,
+            data_root,
         }
     }
 
     /// Hand `session` to a background task and return immediately.
-    ///
-    /// `retained` is the answer the 202 carried, for the reason [`Deleter::remove`] gives.
-    pub fn spawn(self, session: Session, retained: Retained) -> JoinHandle<()> {
-        tokio::spawn(async move { self.remove(&session, &retained).await })
+    pub fn spawn(self, session: Session) -> JoinHandle<()> {
+        tokio::spawn(async move { self.remove(&session).await })
     }
 
     /// Remove `session`, which the caller has already moved to `deleting`.
@@ -86,20 +91,16 @@ impl Deleter {
     /// Public for the reason the other runners' `run` is: a test can await the removal instead of
     /// racing a spawned task.
     ///
-    /// `retained` is the keep-rule's answer, computed by the request that told the operator what survives
-    /// It is handed rather than recomputed for one reason: the answer and the removal must be the
-    /// same decision, and a commit that landed between them would make a recomputation disagree with what
-    /// the operator was just told.
-    ///
     /// Every ending closes the streams, because a session in `deleting` is nobody's to watch any
     /// more. A failure leaves the row as it is, with the message in the log and the operator's next
     /// `DELETE` as the retry.
-    pub async fn remove(&self, session: &Session, retained: &Retained) {
+    pub async fn remove(&self, session: &Session) {
         revoke_key(session, &self.secrets);
+        self.archive(session).await;
         // No expected-stop flag here, deliberately: the *backend* is what makes a delete's exit quiet, by
         // forgetting the launch before it removes the container (ADR-0039). The flag would say
         // "the server asked for this stop", which the row is about to stop existing for.
-        match self.backend.delete(session, retained).await {
+        match self.backend.delete(session).await {
             Ok(()) => {}
             // A backend that cannot delete has never built anything for this session: it refuses
             // provisioning too (the one thing `BackendError::Unsupported` is for, ADR-0015). So the
@@ -142,6 +143,39 @@ impl Deleter {
             ),
         }
         self.close(&session.id);
+    }
+
+    /// Copy the session's record into the archive, and say in the log if it could not be done.
+    ///
+    /// Off the worker because the transcript is a few megabytes of file copying, and the failure is a `warn` for
+    /// the reason [`crate::archive`] gives: the corpus can have holes and a delete is never blocked by its own
+    /// archive.
+    async fn archive(&self, session: &Session) {
+        let root = self.data_root.clone();
+        let archived = session.clone();
+        let now = crate::clock::unix_now();
+        let written =
+            tokio::task::spawn_blocking(move || archive::write(&root, &archived, now)).await;
+        match written {
+            Ok(Ok(directory)) => tracing::info!(
+                target: "holosmith::deleter",
+                session = %session.id,
+                record = %directory.display(),
+                "the session's record was archived"
+            ),
+            Ok(Err(error)) => tracing::warn!(
+                target: "holosmith::deleter",
+                session = %session.id,
+                %error,
+                "the session's record could not be archived; the delete goes ahead"
+            ),
+            Err(error) => tracing::warn!(
+                target: "holosmith::deleter",
+                session = %session.id,
+                %error,
+                "archiving the session's record did not finish; the delete goes ahead"
+            ),
+        }
     }
 
     /// The one transaction: the log and then the row, through the repository that owns each.

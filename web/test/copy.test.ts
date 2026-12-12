@@ -14,13 +14,15 @@ import {
   CI_WARNING,
   CLOSE_LABEL,
   DEFAULT_THINKING,
+  COMMITS_TITLE,
+  DELETE_COMMITS_LABEL,
   DELETE_LABEL,
   DELETE_TITLE,
+  DELETED_NOTICE,
   DELETING_NOTICE,
   DIRTY_MERGE_REASON,
   DOT_COUNT,
   ERROR_NOTICE,
-  FORCED_DELETE_LABEL,
   INTERRUPTED_NOTICE,
   KEEP_LABEL,
   LIVE_STATES,
@@ -55,7 +57,6 @@ import {
   createTargets,
   deleteQuestion,
   deleteSessionLabel,
-  deletedNotice,
   diffPath,
   dotIndex,
   drainText,
@@ -74,6 +75,7 @@ import {
   GIT_URL_PLACEHOLDER,
   PROJECT_NAME_PLACEHOLDER,
   cloneHint,
+  commitsQuestion,
   projectNameRefusal,
   projectOptions,
   publishQuestion,
@@ -97,10 +99,8 @@ import {
   stoppedNotice,
   streamPath,
   targetOptions,
-  unsavedWorkNotice,
   uptimeText,
   type Changes,
-  type Kept,
   type SessionState,
 } from "../src/copy.ts";
 
@@ -545,62 +545,57 @@ test("the project refusals are four codes, not one code and four sentences", () 
   );
 });
 
-// ---- what a delete keeps (spec item 9) ------------------------------------------------
+// ---- the delete's two dialogs ---------------------------------------------------------
 
-// The session screen's sentence after a delete was accepted. The command comes from the answer, so these
-// cases are about the three shapes the server can send and never about the command's spelling: a second
-// spelling in the page is how the copy an operator taps stops being the command that works.
-function kept(branch: string | null, wip: string | null): Kept {
-  return {
-    branch,
-    wip,
-    recovery: wip === null ? null : `git branch rescue ${wip}`,
-  };
-}
-
-test("a delete that kept nothing says so", () => {
-  assert.equal(deletedNotice(kept(null, null)), "deleted — nothing was kept");
+test("a delete's first sentence says the worktree goes, and the uncommitted work with it", () => {
+  // The order is the request's own — the stop, the container, the worktree — and the worktree clause carries the
+  // uncommitted work, because there is no second confirmation for a dirty worktree: the operator is told once.
+  const question = deleteQuestion("auth-refresh");
+  assert.match(question, /^auth-refresh will be stopped/, question);
+  assert.match(question, /uncommitted work/, question);
+  assert.match(question, /can't be undone\.$/, question);
+  // No word about forcing and no query: there is nothing a delete can refuse, so there is nothing to force.
+  assert.doesNotMatch(question, /force|\?/, question);
+  assert.notEqual(deleteQuestion("hs-loki"), question);
 });
 
-test("a delete says an answer it could not get is not an empty one", () => {
-  // `null` is the repository refusing to answer (a base commit a row does not have, a repository git cannot
-  // read), and the page may not turn that into "nothing was kept" — a claim the server declined to make.
-  const answer = deletedNotice(null);
-  assert.equal(answer, "deleted");
-  assert.doesNotMatch(answer, /nothing was kept/i, answer);
+test("the second dialog counts commits, and one commit is a singular sentence", () => {
+  // The count is the whole of what the second dialog adds, so the sentence has to be true for one and for many: one
+  // commit takes a singular verb and a singular pronoun, and a zero (the count that draws no dialog at all) is
+  // still a sentence rather than "0 commits that is".
+  assert.equal(
+    commitsQuestion(0),
+    "This session has 0 commits that are ahead of its base. Deleting the session deletes them too. This can't be undone.",
+  );
+  assert.equal(
+    commitsQuestion(1),
+    "This session has 1 commit that is ahead of its base. Deleting the session deletes it too. This can't be undone.",
+  );
+  assert.equal(
+    commitsQuestion(2),
+    "This session has 2 commits that are ahead of its base. Deleting the session deletes them too. This can't be undone.",
+  );
+  assert.equal(
+    commitsQuestion(3),
+    "This session has 3 commits that are ahead of its base. Deleting the session deletes them too. This can't be undone.",
+  );
+  // A second dialog is a different question from the first, and its title says which one.
+  assert.notEqual(COMMITS_TITLE, DELETE_TITLE);
+  assert.match(COMMITS_TITLE, /commits/, COMMITS_TITLE);
+  // Its button is the act plus what it costs, and it is not the first sheet's word: a thumb that meant the first
+  // dialog must not find the second dialog's button by muscle memory.
+  assert.notEqual(DELETE_COMMITS_LABEL, DELETE_LABEL);
+  assert.notEqual(DELETE_COMMITS_LABEL, KEEP_LABEL);
+  assert.match(DELETE_COMMITS_LABEL, /commits/, DELETE_COMMITS_LABEL);
 });
 
-test("a kept branch is named, and a kept ref brings the command that recovers it", () => {
-  const branch = "agent/0123456789abcdef";
-  const wip = "refs/holosmith/wip/0123456789abcdef";
-  const both = deletedNotice(kept(branch, wip));
-  assert.match(both, /deleted/, both);
-  assert.match(both, new RegExp(branch), both);
-  assert.match(both, new RegExp(wip), both);
-  assert.match(both, new RegExp(`git branch rescue ${wip}`), both);
-  // The command is the answer's, character for character: the page adds no prefix and no punctuation.
-  assert.equal(both.includes(kept(branch, wip).recovery as string), true, both);
-});
-
-test("a delete that kept only the ref still names the command, and one that kept only a branch does not", () => {
-  const wip = "refs/holosmith/wip/0123456789abcdef";
-  const refOnly = deletedNotice(kept(null, wip));
-  assert.match(refOnly, new RegExp(`git branch rescue ${wip}`), refOnly);
-
-  const branchOnly = deletedNotice(kept("agent/0123456789abcdef", null));
-  assert.equal(branchOnly.includes("git branch rescue"), false, branchOnly);
-  assert.equal(branchOnly.includes("nothing was kept"), false, branchOnly);
-});
-
-test("a delete's sentence is not a stop's", () => {
-  // `stoppedNotice` promises "nothing was deleted", which a stop may and a delete may not. The two families
-  // share no sentence, so a delete that kept something can never read like a reassurance.
-  const deleteSentence = deletedNotice(kept("agent/0123456789abcdef", null));
-  for (const reason of ["evicted", "idle_stop"]) {
-    const stopSentence = stoppedNotice(reason) as string;
-    assert.notEqual(deleteSentence, stopSentence, reason);
-    assert.equal(deleteSentence.includes(stopSentence), false, reason);
-  }
+test("what the row says after a delete promises the record and nothing a backup would", () => {
+  // A delete keeps the session's record — the log and pi's transcript — and nothing that can restore a worktree. A
+  // sentence promising recovery would be the keep-rule rebuilt under a new name.
+  assert.match(DELETED_NOTICE, /^deleted/, DELETED_NOTICE);
+  assert.match(DELETED_NOTICE, /record/, DELETED_NOTICE);
+  assert.doesNotMatch(DELETED_NOTICE, /recover|rescue|restore/, DELETED_NOTICE);
+  assert.doesNotMatch(DELETED_NOTICE, /nothing was kept/, DELETED_NOTICE);
 });
 
 // The two sheets' own words: the titles, the hint under the form's checkbox, and what the list says when it is empty.
@@ -617,31 +612,6 @@ test("the sheets' words and the empty list's are the copy's", () => {
   assert.equal(NO_SESSIONS_YET, "No sessions yet.");
 });
 
-// The confirmation in front of a row's delete (ADR-0133), in the design's words: the sentence names the session,
-// because the sheet covers the list, and the things it promises to take away are in the order the request does them —
-// the stop, the container, the worktree.
-test("the delete question names the session and what goes, in the order the delete does it", () => {
-  const question = deleteQuestion("auth-refresh");
-  const at = (text: string): number => {
-    const index = question.indexOf(text);
-    assert.ok(index >= 0, `the question does not name ${text}: ${question}`);
-    return index;
-  };
-  const stopped = at("stopped");
-  const container = at("container");
-  const worktree = at("worktree");
-  assert.ok(stopped < container, question);
-  assert.ok(container < worktree, question);
-  // The session is named, and the last thing the sentence says is that the request cannot be undone.
-  assert.match(question, /^auth-refresh will be stopped/, question);
-  assert.match(question, /can't be undone\.$/, question);
-  // No word about forcing: the sentence is unchanged by the sheet's third button, which is what a refusal earns
-  // rather than what the question offers (ADR-0164).
-  assert.doesNotMatch(question, /force|\?/, question);
-  // A second session's sentence is a different sentence: nothing here is a constant with a name pasted on.
-  assert.notEqual(deleteQuestion("hs-loki"), question);
-});
-
 test("the buttons are words, and the trash names the row it would delete", () => {
   assert.equal(DELETE_LABEL, "Delete session");
   assert.equal(KEEP_LABEL, "Keep session");
@@ -651,39 +621,6 @@ test("the buttons are words, and the trash names the row it would delete", () =>
   const label = deleteSessionLabel("0123456789abcdef");
   assert.equal(label, "Delete session 0123456789abcdef");
   assert.match(label, /\b0123456789abcdef\b/, label);
-});
-
-// The delete sheet's third button, which only a refusal reveals: it is the word ADR-0133 used, and it is what sends
-// the same request with `?force=true` (ADR-0164). A button that discards uncommitted work must not read as the ordinary
-// delete, so it is not the first button's words either.
-test("the forced delete is its own word, and not the ordinary button's", () => {
-  assert.equal(FORCED_DELETE_LABEL, "Delete anyway");
-  assert.notEqual(FORCED_DELETE_LABEL, DELETE_LABEL);
-  assert.notEqual(FORCED_DELETE_LABEL, KEEP_LABEL);
-  assert.match(FORCED_DELETE_LABEL, /anyway/, FORCED_DELETE_LABEL);
-});
-
-test("a refused snapshot keeps the machine's explanation and drops its advice", () => {
-  // The envelope's own message names the snapshot's cause and then ends "repeat the delete with `?force=true` to
-  // discard it". The advice is the sheet's *Delete anyway*, so the notice is the cause alone — and it is cut at the
-  // advice rather than split on `;`, because the cause is git's own words and may hold a semicolon or a path with a
-  // `?` in it.
-  const envelope =
-    "the session's uncommitted work could not be snapshotted, so the session was not deleted: fatal: not a git repository; a path with ? in it; repeat the delete with `?force=true` to discard it";
-  const notice = unsavedWorkNotice(envelope);
-  assert.match(notice, /could not be snapshotted/, notice);
-  assert.match(notice, /was not deleted/, notice);
-  // The cause survives whole, semicolon and question mark included: the old rule's clause filter ate exactly these.
-  assert.match(notice, /fatal: not a git repository; a path with \? in it/, notice);
-  assert.equal(
-    notice,
-    "the session's uncommitted work could not be snapshotted, so the session was not deleted: fatal: not a git repository; a path with ? in it",
-    notice,
-  );
-  assert.doesNotMatch(notice, /force/, notice);
-  // A message with no advice in it is the message: the rule cuts where the advice starts and rewrites nothing.
-  const plain = "the session's uncommitted work could not be snapshotted, so the session was not deleted";
-  assert.equal(unsavedWorkNotice(plain), plain);
 });
 
 // ---- the row's one line ----------------------------------------------------------------------

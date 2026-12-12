@@ -319,8 +319,8 @@ fn each_embedded_dockerfile_is_the_file_in_images_and_carries_its_marker() {
             assert!(
                 !embedded.contains("COPY") && !embedded.contains(images::BINARY_IN_IMAGE),
                 "the {word} Dockerfile copies something into an image whose contract is that it holds no program of \
-                 ours: the binary's three `--entrypoint` sites are all proxy containers, and the in-container \
-                 `container snapshot` entry point has no caller in the product path"
+                 ours: the binary's three `--entrypoint` sites are all proxy containers, and the one in-container \
+                 entry point left, `container fake-pi`, is a stand-in the gate starts rather than a product path"
             );
         }
         // The pinned pi version arrives as a build argument. A literal in the file would be a second source for the

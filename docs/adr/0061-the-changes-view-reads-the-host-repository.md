@@ -54,8 +54,8 @@ and `0`/`false` would be claims about a branch that is not there.
 
 ## D5 — `dirty` is any line of `git status --porcelain`, and the flags are part of the decision
 
-An untracked file is work and an ignored file is not, which is exactly the definition the WIP snapshot's `add -A`
-(ADR-0049) and the delete's `unsaved_work` already use — so `dirty: true` means "the merge's rule 1 would refuse"
+An untracked file is work and an ignored file is not, which is exactly the definition the WIP snapshot's `add -A` used
+(ADR-0049, retired by ADR-0182) — so `dirty: true` means "the merge's rule 1 would refuse"
 rather than being a second opinion about what work is.
 
 Two flags are not inherited defaults but the answer itself:

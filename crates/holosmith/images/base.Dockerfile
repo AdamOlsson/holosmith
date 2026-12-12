@@ -44,11 +44,11 @@
 # repository's toolchain because this repository happens to be written in Rust.
 #
 # **The binary is not copied in.** `images::BINARY_IN_IMAGE` is reached by three `--entrypoint` sites and all three are
-# the proxy containers, while `holosmith container snapshot`'s in-container entry point has no caller in the product
-# path — the Docker backend runs `snapshot::take` itself in `spawn_blocking` (`backend/docker.rs`). So nothing here
-# carries a holosmith, and the `binary-sha256` label below is the digest of the bytes a build *would* have copied: it
-# is what `server deploy`'s skip rule compares to see a rebuilt artifact, and it moves with the recipe because the
-# recipe is `include_str!`ed into that binary.
+# the proxy containers, while the one in-container entry point left, `holosmith container fake-pi`, is the stand-in the
+# gate and the smoke run start rather than a product path. So nothing here carries a holosmith — a session's binary is
+# mounted read-only at its own path for the pty helper (ADR-0136) — and the `binary-sha256` label below is the digest of
+# the bytes a build *would* have copied: it is what `server deploy`'s skip rule compares to see a rebuilt artifact, and
+# it moves with the recipe because the recipe is `include_str!`ed into that binary.
 #
 # **The base is the smoke image's, by the same manifest-list digest**, so a session that moves between the two does not
 # move to another distribution. That digest is now the whole of what pins the smoke image's environment — the smoke

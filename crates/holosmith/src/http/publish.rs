@@ -303,7 +303,7 @@ mod tests {
     fn the_body_is_the_contract_s_two_shapes_of_a_publish() {
         // A publish must say `confirm: true` — item 12 writes it in the request, and this is the one request that
         // reaches outside the machine. `branch` is optional and a null is the same as absent (`strategy`'s and
-        // `delete_session`'s rule on the merge).
+        // the merge body's own rule).
         let parsed = parse(r#"{"remote":"origin","confirm":true}"#).expect("a body");
         assert_eq!(parsed.request.remote, "origin");
         assert_eq!(parsed.request.branch, None);

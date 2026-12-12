@@ -17,9 +17,10 @@ pub const NOT_FOUND: &str = "not_found";
 
 /// A request's query names no place in the log it can answer from.
 ///
-/// The first query parameter this API refuses. A delete's `?force=true` is read leniently because its
-/// absence is legal and a typo fails safe; a history page's `before` has no safe default, because
-/// "the newest page" is what the stream already gave the client.
+/// The first query parameter this API refuses. It is the history page's `before`, and it has no safe default: "the
+/// newest page" is what the stream already gave the client, so a page it cannot place is a request it cannot answer.
+/// (A forced host removal spends `?force=true`, and that one is read leniently — its absence is legal and a typo
+/// fails safe — but the hosts route reads it with `hosts::force_requested` rather than through this code.)
 pub const BAD_QUERY: &str = "bad_query";
 
 /// The `Host` header is not one this machine answers (ADR-0010).
@@ -155,10 +156,6 @@ pub const NO_TERMINAL: &str = "no_terminal";
 /// `text/plain`, and a second plain-text answer on a session path is the thing every other route here already
 /// refuses to have.
 pub const BAD_HANDSHAKE: &str = "bad_handshake";
-
-/// A delete was refused because the session's uncommitted work could not be snapshotted, so removing
-/// it would lose work no client asked to lose (spec item 9).
-pub const UNSAVED_WORK: &str = "unsaved_work";
 
 /// The machine is draining for a restart, so it starts no new session and no new turn (, spec item 10
 /// step 3).
@@ -627,34 +624,6 @@ impl ApiError {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, UNUSABLE_IMAGE, sentence)
     }
 
-    /// What a delete answers when the session's work could not be snapshotted, naming `detail`'s cause.
-    ///
-    /// The sentence names the escape hatch, because the operator's next tap is the one that has to
-    /// carry `?force=true`: an envelope that said only "it did not work" would leave a mis-tap
-    /// with no way forward, and the spec's whole point here is that the *second* answer destroys
-    /// work deliberately.
-    ///
-    /// **`detail` is the cause**, which is the snapshot's own words and nothing this module spells: a worktree git
-    /// cannot read refuses a delete for a reason an operator can act on, and "the snapshot failed" alone leaves them
-    /// with nothing to do but force it. It is already one sentence — [`crate::snapshot::SnapshotError::brief`] caps
-    /// it — so the envelope's prose stays one sentence with a cause in the middle (ADR-0164).
-    ///
-    /// **The advice's opening words are a literal `web/src/copy.ts` splits on**, and nothing but this comment ties the
-    /// two: that file's `FORCE_ADVICE` is `repeat the delete with`, and `unsavedWorkNotice` cuts the message there so
-    /// the sheet prints the cause and leaves the way past it to *Delete anyway*. Reword the clause and the split stops
-    /// matching — no suite sees it, because `copy.ts`'s test hand-writes the envelope and this module's test only pins
-    /// where the clause ends — and the notice starts printing the advice beside the button that does it.
-    pub fn unsaved_work(detail: &str) -> Self {
-        Self::new(
-            StatusCode::CONFLICT,
-            UNSAVED_WORK,
-            format!(
-                "the session's uncommitted work could not be snapshotted, so the session was not \
-                 deleted: {detail}; repeat the delete with `?force=true` to discard it"
-            ),
-        )
-    }
-
     /// What a request that names a session with no worktree to read answers.
     ///
     /// The **message** is the caller's for [`Self::not_in_state`]'s reason: the four sentences describe four
@@ -665,7 +634,7 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, NO_WORKTREE, message)
     }
 
-    /// What a merge whose body is not `{target, strategy?, message?, delete_session?}` answers.
+    /// What a merge whose body is not `{target, strategy?, message?}` answers.
     ///
     /// The same code as [`Self::bad_body`] with this request's own fields: the code is the API and the sentence is
     /// prose (ADR-0008), so a client told about a create's fields would be describing the wrong request.
@@ -673,8 +642,7 @@ impl ApiError {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             BAD_BODY,
-            "the body must be a JSON object with a `target` string, and optionally `strategy`, `message` and \
-             `delete_session`",
+            "the body must be a JSON object with a `target` string, and optionally `strategy` and `message`",
         )
     }
 
@@ -1285,43 +1253,6 @@ mod tests {
             ApiError::bad_body(),
             StatusCode::UNPROCESSABLE_ENTITY,
             BAD_BODY,
-        );
-    }
-
-    #[test]
-    fn unsaved_work_is_a_409_that_names_the_way_past_it() {
-        // The code is the spec's (item 9) and the sentence is the operator's only pointer to
-        // `?force=true`: a message that named no escape hatch would leave a refused delete with
-        // nothing to do next, and the spec's whole point is that the second answer discards work
-        // deliberately.
-        let error = ApiError::unsaved_work("fatal: not a git repository");
-        assert_eq!(error.body.code, UNSAVED_WORK);
-        assert!(
-            error.body.message.contains("?force=true"),
-            "the message does not name the escape hatch: {}",
-            error.body.message
-        );
-        assert_answer(error, StatusCode::CONFLICT, UNSAVED_WORK);
-    }
-
-    #[test]
-    fn unsaved_work_names_the_snapshots_own_cause_and_stays_one_sentence() {
-        // The cause is the half an operator can act on: "the snapshot failed" without git's own words is a
-        // refusal with nothing to do but force it. And the detail is brief already, so the envelope is one
-        // sentence — the assertion is about the shape the message is built in, not about this detail.
-        let error = ApiError::unsaved_work("fatal: not a git repository");
-        let message = error.body.message.as_ref();
-        assert!(
-            message.contains("fatal: not a git repository"),
-            "the message does not carry the cause: {message}"
-        );
-        assert!(
-            !message.contains('\n'),
-            "the message is not one sentence: {message}"
-        );
-        assert!(
-            message.ends_with("repeat the delete with `?force=true` to discard it"),
-            "the advice is not the last clause: {message}"
         );
     }
 

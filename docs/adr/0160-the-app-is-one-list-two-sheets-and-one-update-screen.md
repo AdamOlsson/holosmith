@@ -109,6 +109,13 @@ a `?`. What this point got right and keeps: the question's one sentence is uncha
 before the machine has refused the ordinary request. What it got wrong is the claim that the CLI has `?force=true` — no
 CLI verb does, and the documented way past a refusal is the button or a curl (`docs/troubleshooting.md`).
 
+**The button is gone again, and the refusal with it (ADR-0182).** There is no `409 unsaved_work` any more, so there is
+nothing for a third button to force: `FORCED_DELETE_LABEL`, `unsavedWorkNotice` and the second request left the app a
+second time, and this time no refusal can bring them back. The sheet asks **twice** instead — the confirmation, and a
+second dialog that appears iff the branch has commits its base does not (`GET …/commits`) — and the first sentence now
+says the worktree's uncommitted work goes with it. What this point got right and keeps for good: the question names the
+session and says the request cannot be undone, and a button that discards work is not the thing a thumb finds first.
+
 ## D5 — Two scaffolds that do nothing, and what the gate measures instead
 
 **`Add MCP` is still drawn and inert** — MCP is one machine-level key (`[linear] mcp`), so the button stands where a

@@ -95,7 +95,7 @@ The cases a session's run cannot measure, by why the daemon is in them. Each nam
 
 | Why the daemon is in it | Cases | The guard |
 | --- | --- | --- |
-| the subject is a container | `case_container_mounts`, `case_agent_launch`, `case_terminal_chunks`, `case_terminal_pane`, `case_docker_resume`, `case_delete_keeps_the_work`, `case_reconcile_orphans`, `case_root_refusal` | `! command -v docker \|\| ! docker info` (`case_container_mounts` and `case_root_refusal` ask the CLI first and then for an answering daemon) |
+| the subject is a container | `case_container_mounts`, `case_agent_launch`, `case_terminal_chunks`, `case_terminal_pane`, `case_docker_resume`, `case_delete_takes_everything`, `case_reconcile_orphans`, `case_root_refusal` | `! command -v docker \|\| ! docker info` (`case_container_mounts` and `case_root_refusal` ask the CLI first and then for an answering daemon) |
 | the subject is the isolation topology | `case_network_selftest`, `case_internet_toggle` | the same |
 | the subject is an image | `case_server_images`, `case_project_image`, `case_project_image_failure`, `case_base_image_lazy`, `case_session_build`, `case_image_run` | the same, and `! docker version` for `case_server_images`, which builds the three product images |
 | a deployed machine run in a container | `case_deploy_install`, `case_deploy_repair`, `case_deploy_upgrade`, `case_deploy_rollback`, `case_deploy_dry_run` | the same |

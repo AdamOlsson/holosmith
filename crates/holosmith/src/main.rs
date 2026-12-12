@@ -87,7 +87,6 @@ fn main() -> ExitCode {
             root,
         }),
         Cmd::Container { action } => match action {
-            ContainerAction::Snapshot => commands::container::run_snapshot(),
             ContainerAction::FakePi { pi_args } => commands::container::run_fake_pi(&pi_args),
         },
         Cmd::Pty { protocol, command } => commands::pty::run(protocol, &command),

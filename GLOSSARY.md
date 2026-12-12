@@ -276,9 +276,9 @@ glance — and the state reaches the operator as the word in that line. Rows com
 machine and then `GET /api/hosts/<name>/sessions` for every **host registry** row, appended in the registry's order;
 a machine whose **role** forwards nothing is not read at all and says so, and a peer that answered a refusal is one
 sentence under the list — never an empty one. Its states arrive as `session.status` frames, so the page holds no
-state of its own. Each row carries its session's **delete**: a trash button behind one confirmation in a sheet, and
-an accepted delete leaves the row `deleting`, with the answer's `kept` sentence under its facts, until the next read
-(ADR-0133, ADR-0160).
+state of its own. Each row carries its session's **delete**: a trash button behind its confirmations in a sheet, and
+an accepted delete leaves the row `deleting`, with `DELETED_NOTICE` — the session's record was kept — under its facts,
+until the next read (ADR-0133, ADR-0160, ADR-0182).
 _Avoid_: Dashboard, home page, console, session list page
 
 **New-project sheet**:
@@ -512,8 +512,9 @@ The pass `serve` makes before the listener answers anything, putting right what 
 row that was live when the process died (`starting`, `idle`, `running`) is moved to `starting` through the
 table's `crash_recovery` row and provisioned again — a row whose turn was in flight carries the reason
 **`interrupted`**, so it comes back `idle · interrupted` — and every name no row owns is removed (a leftover
-container unless its row is a delete in progress, an `agents_*` network and a `.worktrees/<id>` directory only
-when no row has the id). It never deletes a branch or a ref, and it never finishes a `deleting` row's teardown.
+container unless its row is a delete in progress, an `agents_*` network, a `.worktrees/<id>` directory and a
+`<data>/sessions/<id>` directory only when no row has the id, and a **WIP ref** whose id no row names). It never deletes
+a branch — that is the work — and it never finishes a `deleting` row's teardown.
 A second pass leaves the same names and the same rows; it restarts the live sessions again, which is what a
 reconcile is. Its machine names are `Reconciler`, `Reconciler::run`, the reason `INTERRUPTED` and the trigger
 `Trigger::CrashRecovery`.
@@ -521,11 +522,9 @@ _Avoid_: Recovery job, crash handler, cleanup, janitor
 
 **Stopped-session expiry**:
 The daily policy that removes a session nobody came back to, so the operator does not prune by hand: a row
-`stopped` for longer than `stopped_ttl_days` (default 7) is handed to the **Delete flow**, which snapshots it
-first and keeps its **Kept work** — which is why an expiry is a delete and never a purge. A **WIP snapshot** that
-fails skips the row instead of forcing it (a policy may not discard work), and nothing about the row moves, so
-the same row is a candidate tomorrow: the retry is the candidate set. An `error` row is never a candidate, and
-neither is one already `deleting`. It is item 15's `stopped_at` clock that decides, and no screen counts the days down
+`stopped` for longer than `stopped_ttl_days` (default 7) is handed to the **Delete flow**, which takes every name
+the session had and keeps only its **Session record** — which is why an expiry is a delete and never a purge, and why
+it asks nobody: there is nobody to ask. An `error` row is never a candidate, and neither is one already `deleting`. It is item 15's `stopped_at` clock that decides, and no screen counts the days down
 any more: the retention countdown left the row with the four-line row, and the **Sessions screen** says a deleted row
 was kept instead (ADR-0160, ADR-0133). Its machine names are
 `expiry::Expiry` (and `Expiry::sweep`, one pass a test awaits), `expiry::TICK`, `expiry::cutoff`,
@@ -534,41 +533,59 @@ second half, which the operator's `DELETE` runs too).
 _Avoid_: Prune, reap, garbage collection, cron, auto-cleanup
 
 **Delete flow**:
-The one way a session is removed, and the only thing here that destroys work. `DELETE
-/api/sessions/:id` ends a running turn first, takes a **WIP snapshot**, moves the row to `deleting` and
-answers 202; a background task then revokes the session's key, removes what the backend owns, and
-removes the row and its event log. A snapshot that fails answers 409 **unsaved work** unless the
-request carried `?force=true`, and the session is left where the delete found it — except that a
-running turn has already been ended by then, which is the order the spec asks for and the price of
-learning that the work could not be saved. Repeating the request while the row exists re-runs the
-removal; once the row is gone the answer is 404. It has two **halves and two callers**: the request half
-(`sessions::deletion`) reads the row, answers a `deleting` one by re-running the removal and ends a running
-turn, and the second half (`sessions::complete_deletion`) is the snapshot, the keep rules, the transition and
-the spawned task. A `DELETE` is not its only entry — a **Merge** with
-`delete_session` runs the same request half with `force` false and the target it just landed in, so the branch
-is not **Kept work**, and a **Stopped-session expiry** runs the same second half with `Trigger::Expire` and
-`force` false, which is what "using the delete flow" means.
+The one way a session is removed, and the only thing here that destroys work. `DELETE /api/sessions/:id` reads the
+row, moves it to `deleting` and answers 202; a background task then revokes the session's key, writes the **Session
+record** into the **Archive**, removes what the backend owns — the container, its network, the worktree and its
+registration, the branch, the **WIP ref** and the session directory — and removes the row, its event log and its
+recorded terminal chunks. **It is never refused**: no query, no flag, no `409`, and no pre-check that could fail, so a
+worktree that is not there, a worktree that is dirty and a repository git cannot read all end with the row gone and the
+fact in the log. What the operator gets instead is the **Delete sheet**'s two dialogs. Repeating the request while the
+row exists re-runs the removal; once the row is gone the answer is 404. It has two **halves and two callers**: the
+request half (`sessions::deletion`) reads the row and answers a `deleting` one by re-running the removal, and the second
+half (`sessions::complete_deletion`) is the transition and the spawned task. A `DELETE` is not its only entry — a
+**Stopped-session expiry** runs the same second half with `Trigger::Expire`, which is what "using the delete flow"
+means, and a **Merge** is no longer one at all (ADR-0182).
 Its machine names are `Deleter` (and the task's `Deleter::remove`), `Trigger::Delete` and the state `deleting`.
 _Avoid_: Purge, drop, cleanup, destruction
 
+**Session record**:
+What a **Delete flow** keeps, and the only thing it keeps: `<data>/archive/<project>/<UTC timestamp>-<session id>/`
+holding `session.log` (the launch line and the exit tail) and `transcript/<pi's session>.jsonl`, flattened out of
+`pi-home/sessions/**`. Ten per project, oldest pruned after every write, and `doctor` names the directory and its size
+once. It is an allow-list and not a copy of `pi-home`: `auth.json`, `models.json`, `models-store.json` and `mcp.json`
+carry the session's dummy key and are never copied. **It is not a backup**: nothing in it can restore a worktree, the
+delete never reads it, and it exists for later analysis rather than recovery. A failed write is one `warn` and the
+delete proceeds. Its machine names are `archive::write`, `archive::KEEP`, `archive::root` and `Check::Archive`.
+_Avoid_: Kept work, backup, snapshot, dump, recovery point
+
+**Delete sheet**:
+The app's two dialogs in front of that request (ADR-0182). The first names the session and says the stop, the
+container, the worktree and the uncommitted work in it all go, and that it cannot be undone. Pressing *Delete session*
+reads `GET /api/sessions/{id}/commits` with both buttons disabled, and `{"ahead": n}` > 0 opens the second: "This
+session has N commits that are ahead of its base. Deleting the session deletes them too. This can't be undone." — and
+one commit takes the singular throughout, "1 commit that is ahead of its base … deletes it too". There is
+no confirmation for a dirty worktree — the first sentence says it — and none at all on a path with nobody to ask (the
+**Stopped-session expiry**). Anything **Ahead** of base counts, including work landed elsewhere, and the race between
+the read and the press is accepted. Its rules are `web/src/copy.ts`'s `deleteQuestion`, `commitsQuestion`,
+`COMMITS_TITLE` and `DELETE_COMMITS_LABEL`, and its DOM is `main.ts`'s `openDeleteSheet`, `confirmDelete`,
+`openCommitsSheet` and `sendDelete`.
+_Avoid_: Force delete, delete confirmation, purge dialog
+
 **Kept work**:
-What a **Delete flow** leaves in the project repository, because deleting a session must not mean losing
-its work: branch `agent/<id>` when its **Ahead** is greater than zero and it is not merged into a **Target
-branch**, and `refs/holosmith/wip/<id>` when its tree differs from the branch's. The delete's answer names
-them (`kept`), and recovery is `git branch rescue refs/holosmith/wip/<id>`. A repository that cannot answer
-keeps the branch — "cannot tell" is never "delete" — and claims nothing. One request adds a fact: a **Merge**
-whose `delete_session` is true passes the commit it measured (`landed`), and a branch whose tip **is** that
-commit is not kept, because the work is in the target whatever `git merge-base --is-ancestor` says about a
-`squash`. A branch that has moved since is the ordinary question's, so a commit the merge never saw is never
-deleted. Its machine names are `worktree::Retained`, `Worktree::retained` and the `landed` parameter that
-travels from `sessions::deletion` through `Backends::retained`.
-_Avoid_: Preserved work, residue, leftovers, orphan branch
+Retired, and the word is here so it is not rebuilt (ADR-0182). A delete used to leave branch `agent/<id>` in the
+repository when it had commits beyond its base and no target held them, and `refs/holosmith/wip/<id>` when its tree
+differed from the branch's, and the 202 named them under `kept` with a `git branch rescue` command. **Nothing a delete
+keeps is in the repository any more**: the branch, the ref and every other name go, and the one thing kept is the
+**Session record**, which restores nothing. The keep-rule's machine names — `worktree::Retained`, `Worktree::retained`,
+`keeps_branch`, `recovery` and the `landed` parameter — are gone with it.
+_Avoid_: Preserved work, residue, leftovers, orphan branch, recovery
 
 **Unsaved work**:
-A session's uncommitted changes that no **WIP snapshot** could record, which is what makes a delete
-answer 409 `unsaved_work` instead of removing the session. `?force=true` is the operator saying the
-work may go anyway; it forgives the failure, it does not skip the attempt.
-_Avoid_: Dirty worktree, lost changes, uncommitted state
+Retired with the refusal it named (ADR-0182). A delete used to answer `409 unsaved_work` when the session's uncommitted
+work could not be snapshotted, and `?force=true` was the operator saying the work could go anyway. There is no such
+answer, no such query and no such button: a delete is never refused, and the worktree's uncommitted work is named in the
+**Delete sheet**'s first sentence instead.
+_Avoid_: Dirty worktree (that is the **Merge**'s refusal), lost changes, uncommitted state
 
 **Drain**:
 Refusing new work and waiting for running turns to finish, so the machine can restart. `holosmith drain [--wait 10m]`
@@ -767,7 +784,7 @@ The per-session sequence number of an event, assigned by the event writer from t
 _Avoid_: Offset, id, index
 
 **Message snapshot** (retired):
-One event that replaced the deltas of an old message with its whole state — the fold compaction wrote, and the one place a seq was reused (it took the highest seq among the rows it removed). It retired with the message kinds (ADR-0147) and so did compaction; the word survives only in the `_Avoid_` lines that keep "snapshot" for the two things that still own it, the **WIP snapshot** and a database snapshot.
+One event that replaced the deltas of an old message with its whole state — the fold compaction wrote, and the one place a seq was reused (it took the highest seq among the rows it removed). It retired with the message kinds (ADR-0147) and so did compaction; the word survives only in the `_Avoid_` lines that keep "snapshot" for the one thing that still owns it, a database snapshot.
 _Avoid_: Snapshot, rollup, summary
 
 **Session log**:
@@ -896,31 +913,37 @@ The branch a session's work is merged into: the first **existing** branch of the
 _Avoid_: Main, trunk, destination
 
 **WIP snapshot**:
-A commit of a session's uncommitted work at `refs/holosmith/wip/<id>`, stored by a **temporary index**
-(`GIT_INDEX_FILE`) so the branch, the working tree and the session's own index are never touched. The
-identity is `holosmith <holosmith@localhost>`; a tree equal to `HEAD` removes the ref instead of writing a
-commit that says nothing. It runs on every `agent_settled` (`Turn::finished`), before every stop
-(`Stopper::stop`) and before a delete. Its machine names are `snapshot::take` and
-`holosmith container snapshot`.
+Retired (ADR-0182). It was a commit of a session's uncommitted work at `refs/holosmith/wip/<id>`, written through a
+temporary index so the branch, the working tree and the session's own index were never touched, and taken after a turn,
+before a stop and before a delete. `snapshot::take`, `SessionBackend::snapshot`, `holosmith container snapshot`, `409
+unsaved_work` and the keep-rule that read the ref are all gone. What survives is the **WIP ref** a previous release
+wrote, which a delete removes and the startup sweep removes when its row is gone.
 _Avoid_: Stash, backup, autosave, checkpoint
 
+**WIP ref**:
+`refs/holosmith/wip/<id>`, the name a **WIP snapshot** used to write and this build only removes. A delete takes it with
+every other name the session had (`Worktree::remove`), and the startup **Reconcile** takes one whose id no row names
+(`worktree::wip_ids`, `worktree::drop_wip`). Nothing writes one any more. Its machine names are `worktree::WIP_PREFIX`,
+`worktree::wip_ids` and `worktree::drop_wip`.
+_Avoid_: Snapshot ref, stash ref, backup ref
+
 **Commit author**:
-The `user.name`/`user.email` pair git stamps on a commit, and the one value this build gives a session: `holosmith <holosmith@localhost>`, the same constant a **WIP snapshot** and a **Merge** carry. It reaches the **Session container** as `<data>/sessions/<id>/pi-home/gitconfig`, written on every start and named by `GIT_CONFIG_GLOBAL` — two non-secret strings that appear in `git log` anyway, which is why this is not the credential the mount and environment rules forbid. Every commit in a session carries it, so the history is coherent but says nothing about who drove it. Its machine names are `container::{git_config, GIT_CONFIG_FILE, GIT_CONFIG_ENV}` and `DockerBackend`'s `write_git_config`.
+The `user.name`/`user.email` pair git stamps on a commit, and the one value this build gives a session: `holosmith <holosmith@localhost>`, the same constant a **Merge** carries. It reaches the **Session container** as `<data>/sessions/<id>/pi-home/gitconfig`, written on every start and named by `GIT_CONFIG_GLOBAL` — two non-secret strings that appear in `git log` anyway, which is why this is not the credential the mount and environment rules forbid. Every commit in a session carries it, so the history is coherent but says nothing about who drove it. Its machine names are `container::{IDENTITY, git_config, GIT_CONFIG_FILE, GIT_CONFIG_ENV}` and `DockerBackend`'s `write_git_config`.
 _Avoid_: Identity (that is the **Machine**'s, and an unreadable one is a refusal), committer, signature (that is `commit.gpgsign`)
 
 **Project backup**:
 One git bundle of a project repository — every branch and tag, `--all` — taken at most once per calendar day (UTC) when `project_backup` is on: `<data>/backups/<project>-<YYYY-MM-DD>.bundle`. It is written aside, verified with `git bundle verify`, then renamed into place, and the last seven days per project are kept; the create takes it before the session can touch the repository, and a failure is a log line that does not block the session. Its machine names are `backup::Backups` and `Backups::take`.
-_Avoid_: Snapshot (that is the message snapshot and the WIP snapshot), archive, dump, checkpoint
+_Avoid_: Snapshot (that is the database snapshot), archive, dump, checkpoint
 
 **DB backup**:
 Retired. A promotion used to take `VACUUM INTO backups/app-<ts>.db` before the switch and keep five
 (`backup::Snapshots`, ADR-0082 D9); no mode of `scripts/deploy.sh` takes a copy and nothing replaces it, so a machine's
 database has no scheduled recovery point (ADR-0134). Take one by hand — `sqlite3 <data root>/app.db "VACUUM INTO
 '<somewhere>/app.db'"` — on a stopped or drained machine.
-_Avoid_: Snapshot (that is the message snapshot and the WIP snapshot)
+_Avoid_: Snapshot (that is the database snapshot)
 
 **Changes view**:
-The answer to `GET /api/sessions/{id}/changes`: what a session's branch changed against its **base commit** and whether it would merge into its **target branch**. Eleven keys — `branch`, `base_commit`, `head`, `target`, `ahead`, `behind`, `dirty`, `mergeable`, `files[]` (`path`, `status`, `additions`, `deletions`), `touches_ci` — plus the additive `mergeable_reason`, and the additive `choices` (`targets[]` = the configured **targets** that exist as branches, in the config's order; `remotes[]` = `[publish] remotes` verbatim) that the **Changes sheet**'s two pickers read. It is a **host** read (never a container), it writes no ref and no working tree (`merge-tree --write-tree` writes an unreferenced tree object, which is its documented cost), and `dirty` uses the same definition of work as the **WIP snapshot**. Its machine names are `changes::Changes::read`, `changes::Choices` and `http::changes`; its second route is the **Unified diff**.
+The answer to `GET /api/sessions/{id}/changes`: what a session's branch changed against its **base commit** and whether it would merge into its **target branch**. Eleven keys — `branch`, `base_commit`, `head`, `target`, `ahead`, `behind`, `dirty`, `mergeable`, `files[]` (`path`, `status`, `additions`, `deletions`), `touches_ci` — plus the additive `mergeable_reason`, and the additive `choices` (`targets[]` = the configured **targets** that exist as branches, in the config's order; `remotes[]` = `[publish] remotes` verbatim) that the **Changes sheet**'s two pickers read. It is a **host** read (never a container), it writes no ref and no working tree (`merge-tree --write-tree` writes an unreferenced tree object, which is its documented cost), and `dirty` counts an untracked file and not an ignored one. Its machine names are `changes::Changes::read`, `changes::Choices` and `http::changes`; its second route is the **Unified diff**.
 _Avoid_: Diff viewer, explorer, file tree
 
 **Changes sheet**:
@@ -928,15 +951,15 @@ The **Session screen**'s folded section for reviewing and landing a session's br
 _Avoid_: Changes panel, diff screens, review page, drawer
 
 **Unified diff**:
-The answer to `GET /api/sessions/{id}/changes/diff?path=`: `git diff <base_commit> <head>` as `text/plain`, optionally narrowed to one path. It is the **Changes view**'s second route, on the same repository, the same two-dot basis and the same four `409 no_worktree` refusals; `path` must be a member of `files[]` (anything else is a `404`, so a traversal is impossible by construction rather than by cleaning up), binaries are summary lines rather than bytes, and it is **commits only** — the working tree is the **WIP snapshot**'s reader. The body is capped at 256 KB (`changes::DIFF_CAP`) with a marker line naming what git printed, and the child is bounded (`changes::COUNT_MAX`) rather than buffered. Its machine names are `changes::diff`, `changes::Diff` and `http::changes::respond_diff`.
+The answer to `GET /api/sessions/{id}/changes/diff?path=`: `git diff <base_commit> <head>` as `text/plain`, optionally narrowed to one path. It is the **Changes view**'s second route, on the same repository, the same two-dot basis and the same four `409 no_worktree` refusals; `path` must be a member of `files[]` (anything else is a `404`, so a traversal is impossible by construction rather than by cleaning up), binaries are summary lines rather than bytes, and it is **commits only** — the working tree is `dirty`'s reader. The body is capped at 256 KB (`changes::DIFF_CAP`) with a marker line naming what git printed, and the child is bounded (`changes::COUNT_MAX`) rather than buffered. Its machine names are `changes::diff`, `changes::Diff` and `http::changes::respond_diff`.
 _Avoid_: Patch endpoint, file history, blame, diff viewer
 
 **Mergeability**:
-Whether a session branch would merge into its target without a conflict, asked with `git merge-tree --write-tree` (git 2.38+), which writes a tree object and touches no working tree. Three answers, not two: `true` clean, `false` a conflict (with the paths in `mergeable_reason`), and `null` with a sentence when the question could not be asked (no target, a git too old). It is not the delete's question — **Ahead** and the keep-rules ask "can I lose this branch?", which is a different question with a different function.
+Whether a session branch would merge into its target without a conflict, asked with `git merge-tree --write-tree` (git 2.38+), which writes a tree object and touches no working tree. Three answers, not two: `true` clean, `false` a conflict (with the paths in `mergeable_reason`), and `null` with a sentence when the question could not be asked (no target, a git too old). It is not the delete's question — a delete keeps no branch, so nothing asks "could I lose this branch?" any more.
 _Avoid_: Conflicts, rebase, apply
 
 **Merge**:
-Landing a session branch on a **Target branch**, on the server, never in a container. `POST /api/sessions/{id}/merge` with `{target, strategy?, message?, delete_session?}`; the answer is `{merged_commit, target, strategy}` and nothing about the session row changes, because a merge is neither a transition nor an event — except that `delete_session: true` runs the **Delete flow** afterwards, and then the row is `deleting` before the answer. Item 12's rules; all six are built. **Rule 1**'s two guards are the route's and refuse a `running` turn (`409 session_running`) and the session's own uncommitted work (`409 dirty_worktree`, the definition of work the **Changes view** calls `dirty`); every other row state is merged. **Rule 5** is the Delete flow entered with the fact that this request landed the branch. **Rule 6**'s 60-second timeout belongs to the hub's forwarding client, which this build does not have. Its machine names are `merge::merge`, `merge::Merged`, `http::merge` and `sessions::deletion`.
+Landing a session branch on a **Target branch**, on the server, never in a container. `POST /api/sessions/{id}/merge` with `{target, strategy?, message?}`; the answer is `{merged_commit, target, strategy}` and nothing about the session row changes, because a merge is neither a transition nor an event. **`delete_session` is named only so it can be refused**: a landing and a delete are two requests, so a body that carries the key — whatever its value, `false` and `null` included — is `422 bad_body`, a request this route cannot make (ADR-0182). Item 12's rules; rules 1–4 and 6 are built. **Rule 1**'s two guards are the route's and refuse a `running` turn (`409 session_running`) and the session's own uncommitted work (`409 dirty_worktree`, the definition of work the **Changes view** calls `dirty`); every other row state is merged. **Rule 5**'s delete retired with it. **Rule 6**'s 60-second timeout belongs to the hub's forwarding client, which this build does not have. Its machine names are `merge::merge`, `merge::Merged` and `http::merge`.
 _Avoid_: Apply, integrate, land
 
 **Merge strategy**:

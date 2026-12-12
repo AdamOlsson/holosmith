@@ -1,5 +1,11 @@
 # What a delete keeps, and how it says so
 
+**Superseded by ADR-0182.** A delete keeps nothing a repository holds: `Worktree::remove` takes the branch whatever
+it has on it, `refs/holosmith/wip/<id>` goes with it, `worktree::Retained` and its `keeps_branch`/`recovery` are gone,
+and the 202 carries no `kept` key. The one thing kept is the session's record under `<data>/archive`, which is not kept
+work and cannot restore a worktree. Everything below is the record of a rule this build replaced, and the word **Kept
+work** in the glossary is retired so it is not rebuilt.
+
 This is the last story of spec item 9's sentence about deletion, and item 9 says three things this
 repository had no code for:
 

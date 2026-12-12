@@ -464,7 +464,7 @@ body {
   color: var(--ink);
 }
 
-/* A row's own sentence, under its facts: a delete's `kept` read through `deletedNotice`, and a resume's refusal.
+/* A row's own sentence, under its facts: a delete's `DELETED_NOTICE`, and a resume's refusal.
    The row is the sentence's home because the row is what stays until the next read (ADR-0133 D4). */
 .row-notice {
   flex-basis: 100%;

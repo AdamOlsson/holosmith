@@ -77,7 +77,7 @@ empty for both product recipes now, and a project's recipe is built from a direc
 lets the deploy build the two product images, and then runs the `ensure` that builds this project's image — one real
 `docker build` of `docker/Dockerfile`, which no Rust test can make. The `container snapshot --help` assertion that lived
 in its agent arm dies with the arm: the binary is not in a session's image, and no product path calls that in-container
-entry point.
+entry point (which has since retired itself, ADR-0182).
 
 ## D4 — `python3` and `ripgrep` are the project recipe's
 

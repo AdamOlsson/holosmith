@@ -4,10 +4,11 @@
 //! The route is a `POST`, so every mutating guard applies and the manifest records it [`Mutating`] — and it is
 //! the first route in this build whose work **writes to the project repository**. It is also the one session
 //! route whose git work is not the backend's: item 12's sentence is "all git work for review and merge runs on
-//! the host in the project repository; containers never merge", so the **merge** asks no backend anything. The
-//! one exception reads `delete_session` (rule 5): that hands the row to the delete flow, which does ask the
-//! backend for the session's own teardown, and which is the reason this handler cannot claim to be
-//! backend-blind.
+//! the host in the project repository; containers never merge", so the **merge** asks no backend anything. Rule 5's
+//! delete *used* to be the one exception — the request could hand the row to the delete flow after landing — and it
+//! retired with `delete_session`: a landing and a delete are two requests, and the key is named here only so a body
+//! that carries it can be refused — `422 bad_body`, whatever its value — because no request can make a merge delete
+//! a session.
 //!
 //! Four scopes, in the order the handler takes them:
 //!
@@ -35,10 +36,8 @@
 //! again as its own precondition (`merge::listed`).
 //!
 //! **A merge changes nothing about the row** — it is neither a state transition nor an event, so the session
-//! stays whatever it was and the branch is merged — **except** for `delete_session: true`, which runs the delete
-//! flow's request half after the landing (rule 5). That row is `deleting` before this handler answers, so a
-//! client cannot prompt a session whose work has just landed, and the removal itself runs off this task: a
-//! `docker rm` is not a merge's business. The answer is the three keys either way (ADR-0065 D7). `GET …/changes`
+//! stays whatever it was and the branch is merged. A client that wants the session gone sends `DELETE` afterwards,
+//! which is a request of its own with its own confirmation. The answer is the three keys (ADR-0065 D7). `GET …/changes`
 //! is **unchanged** by a merge: `ahead` counts the branch's commits and the branch did not move, `dirty` is the
 //! working tree's, and `behind`/`mergeable` were already what they are — a fast-forward requires the target to be
 //! an ancestor of the branch, so `behind` was `0`; after a `merge` or a `squash` the target has gained a commit
@@ -57,15 +56,16 @@ use serde_json::Value;
 use crate::changes::{self, ChangesError};
 use crate::http::app::AppState;
 use crate::http::error::{ApiError, internal};
-use crate::http::sessions;
 use crate::merge::{MergeError, Request, Strategy, listed, merge};
 use crate::sessions::Status;
 use crate::worktree::Worktree;
 
 /// The body's fields, exactly: any other key is `unknown_field`, the create's own rule.
 ///
-/// All four are read: `message` names a commit for the two strategies that make one, and `delete_session` runs
-/// the delete flow after a landing.
+/// Three are read: `message` names a commit for the two strategies that make one, and the other two are the target
+/// and the strategy. `delete_session` is named **only so it can be refused**: it is never read, and every value of it
+/// — `true`, `false` and `null` alike — is `422 bad_body`, so no request can make a merge delete a session. A landing
+/// and a delete are two requests, and the `DELETE` is the client's second one.
 const FIELDS: [&str; 4] = ["target", "strategy", "message", "delete_session"];
 
 /// `target` is not one of the configured `[merge] targets`: the config, not the repository, is what refused.
@@ -136,11 +136,8 @@ pub(crate) async fn respond(
         // request's `bad_body`, for the reason the create maps its own.
         Err(_) => return ApiError::bad_merge_body().into_response(),
     };
-    let Parsed {
-        request,
-        delete_session,
-    } = match parse_body(&body) {
-        Ok(parsed) => parsed,
+    let request = match parse_body(&body) {
+        Ok(request) => request,
         Err(error) => return error.into_response(),
     };
     // The target's first fact is asked here and not later, because it is the **request's**: a body naming a
@@ -181,10 +178,8 @@ pub(crate) async fn respond(
     // deleted branch) answers this route's `409 no_worktree` instead of a `500` from `git status` in a directory
     // that is not there. `merge` asks the same four facts again as its own precondition — ADR-0063's shape for a
     // predicate a module will not take on its caller's word — so this route reads the same three paths twice.
-    // The answer is the branch's tip as well as the dirtiness, and the tip is what rule 5's delete is allowed to
-    // act on: a branch that has moved past this commit by the time the delete asks has work nothing landed, so the
-    // keep-rule keeps it (ADR-0065 D6). Reading it here rather than after the merge is what makes the comparison
-    // mean "since the request began" — a commit an agent makes during the landing is one this never saw.
+    // The answer is the branch's tip as well as the dirtiness. The dirtiness is rule 1's guard; the tip is read
+    // because `changes::basis` answers both, and a merge that measured it is a merge whose log line can name it.
     let unchecked = {
         let worktree = worktree.clone();
         tokio::task::spawn_blocking(move || -> Result<(String, bool), ChangesError> {
@@ -194,7 +189,7 @@ pub(crate) async fn respond(
         })
         .await
     };
-    let (tip, dirty) = match unchecked {
+    let (_, dirty) = match unchecked {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => return changes_refusal(error).into_response(),
         Err(error) => return internal("merge", error).into_response(),
@@ -210,28 +205,7 @@ pub(crate) async fn respond(
     })
     .await;
     match merged {
-        Ok(Ok(merged)) => {
-            if delete_session && session.status != Status::Deleting {
-                // Rule 5, after a **successful** merge: the delete flow's request half, which moves the row to
-                // `deleting` and hands the removal to a task. `force` is false — this route has no query, and a
-                // request that forced a delete would be a second way to lose work (ADR-0065 D5). A **second**
-                // teardown is not asked for either: a row that is already `deleting` is a removal in progress whose
-                // keep-rule answer belongs to the request that started it (D2's price, stated there). A refusal
-                // here is the delete's own and is **logged**: the 200 stands, because the work landed, and an
-                // answer that said otherwise would tell the operator the merge failed.
-                if let Err(error) = sessions::deletion(state, id, false, Some(&tip)).await {
-                    tracing::warn!(
-                        target: "holosmith::http::merge",
-                        session = id,
-                        status = error.status.as_u16(),
-                        code = error.body.code,
-                        message = %error.body.message,
-                        "the work landed but the session was not deleted"
-                    );
-                }
-            }
-            (StatusCode::OK, Json(merged)).into_response()
-        }
+        Ok(Ok(merged)) => (StatusCode::OK, Json(merged)).into_response(),
         Ok(Err(error)) => refusal_of(error).into_response(),
         // A task that panicked or was cancelled has said nothing about the repository: `internal` logs the
         // operation and the error once, and the client gets the one fixed sentence.
@@ -239,32 +213,27 @@ pub(crate) async fn respond(
     }
 }
 
-/// One accepted body: the merge's request and the one field the merge itself is not told about.
-///
-/// `delete_session` is the **route's** fact rather than the merge's, which is why it does not travel in
-/// [`Request`]: `merge::merge` moves a ref and knows nothing about sessions, and a field it was handed and
-/// never read would be a lie in its type (ADR-0065 D4).
-#[derive(Debug)]
-struct Parsed {
-    request: Request,
-    delete_session: bool,
-}
-
 /// Read the body as JSON, refuse an unknown field, then the fields this route cannot honour.
 ///
-/// The order is the request's: shape, then unknown key, then `strategy`, then `message`'s type, then
-/// `delete_session`'s type. A strategy this build does not know comes before the rest because the strategy is
-/// the field that would change the *repository*.
+/// The order is the request's: shape, then unknown key, then the retired key, then `strategy`, then `message`'s type. A
+/// strategy this build does not know comes before the rest because the strategy is the field that would change the
+/// *repository*.
 ///
 /// `target` is not validated here beyond being a string: `merge.targets` is where a branch name is checked
 /// (`config`'s `is_ref_name`), so membership in that list *is* the validation, and a second alphabet would be a
 /// second answer to "what is a branch name". `message` has no length of its own — the create's `prompt` has
 /// none either — and it reaches git as one argument of a `std::process::Command`, never through a shell.
-fn parse_body(bytes: &[u8]) -> Result<Parsed, ApiError> {
+fn parse_body(bytes: &[u8]) -> Result<Request, ApiError> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| ApiError::bad_merge_body())?;
     let object = value.as_object().ok_or_else(ApiError::bad_merge_body)?;
     if object.keys().any(|field| !FIELDS.contains(&field.as_str())) {
         return Err(ApiError::unknown_field());
+    }
+    // Presence alone, and before any field is read: a `false` or a `null` is not "not asked", because the key is
+    // named only so the request that carries it can be refused, and one answer for every value is what makes a
+    // merge that deletes a session unreachable rather than merely discouraged.
+    if object.contains_key("delete_session") {
+        return Err(ApiError::bad_merge_body());
     }
     let target = object
         .get("target")
@@ -287,20 +256,10 @@ fn parse_body(bytes: &[u8]) -> Result<Parsed, ApiError> {
         Some(Value::String(_)) => return Err(ApiError::bad_merge_body()),
         Some(_) => return Err(ApiError::bad_merge_body()),
     };
-    // Rule 5's field: `true` runs the delete flow after a landing, `false`/absent/null is a merge only, and
-    // anything that is not a boolean is the body's *shape* — `bad_body`, like a numeric `strategy`.
-    let delete_session = match object.get("delete_session") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(asked)) => *asked,
-        Some(_) => return Err(ApiError::bad_merge_body()),
-    };
-    Ok(Parsed {
-        request: Request {
-            target,
-            strategy,
-            message,
-        },
-        delete_session,
+    Ok(Request {
+        target,
+        strategy,
+        message,
     })
 }
 
@@ -357,13 +316,13 @@ mod tests {
         BAD_BODY, BAD_STRATEGY as BAD_STRATEGY_CODE, BAD_TARGET, UNKNOWN_FIELD,
     };
 
-    fn parse(text: &str) -> Result<Parsed, ApiError> {
+    fn parse(text: &str) -> Result<Request, ApiError> {
         parse_body(text.as_bytes())
     }
 
     /// The target of a body that is accepted, for the tests that are about `target` and not about the rest.
     fn target(text: &str) -> Option<String> {
-        parse(text).ok().map(|parsed| parsed.request.target)
+        parse(text).ok().map(|request| request.target)
     }
 
     #[test]
@@ -377,7 +336,7 @@ mod tests {
             Some("main")
         );
         assert_eq!(
-            target(r#"{"target":"main","message":"a story","delete_session":false}"#).as_deref(),
+            target(r#"{"target":"main","message":"a story"}"#).as_deref(),
             Some("main")
         );
     }
@@ -388,10 +347,7 @@ mod tests {
         // is the contract's request. What `parse_body` must get right is the **word to variant** mapping — the
         // rest of the story is what `merge::merge` does with it.
         assert_eq!(
-            parse(r#"{"target":"main"}"#)
-                .expect("a body")
-                .request
-                .strategy,
+            parse(r#"{"target":"main"}"#).expect("a body").strategy,
             Strategy::FastForward
         );
         for (text, expected) in [
@@ -402,11 +358,7 @@ mod tests {
             (r#"{"target":"main","strategy":"merge"}"#, Strategy::Merge),
             (r#"{"target":"main","strategy":"squash"}"#, Strategy::Squash),
         ] {
-            assert_eq!(
-                parse(text).expect(text).request.strategy,
-                expected,
-                "{text}"
-            );
+            assert_eq!(parse(text).expect(text).strategy, expected, "{text}");
         }
     }
 
@@ -418,7 +370,6 @@ mod tests {
         assert_eq!(
             parse(r#"{"target":"main","strategy":"merge","message":"a story"}"#)
                 .expect("a body")
-                .request
                 .message
                 .as_deref(),
             Some("a story")
@@ -426,36 +377,12 @@ mod tests {
         assert_eq!(
             parse(r#"{"target":"main","strategy":"squash","message":null}"#)
                 .expect("a body")
-                .request
                 .message,
             None
         );
         for text in [
             r#"{"target":"main","message":""}"#,
             r#"{"target":"main","message":3}"#,
-        ] {
-            let error = parse(text).expect_err(text);
-            assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-            assert_eq!(error.body.code, BAD_BODY, "{text}");
-        }
-    }
-
-    #[test]
-    fn delete_session_is_read_as_the_route_s_own_field_and_a_non_bool_is_bad_body() {
-        // Rule 5's field, and the last one this build used to refuse: it is a `bool` outside `Request`, because
-        // the merge moves a ref and knows nothing about sessions (ADR-0065 D4). `false` and a missing field are
-        // the same request; a string is the body's *shape* and not a value outside a vocabulary, so `bad_body`.
-        for (text, expected) in [
-            (r#"{"target":"main"}"#, false),
-            (r#"{"target":"main","delete_session":false}"#, false),
-            (r#"{"target":"main","delete_session":null}"#, false),
-            (r#"{"target":"main","delete_session":true}"#, true),
-        ] {
-            assert_eq!(parse(text).expect(text).delete_session, expected, "{text}");
-        }
-        for text in [
-            r#"{"target":"main","delete_session":"yes"}"#,
-            r#"{"target":"main","delete_session":1}"#,
         ] {
             let error = parse(text).expect_err(text);
             assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
@@ -492,20 +419,27 @@ mod tests {
         }
         let error = parse(r#"{"target":"main","force":true}"#).expect_err("a fifth key");
         assert_eq!(error.body.code, UNKNOWN_FIELD);
-        let error =
-            parse(r#"{"target":"main","delete_session":"yes"}"#).expect_err("a string for a bool");
-        assert_eq!(error.body.code, BAD_BODY);
+        // The key this route retired is named in `FIELDS` only so it can be refused, and it is refused on presence
+        // whatever its value — a `false` and a `null` included — because a value the route read would be one way
+        // to ask a merge to delete a session, and no request may have that.
+        for text in [
+            r#"{"target":"main","delete_session":true}"#,
+            r#"{"target":"main","delete_session":false}"#,
+            r#"{"target":"main","delete_session":null}"#,
+        ] {
+            let error = parse(text).expect_err("a retired field");
+            assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+            assert_eq!(error.body.code, BAD_BODY, "{text}");
+        }
         assert_ne!(BAD_TARGET, BAD_BODY);
     }
 
     #[test]
     fn a_null_is_the_same_answer_as_an_absent_field() {
         // `{"strategy":null}` is how a client that renders its form sparsely spells "not chosen", and the
-        // contract's optional fields are optional. A null for `delete_session` is likewise "no".
-        let request =
-            parse(r#"{"target":"main","strategy":null,"delete_session":null}"#).expect("a body");
-        assert_eq!(request.request.target, "main");
-        assert_eq!(request.request.strategy, Strategy::FastForward);
-        assert!(!request.delete_session);
+        // contract's optional fields are optional.
+        let request = parse(r#"{"target":"main","strategy":null}"#).expect("a body");
+        assert_eq!(request.target, "main");
+        assert_eq!(request.strategy, Strategy::FastForward);
     }
 }

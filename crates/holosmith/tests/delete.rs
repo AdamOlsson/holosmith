@@ -1,9 +1,10 @@
-//! Delete: `DELETE /api/sessions/{id}` answers 202 with the row now `deleting`, and the
-//! removal — the backend's resources, the session's key and its row — happens off the request's
-//! task. The snapshot is the request's, because a failed one must answer `409 unsaved_work` and must
-//! leave the row exactly as it was; `?force=true` is the caller saying the work may go anyway. A
-//! worktree that is not there is not that failure: there is nothing to save, so the delete carries on
-//! (ADR-0164).
+//! Delete: `DELETE /api/sessions/{id}` answers 202 with the row now `deleting`, and the removal — the session's
+//! record into the archive, the backend's resources, the key and the row — happens off the request's task.
+//!
+//! **A delete is never refused.** There is no snapshot to fail and no query to force: a worktree that is not
+//! there, a worktree holding uncommitted work, a branch with commits no target has and a repository git cannot
+//! read are all things the removal meets after the 202, and each one of them ends with the row gone. What the
+//! operator gets is the sheet's two dialogs before the request, and the record under `<data>/archive` after it.
 //!
 //! Two states a delete meets are produced the way the server produces them — `idle` by letting a fast
 //! stub provision, `starting` by a create — and two are driven by hand: `running` (nothing in the API
@@ -19,7 +20,7 @@ use axum::http::Method;
 use holosmith::backend::{Backends, Call, Provisioned, SessionBackend, Step};
 use holosmith::config::Config;
 use holosmith::container::ContainerSettings;
-use holosmith::http::error::{BAD_CLIENT, NOT_FOUND, UNSAVED_WORK};
+use holosmith::http::error::{BAD_CLIENT, NOT_FOUND};
 use holosmith::http::{self, AppState, Guards, RouteKind};
 use holosmith::provisioner::Provisioner;
 use holosmith::runtime::Backend;
@@ -49,12 +50,12 @@ async fn post_create(addr: SocketAddr, key: &str) -> Response {
     request(addr, &text).await
 }
 
-/// One delete, with the query string the caller wants (`""`, `"?force=true"`, …) and the two headers
-/// every mutating request carries — `bad_client` reads the content type as well, and a bodyless
-/// request is not exempt.
-async fn delete(addr: SocketAddr, id: &str, query: &str) -> Response {
+/// One delete, with the two headers every mutating request carries — `bad_client` reads the content type as
+/// well, and a bodyless request is not exempt. A delete has no query: there is nothing a caller can say about
+/// it beyond "this one".
+async fn delete(addr: SocketAddr, id: &str) -> Response {
     let text = format!(
-        "DELETE /api/sessions/{id}{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
+        "DELETE /api/sessions/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {ORIGIN}\r\n\
          Content-Type: application/json\r\nX-Holosmith-Client: 1\r\nContent-Length: 0\r\n\
          Connection: close\r\n\r\n"
     );
@@ -98,13 +99,13 @@ fn assert_deleting(response: &Response, id: &str) {
     assert_eq!(body["status"], "deleting", "{}", response.body);
 }
 
-/// The 202's `kept` key: the delete's own answer about what the teardown leaves in the
-/// repository. Absent is a bug, so this panics rather than answering `None`.
-fn kept(response: &Response) -> Value {
-    let body: Value = serde_json::from_str(&response.body).expect("the answer is JSON");
-    body.get("kept")
-        .cloned()
-        .unwrap_or_else(|| panic!("the answer carries no `kept`: {}", response.body))
+/// The default config with its data root inside the test's own directory: a delete archives the session's record
+/// under it, and a test must not write into the machine's own data root.
+fn config(dir: &TempDir) -> Config {
+    Config {
+        data_root: dir.file("data"),
+        ..Config::default()
+    }
 }
 
 fn row(state: &AppState, id: &str) -> Option<Session> {
@@ -164,7 +165,7 @@ fn lifecycle(stub: &holosmith::backend::StubBackend) -> Vec<Call> {
 async fn a_delete_answers_the_deleting_row_and_then_removes_it() {
     let dir = TempDir::new("delete-round-trip");
     let stub = fast_stub();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let state = with_stub(state_in(&dir, config(&dir)), stub.clone());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "delete-round-trip").await);
     wait_status(&state, &id, Status::Idle).await;
@@ -180,7 +181,7 @@ async fn a_delete_answers_the_deleting_row_and_then_removes_it() {
         "the log was empty before the delete, so nothing would prove it was removed"
     );
 
-    let accepted = delete(served.addr, &id, "").await;
+    let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
 
     // The removal is a task's, so the row is the thing to wait for — never the answer.
@@ -205,43 +206,36 @@ async fn a_delete_answers_the_deleting_row_and_then_removes_it() {
         list.body
     );
 
-    // The backend was asked to remove what it owns, after the snapshot that makes the removal safe.
-    assert_eq!(
-        lifecycle(&stub),
-        [Call::Snapshot, Call::Delete],
-        "the snapshot must come before the removal"
-    );
+    // The backend was asked to remove what it owns, and nothing was asked of it before that: the delete has no
+    // pre-check to fail.
+    assert_eq!(lifecycle(&stub), [Call::Delete]);
 
-    // And the answer carries the keep-rule's answer even when there is nothing to keep: a stub
-    // session has no repository, so the three keys are explicit nulls rather than absent — a client should
-    // not have to tell "no claim" from "nothing survived".
-    assert_eq!(
-        kept(&accepted),
-        serde_json::json!({"branch": null, "wip": null, "recovery": null}),
-        "the 202 does not carry the delete's own answer: {}",
+    // The 202 is the row and nothing else: what a delete keeps is the archive, which is not part of an answer.
+    let body: Value = serde_json::from_str(&accepted.body).expect("the answer is JSON");
+    assert!(
+        body.get("kept").is_none(),
+        "the 202 still carries a keep-rule's answer: {}",
         accepted.body
     );
 }
 
-#[tokio::test]
-async fn the_delete_answer_names_the_work_it_keeps_and_the_command_that_recovers_it() {
-    // The story's fourth bullet at the wire: the 202 names the branch and the snapshot ref the
-    // teardown will leave, with the session's own id in the spec's recovery command — and the names are
-    // still in the repository afterwards.
-    //
-    // The backend is the Docker one over a real repository with **no daemon**: the keep-rule and the
-    // worktree teardown are host git, and a container or a network the daemon has forgotten is a fact
-    // rather than a failure (ADR-0023), so this is the whole of the path the rule lives on.
-    let dir = TempDir::new("delete-keeps-the-work");
+/// A row with a real worktree in a real repository, and the Docker backend over it with **no daemon**: the
+/// worktree teardown is host git, and a container or a network the daemon has forgotten is a fact rather than a
+/// failure (ADR-0023). Answers the state, the repository, the row's id and its worktree.
+async fn docker_session(
+    dir: &TempDir,
+    key: &str,
+) -> (AppState, std::path::PathBuf, String, std::path::PathBuf) {
     let root = dir.file("projects");
     let repo = root.join("holosmith");
     support::repository_on(&repo, "main");
     let config = Config {
         projects_root: root.clone(),
+        data_root: dir.file("data"),
         max_live_sessions: 2,
         ..Config::default()
     };
-    let mut state = state_in(&dir, config);
+    let mut state = state_in(dir, config);
     state.backend = Backends::for_run(
         Backend::Docker,
         ContainerSettings {
@@ -250,10 +244,6 @@ async fn the_delete_answer_names_the_work_it_keeps_and_the_command_that_recovers
         },
         state.recording.clone(),
     );
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-
-    // A row with a worktree, written the way the provisioner writes it (ADR-0029) — no create, because
-    // this test is about the delete's answer rather than about provisioning.
     let id = {
         let database = state.database.lock().expect("the lock is not poisoned");
         database
@@ -264,7 +254,7 @@ async fn the_delete_answer_names_the_work_it_keeps_and_the_command_that_recovers
                     model: "claude-sonnet-4.5".to_string(),
                     thinking: "high".to_string(),
                     network: false,
-                    client_key: None,
+                    client_key: Some(key.to_string()),
                     base_commit: None,
                 },
                 holosmith::clock::unix_now(),
@@ -291,55 +281,55 @@ async fn the_delete_answer_names_the_work_it_keeps_and_the_command_that_recovers
         }
         Provisioned::Nothing => panic!("the worktree step recorded nothing"),
     };
+    (state, repo, id, path)
+}
 
-    // The agent's work: one commit beyond the base, and one change the delete's snapshot is what saves.
+#[tokio::test]
+async fn a_delete_takes_every_name_the_session_had() {
+    // The delete's whole promise, measured at the repository: the worktree directory, its registration, the branch
+    // with the agent's commit on it, and the WIP ref a previous release's snapshot left. What survives is the record
+    // under the data root, and nothing in it can restore a worktree.
+    let dir = TempDir::new("delete-takes-everything");
+    let (state, repo, id, path) = docker_session(&dir, "delete-takes-everything").await;
+    let served = Served::start(http::router(state.clone()), GRACE).await;
     std::fs::write(path.join("work.txt"), "committed\n").expect("the worktree is writable");
     support::git(&path, &["add", "work.txt"]);
     support::git(&path, &["commit", "--quiet", "-m", "the agent's commit"]);
-    std::fs::write(path.join("tracked.txt"), "uncommitted\n").expect("the worktree is writable");
-
-    let accepted = delete(served.addr, &id, "").await;
-    assert_deleting(&accepted, &id);
-    let answer = kept(&accepted);
     let reference = format!("refs/holosmith/wip/{id}");
-    assert_eq!(
-        answer["branch"],
-        format!("agent/{id}"),
-        "the answer does not name the branch it keeps: {}",
-        accepted.body
-    );
-    assert_eq!(
-        answer["wip"], reference,
-        "the answer does not name the snapshot ref: {}",
-        accepted.body
-    );
-    assert_eq!(
-        answer["recovery"],
-        format!("git branch rescue {reference}"),
-        "the answer does not carry the spec's recovery command: {}",
-        accepted.body
-    );
+    let head = support::git(&repo, &["rev-parse", &format!("agent/{id}")]);
+    support::git(&repo, &["update-ref", &reference, &head]);
+    // The sheet's second dialog counts these, and the number is what the delete destroys.
+    let counted = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(counted.body.trim(), r#"{"ahead":1}"#, "{}", counted.body);
 
+    let accepted = delete(served.addr, &id).await;
+    assert_deleting(&accepted, &id);
     wait_gone(&state, &id).await;
 
-    // What the answer promised is what the repository has — and the worktree it was checked out in is
-    // gone, because a kept branch is a name rather than a copy of the files.
-    assert!(
-        support::branch_exists(&repo, &format!("agent/{id}")),
-        "the answer promised the branch and the delete took it"
-    );
-    let recovered = support::git(&repo, &["rev-parse", "--verify", &reference]);
-    assert_eq!(
-        recovered.len(),
-        40,
-        "the snapshot ref was not kept: {recovered}"
-    );
     assert!(!path.exists(), "the worktree outlived the delete");
-    support::git(&repo, &["branch", "rescue", &reference]);
+    assert!(
+        !support::branch_exists(&repo, &format!("agent/{id}")),
+        "the branch outlived the delete"
+    );
     assert_eq!(
-        support::git(&repo, &["show", "rescue:tracked.txt"]),
-        "uncommitted",
-        "the recovery command recovers the wrong work"
+        support::git(&repo, &["for-each-ref", &reference]),
+        "",
+        "the session's WIP ref outlived the delete"
+    );
+    // The record is the only thing left, and it is under the data root rather than the repository.
+    let record = std::fs::read_dir(state.config.data_root.join("archive").join("holosmith"))
+        .expect("the delete archived the session")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<String>>();
+    assert_eq!(
+        record.len(),
+        1,
+        "the delete left no record, or more than one"
+    );
+    assert!(
+        record[0].ends_with(&id),
+        "the record is not named for the session: {record:?}"
     );
 
     served.finish().await.expect("a clean shutdown");
@@ -348,7 +338,7 @@ async fn the_delete_answer_names_the_work_it_keeps_and_the_command_that_recovers
 #[tokio::test]
 async fn a_delete_closes_the_sessions_stream() {
     let dir = TempDir::new("delete-closes-stream");
-    let state = with_stub(state_in(&dir, Config::default()), fast_stub());
+    let state = with_stub(state_in(&dir, config(&dir)), fast_stub());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "delete-closes-stream").await);
     wait_status(&state, &id, Status::Idle).await;
@@ -356,7 +346,7 @@ async fn a_delete_closes_the_sessions_stream() {
     let mut stream = support::Sse::connect(served.addr, &id, None).await;
     assert_eq!(stream.status, 200, "the stream did not open");
 
-    let accepted = delete(served.addr, &id, "").await;
+    let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
     wait_gone(&state, &id).await;
 
@@ -376,112 +366,282 @@ async fn a_delete_closes_the_sessions_stream() {
 }
 
 #[tokio::test]
-async fn a_failing_snapshot_refuses_the_delete_and_leaves_the_row_alone() {
-    let dir = TempDir::new("delete-unsaved-work");
-    let stub = fast_stub().failing_snapshot();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+async fn a_delete_removes_the_session_whose_worktree_holds_uncommitted_work() {
+    // The delete this build removed a refusal for: a dirty worktree used to be a `409` when the snapshot could not
+    // be taken, and now it is a session one DELETE removes. The backend is the Docker one over a real repository
+    // with **no daemon** — the worktree teardown is host git, and a container or a network the daemon has
+    // forgotten is a fact rather than a failure (ADR-0023).
+    let dir = TempDir::new("delete-dirty-worktree");
+    let (state, repo, id, path) = docker_session(&dir, "delete-dirty-worktree").await;
     let served = Served::start(http::router(state.clone()), GRACE).await;
-    let id = created_id(&post_create(served.addr, "delete-unsaved-work").await);
-    wait_status(&state, &id, Status::Idle).await;
+    std::fs::write(path.join("work.txt"), "committed\n").expect("the worktree is writable");
+    support::git(&path, &["add", "work.txt"]);
+    support::git(&path, &["commit", "--quiet", "-m", "the agent's commit"]);
+    std::fs::write(path.join("tracked.txt"), "uncommitted\n").expect("writable");
 
-    let refused = delete(served.addr, &id, "").await;
-    assert_envelope(&refused, 409, UNSAVED_WORK);
-    // The sentence carries the snapshot's own cause, so an operator reading it knows what to go and fix, and it still
-    // names the way past a refusal they do not want to fix.
-    let body: Value = serde_json::from_str(&refused.body).expect("an envelope is JSON");
-    let message = body["message"]
-        .as_str()
-        .expect("the envelope has a message");
-    assert!(
-        message.contains("the stub backend was told to fail its snapshot"),
-        "the refusal does not carry the snapshot's cause: {message}"
-    );
-    assert!(
-        message.contains("?force=true"),
-        "the refusal does not name the way past it: {message}"
-    );
-    assert!(
-        !message.contains('\n'),
-        "the refusal is more than one sentence: {message}"
-    );
-
-    // The point of refusing: the row is exactly what it was, so the operator can go and commit the
-    // work (or force the delete) and nothing has to be undone.
-    let session = row(&state, &id).expect("the session is still there");
-    assert_eq!(session.status, Status::Idle, "the refusal moved the row");
-    assert_eq!(session.status_reason, None);
-    // The snapshot was attempted and nothing was removed.
-    assert_eq!(lifecycle(&stub), [Call::Snapshot]);
-    // …and no `deleting` transition was reported, which is what a client's stream would have shown.
-    let deleting_events: Vec<String> = {
-        let database = state.database.lock().expect("the lock is not poisoned");
-        database
-            .events()
-            .read_since(&id, 0, 200)
-            .expect("the log reads")
-            .into_iter()
-            .filter(|event| event.payload.contains("\"to\":\"deleting\""))
-            .map(|event| event.payload)
-            .collect()
-    };
-    assert!(
-        deleting_events.is_empty(),
-        "a refused delete reported a transition: {deleting_events:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_forced_delete_removes_the_session_past_a_failed_snapshot() {
-    let dir = TempDir::new("delete-forced");
-    let stub = fast_stub().failing_snapshot();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
-    let served = Served::start(http::router(state.clone()), GRACE).await;
-    let id = created_id(&post_create(served.addr, "delete-forced").await);
-    wait_status(&state, &id, Status::Idle).await;
-
-    let accepted = delete(served.addr, &id, "?force=true").await;
+    let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
     wait_gone(&state, &id).await;
 
-    // `force` forgives the failure; it does not skip the attempt. Spec item 9: the snapshot runs
-    // before a delete, and a retry that quietly stopped trying would be a second rule.
-    assert_eq!(lifecycle(&stub), [Call::Snapshot, Call::Delete]);
+    assert!(!path.exists(), "the worktree outlived the delete");
+    assert!(
+        !support::branch_exists(&repo, &format!("agent/{id}")),
+        "the branch outlived the delete, and a delete keeps no work"
+    );
+    served.finish().await.expect("a clean shutdown");
 }
 
 #[tokio::test]
-async fn a_session_whose_worktree_is_gone_is_removed_by_one_delete() {
-    // A provision that failed before its worktree step, or a worktree an operator removed: the path holds no files,
-    // so a delete has nothing it could discard. One DELETE removes the session, with no refusal and no force
-    // (ADR-0164), and the keep-rule answers as it always does — a stub keeps nothing, so `kept` is three nulls and
-    // not a missing key, which is what makes the row's removal trustworthy rather than an answer that fell over.
+async fn a_repository_git_cannot_read_does_not_stop_the_delete() {
+    // The fact the old refusal turned into an undeletable session: a row whose project is no longer a repository.
+    // Git cannot take the worktree or the branch, so the removal logs that and the row goes anyway — nothing a
+    // delete leaves behind is worse than a session nothing can remove.
+    let dir = TempDir::new("delete-unreadable-repository");
+    let root = dir.file("projects");
+    let repo = root.join("holosmith");
+    support::repository_on(&repo, "main");
+    let config = Config {
+        projects_root: root.clone(),
+        data_root: dir.file("data"),
+        max_live_sessions: 2,
+        ..Config::default()
+    };
+    let mut state = state_in(&dir, config);
+    state.backend = Backends::for_run(
+        Backend::Docker,
+        ContainerSettings {
+            docker_host: Some("unix:///nonexistent/holosmith-delete.sock".to_string()),
+            ..ContainerSettings::at(&root, dir.file("data"))
+        },
+        state.recording.clone(),
+    );
+    let id = {
+        let database = state.database.lock().expect("the lock is not poisoned");
+        database
+            .sessions()
+            .create(
+                &NewSession {
+                    project: "holosmith".to_string(),
+                    model: "claude-sonnet-4.5".to_string(),
+                    thinking: "high".to_string(),
+                    network: false,
+                    client_key: Some("delete-unreadable".to_string()),
+                    base_commit: None,
+                },
+                holosmith::clock::unix_now(),
+            )
+            .expect("a session is creatable")
+            .id
+    };
+    // A projects root whose project is a directory with no repository in it: `git -C` answers "not a git
+    // repository" for every question the teardown asks.
+    std::fs::remove_dir_all(repo.join(".git")).expect("the test made the repository");
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let accepted = delete(served.addr, &id).await;
+    assert_deleting(&accepted, &id);
+    wait_gone(&state, &id).await;
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_session_with_no_worktree_is_removed_by_one_delete() {
+    // A provision that failed before its worktree step, or a worktree an operator removed: the path holds nothing,
+    // and a delete has nothing to ask about it. One DELETE removes the session.
     let dir = TempDir::new("delete-no-worktree");
-    let stub = fast_stub().snapshot_without_worktree();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let stub = fast_stub();
+    let state = with_stub(state_in(&dir, config(&dir)), stub.clone());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "delete-no-worktree").await);
     wait_status(&state, &id, Status::Idle).await;
 
-    let accepted = delete(served.addr, &id, "").await;
+    let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
-    assert_eq!(
-        kept(&accepted),
-        serde_json::json!({ "branch": null, "wip": null, "recovery": null }),
-        "the answer does not carry the keep-rule's answer: {}",
-        accepted.body
-    );
     wait_gone(&state, &id).await;
 
-    // The snapshot was still attempted — the flow does not skip the check because it suspects the answer — and the
-    // removal follows it.
-    assert_eq!(lifecycle(&stub), [Call::Snapshot, Call::Delete]);
+    assert_eq!(lifecycle(&stub), [Call::Delete]);
+}
+
+#[tokio::test]
+async fn a_deleted_session_leaves_a_record_and_none_of_its_key_material() {
+    // The archive, at the deleter the flow runs: `session.log` and pi's transcript, flattened, and nothing else —
+    // the pi-home's `auth.json`, `models.json`, `models-store.json` and `mcp.json` all carry the session's dummy key
+    // and none of them may land in the corpus.
+    let dir = TempDir::new("delete-archive");
+    let state = with_stub(state_in(&dir, config(&dir)), fast_stub());
+    let data_root = state.config.data_root.clone();
+    let session = synthetic_row(&state);
+    let id = session.id.clone();
+    let home = data_root.join("sessions").join(&id);
+    std::fs::create_dir_all(home.join("pi-home").join("sessions").join("--work--"))
+        .expect("the session directory is creatable");
+    std::fs::write(
+        home.join("session.log"),
+        "launching pi\nthe terminal drew this\n",
+    )
+    .expect("the log is writable");
+    for secret in ["auth.json", "models.json", "models-store.json", "mcp.json"] {
+        std::fs::write(home.join("pi-home").join(secret), "{\"key\":\"sk-dummy\"}")
+            .expect("the pi-home is writable");
+    }
+    std::fs::write(
+        home.join("pi-home/sessions/--work--/the-session.jsonl"),
+        "{\"type\":\"message\"}\n",
+    )
+    .expect("the transcript is writable");
+
+    state.deleter().remove(&session).await;
+
+    let project = data_root.join("archive").join("holosmith");
+    let archived: Vec<std::path::PathBuf> = std::fs::read_dir(&project)
+        .expect("the project has an archive")
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(archived.len(), 1, "one delete did not write one record");
+    let record = &archived[0];
+    assert!(
+        record
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(&id)),
+        "the record is not named for the session: {}",
+        record.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(record.join("session.log")).expect("the log was archived"),
+        "launching pi\nthe terminal drew this\n"
+    );
+    let transcripts: Vec<String> = std::fs::read_dir(record.join("transcript"))
+        .expect("the transcript directory is there")
+        .flatten()
+        .map(|entry| {
+            assert_eq!(
+                entry.path().parent(),
+                Some(record.join("transcript").as_path()),
+                "a transcript kept the working-directory level"
+            );
+            std::fs::read_to_string(entry.path()).expect("the transcript is readable")
+        })
+        .collect();
+    assert_eq!(
+        transcripts,
+        ["{\"type\":\"message\"}\n"],
+        "the transcript was not copied flat"
+    );
+    // The record is an allow-list: two files and one directory, and no key material anywhere in it.
+    let mut found: Vec<String> = std::fs::read_dir(record)
+        .expect("the record is readable")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["session.log", "transcript"]);
+    for name in ["auth.json", "models.json", "models-store.json", "mcp.json"] {
+        assert!(
+            !record.join(name).exists() && !record.join("transcript").join(name).exists(),
+            "{name} landed in the archive"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_archive_that_cannot_be_written_does_not_stop_the_delete() {
+    // A record that cannot be written is one `warn` and the delete goes ahead: the corpus can have holes, and a
+    // delete is never blocked by its own archive.
+    let dir = TempDir::new("delete-archive-fails");
+    let state = with_stub(state_in(&dir, config(&dir)), fast_stub());
+    // A data root that is a *file*: every write under it fails, and nothing else about the delete cares.
+    let blocked = dir.file("blocked-data-root");
+    std::fs::write(&blocked, "not a directory\n").expect("the blocker is writable");
+    let session = synthetic_row(&state);
+    let id = session.id.clone();
+
+    let deleter = holosmith::deleter::Deleter::new(
+        state.backend.clone(),
+        Arc::clone(&state.database),
+        state.streams.clone(),
+        state.config.secrets_path(),
+        blocked,
+    );
+    deleter.remove(&session).await;
+
+    assert!(
+        row(&state, &id).is_none(),
+        "a failed archive left the session's row behind"
+    );
+}
+
+/// A row for a session with nothing provisioned, written the way the create handler writes it. The id is the
+/// database's own, so a caller writes the session's directory under the id this answers.
+fn synthetic_row(state: &AppState) -> Session {
+    let database = state.database.lock().expect("the lock is not poisoned");
+    database
+        .sessions()
+        .create(
+            &NewSession {
+                project: "holosmith".to_string(),
+                model: "claude-sonnet-4.5".to_string(),
+                thinking: "high".to_string(),
+                network: false,
+                client_key: None,
+                base_commit: None,
+            },
+            holosmith::clock::unix_now(),
+        )
+        .expect("a session is creatable")
+}
+
+#[tokio::test]
+async fn the_commit_count_is_one_number_and_zero_when_there_is_nothing_to_count() {
+    // The sheet's read, which is what makes it enable *Delete session*: `ahead` is the branch's commits beyond its
+    // base, and every way the question cannot be asked answers zero rather than a refusal.
+    let dir = TempDir::new("delete-commits");
+    let (state, _repo, id, worktree) = docker_session(&dir, "delete-commits").await;
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    // The row has a branch at its base: nothing ahead, and the sheet draws one dialog.
+    let none = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(none.status, 200, "{}", none.body);
+    assert_eq!(
+        none.body.trim(),
+        r#"{"ahead":0}"#,
+        "a session at its base is not zero ahead"
+    );
+    // One commit of the agent's own, and the number is the one the dialog counts.
+    std::fs::write(worktree.join("work.txt"), "committed\n").expect("writable");
+    support::git(&worktree, &["add", "work.txt"]);
+    support::git(
+        &worktree,
+        &["commit", "--quiet", "-m", "the agent's commit"],
+    );
+    let one = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(one.body.trim(), r#"{"ahead":1}"#, "{}", one.body);
+    // An id the table does not hold is the envelope's `not_found`, like every other session route.
+    let missing = support::fetch(served.addr, "/api/sessions/0000000000000000/commits").await;
+    assert_envelope(&missing, 404, NOT_FOUND);
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn the_commit_count_of_a_session_with_no_worktree_is_zero() {
+    // A row whose provision never reached the worktree step: there is no branch to count, so the sheet is told zero
+    // and draws one dialog.
+    let dir = TempDir::new("delete-commits-none");
+    let state = with_stub(state_in(&dir, config(&dir)), fast_stub());
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    let id = created_id(&post_create(served.addr, "delete-commits-none").await);
+    wait_status(&state, &id, Status::Idle).await;
+    let answer = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body.trim(), r#"{"ahead":0}"#);
 }
 
 #[tokio::test]
 async fn a_delete_of_an_unknown_session_is_not_found() {
     let dir = TempDir::new("delete-unknown");
-    let state = with_stub(state_in(&dir, Config::default()), fast_stub());
+    let state = with_stub(state_in(&dir, config(&dir)), fast_stub());
     let served = Served::start(http::router(state), GRACE).await;
-    let answer = delete(served.addr, "0000000000000000", "").await;
+    let answer = delete(served.addr, "0000000000000000").await;
     assert_envelope(&answer, 404, NOT_FOUND);
 }
 
@@ -489,7 +649,7 @@ async fn a_delete_of_an_unknown_session_is_not_found() {
 async fn a_second_delete_while_deleting_removes_the_session() {
     let dir = TempDir::new("delete-again");
     let stub = fast_stub();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let state = with_stub(state_in(&dir, config(&dir)), stub.clone());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "delete-again").await);
     wait_status(&state, &id, Status::Idle).await;
@@ -498,12 +658,11 @@ async fn a_second_delete_while_deleting_removes_the_session() {
     // delete cannot be caught mid-flight; the table's own function puts the row there instead.
     drive(&state, &id, Trigger::Delete, None).await;
 
-    let again = delete(served.addr, &id, "").await;
+    let again = delete(served.addr, &id).await;
     assert_deleting(&again, &id);
     wait_gone(&state, &id).await;
 
-    // A repeat request is a retry, not a second delete: no snapshot, and the backend removes the
-    // session once.
+    // A repeat request is a retry, not a second delete: the backend removes the session once.
     assert_eq!(
         lifecycle(&stub),
         [Call::Delete],
@@ -514,18 +673,18 @@ async fn a_second_delete_while_deleting_removes_the_session() {
 #[tokio::test]
 async fn a_delete_after_the_removal_is_not_found() {
     let dir = TempDir::new("delete-idempotent");
-    let state = with_stub(state_in(&dir, Config::default()), fast_stub());
+    let state = with_stub(state_in(&dir, config(&dir)), fast_stub());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "delete-idempotent").await);
     wait_status(&state, &id, Status::Idle).await;
 
-    let accepted = delete(served.addr, &id, "").await;
+    let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
     wait_gone(&state, &id).await;
 
     // The other half of the idempotency rule, and the deterministic one: while the row exists a
     // repeat is a 202 (above), and once it is gone it is a 404. Never a partial state, never a 500.
-    let after = delete(served.addr, &id, "").await;
+    let after = delete(served.addr, &id).await;
     assert_envelope(&after, 404, NOT_FOUND);
 }
 
@@ -536,7 +695,7 @@ async fn a_delete_of_a_session_that_is_still_provisioning_removes_it() {
     // below), and the stream must close like any other.
     let dir = TempDir::new("delete-starting");
     let stub = support::slow_stub();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let state = with_stub(state_in(&dir, config(&dir)), stub.clone());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let id = created_id(&post_create(served.addr, "delete-starting").await);
     // A minute per step: the row is still `starting` when the delete arrives.
@@ -545,12 +704,12 @@ async fn a_delete_of_a_session_that_is_still_provisioning_removes_it() {
         Some(Status::Starting)
     );
 
-    let accepted = delete(served.addr, &id, "").await;
+    let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
     wait_gone(&state, &id).await;
 
     // Nothing the endpoint refused: the delete is not a state it has to wait for.
-    assert_eq!(lifecycle(&stub), [Call::Snapshot, Call::Delete]);
+    assert_eq!(lifecycle(&stub), [Call::Delete]);
 }
 
 #[tokio::test]
@@ -560,7 +719,7 @@ async fn the_provisioner_creates_nothing_for_a_session_that_left_starting() {
     // resources for a session that is going away and then report a state change the table refuses.
     let dir = TempDir::new("delete-provisioner");
     let stub = fast_stub();
-    let state = with_stub(state_in(&dir, Config::default()), stub.clone());
+    let state = with_stub(state_in(&dir, config(&dir)), stub.clone());
     let starting = {
         let database = state.database.lock().expect("the lock is not poisoned");
         database

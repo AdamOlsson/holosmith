@@ -1,5 +1,11 @@
 # The expiry is the delete flow's own second half on a daily tick
 
+**Amended by ADR-0182.** The expiry is still the delete flow's own second half, and that is the whole of what this
+record's decision was: one flow, two callers. What retired is the refusal it reads — there is no snapshot to fail and no
+`409 unsaved_work`, so a candidate is never skipped for its work's sake, and an expiry is the one path in this build
+that deletes a session with nobody to confirm it. Its row predicate (`status = 'stopped'`) is unchanged, and its record
+lands in the archive like every other delete's.
+
 This is spec item 15's retention bullet: "a daily job deletes sessions that have been stopped for more than
 7 days (config `stopped_ttl_days`, default 7), using the delete flow from item 9. A snapshot runs first; if it
 fails, the session is skipped and retried the next day. Sessions in error are never auto-deleted. […] The

@@ -88,8 +88,9 @@ which goes unless its row is a delete in progress.**
 - **Worktree directories** (`<projects>/.worktrees/<id>`): removed only when **no row** has the id, and **never
   a branch or a ref** (ADR-0052). A registered directory goes through `git worktree remove --force`, which takes
   the registration too; an unregistered one (a killed start, before git ever heard of it) goes through the
-  filesystem. `Worktree::remove` is told `Retained::Unknown`, which keeps the branch: "there is no row to ask"
-  must never mean "delete".
+  filesystem. `Worktree::unregister` does exactly that and nothing else — it has no branch to keep or to take, which
+  is the rule the keep-rule's `Retained::Unknown` used to state (ADR-0182 removed it): "there is no row to ask"
+  must never mean "delete a branch".
 - A name that is not the convention — `hs_egress`, `hs_key`, `hs_mcp`, an operator's own container — is not the build's.
   The id must be 16 lowercase hex characters (`sessions::is_id`, ADR-0011), and Docker's `name=` filter is only
   a cheap pre-selection because it matches substrings.
