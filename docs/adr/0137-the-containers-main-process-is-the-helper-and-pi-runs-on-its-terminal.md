@@ -23,9 +23,10 @@ readiness, `session.log`, the exit's reason, and the pi-version assertion.
   values reach the process that reads them.
 - **`--mode rpc` and `--no-session` are gone.** `--mode rpc` goes because a terminal renders bytes and there is no
   record to map (ADR-0135 D1). `--no-session` goes with it: interactive pi writes its own session file under the
-  seeded pi-home, and that file is what makes pi's own `/resume` work in the terminal. Nothing in this build reads it,
-  and D7's removal of the spend line removed the only reason anything would have — but the operator's own `/resume` is
-  a terminal feature and it depends on the file being there. It lives in a directory that is already writable and
+  seeded pi-home, and that file is what makes pi's own `/resume` work in the terminal. D7's removal of the spend line
+  removed the last reason this build would have read the file's contents — but the operator's own `/resume` is a
+  terminal feature and it depends on the file being there, and since ADR-0185 every launch carries `--continue`, so
+  the same file is what a resumed session continues. It lives in a directory that is already writable and
   already mounted at its own host path (ADR-0039), so keeping it costs nothing.
 - **`TERM` is in the launch environment, because it was measured empty.** `docker run` without `-t` gives the
   container no terminal and no `TERM` — `docker run --rm --entrypoint sh pi-agent:local -c 'echo "$TERM"'` answers an

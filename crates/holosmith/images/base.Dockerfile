@@ -15,9 +15,9 @@
 # - **pi-subagents**, the delegation extension, because a session that orchestrates hands parts of a ticket to child
 #   agents and the tool that does it has to be in the image the session runs: a session has no network and no package
 #   manager, so a package installed at session time is a package that never arrives. `agent::SUBAGENTS` names this
-#   directory, and `agent::command` passes it with `-e` after `--approve` when the image is one whose probe answered
-#   that it holds the package — so the two words are on the launch line of an image that carries it and on no other,
-#   and `agent::version_of`'s sibling question — does the image hold this — is `tests/images.rs`'s assertion over this
+#   directory, and `agent::command` passes it as `-e <directory>` when the image is one whose probe answered that it
+#   holds the package — so the two words are on the launch line of an image that carries it and on no other, and
+#   `agent::version_of`'s sibling question — does the image hold this — is `tests/images.rs`'s assertion over this
 #   file. The version arrives as `HOLOSMITH_SUBAGENTS_VERSION`, so
 #   `pins/subagents.txt` stays the one copy of it. It is installed with `--omit=dev` and no `--legacy-peer-deps`: the
 #   package's five runtime dependencies come with it, and its five `peerDependencies` are all optional, naming pi's own

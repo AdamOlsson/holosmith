@@ -52,9 +52,9 @@ beside. Measured in a throwaway build of this recipe:
 ## D2 — `-e` names the package directory, and the words are passed per **image**, not per session
 
 `agent::SUBAGENTS` is `/usr/local/lib/node_modules/pi-subagents` and `agent::PROGRAM` is the fixed
-`["pi", "--approve"]`. `agent::command` inserts `["-e", SUBAGENTS]` after `--approve` when the image carries the
-directory, and composes nothing else differently, so every session in one image runs one identical vector and a
-session's own model and thinking never move those two words.
+`["pi", "--approve", "--continue"]`. `agent::command` inserts `["-e", SUBAGENTS]` after those words when the image
+carries the directory, and composes nothing else differently, so every session in one image runs one identical vector
+and a session's own model and thinking never move those two words.
 
 **This decision first got that wrong, and the gate is what found it.** The measurement it relied on was taken with a
 non-interactive `pi` invocation, which answers a path that is not there with one warning and carries on. An

@@ -472,8 +472,8 @@ the two. Facts that cost an hour when you learn them the hard way:
   1 -- pi …` — the helper, with pi on the pty it owns (ADR-0137) — so the container lives as long as the helper and the
   helper exits with pi's code. **Two questions are asked of the image before that launch, once per image per process**:
   the pi version, asserted against `pins/pi.txt`, and whether it carries the delegation extension, which decides
-  whether `pi --approve` is followed by `-e /usr/local/lib/node_modules/pi-subagents`. The second is a fact about the
-  image and not about a session — a host cannot read a container's filesystem — and the launch line names the answer
+  whether the launch carries `-e /usr/local/lib/node_modules/pi-subagents`. The second is a fact about the image and
+  not about a session — a host cannot read a container's filesystem — and the launch line names the answer
   (`(pi <version>, subagents present|absent)`), because pi fed an `-e` for a path that is not there prints one error
   and exits instead of starting (ADR-0155). "Ready" is the **first bytes** off the helper, under a 30 s bound. Every
   start is `docker rm -f` then `docker run`, serialised per session (ADR-0037). **Typing reaches the terminal through

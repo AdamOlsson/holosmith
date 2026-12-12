@@ -647,15 +647,15 @@ _Avoid_: Container (the container is what runs it, and a stopped session has nei
 seeded once and only where it is missing — `settings.json`, the session's model and thinking level and no secrets — and
 this build writes five paths on every start: `models.json` (the session's **Dummy key**), `mcp.json` (the **MCP
 server (the session's)**, taken away when `[linear] mcp` is `off`), `gitconfig`, `AGENTS.md`, and the **Delegation
-extension**'s `extensions/subagent/config.json`. A resume therefore carries this build's rendering and not what the
-previous container left.
+extension**'s `extensions/subagent/config.json`. A resume therefore re-renders those five and leaves pi's own files
+where pi wrote them — the session file among them being what a resume continues (ADR-0185).
 _Avoid_: Pi home, config dir, profile
 
 **Delegation extension**:
 `pi-subagents`, the package that lets a session's agent hand part of a ticket to child agents. It is the **base
 image**'s, at the version `pins/subagents.txt` holds, and a session gets it from the image and from nowhere else:
 `agent::SUBAGENTS` is the global tree it is installed into, the image is asked once whether it holds that directory
-(`(pi <version>, subagents present|absent)` on the launch line), and only a yes puts the two words after `--approve` —
+(`(pi <version>, subagents present|absent)` on the launch line), and only a yes adds the two words to it —
 because pi given `-e` for a path that is not there prints one error and exits instead of starting. Nothing is read from
 the pi directory of the account running `serve`, and there is no per-session choice about it. Its own configuration is
 the one file in the **Agent directory** that is not pi's: `extensions/subagent/config.json`, `[agent]`'s two deadlines

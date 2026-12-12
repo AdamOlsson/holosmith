@@ -67,10 +67,10 @@ pub const SETTINGS: &str = "settings.json";
 ///
 /// One value spent three times: [`crate::images::BASE_DOCKERFILE`] installs the package into this directory with `npm
 /// install -g`, [`subagents_in`] asks an image whether the directory is there, and [`command`] names it after
-/// `--approve` when the answer is yes. It is a constant rather than a config key because it is a fact about the image,
-/// not about a machine, and the question of whether an image holds it is the image's alone: the host cannot read a
-/// container's filesystem, so there is no per-session fact here — every session in one image gets one identical argv,
-/// which is what lets the launch line be an allow-list ([`launch_line`]) instead of a rendering.
+/// [`PROGRAM`]'s words when the answer is yes. It is a constant rather than a config key because it is a fact about
+/// the image, not about a machine, and the question of whether an image holds it is the image's alone: the host cannot
+/// read a container's filesystem, so there is no per-session fact here — every session in one image gets one
+/// identical argv, which is what lets the launch line be an allow-list ([`launch_line`]) instead of a rendering.
 ///
 /// **A local path is loaded where it is, not copied.** pi caches the packages `-e` names from npm or git under its own
 /// `tmp/extensions/`, and reads a resolved local path as it stands (measured: an `-e` naming this directory created
@@ -185,12 +185,26 @@ pub const ERRORS_TAIL: usize = 64 * 1024;
 /// The `--version` argument pi answers with the release it is (`pins/pi.txt` is the other side).
 pub const VERSION_ARGUMENT: &str = "--version";
 
-/// The program the terminal runs, before the delegation extension: pi, with the project's trust decision.
+/// The program the terminal runs, before the delegation extension: pi, with the project's trust decision and the
+/// conversation it continues.
 ///
 /// `--approve` is open question 9's answer: per process, visible in the launch line, and never a setting in the seed
 /// — ADR-0039's "Project trust is `--approve`" says why. `--mode rpc` and `--no-session` are gone (ADR-0135 D1): pi
 /// is interactive on a terminal, and the session file it writes under the seeded pi-home is what makes its own
-/// `/resume` work. Nothing in this build reads that file.
+/// `/resume` work.
+///
+/// `--continue` is on **every** launch, a create's as well as a resume's (ADR-0185), because a resume is one more
+/// `docker run` of this same argv ([`crate::backend::docker::DockerBackend`]'s `resume`): without it a resumed
+/// session is a brand-new conversation, with the turns pi drew before the stop gone from pi's view and not only from
+/// the screen. pi's own choice is `continueRecent`: the newest top-level `*.jsonl` under
+/// `<pi-home>/sessions/--work--/`, the newest by mtime, a file whose header cannot be read skipped rather than fatal,
+/// and no descent into a directory — so a delegation's children cannot be picked. It falls back to a fresh session
+/// when that directory holds no session file, which is what a create's pi-home is (and pi writes its session file
+/// lazily, so a session stopped before pi drew anything leaves none), so a create is byte for byte the create it was.
+///
+/// [`command`] adds the row's `--model` and `--thinking` after these words, and they still win over a continued
+/// session's stored model: the row is the source of truth, and what pi then repaints is the conversation whose model
+/// the row has just chosen.
 ///
 /// `-e` loads the image's delegation extension ([`SUBAGENTS`]), which is what lets a session hand part of a ticket to a
 /// child agent. It is **not** discovered ambiently and it is not inherited: a child is a fresh pi process, and
@@ -198,9 +212,10 @@ pub const VERSION_ARGUMENT: &str = "--version";
 /// build does not use. The words are not here because they are conditional: an image without the package must not be
 /// given them at all — measured in `pi-agent:local`, which carries pi and no extension, `pi --approve -e <that path>`
 /// prints `Error: Failed to load extension "…": Extension path does not exist: …` and **exits without starting the
-/// TUI**, so an image with no extension would never reach a session. [`command`] inserts them after `--approve` when
-/// [`subagents_in`] says the image carries the directory, which is one answer per image rather than one per session.
-pub const PROGRAM: [&str; 2] = ["pi", "--approve"];
+/// TUI**, so an image with no extension would never reach a session. [`command`] inserts them at the end of
+/// [`PROGRAM`]'s words — `pi --approve --continue -e <path>` — when [`subagents_in`] says the image carries the
+/// directory, which is one answer per image rather than one per session.
+pub const PROGRAM: [&str; 3] = ["pi", "--approve", "--continue"];
 
 /// The command a session's container runs, after the image: the helper, its protocol, and pi on the terminal it
 /// owns.
@@ -220,9 +235,9 @@ pub const PROGRAM: [&str; 2] = ["pi", "--approve"];
 /// container where the CLI cannot reach it (ADR-0135 D4, ADR-0136).
 ///
 /// `subagents` is [`subagents_in`]'s answer for the image this container runs, and it is an argument rather than a
-/// question asked here because the answer is the *image's*: the two words go after `--approve`, which is where pi's own
-/// options begin and before the row's `--model` and `--thinking`, so the vector is one shape per image and a session's
-/// own choices never move them.
+/// question asked here because the answer is the *image's*: the two words go after [`PROGRAM`]'s, which is where pi's
+/// own options begin and before the row's `--model` and `--thinking`, so the vector is one shape per image and a
+/// session's own choices never move them.
 pub fn command(helper: &Path, model: &str, thinking: &str, subagents: bool) -> Vec<String> {
     let mut command = vec![
         helper.display().to_string(),
@@ -251,7 +266,8 @@ pub fn home(data_root: &Path, session_id: &str) -> PathBuf {
 /// Make sure `home` exists and holds a seed, and answer what was done.
 ///
 /// **Seed only what is not there.** A resume finds the directory the previous container left — with the
-/// files pi itself wrote into it (`auth.json`, `models-store.json`) — and overwriting them would be this
+/// files pi itself wrote into it (`auth.json`, `models-store.json`, and the session file under `sessions/` that
+/// [`PROGRAM`]'s `--continue` is what asks for) — and overwriting them would be this
 /// module deciding that the agent's own state is disposable. `models.json` is the exception, and it is
 /// written by the backend rather than here: it carries the session's dummy key, which must follow the key
 /// store on a resume. The row cannot change a session's model or
@@ -1268,7 +1284,7 @@ mod tests {
             "high",
             "project trust approved",
             "pi 1.2.3, subagents present",
-            "/opt/holosmith/holosmith pty --protocol 1 -- pi --approve -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high",
+            "/opt/holosmith/holosmith pty --protocol 1 -- pi --approve --continue -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high",
         ] {
             assert!(line.contains(expected), "{expected} is not in {line}");
         }
@@ -1287,7 +1303,7 @@ mod tests {
             "a launch without the extension does not say so: {absent}"
         );
         assert!(
-            absent.contains("-- pi --approve --model claude-sonnet-4.5"),
+            absent.contains("-- pi --approve --continue --model claude-sonnet-4.5"),
             "a launch without the extension still passes `-e`: {absent}"
         );
         // The environment is a list of names, not of values: none of the four appears with a value.
@@ -1645,6 +1661,7 @@ mod tests {
                 "--",
                 "pi",
                 "--approve",
+                "--continue",
                 "-e",
                 SUBAGENTS,
                 "--model",
@@ -1671,6 +1688,7 @@ mod tests {
                 "--",
                 "pi",
                 "--approve",
+                "--continue",
                 "--model",
                 "openai/gpt-5",
                 "--thinking",
@@ -1688,5 +1706,123 @@ mod tests {
                 .any(|(name, value)| *name == "NO_PROXY" && *value == "key-proxy,mcp-proxy"),
             "item 2 §3: provider calls and a session's MCP url must skip the egress proxy"
         );
+    }
+
+    /// Every file under `root`, by its path relative to `root`, with its bytes and its mtime: what a test compares
+    /// before and after a start, so a file that was added, rewritten or touched each show up.
+    fn files_with_mtimes(root: &Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+        fn walk(root: &Path, dir: &Path, into: &mut Vec<(String, Vec<u8>, std::time::SystemTime)>) {
+            for entry in std::fs::read_dir(dir).expect("the fixture directory reads") {
+                let entry = entry.expect("the fixture entry reads");
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, into);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(root)
+                    .expect("a fixture path is under the root it came from")
+                    .display()
+                    .to_string();
+                let modified = entry
+                    .metadata()
+                    .expect("the fixture's metadata reads")
+                    .modified()
+                    .expect("the fixture's mtime is readable");
+                into.push((
+                    name,
+                    std::fs::read(&path).expect("the fixture file reads"),
+                    modified,
+                ));
+            }
+        }
+        let mut found = Vec::new();
+        walk(root, root, &mut found);
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
+
+    #[test]
+    fn a_pi_home_full_of_conversations_moves_nothing_this_build_names() {
+        // Which transcript a resume continues is pi's answer and not this build's: `--continue` is one word, and pi's
+        // `continueRecent` takes the newest top-level `*.jsonl` under `<pi-home>/sessions/--work--/` by mtime, so a
+        // fork an operator made in the pane is what the next container continues. A delegation's child is never a
+        // candidate — its file is one directory down and that directory is not read — and this tree asserting a
+        // second spelling of pi's rule is exactly what it avoids. What is asserted here is the half this build owns:
+        // a pi-home holding two top-level transcripts, the newer one a fork, and a child's session file below it
+        // changes neither the command nor the launch line, and a start leaves every one of pi's bytes where pi put
+        // them.
+        let empty = scratch("continue-empty");
+        let used = scratch("continue-used");
+        let transcripts = used.join("sessions/--work--");
+        let child = transcripts.join("1111111111111111/2222222222222222/run-0");
+        std::fs::create_dir_all(&child).expect("the session directory is creatable");
+        let older = transcripts.join("0000000000000000.jsonl");
+        let fork = transcripts.join("ffffffffffffffff.jsonl");
+        let child_session = child.join("session.jsonl");
+        for (path, modified) in [
+            (&older, 1_760_000_000_u64),
+            (&fork, 1_760_000_100),
+            (&child_session, 1_760_000_200),
+        ] {
+            std::fs::write(path, "{\"type\":\"session\"}\n").expect("the transcript is writable");
+            std::fs::File::options()
+                .append(true)
+                .open(path)
+                .expect("the transcript opens")
+                .set_times(std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(modified),
+                ))
+                .expect("the transcript's mtime is settable");
+        }
+        std::fs::write(used.join(SETTINGS), "{\"model\":\"kept\"}").expect("the seed is writable");
+
+        // The fixture is the shape pi's choice reads: the newest top-level transcript is the fork, and the newest
+        // file of the three is the child's, one directory down where pi does not look.
+        let newest = [&older, &fork]
+            .into_iter()
+            .map(|path| {
+                (
+                    path.clone(),
+                    std::fs::metadata(path)
+                        .expect("the transcript's metadata reads")
+                        .modified()
+                        .expect("the transcript's mtime is readable"),
+                )
+            })
+            .max_by_key(|(_, modified)| *modified)
+            .expect("the fixture has two transcripts");
+        assert_eq!(newest.0, fork, "the fork is not the newest transcript");
+
+        let helper = Path::new("/opt/holosmith/holosmith");
+        let line =
+            |home: &Path| launch_line("agent-image:0.1.0", "1.2.3", true, &session(), home, helper);
+        let named =
+            |line: String, home: &Path| line.replace(&home.display().to_string(), "<pi-home>");
+        assert_eq!(
+            named(line(&used), &used),
+            named(line(&empty), &empty),
+            "a pi-home holding conversations changes a word of the launch line"
+        );
+        assert!(
+            line(&used)
+                .contains(&command(helper, &session().model, &session().thinking, true).join(" ")),
+            "the launch line is not the whole command: {}",
+            line(&used)
+        );
+
+        let before = files_with_mtimes(&used);
+        assert_eq!(
+            ensure_home(&used, &session()).expect("a resume seeds nothing"),
+            Created::AlreadyThere,
+            "a start seeded a directory pi has already written into"
+        );
+        assert_eq!(
+            files_with_mtimes(&used),
+            before,
+            "a start added, rewrote or touched a file of pi's own"
+        );
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&used);
     }
 }

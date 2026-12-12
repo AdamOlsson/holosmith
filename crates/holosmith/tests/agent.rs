@@ -262,7 +262,15 @@ fn a_real_session_runs_the_helper_and_pi_draws_in_the_session_log() {
     // and an image that carries it gets `-e` and the line says that. What may not happen is a line that disagrees with
     // the argv, because the launch line is the one place an operator reads which of the two a session got (ADR-0155).
     let subagents = holosmith::agent::subagents_in(&holosmith::docker::Docker::new(None), &image);
-    let mut wanted = vec!["pty", "--protocol", "1", "--", "pi", "--approve"];
+    let mut wanted = vec![
+        "pty",
+        "--protocol",
+        "1",
+        "--",
+        "pi",
+        "--approve",
+        "--continue",
+    ];
     if subagents {
         wanted.extend(["-e", holosmith::agent::SUBAGENTS]);
     }

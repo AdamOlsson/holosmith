@@ -64,9 +64,11 @@ not a preference about protocols.
 
 `--no-session` goes with it. It was there because a session's own state is Holosmith's event log and not pi's
 JSONL file, and an interactive pi writes its session file because it is interactive — it lives under the seeded
-pi-home, which is already writable and already mounted at its own host path (ADR-0039). Nothing in this build
-reads that file, and D7 removed the only reason it would have: the file is where the spend fact survives, and
-the spend line does not.
+pi-home, which is already writable and already mounted at its own host path (ADR-0039). **Amended by ADR-0185:**
+that file is what a resumed session continues, because every launch carries pi's `--continue` — but the build still
+names no path into it, since which file that is, is pi's own newest-mtime choice. D7's removal of the spend line
+removed the reason this build would have read the file's contents itself; the file's reason now is the conversation
+it carries, and the launch hands it to pi rather than reading it.
 
 `--approve` stays, because a project's extensions must still load. Whether they *behave* changes in one way
 this ADR records rather than decides elsewhere: an extension's dialog no longer needs cancelling, because a
@@ -493,12 +495,13 @@ machine name, and no machine name exists yet.
 
 "What this does not measure" said the tree this file is committed to is the transcript's. That stopped being true in
 two steps: the screen's decision (this file) and the helper (ADR-0136). With ADR-0137 the launch is built too —
-`agent::PROGRAM` is `pi --approve` and `agent::command` builds the whole argv with the helper first, so the container's
-main process is the helper with pi on the terminal it owns, readiness is the first bytes off that helper, `session.log`
+`agent::PROGRAM` is `pi --approve --continue` (the word is ADR-0185's) and `agent::command` builds the whole argv with
+the helper first, so the container's main process is the helper with pi on the terminal it owns, readiness is the
+first bytes off that helper, `session.log`
 is the launch line plus the terminal's bytes, and the `error` row's reason is the exit code plus the last thing the
 terminal drew. D1's two sentences are code rather than
 decisions: `--mode rpc` and `--no-session` are both gone, and the session file pi writes is what its own `/resume`
-works on.
+works on — and, since ADR-0185, what a resumed session is.
 
 What remains open, unchanged by that: the durable output's row shape and the prompt box's replacement. D5's quiet rule
 was open here and is not now — the sweeper asks it (ADR-0141).

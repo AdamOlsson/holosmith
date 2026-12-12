@@ -1354,6 +1354,7 @@ fn the_helper_is_the_main_process_and_pi_quits_or_is_killed_inside_it() {
             "--",
             "pi",
             "--approve",
+            "--continue",
         ];
         // The extension's two words are the image's, so the expectation is composed from the same answer the vector
         // was: a test image without the package must keep this assertion, not fail it.

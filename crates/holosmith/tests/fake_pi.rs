@@ -39,6 +39,7 @@ fn the_terminal_flag_draws_one_line_and_exits_cleanly() {
             "fake-pi",
             holosmith::fake_pi::TERMINAL_FLAG,
             "--approve",
+            "--continue",
             "--model",
             "claude-sonnet-4.5",
             "--thinking",

@@ -345,8 +345,9 @@ pub enum ContainerAction {
     ///
     /// The smoke image's `/usr/local/bin/pi` is a two-line wrapper around this, so a session's container runs this
     /// binary under pi's own name and the launch line, the version check and the terminal are the real ones. Every
-    /// argument after the subcommand is pi's and is **ignored** — `--approve`, `--model` and `--thinking` are the
-    /// launch's, and a fake that refused them would be a fake nobody can start the way the build starts pi.
+    /// argument after the subcommand is pi's and is **ignored** — `--approve`, `--continue`, `--model` and
+    /// `--thinking` are the launch's, and a fake that refused them would be a fake nobody can start the way the
+    /// build starts pi.
     /// `--terminal` is the one switch that is read: it is what the smoke image's wrapper passes to ask for the
     /// terminal behaviour, so the choice is the caller's and never the kernel's. `--version` answers the pinned
     /// version, which is what `agent::version_of` asks the image.

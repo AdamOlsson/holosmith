@@ -229,9 +229,9 @@ say so, and the three module comments that gave "no `libc`" as their reason now 
 Two of the items in "What this leaves open" are answered, and neither changes a decision above.
 
 **The launch line has a caller.** A session's container runs `holosmith pty --protocol 1 -- pi …` at the path this
-file's sixth mount binds, with the row's `--approve`, `--model` and `--thinking` after the `--` (ADR-0137). `-i` is
-still passed without `-t`, so this file's frame protocol is the only terminal in the container, and readiness, the
-version assertion, `session.log` and the exit's reason are ADR-0137's.
+file's sixth mount binds, with the row's `--approve`, `--continue`, `--model` and `--thinking` after the `--`
+(ADR-0137). `-i` is still passed without `-t`, so this file's frame protocol is the only terminal in the container, and
+readiness, the version assertion, `session.log` and the exit's reason are ADR-0137's.
 
 **The root refusal exempts this verb, and nothing else.** This file recorded the tension rather than acting on it. The
 helper runs inside a session's container as the data root's owner, which may legitimately be uid 0, so

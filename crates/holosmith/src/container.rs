@@ -1689,6 +1689,7 @@ mod tests {
                 "--",
                 "pi",
                 "--approve",
+                "--continue",
                 "-e",
                 crate::agent::SUBAGENTS,
                 "--model",

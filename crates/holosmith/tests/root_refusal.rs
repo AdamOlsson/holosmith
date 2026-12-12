@@ -66,7 +66,7 @@ fn the_helpers_verb_is_the_one_uid_zero_may_reach() {
     // Its own sentence is absent rather than different: a root session's helper has to start.
     for typed in [
         "pty",
-        "pty --protocol 1 -- pi --approve --model claude-sonnet-4.5",
+        "pty --protocol 1 -- pi --approve --continue --model claude-sonnet-4.5",
     ] {
         assert_eq!(
             identity::root_refusal(identity::ROOT_UID, typed),

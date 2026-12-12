@@ -1364,7 +1364,7 @@ case_agent_launch() {
   assertions=$((assertions + 1))
   launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "s_$id" 2>/dev/null || true)"
   check "${name}/cmd_vector" \
-    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
+    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--continue\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
     "$launch_json"
   # `docker inspect --format` ends its template's output with a newline of its own and `{{println .}}` has already ended
   # each element, so the capture carries one **empty last line**; `paste` joins what is left with one space and adds no
@@ -1372,7 +1372,7 @@ case_agent_launch() {
   # was empty would be dropped by `sed` here — which is why the vector above is asserted too.)
   launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "s_$id" 2>/dev/null |
     tail -n +2 | sed '/^$/d' | paste -sd ' ' -)"
-  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve ${words}--model claude-sonnet-4.5 --thinking high" "$launch_words"
+  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --continue ${words}--model claude-sonnet-4.5 --thinking high" "$launch_words"
   docker inspect --format '{{json .Config.Env}}' "s_$id" 2>/dev/null |
     grep -qF "PI_CODING_AGENT_DIR=$home" ||
     fail "${name}/env" "the agent directory is not in the container's environment"
@@ -12204,11 +12204,11 @@ SHIM
   # session it starts loads the delegation extension and the line says so (ADR-0155). `judge` reads neither the version
   # nor the delegation word — it reads the prefix, the helper and pi after the `--` — but a fixture that showed the old
   # parenthetical would be the one place a reader could learn the wrong shape.
-  launch='launched holosmith-smoke:0 (pi 1, subagents present) for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- pi --approve -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high in /srv/sessions/0123456789abcdef/pi-home'
+  launch='launched holosmith-smoke:0 (pi 1, subagents present) for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- pi --approve --continue -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high in /srv/sessions/0123456789abcdef/pi-home'
   drawn='holosmith smoke: the fake pi drew this on its terminal'
   printf '%s\n%s\n' "$launch" "$drawn" >"$judge_root/passed.log"
   printf '%s\n' "$drawn" >"$judge_root/no-launch.log"
-  printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: pi --approve' "$drawn" \
+  printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: pi --approve --continue' "$drawn" \
     >"$judge_root/no-helper.log"
   printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- sh' \
     "$drawn" >"$judge_root/no-pi.log"
@@ -16249,7 +16249,7 @@ printf 'holosmith[42]: control_listen 127.0.0.1:8080\nholosmith[42]: serving\n'
 SHIM
   chmod 0755 "$shims/journalctl"
   log="$root/data/sessions/0123456789abcdef/session.log"
-  printf 'launch: holosmith pty --protocol 1 -- pi --approve\nexit 0\n' >"$log"
+  printf 'launch: holosmith pty --protocol 1 -- pi --approve --continue\nexit 0\n' >"$log"
   printf 'owner = "%s"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" >"$WORK/config-logs.toml"
 
@@ -16299,7 +16299,7 @@ SHIM
   timeout 2 env PATH="$shims:$PATH" "$artifact" logs -f --session 0123456789abcdef \
     --config "$WORK/config-logs.toml" >"$root/session-follow.out" 2>&1 || status=$?
   check "$name/session/follow/exit" 124 "$status"
-  grep -qx 'launch: holosmith pty --protocol 1 -- pi --approve' "$root/session-follow.out" ||
+  grep -qx 'launch: holosmith pty --protocol 1 -- pi --approve --continue' "$root/session-follow.out" ||
     fail "$name/session/follow/out" "the followed log printed nothing: $(cat "$root/session-follow.out")"
   assertions=$((assertions + 1))
 
