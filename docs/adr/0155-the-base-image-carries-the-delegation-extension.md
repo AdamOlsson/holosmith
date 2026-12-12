@@ -125,6 +125,10 @@ one copy, embedded for `agent::TEMPLATE`'s reason: a deployment has no `prompts/
 workflow half of the flow stays out of this file: it is a paragraph, and it costs context on every turn of every
 session in every project.
 
+**Amended by ADR-0183:** the file also says how a session's image is extended — an environment fact, not a flow. It is
+a second short section naming `docker/Dockerfile`, the `ARG HOLOSMITH_BASE_IMAGE` / `FROM ${HOLOSMITH_BASE_IMAGE}` pair a
+recipe has to start with, and the fact that a merged recipe takes effect in a new session only.
+
 ## What is not measured
 
 - **A real session running the flow.** What this proves is that the image holds the tool, that a launch in an image

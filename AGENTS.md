@@ -44,7 +44,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `docs/gate.md` | What a full verification measures, phase by phase and case by case, and what each piece costs |
 | `docs/adr/` | Architecture decisions, one decision per file |
 | `docs/schema/previous.sql` | The previous release's schema; `tests/schema_previous.rs` compares it |
-| `prompts/` | The texts Holosmith gives pi: `session.md`, written to a session's `<pi-home>/AGENTS.md` on every start, and `orchestrate.md`, this repository's `/orchestrate` ticket flow |
+| `prompts/` | The texts Holosmith gives pi: `session.md`, written to a session's `<pi-home>/AGENTS.md` on every start — the container's environment facts and the one way to extend the image (ADR-0183) — and `orchestrate.md`, this repository's `/orchestrate` ticket flow |
 | `pins/pi.txt` | The single pinned pi version |
 | `pins/subagents.txt` | The single pinned `pi-subagents` version — the delegation extension the base image installs |
 | `pins/rust.txt` | The rust base's whole reference — tag and digest — the recipe takes as `HOLOSMITH_RUST_IMAGE` |
