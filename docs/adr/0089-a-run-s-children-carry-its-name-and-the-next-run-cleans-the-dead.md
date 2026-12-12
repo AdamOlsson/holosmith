@@ -59,7 +59,12 @@ Ownership is inherited, not registered.
   reason the lock is repository-wide.
 - **Containers, networks and sessions here.** Out of scope on purpose. A leaked serve's containers are the next
   boot's reconcile, and `s_<id>` is a real session's name; a tool that deletes by prefix would eventually delete a
-  session someone is using.
+  session someone is using. **One exception, named so a reader of this rule does not take it for absolute:**
+  `scripts/verify.sh` sweeps the containers and networks whose names carry its own `gate_prefix`, at its start and from
+  its `EXIT` trap. It can, because that prefix is not a name a stranger can hold — no boot outside that script composes
+  it, and the config that wrote it is the run's own — and it must, because a killed run's `gate_hs_egress` pins
+  `holosmith-proxy:<version>` and the next run would go red for a reason that is not the tree. ADR-0186 is the whole
+  argument: the prefix, the sweep, and the two names that are still the machine's.
 
 ## Consequences
 

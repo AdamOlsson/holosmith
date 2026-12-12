@@ -160,6 +160,23 @@ the grid that follows them, and the screen an evicted session still hands a pane
 (`case_terminal_pane`, ADR-0144). It measures no browser: the emulator is the app's, and `npm test` is where a
 renderer is asserted. Do not invent a second build path: the phases are the build.
 
+**A gate boot is another machine, and its names say so (ADR-0186).** Every `serve` a case boots to measure
+something is booted with `container_prefix` and `network_prefix` set to `gate_` — one value, `scripts/verify.sh`'s,
+injected by `ensure_gate_prefixes` where every boot passes — so its session containers (`gate_s_<id>`), session networks
+(`gate_agents_<id>`), its three proxies (`gate_hs_egress`/`gate_hs_key`/`gate_hs_mcp`) and its self-test's probe network
+(`gate_holosmith-selftest`) are the run's own. That is why **a gate run on a serving machine leaves that machine's three
+proxies alone**: they are `hs_egress`, `hs_key` and `hs_mcp`, names no boot of this run composes, and no case may remove
+one. A case that composes a name spells it with the four helpers beside `gate_prefix` and never with a literal, a sweep
+takes `${gate_prefix}` and nothing of the machine's, and the run sweeps its own containers and networks at its start and
+at its exit — a killed run's leftovers otherwise pin `holosmith-proxy:<version>` and make the next run's image case red
+for a reason that is not the tree. Two names are still the machine's and a run may not take them. The **product image
+tags**: a container of the machine's pins the tag it was built from, so `tag_held_by` is what the four cases that would
+assert an absent tag ask first, each printing one `SKIP` per held tag naming the container (a serving machine's proxies
+hold `holosmith-proxy:<version>`; a live session in a project without a recipe holds `holosmith-base:<version>`) and
+reading the build's sentence for the tags it *could* make absent. And the **`egress` network**: `case_uninstall` measures
+the teardown's refusal over it when the machine's proxies are attached, and removes and re-creates it — as it always did —
+when nothing of the machine's is.
+
 `scripts/verify-in-container.sh [<verify.sh argument>...]` runs that same gate **in a container** on this
 machine's daemon (ADR-0109): this repository's own **project** image, `hs-holosmith:<digest>` from the recipe at
 `docker/Dockerfile` (ADR-0126), by default — the same image a session here runs, which is the first time the gate's
@@ -243,7 +260,9 @@ notices, so they accumulate across runs.
 - The sweep kills only processes carrying a **dead** run's marker (element equality on the NUL-separated
   `environ`, so `verify-run-12` never matches `verify-run-123`), and removes `target/verify-*-<pid>` whose
   trailing pid is gone. It never touches a container, a network, a session row, or anything outside a
-  worktree's `target/`.
+  worktree's `target/`. **The run's own containers and networks are `scripts/verify.sh`'s to sweep and not this
+  script's**: `gate_sweep` removes what `gate_prefix` names, at the run's start and in its `EXIT` trap (ADR-0186),
+  because a name this run can compose is the one handle a killed run leaves behind.
 - **A registered worktree this host cannot see is skipped, not refused**, with one line naming it. `git worktree list`
   is the repository's answer and the repository is shared, so a session's container path (`/work`, `/home/node/…`)
   stays registered after its container is gone, and a gate that stopped over one would measure nothing on a machine

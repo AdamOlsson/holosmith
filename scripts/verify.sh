@@ -23,6 +23,12 @@
 # cleanup. The pass kills only what carries a *dead* run's marker and removes `target/verify-*-<pid>` whose pid is
 # gone; it warns and never fails this gate.
 #
+# The **containers** are this script's to sweep and not that script's (`gate_sweep`, ADR-0186): every `serve` a case
+# boots carries `container_prefix` and `network_prefix` = `gate_`, so a gate boot is a machine of its own and a run on a
+# serving machine leaves that machine's `hs_egress`/`hs_key`/`hs_mcp` alone. `gate_sweep` removes what the prefix names
+# here, before the first phase (a killed run's leftover would pin `holosmith-proxy:<version>`), and again in the EXIT
+# trap, so a run leaves nothing of its own behind either.
+#
 # Then, still before the first phase, the vendored sets: `scripts/check-crate-set.sh` compares this tree's `Cargo.lock`
 # and `web/package-lock.json` with the ones this project's image vendored and answers **3** when they differ, which is a
 # stale project image and an image rebuild rather than a code fix. It is a precondition and not a phase, so the count
@@ -543,6 +549,66 @@ root_refusal_image=""
 # for the same reason: each removes its own at its end, and a `fail` in between leaves a tag named for a pid nothing
 # will reuse. One slot, because no two cases overlap — a case sets it where it builds and clears it where it removes.
 scratch_image=""
+# The **ids** of the three proxy stand-ins `case_smoke` makes when the machine has none, so a `fail` between their
+# creation and the case's own removal cannot leave three containers under the machine's names — which the next run would
+# read as the machine's and never remove. Ids and not names: an id can only be a container the case created itself, so
+# the machine's own `hs_egress`/`hs_key`/`hs_mcp` are unreachable from here on every path.
+smoke_proxy_ids=""
+
+# ---- this run's own names: a gate boot is another machine ----------------------------------------------------------
+#
+# Every `serve` a case boots to measure something is booted with `container_prefix` and `network_prefix` (ADR-0186), so
+# its session containers, its session networks, its three proxies and its self-test's probe network are this run's own —
+# and a gate run on a machine that is **serving** leaves that machine's `hs_egress`, `hs_key` and `hs_mcp` alone. The
+# product composes the same names (`container::container_name`, `key::key_proxy_name`, `mcpproxy::mcp_proxy_name`,
+# `selftest::Names::of`); this script composes them again in the four functions below and nowhere else, because a name
+# read or removed here has to be the one a boot made: a case that spelled its own prefix reads nothing, and a sweep that
+# spelled it wrong takes a container that is not its own.
+gate_prefix="gate_"
+
+# gate_session_container <id>: the `s_<id>` a boot names this run's session container.
+gate_session_container() { printf '%ss_%s' "$gate_prefix" "$1"; }
+
+# gate_session_network <id>: the session's private network, `agents_<id>` behind the prefix.
+gate_session_network() { printf '%sagents_%s' "$gate_prefix" "$1"; }
+
+# gate_proxy <egress|key|mcp>: one of the three proxies a boot starts — `gate_hs_egress` for `egress`.
+gate_proxy() { printf '%shs_%s' "$gate_prefix" "$1"; }
+
+# gate_probe_network: the temporary network the startup self-test creates and removes, `holosmith-selftest` behind it.
+gate_probe_network() { printf '%sholosmith-selftest' "$gate_prefix"; }
+
+# gate_sweep: remove every container and every network this run's prefix names, containers first.
+#
+# The prefix is what makes this a delete of the gate's own and not of the machine's: `gate_s_<id>`, `gate_agents_<id>`,
+# `gate_hs_egress`/`gate_hs_key`/`gate_hs_mcp` and `gate_holosmith-selftest` are names a boot of *this* run composed from
+# `gate_prefix`, so a serving machine's `hs_egress` cannot answer to one. That is the rule ADR-0089's sweep is written
+# around — it never touches a container, because it cannot tell whose a name is — and it is why this one can: the
+# namespace is this run's by construction, and one run at a time is what keeps it so.
+#
+# Called twice: before the first phase, so a killed run's leftovers cannot pin `holosmith-proxy:<version>` and make the
+# next run's image case red for a reason that is not the tree, and from the EXIT trap, so a run leaves nothing of its own
+# behind. `hs_images_` is the pair the image case used to run by hand, kept here because a hit costs one `docker rm` and
+# a miss costs nothing.
+#
+# **Both filters are anchored, and the delete is the namespace or nothing.** `--filter name=` is a regexp searched over
+# the name, so a bare `gate_` would also take a container some other name merely carries those letters in — which is not
+# the by-construction namespace this delete rests on. `^/?` puts the anchor at the start of a container's *name*, whose
+# spelling a daemon answers with or without the `/` a container's own `Names` are stored with; a network's name carries
+# no slash, so the network filter anchors on the prefix itself.
+#
+# A machine's `egress` network is not in either list and is never this sweep's: it is the machine's own name, created by
+# whichever `serve` booted first, and a gate boot finds it already there.
+gate_sweep() {
+  local leftover
+  for leftover in $(docker ps -aq --filter "name=^/?${gate_prefix}" 2>/dev/null || true) \
+    $(docker ps -aq --filter 'name=^/?hs_images_' 2>/dev/null || true); do
+    docker rm --force "$leftover" >/dev/null 2>&1 || true
+  done
+  for leftover in $(docker network ls -q --filter "name=^${gate_prefix}" 2>/dev/null || true); do
+    docker network rm "$leftover" >/dev/null 2>&1 || true
+  done
+}
 
 cleanup() {
   local status=$?
@@ -568,8 +634,8 @@ cleanup() {
     wait "$holder_pid" 2>/dev/null || true
   fi
   # A **smoke run's** own names. The harness removes its container, its network and its three proxies
-  # itself; this is what a `fail` in the middle needs, and the filter is `smoke_` and nothing else — the
-  # machine's own `hs_egress`/`hs_key`/`hs_mcp` are not this case's to remove (the block above is).
+  # itself; this is what a `fail` in the middle needs, and the filter is `smoke_` and nothing else — a serving
+  # machine's `hs_egress`/`hs_key`/`hs_mcp` answer to neither it nor this run's own prefix (ADR-0186).
   local leftover
   for leftover in $(docker ps -aq --filter 'name=smoke_' 2>/dev/null || true); do
     docker rm --force "$leftover" >/dev/null 2>&1 || true
@@ -592,26 +658,31 @@ cleanup() {
   relay_pid=""
   local id
   for id in ${docker_session_id:-} ${docker_second_session_id:-}; do
-    docker rm --force "s_$id" >/dev/null 2>&1 || true
+    docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
     # The egress proxy is an endpoint on a session network that allowed internet access, and the MCP proxy is one on
     # every network `[linear] mcp` configures a session with, and `docker network rm` refuses a network with one — so
     # a teardown that forgot the detach would leave the network behind with a `warn`, which is the orphan a later
     # change owns. `DockerBackend::remove_network` leaves first for the same reason, over every proxy the machine runs.
-    docker network disconnect --force "agents_$id" hs_egress >/dev/null 2>&1 || true
-    docker network disconnect --force "agents_$id" hs_mcp >/dev/null 2>&1 || true
-    docker network rm "agents_$id" >/dev/null 2>&1 || true
+    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy egress)" >/dev/null 2>&1 || true
+    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
+    docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
   done
   docker_session_id=""
   docker_second_session_id=""
-  # the image case starts the machine's proxies from the images it built — `hs_egress`/`hs_key`/`hs_mcp` — so a `fail`
-  # in the middle does not leave a container the next run's `--name` would trip over (and a leftover `hs_egress` would
-  # make the *next* run's untag fail, which is how the absent state stops being absent). Its images stay: every later
-  # `serve` boot starts the proxies from them. `hs_images_` is the pair that case used to run by hand, kept in the
-  # filter because a hit costs one `docker rm` and a miss costs nothing.
-  local image_container
-  for image_container in $(docker ps -aq --filter 'name=hs_images_' --filter 'name=hs_egress' --filter 'name=hs_key' --filter 'name=hs_mcp' 2>/dev/null || true); do
-    docker rm --force "$image_container" >/dev/null 2>&1 || true
+  # `case_smoke`'s three stand-ins, by the ids it recorded when it made them: they carry the **machine's** names, so a
+  # `fail` between their creation and the case's own removal would leave three containers the next run reads as the
+  # machine's and never removes. An id is the one handle that cannot reach a container the case did not create.
+  local smoke_proxy
+  # shellcheck disable=SC2086 # deliberate word splitting: each id is one word, and an empty list is no words.
+  for smoke_proxy in ${smoke_proxy_ids:-}; do
+    docker rm --force "$smoke_proxy" >/dev/null 2>&1 || true
   done
+  smoke_proxy_ids=""
+  # Everything else this run made, by its own prefix: the three proxies every boot starts (nothing stops them), a
+  # session container or network a `fail` left, and the self-test's probe network. Not the machine's names and not the
+  # machine's `egress` network — `gate_sweep` states why the prefix is what makes that true. The images stay: every
+  # later `serve` boot starts the proxies from them, and a session in this project runs the third.
+  gate_sweep
   # `case_root_refusal`'s imported image, for the same reason one level up: a `fail` between its import and its own
   # removal would otherwise leave a tag behind for a run that failed somewhere else entirely.
   if [ -n "$root_refusal_image" ]; then
@@ -645,6 +716,12 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
+
+# The same sweep before the first phase, for the other half of the same fact: `gate-cleanup.sh` sweeps **processes** and
+# work directories and never touches a container, so a killed run's `gate_hs_egress` outlives it — and a running
+# container pins `holosmith-proxy:<version>`, which is the one tag `case_server_images` has to be able to take away. A
+# machine with nothing of this prefix on it prints nothing.
+gate_sweep
 
 # fail <assertion> [detail]: the failure contract. The EXIT trap prints the work dir after this.
 fail() {
@@ -1076,6 +1153,18 @@ unit_for() {
   printf '%s/systemd/user/holosmith.service' "$(dirname "$1")"
 }
 
+# egress_endpoint_ids: the ids of the containers attached to the machine's `egress` network, one per line, sorted.
+#
+# The network is the machine's and `uninstall`'s third step refuses to remove it while anything is attached, so a case
+# that asserts the machine kept its network has to say **what** kept it: the set is the fact the refusal is about, and it
+# is read rather than assumed, because which of the three proxies is joined to `egress` is the product's business
+# (`selftest.rs`'s names are the two that are — `hs_key` is a mount, not an endpoint) and a machine's key proxy may be
+# down on a machine that is otherwise serving.
+egress_endpoint_ids() {
+  docker network inspect egress \
+    --format '{{range $id, $endpoint := .Containers}}{{$id}}{{"\n"}}{{end}}' 2>/dev/null | tr -d '\r' | sort || true
+}
+
 # V1: the hardened `.git` mounts, measured on a real daemon. Three writes must fail, three git
 # commands must work, the process must not be root and the container must not be able to remount or
 # unmount. This case needs no server: it is a fact about `docker run` and the mounts, so it never touches
@@ -1120,8 +1209,8 @@ case_container_mounts() {
   cp "$git_dir/config" "$WORK/config-before"
 
   # The four mounts of spec item 1, spelled the way the spec spells them.
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
-  wrote="$(docker run --name "s_$id" --cap-drop ALL --security-opt no-new-privileges \
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  wrote="$(docker run --name "$(gate_session_container "$id")" --cap-drop ALL --security-opt no-new-privileges \
     --workdir /work --env "HS_SESSION_ID=$id" \
     -v "$projects/.worktrees/$id":/work \
     -v "$git_dir":"$git_dir" \
@@ -1142,7 +1231,7 @@ case_container_mounts() {
       mount -o remount,rw / >/dev/null 2>&1; echo remount=\$?
       umount /work >/dev/null 2>&1; echo umount=\$?
     " 2>"$WORK/responses/$name.err")" || fail "$name/docker_run" "docker run failed: $(cat "$WORK/responses/$name.err")"
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
 
   # 127 is "no such file": a missing tool is not a refused mount, so it fails rather than passing for the
   # wrong reason (the review of this story's test found the same hole).
@@ -1350,7 +1439,7 @@ case_agent_launch() {
 
   # The container really is this build's helper on a terminal, attached, with the session's agent directory in its
   # environment.
-  docker inspect --format '{{.State.Running}}' "s_$id" 2>/dev/null | grep -qx true ||
+  docker inspect --format '{{.State.Running}}' "$(gate_session_container "$id")" 2>/dev/null | grep -qx true ||
     fail "${name}/container" "the session's container is not running"
   assertions=$((assertions + 1))
   # The container's main process is the helper, and the words after it are pi's own (ADR-0137): the vector is asserted
@@ -1358,11 +1447,11 @@ case_agent_launch() {
   # element would show up as `""` — and the words say the same thing in the form the ADR names. The first word is the
   # helper at the path its read-only mount binds, which is the artifact a machine runs.
   local cmd0 launch_json launch_words
-  cmd0="$(docker inspect --format '{{index .Config.Cmd 0}}' "s_$id" 2>/dev/null || true)"
+  cmd0="$(docker inspect --format '{{index .Config.Cmd 0}}' "$(gate_session_container "$id")" 2>/dev/null || true)"
   [ -f "$cmd0" ] && [ "$(basename "$cmd0")" = holosmith ] ||
     fail "${name}/cmd" "the container's main process is not the helper this build mounted: '$cmd0'"
   assertions=$((assertions + 1))
-  launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "s_$id" 2>/dev/null || true)"
+  launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "$(gate_session_container "$id")" 2>/dev/null || true)"
   check "${name}/cmd_vector" \
     "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--continue\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
     "$launch_json"
@@ -1370,17 +1459,17 @@ case_agent_launch() {
   # each element, so the capture carries one **empty last line**; `paste` joins what is left with one space and adds no
   # separator of its own, so nothing here produces a trailing space and then strips it back. (An element that really
   # was empty would be dropped by `sed` here — which is why the vector above is asserted too.)
-  launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "s_$id" 2>/dev/null |
+  launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "$(gate_session_container "$id")" 2>/dev/null |
     tail -n +2 | sed '/^$/d' | paste -sd ' ' -)"
   check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --continue ${words}--model claude-sonnet-4.5 --thinking high" "$launch_words"
-  docker inspect --format '{{json .Config.Env}}' "s_$id" 2>/dev/null |
+  docker inspect --format '{{json .Config.Env}}' "$(gate_session_container "$id")" 2>/dev/null |
     grep -qF "PI_CODING_AGENT_DIR=$home" ||
     fail "${name}/env" "the agent directory is not in the container's environment"
   assertions=$((assertions + 1))
 
   # The exit classifier's third row, from the artifact: removing the container out from under the server ends
   # the attached process, and the row becomes `error` with the exit code and the last thing the terminal drew.
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
   body=""
   for _ in $(seq 1 300); do
     fetch "${name}_crashed" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -1415,11 +1504,11 @@ case_agent_launch() {
     sleep 0.1
   done
   check "${name}_gone/status" "404" "$gone"
-  if docker container inspect "s_$id" >/dev/null 2>&1; then
+  if docker container inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
     fail "${name}/container_left" "the delete left the container behind"
   fi
   assertions=$((assertions + 1))
-  if docker network inspect "agents_$id" >/dev/null 2>&1; then
+  if docker network inspect "$(gate_session_network "$id")" >/dev/null 2>&1; then
     fail "${name}/network_left" "the delete left the network behind"
   fi
   assertions=$((assertions + 1))
@@ -1993,7 +2082,7 @@ PY
   # reads that a background task writes.
   gone=no
   for _ in $(seq 1 300); do
-    if ! docker container inspect "s_$id" >/dev/null 2>&1; then
+    if ! docker container inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
       gone=yes
       break
     fi
@@ -2111,7 +2200,7 @@ case_docker_resume() {
 
   # The container dies from under the server: the attached process ends, and the classifier records an
   # `error` (spec item 6's third row) — which is what makes the resume below a real one.
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
   body=""
   for _ in $(seq 1 300); do
     fetch "${name}_row2" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -2147,7 +2236,7 @@ case_docker_resume() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_row3/status" "the resumed attempt did not reach idle: $body"
   assertions=$((assertions + 1))
-  docker inspect --format '{{.State.Running}}' "s_$id" 2>/dev/null | grep -qx true ||
+  docker inspect --format '{{.State.Running}}' "$(gate_session_container "$id")" 2>/dev/null | grep -qx true ||
     fail "${name}/container" "the resume left no running container"
   assertions=$((assertions + 1))
 
@@ -2333,8 +2422,8 @@ case_delete_takes_everything() {
   assertions=$((assertions + 1))
 
   docker_session_id=""
-  docker network rm "agents_$id" >/dev/null 2>&1 || true
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
+  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
   rm -rf "$root"
   # Its server is left running: `phase_serve` stops whatever is up after the last case.
 }
@@ -2985,8 +3074,8 @@ case_session_detail() {
 # the other half, on a real daemon: the names a crash leaves behind that no row owns. The live session's
 # container is replaced under the same name (which is what "no name conflict" means), and a container, a network, a
 # worktree directory, a session directory and a WIP ref with no row all go — **while the branch stays**, because a
-# branch is the work an operator may still merge (ADR-0182). The machine's own
-# `hs_egress`/`hs_key`/`hs_mcp` are not the build's session names and are left.
+# branch is the work an operator may still merge (ADR-0182). The boot's own three proxies
+# (`gate_hs_egress`/`gate_hs_key`/`gate_hs_mcp`) are not the build's session names either, and are left.
 #
 # What the SKIP line costs, said out loud: on a machine with no daemon (a hub, which is supported) the container
 # and network halves of acceptance bullets 1 and 3 cannot be measured at all — there is nothing to measure — so
@@ -3046,15 +3135,15 @@ case_reconcile_orphans() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_idle/status" "the session did not reach idle: $body"
   assertions=$((assertions + 1))
-  before="$(docker inspect --format '{{.Id}}' "s_$id" 2>/dev/null)" ||
+  before="$(docker inspect --format '{{.Id}}' "$(gate_session_container "$id")" 2>/dev/null)" ||
     fail "$name/container" "the running session has no container"
 
   # The orphans, all of them under names no row has. `docker_second_session_id` is what the EXIT trap removes,
   # so a `fail` below cannot leave them behind.
   docker_second_session_id="$fake"
-  docker create --name "s_$fake" "$image" true >/dev/null ||
+  docker create --name "$(gate_session_container "$fake")" "$image" true >/dev/null ||
     fail "$name/orphan_container" "could not create the orphan container"
-  docker network create --internal "agents_$fake" >/dev/null ||
+  docker network create --internal "$(gate_session_network "$fake")" >/dev/null ||
     fail "$name/orphan_network" "could not create the orphan network"
   mkdir -p "$projects/.worktrees" || fail "$name/mkdir" "could not create the worktrees root"
   git -C "$repo" worktree add --quiet -b "agent/$fake" "$projects/.worktrees/$fake" HEAD ||
@@ -3080,17 +3169,17 @@ case_reconcile_orphans() {
   # The sweep runs after the banner and before the first request is answered, so it is waited for: the
   # container and the network both have to go.
   for _ in $(seq 1 240); do
-    if ! docker inspect "s_$fake" >/dev/null 2>&1 &&
-      ! docker network ls --format '{{.Name}}' | grep -qx "agents_$fake"; then
+    if ! docker inspect "$(gate_session_container "$fake")" >/dev/null 2>&1 &&
+      ! docker network ls --format '{{.Name}}' | grep -qx "$(gate_session_network "$fake")"; then
       break
     fi
     sleep 0.25
   done
-  if docker inspect "s_$fake" >/dev/null 2>&1; then
+  if docker inspect "$(gate_session_container "$fake")" >/dev/null 2>&1; then
     fail "$name/orphan_container/gone" "the reconcile left a container no row owns"
   fi
   assertions=$((assertions + 1))
-  if docker network ls --format '{{.Name}}' | grep -qx "agents_$fake"; then
+  if docker network ls --format '{{.Name}}' | grep -qx "$(gate_session_network "$fake")"; then
     fail "$name/orphan_network/gone" "the reconcile left a network no row owns"
   fi
   assertions=$((assertions + 1))
@@ -3127,17 +3216,18 @@ case_reconcile_orphans() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_back/status" "the restarted session did not reach idle: $body"
   assertions=$((assertions + 1))
-  after="$(docker inspect --format '{{.Id}}' "s_$id" 2>/dev/null)" ||
+  after="$(docker inspect --format '{{.Id}}' "$(gate_session_container "$id")" 2>/dev/null)" ||
     fail "$name/back/container" "the restarted session has no container"
   [ "$after" != "$before" ] ||
     fail "$name/back/container/replaced" "the restart kept the container the crash left"
   assertions=$((assertions + 1))
-  docker inspect --format '{{.State.Running}}' "s_$id" 2>/dev/null | grep -qx true ||
+  docker inspect --format '{{.State.Running}}' "$(gate_session_container "$id")" 2>/dev/null | grep -qx true ||
     fail "$name/back/container/running" "the replaced container is not running"
   assertions=$((assertions + 1))
-  # The machine's own proxies are not session names, so the sweep must not have taken them.
-  docker inspect "hs_egress" >/dev/null 2>&1 ||
-    fail "$name/proxy" "the sweep removed the machine's egress proxy"
+  # The boot's own egress proxy is not a session name either, so the sweep must not have taken it — and the machine's
+  # `hs_egress` is a name this run never composed, which is the other half of the same fact (ADR-0186).
+  docker inspect "$(gate_proxy egress)" >/dev/null 2>&1 ||
+    fail "$name/proxy" "the sweep removed the boot's egress proxy"
   assertions=$((assertions + 1))
 
   # Cleaning up: the session's row, container and network, and the fake pair (already gone).
@@ -3214,8 +3304,11 @@ case_network_selftest() {
   internal="$(docker network inspect "$egress" --format '{{.Internal}}' 2>/dev/null | tr -d '\r')"
   check "$name/egress-not-internal" "false" "$internal"
 
-  # The temporary probe network does not outlive the boot, whatever the outcome.
-  if docker network inspect holosmith-selftest >/dev/null 2>&1; then
+  # The temporary probe network does not outlive the boot, whatever the outcome. It is the boot's own name, composed
+  # from this run's network prefix (`selftest::Names::of`), so the assertion is about *this* run's probe network and not
+  # about one another machine left (ADR-0186). The `egress` network above is the machine's and has no prefix: a boot
+  # ensures it and never removes it.
+  if docker network inspect "$(gate_probe_network)" >/dev/null 2>&1; then
     fail "$name/left-behind" "the probe network outlived the boot"
   fi
   assertions=$((assertions + 1))
@@ -3925,8 +4018,8 @@ case_internet_toggle() {
       docker_second_session_id="$id"
     fi
     wait_for_idle_docker "${name}_${label}_idle" "$id"
-    docker network inspect "agents_$id" >/dev/null 2>&1 ||
-      fail "${name}_${label}_network" "the create left no agents_$id network"
+    docker network inspect "$(gate_session_network "$id")" >/dev/null 2>&1 ||
+      fail "${name}_${label}_network" "the create left no $(gate_session_network "$id") network"
     assertions=$((assertions + 1))
   done
 
@@ -4058,7 +4151,7 @@ PROBE
 
   for label in off on; do
     if [ "$label" = off ]; then id="$off_id"; else id="$on_id"; fi
-    verdicts="$(docker run --rm --network "agents_$id" "$image" node -e "$(cat "$WORK/toggle-probe.js")" \
+    verdicts="$(docker run --rm --network "$(gate_session_network "$id")" "$image" node -e "$(cat "$WORK/toggle-probe.js")" \
       2>"$WORK/responses/${name}_${label}_probe.err")" ||
       fail "${name}_${label}_probe" "the probe container failed: $(cat "$WORK/responses/${name}_${label}_probe.err")"
     # The pass is a *code*, spelled out rather than "anything that is not one of those two": an unrecognised word
@@ -4108,7 +4201,7 @@ PROBE
           # The on arm's two causes, verbatim: a machine where `holosmith-proxy:<version>` is absent runs no `hs_mcp` (a
           # supported machine), and a proxy that runs but was never joined is the file's join not happening. A SKIP has
           # to name evidence the boot printed, or it would be a green run over the bug this case exists for.
-          running="$(docker inspect hs_mcp --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          running="$(docker inspect "$(gate_proxy mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
           if [ "$running" != "true" ]; then
             why="$(grep -i 'MCP proxy' "$serve_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
@@ -4132,7 +4225,7 @@ PROBE
           # `hs_mcp` (`start_mcp` warns and the boot continues, which is a supported machine), and a proxy that runs
           # but was never joined to this session's network is the checkbox not working. `EAI_AGAIN` cannot tell them
           # apart; one `docker inspect` can, and the SKIP names evidence the boot actually printed.
-          running="$(docker inspect hs_mcp --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          running="$(docker inspect "$(gate_proxy mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
           if [ "$running" != "true" ]; then
             # `|| true` on purpose: `set -e` would take a `grep` that found nothing as the run's end, and "found
             # nothing" is the state the `[ -n "$why" ]` below refuses by name.
@@ -4158,7 +4251,7 @@ PROBE
           # and a proxy that runs but was never joined to this session's network — which is the checkbox not
           # working. `EAI_AGAIN` cannot tell them apart; one `docker inspect` can. A SKIP therefore has to name
           # evidence the boot actually printed, or it would be a green run over the bug the case exists for.
-          running="$(docker inspect hs_egress --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          running="$(docker inspect "$(gate_proxy egress)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
           if [ "$running" != "true" ]; then
             why="$(grep -i 'egress proxy' "$serve_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
@@ -4188,7 +4281,7 @@ PROBE
         fail "${name}_$( [ "$id" = "$off_id" ] && echo off || echo on )_key_leak" \
           "a real key reached $data/sessions/$id"
       fi
-      if docker inspect "s_$id" --format '{{json .Config.Env}} {{json .Mounts}}' 2>/dev/null | grep -F "$real" >/dev/null; then
+      if docker inspect "$(gate_session_container "$id")" --format '{{json .Config.Env}} {{json .Mounts}}' 2>/dev/null | grep -F "$real" >/dev/null; then
         fail "${name}_$( [ "$id" = "$off_id" ] && echo off || echo on )_container_key" \
           "a real key reached the session container's environment or mounts"
       fi
@@ -4199,16 +4292,16 @@ PROBE
   # temp-file-and-rename, and a file bind mount pins the inode, so a proxy started before the first create would
   # keep reading the store as it was at mount time and answer `bad-key` for every session.
   # The assertion names the directory, and that the file is not a source of its own.
-  key_mounts="$(docker inspect hs_key --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null)"
+  key_mounts="$(docker inspect "$(gate_proxy key)" --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null)"
   case "$key_mounts" in
     *secrets/keys.toml*)
-      fail "$name/key_mount" "hs_key mounts the key file itself, which a rename cannot reach: $key_mounts"
+      fail "$name/key_mount" "the key proxy mounts the key file itself, which a rename cannot reach: $key_mounts"
       ;;
     *"/secrets "*)
       assertions=$((assertions + 1))
       ;;
     *)
-      fail "$name/key_mount" "hs_key does not mount the key file's directory, so the key proxy cannot read it: $key_mounts"
+      fail "$name/key_mount" "the key proxy does not mount the key file's directory, so it cannot read it: $key_mounts"
       ;;
   esac
   assertions=$((assertions + 1))
@@ -4218,40 +4311,40 @@ PROBE
   # mounted read-only at its own path (the key proxy's rename reason), and `--cap-drop ALL`. A proxy that could open
   # a raw socket is not a proxy, and one that mounted the file would answer `bad-key` for every session created
   # after it started.
-  mcp_networks="$(docker inspect hs_mcp --format '{{json .NetworkSettings.Networks}}' 2>/dev/null | tr -d '\r')"
+  mcp_networks="$(docker inspect "$(gate_proxy mcp)" --format '{{json .NetworkSettings.Networks}}' 2>/dev/null | tr -d '\r')"
   case "$mcp_networks" in
     *'"egress"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/mcp_network" "hs_mcp is not on the egress network: $mcp_networks" ;;
+    *) fail "$name/mcp_network" "the MCP proxy is not on the egress network: $mcp_networks" ;;
   esac
   case "$mcp_networks" in
     *'"mcp-proxy"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/mcp_alias" "hs_mcp carries no mcp-proxy alias, so no session resolves it: $mcp_networks" ;;
+    *) fail "$name/mcp_alias" "the MCP proxy carries no mcp-proxy alias, so no session resolves it: $mcp_networks" ;;
   esac
-  mcp_source="$(docker inspect hs_mcp --format '{{range .Mounts}}{{.Source}}{{end}}' 2>/dev/null | tr -d '\r')"
-  mcp_rw="$(docker inspect hs_mcp --format '{{range .Mounts}}{{.RW}}{{end}}' 2>/dev/null | tr -d '\r')"
-  mcp_mounts="$(docker inspect hs_mcp --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null | tr -d '\r')"
+  mcp_source="$(docker inspect "$(gate_proxy mcp)" --format '{{range .Mounts}}{{.Source}}{{end}}' 2>/dev/null | tr -d '\r')"
+  mcp_rw="$(docker inspect "$(gate_proxy mcp)" --format '{{range .Mounts}}{{.RW}}{{end}}' 2>/dev/null | tr -d '\r')"
+  mcp_mounts="$(docker inspect "$(gate_proxy mcp)" --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null | tr -d '\r')"
   case "$mcp_source" in
     */secrets) assertions=$((assertions + 1)) ;;
     *)
-      fail "$name/mcp_mount" "hs_mcp does not mount the key file's directory, so it cannot read the store: $mcp_mounts"
+      fail "$name/mcp_mount" "the MCP proxy does not mount the key file's directory, so it cannot read the store: $mcp_mounts"
       ;;
   esac
   check "$name/mcp_mount_readonly" "false" "$mcp_rw"
-  mcp_caps="$(docker inspect hs_mcp --format '{{json .HostConfig.CapDrop}}' 2>/dev/null | tr -d '\r')"
+  mcp_caps="$(docker inspect "$(gate_proxy mcp)" --format '{{json .HostConfig.CapDrop}}' 2>/dev/null | tr -d '\r')"
   check "$name/mcp_capdrop" '["ALL"]' "$mcp_caps"
-  mcp_privileges="$(docker inspect hs_mcp --format '{{json .HostConfig.SecurityOpt}}' 2>/dev/null | tr -d '\r')"
+  mcp_privileges="$(docker inspect "$(gate_proxy mcp)" --format '{{json .HostConfig.SecurityOpt}}' 2>/dev/null | tr -d '\r')"
   case "$mcp_privileges" in
     *no-new-privileges*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/mcp_privileges" "hs_mcp may gain privileges: $mcp_privileges" ;;
+    *) fail "$name/mcp_privileges" "the MCP proxy may gain privileges: $mcp_privileges" ;;
   esac
 
   # The environment: identical in both cases once each session's own id is normalised — the acceptance's "the
   # difference is topology, not configuration", read off the containers the daemon is really running and over
   # **every** variable rather than the one the story names, because the next story that adds an env var should not
   # have to remember this case.
-  env_off="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "s_$off_id" 2>/dev/null |
+  env_off="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(gate_session_container "$off_id")" 2>/dev/null |
     sed "s/$off_id/SESSION/g" | sort)"
-  env_on="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "s_$on_id" 2>/dev/null |
+  env_on="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(gate_session_container "$on_id")" 2>/dev/null |
     sed "s/$on_id/SESSION/g" | sort)"
   [ -n "$env_off" ] || fail "${name}_off_env" "the off session's container has no environment to read"
   if [ "$env_off" != "$env_on" ]; then
@@ -4264,7 +4357,7 @@ PROBE
   for pair in "off:$off_id" "on:$on_id"; do
     label="${pair%%:*}"
     id="${pair##*:}"
-    got="$(printf '%s\n' "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "s_$id" 2>/dev/null)" |
+    got="$(printf '%s\n' "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(gate_session_container "$id")" 2>/dev/null)" |
       sed -n 's/^HTTPS_PROXY=//p')"
     check "${name}_${label}_proxy_env" "http://$id@egress-proxy:3128" "$got"
   done
@@ -4284,7 +4377,7 @@ PROBE
   # built runs no `hs_mcp` at all, which is a supported machine the boot warns about and the probe arm above SKIPs — so
   # its off session has the session and the key proxy, and nothing to join.
   mcp_running=0
-  if [ "$(docker inspect hs_mcp --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')" = true ]; then
+  if [ "$(docker inspect "$(gate_proxy mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')" = true ]; then
     mcp_running=1
   fi
   for label in off on; do
@@ -4301,9 +4394,9 @@ PROBE
       id="$on_id"
       want=4
     fi
-    docker network disconnect --force "agents_$id" hs_egress >/dev/null 2>&1 || true
-    docker network disconnect --force "agents_$id" hs_mcp >/dev/null 2>&1 || true
-    docker kill "s_$id" >/dev/null 2>&1 || fail "${name}_${label}_kill" "could not kill s_$id"
+    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy egress)" >/dev/null 2>&1 || true
+    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
+    docker kill "$(gate_session_container "$id")" >/dev/null 2>&1 || fail "${name}_${label}_kill" "could not kill $(gate_session_container "$id")"
     body=""
     for _ in $(seq 1 200); do
       fetch "${name}_${label}_error" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -4325,7 +4418,7 @@ PROBE
     wait_for_idle_docker "${name}_${label}_resumed" "$id"
     count=""
     for _ in $(seq 1 100); do
-      count="$(docker network inspect "agents_$id" --format '{{len .Containers}}' 2>/dev/null | tr -d '\r')"
+      count="$(docker network inspect "$(gate_session_network "$id")" --format '{{len .Containers}}' 2>/dev/null | tr -d '\r')"
       [ "$count" = "$want" ] && break
       sleep 0.1
     done
@@ -4339,8 +4432,8 @@ PROBE
   remove_session "${name}_on_delete" "$on_id" force
   docker_session_id=""
   docker_second_session_id=""
-  if docker network inspect "agents_$off_id" >/dev/null 2>&1 ||
-    docker network inspect "agents_$on_id" >/dev/null 2>&1; then
+  if docker network inspect "$(gate_session_network "$off_id")" >/dev/null 2>&1 ||
+    docker network inspect "$(gate_session_network "$on_id")" >/dev/null 2>&1; then
     fail "${name}_left_behind" "a deleted session left its network behind"
   fi
   assertions=$((assertions + 1))
@@ -4897,12 +4990,12 @@ PY
   assertions=$((assertions + 1))
   [ ! -e "$data/sessions/$id" ] || fail "${name}/session_dir" "the session directory is still there"
   assertions=$((assertions + 1))
-  if docker inspect "s_$id" >/dev/null 2>&1; then
-    fail "${name}/container" "the session's container is still there: s_$id"
+  if docker inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
+    fail "${name}/container" "the session's container is still there: $(gate_session_container "$id")"
   fi
   assertions=$((assertions + 1))
-  if docker network inspect "agents_$id" >/dev/null 2>&1; then
-    fail "${name}/network" "the session's network is still there: agents_$id"
+  if docker network inspect "$(gate_session_network "$id")" >/dev/null 2>&1; then
+    fail "${name}/network" "the session's network is still there: $(gate_session_network "$id")"
   fi
   assertions=$((assertions + 1))
 
@@ -4931,10 +5024,10 @@ PY
   # boot comes back (`case_disk_quota`'s idiom — a case that stopped it and left `serve_pid` empty fails the
   # *next* `stop_serve`).
   remove_session "${name}_cleanup" "$other" force
-  docker rm --force "s_$other" >/dev/null 2>&1 || true
-  docker network rm "agents_$other" >/dev/null 2>&1 || true
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
-  docker network rm "agents_$id" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$other")" >/dev/null 2>&1 || true
+  docker network rm "$(gate_session_network "$other")" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
   docker_session_id=""
   rm -rf "$root"
   stop_serve
@@ -5853,8 +5946,8 @@ PY
   expect_code "$name/after_death" "$(answer "$label")" upstream_unreachable
 
   # What this case made of the machine, it takes back, and the shared boot is put back for every case after it.
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
-  docker network rm "agents_$id" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
   docker_session_id=""
   stop_serve
   stop_peer
@@ -10473,10 +10566,10 @@ case_disk_quota() {
 
   # The machine as it was found: this case's container and its scratch root go, and the shared boot comes back
   # (`case_disk_floor`'s idiom — a case that stopped it and left `serve_pid` empty fails the *next* `stop_serve`).
-  docker rm --force "s_$id" >/dev/null 2>&1 || true
-  docker network disconnect --force "agents_$id" hs_egress >/dev/null 2>&1 || true
-  docker network disconnect --force "agents_$id" hs_mcp >/dev/null 2>&1 || true
-  docker network rm "agents_$id" >/dev/null 2>&1 || true
+  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy egress)" >/dev/null 2>&1 || true
+  docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
+  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
   docker_session_id=""
   export PATH="$saved_path"
   rm -rf "$root"
@@ -10723,7 +10816,9 @@ case_base_image_fetch() {
 #
 #   build     `image build --product` builds both product tags in one run and says which, and a second run says there was
 #             nothing to build and leaves both ids untouched — the acceptance's "a second run changes nothing", for the
-#             step that is the most expensive to get wrong.
+#             step that is the most expensive to get wrong. A tag a container of the machine's holds is not one this case
+#             can take away: it prints one `SKIP` naming that container and expects the sentence the tags it *could* make
+#             absent give it (`tag_held_by`, ADR-0186 D3).
 #   labels    every product tag carries version, git tag, pinned pi and the binary's digest, and **no** product tag
 #             carries a toolchain label: a recipe's package set is fixed, so there is no list for a label to carry. That
 #             is the read `image build --product` and `doctor` make (ADR-0057).
@@ -10731,9 +10826,10 @@ case_base_image_fetch() {
 #             `pi --version` is the pin, git answers, the isolation probe's `node -e` runs, and `command -v cargo`
 #             answers nothing — the absence is the contract, so it is measured rather than asserted.
 #   proxy     the machine's three proxies run because a **`serve` boot** starts them, not because a deploy step did:
-#             `hs_egress`, `hs_key` and `hs_mcp` are running and attached to the boot's own `egress` network, the egress
-#             proxy refuses a host that is not on its allow-list, the key proxy refuses a provider path it does not
-#             know, and neither container mounts this tree's binary. No question there needs TLS or the internet.
+#             the boot's `gate_hs_egress`, `gate_hs_key` and `gate_hs_mcp` are running and attached to the `egress`
+#             network, the egress proxy refuses a host that is not on its allow-list, the key proxy refuses a provider
+#             path it does not know, and neither container mounts this tree's binary. No question there needs TLS or
+#             the internet.
 #   project   the tag `scripts/project-image.sh tag` composes is absent before this case builds it and present after:
 #             one real `docker build` of the recipe a session here runs. `tests/images.rs` holds that tag's spelling to
 #             `projectimage::resolve`'s, and no Rust test can make the daemon build it. Inside it, the facts only a
@@ -10761,7 +10857,9 @@ case_server_images() {
   local name=case_server_images root="$repo_root/target/verify-images-$$"
   local proxy base project version tag pin plain status labels id_before line answer body
   local base_uid probe_uid invoking_uid image_uid package absent code
-  local egress_ip key_ip binds container control
+  local egress_ip key_ip binds container control pinned i
+  local proxy_held=0 base_held=0 project_held=0
+  local -a held_tags=() held_holders=() honest=()
   if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag and reads it back)\n' "$name"
     return 0
@@ -10783,18 +10881,44 @@ case_server_images() {
   project="$(project_image)" ||
     fail "$name/project/tag" "this tree's project image tag could not be composed, so the recipe the gate runs in was not measured"
 
-  # This case owns the absent state: the machine's three proxies go first (a running container pins the image it was
-  # started from, so an untag with them up fails and the build that follows would be a no-op), then every tag is
-  # removed — and the removal is *asserted*, because "the image was already there" is exactly the state this case
-  # exists to rule out. The removal is nearly free and that is why it stays: it leaves the layer cache alone, so the
-  # build after it answers every `RUN` `CACHED` (ADR-0115).
-  timeout 120 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
-  timeout 120 docker image rm -f "$proxy" "$base" "$project" >/dev/null 2>&1 || true
+  # This case owns the absent state **when the machine leaves it to be had**: this run's own proxies go first (they are
+  # the only containers the gate starts from these tags), then every tag is removed — and the removal is *asserted*,
+  # because "the image was already there" is exactly the state this case exists to rule out. The removal is nearly free
+  # and that is why it stays: it leaves the layer cache alone, so the build after it answers every `RUN` `CACHED`
+  # (ADR-0115).
+  #
+  # **A tag a container of the machine's holds cannot be had, and `tag_held_by` is what says which.** Its three proxies
+  # are running containers of `holosmith-proxy:<version>`, a live session is a container of `holosmith-base:<version>`
+  # (or of this project's image), and a container pins the image its tag names whatever state it is in — so that tag
+  # cannot be taken away and put back, and those containers are not the gate's to remove (ADR-0186). Each held tag is
+  # its own arm and prints its own `SKIP` naming the container that holds it, because they are three separate facts and
+  # one slot over three tags would drop two measurements without a line saying so.
+  timeout 120 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
+  held_tags=()
+  held_holders=()
+  proxy_held=0
+  base_held=0
+  project_held=0
   for image in "$proxy" "$base" "$project"; do
-    if docker image inspect "$image" >/dev/null 2>&1; then
-      fail "$name/absent" "$image survived its removal, so the build below would not be measured"
+    pinned="$(tag_held_by "$image")"
+    if [ -n "$pinned" ]; then
+      held_tags+=("$image")
+      held_holders+=("$pinned")
+      case "$image" in
+        "$proxy") proxy_held=1 ;;
+        "$base") base_held=1 ;;
+        "$project") project_held=1 ;;
+      esac
+      continue
     fi
+    timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
+    docker image inspect "$image" >/dev/null 2>&1 &&
+      fail "$name/absent" "$image survived its removal, so the build below would not be measured"
     assertions=$((assertions + 1))
+  done
+  for i in "${!held_tags[@]}"; do
+    skip "SKIP %s/absent: a container of the machine's (%s) is built from %s, so that tag cannot be taken away and put back; the arms that read its absence are not measured, and the rest of the case runs\n" \
+      "$name" "${held_holders[$i]}" "${held_tags[$i]}"
   done
   rm -rf "$root"
   # The data root and its secrets are this case's own, at the modes `doctor`'s `perms` compares: `install -d -m` for
@@ -10816,10 +10940,40 @@ case_server_images() {
   [ "$status" -eq 0 ] ||
     fail "$name/build/exit" "image build --product exited $status: $(tail -20 "$WORK/$name.build.out")"
   assertions=$((assertions + 1))
-  # One sentence for the whole step, naming both tags in the order the pair is built: the proxy first, because the
-  # other two containers run it.
-  grep -qxF "built 2 images: $proxy, $base" "$WORK/$name.build.out" ||
-    fail "$name/build/sentence" "the build did not say it built both product images: $(cat "$WORK/$name.build.out")"
+  # One sentence for the whole step, naming the tags it built in the order the pair is built: the proxy first, because
+  # the other two containers run it.
+  #
+  # **The sentence must name every tag this case made absent, and `no image needed building` is accepted only when it
+  # made none absent.** A tag a container of the machine's holds is *pinned* and not necessarily *current*, and which of
+  # the two it is, is the labels' answer — the verb's question, which this case must not spell a second time. During a
+  # promotion the machine serves one release while the gate builds another, so the verb rebuilds both tags over
+  # containers that keep their own image and answers `built 2 images: …`, which is honest; a sentence predicted from
+  # presence alone would call that a failure. What presence does decide is the other direction: a tag this case removed
+  # is certainly not current, so a no-op there is the failure the removal exists to rule out.
+  #
+  # `images::ensure` is where the spellings are — `no image needed building`, then `built <n> image<s>: <tags>`, with the
+  # proxy before the base (`outstanding` reads the pair in that order).
+  honest=()
+  if [ "$proxy_held$base_held" = "00" ]; then
+    honest+=("built 2 images: $proxy, $base")
+  elif [ "$proxy_held$base_held" = "11" ]; then
+    honest+=('no image needed building' "built 1 image: $proxy" "built 1 image: $base" \
+      "built 2 images: $proxy, $base")
+  elif [ "$base_held" -eq 1 ]; then
+    honest+=("built 1 image: $proxy" "built 2 images: $proxy, $base")
+  else
+    honest+=("built 1 image: $base" "built 2 images: $proxy, $base")
+  fi
+  answer=""
+  for line in "${honest[@]}"; do
+    if grep -qxF "$line" "$WORK/$name.build.out"; then
+      answer="$line"
+      break
+    fi
+  done
+  [ -n "$answer" ] ||
+    fail "$name/build/sentence" \
+      "the build said none of the sentences that are honest for the tags this case could make absent (${honest[*]}): $(head -3 "$WORK/$name.build.out")"
   assertions=$((assertions + 1))
   for image in "$proxy" "$base"; do
     docker image inspect "$image" >/dev/null 2>&1 ||
@@ -10948,7 +11102,7 @@ case_server_images() {
   assertions=$((assertions + 1))
   # The three, by name, running and on that network. `serve` warns rather than refusing when one did not start, so a
   # boot that lost a proxy would still answer `/api/health` — which is why the containers are asked, not the log.
-  for container in hs_egress hs_key hs_mcp; do
+  for container in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
     [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null | tr -d '\r')" = true ] ||
       fail "$name/proxy/run" "the serve boot left no running $container"
     assertions=$((assertions + 1))
@@ -10957,8 +11111,10 @@ case_server_images() {
       *) fail "$name/proxy/network" "$container is not on the egress network the boot created" ;;
     esac
   done
-  egress_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' hs_egress 2>/dev/null)"
-  key_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' hs_key 2>/dev/null)"
+  egress_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' \
+    "$(gate_proxy egress)" 2>/dev/null)"
+  key_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' \
+    "$(gate_proxy key)" 2>/dev/null)"
   [ -n "$egress_ip" ] && [ -n "$key_ip" ] ||
     fail "$name/address" "a proxy container has no address on the egress network"
   assertions=$((assertions + 1))
@@ -10971,12 +11127,12 @@ case_server_images() {
   check "$name/key/refusal" "HTTP/1.1 403 Forbidden" \
     "$(image_proxy_ask "$key_ip" 8080 "POST /not-a-provider/v1/messages HTTP/1.1" "")"
   # Nothing of the host's binary is mounted into the egress proxy: the binary it runs is the image's own copy.
-  binds="$(docker inspect --format '{{json .HostConfig.Binds}}' hs_egress 2>/dev/null)"
+  binds="$(docker inspect --format '{{json .HostConfig.Binds}}' "$(gate_proxy egress)" 2>/dev/null)"
   case "$binds" in
     null | "[]") assertions=$((assertions + 1)) ;;
     *) fail "$name/egress/binds" "the egress proxy binds the host's paths: $binds" ;;
   esac
-  for container in hs_egress hs_key; do
+  for container in "$(gate_proxy egress)" "$(gate_proxy key)"; do
     binds="$(docker inspect --format '{{json .HostConfig.Binds}}' "$container" 2>/dev/null)"
     # The artifact itself, not the word "holosmith": the key proxy's own mount lives under this case's tree, which is
     # itself under this repository's `target/`, and a check for a substring would refuse the one mount the design keeps.
@@ -10993,10 +11149,15 @@ case_server_images() {
   # state is the one `docker image rm` above left, so what follows measures the build itself: the tag the resolver
   # composes, one `docker build` of `docker/Dockerfile` over the base the build above just made, and the image there
   # after.
-  if docker image inspect "$project" >/dev/null 2>&1; then
-    fail "$name/project/absent" "$project is on this machine after `image build --product`, and a project's recipe is not that verb's to build"
+  #
+  # **Unless a live session of this project holds the tag**, which is the same fact as the proxy's one level down: a
+  # container pins the image it runs from, so the tag was not this case's to remove and the verb's silence about it says
+  # nothing about the verb. That arm was named by its own `SKIP` above, and the build below still runs.
+  if [ "$project_held" -eq 0 ]; then
+    docker image inspect "$project" >/dev/null 2>&1 &&
+      fail "$name/project/absent" "$project is on this machine after `image build --product`, and a project's recipe is not that verb's to build"
+    assertions=$((assertions + 1))
   fi
-  assertions=$((assertions + 1))
   code=0
   ensure_project_image >"$WORK/$name.project.out" 2>&1 || code=$?
   [ "$code" -eq 0 ] ||
@@ -11082,7 +11243,7 @@ case_server_images() {
   # `egress` network stays too: it is the machine's, created by the boot, and the next boot finds it already there.
   # The case's own boot stops first, and the shared one is put back so the cases after this one have a server.
   stop_serve
-  timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
+  timeout 60 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
   rm -rf "$root"
   start_serve
 }
@@ -11109,6 +11270,35 @@ project_image_tag() {
     sed -n 's/^\(hs-recipe:[0-9a-f]*\)$/\1/p' | head -1
 }
 
+# tag_held_by <image>: the name of a container **of the machine's** built from <image>, or nothing.
+#
+# A container pins the image its tag names — `docker image rm` refuses while one exists, `-f` or not, and being stopped
+# is not being gone — so a tag with a container of the machine's on it is a tag this run cannot take away and put back.
+# That is the one question the four cases that assert an absent product tag have to ask before they assert, and it is
+# asked of the daemon rather than assumed (ADR-0186 D3).
+#
+# **All states, not only running ones**: the question is whether the tag can be removed, and a stopped container refuses
+# it just as a running one does — `docker ps -a` and never `docker ps`. **This run's own containers do not count**: a
+# `gate_prefix` name is one a boot of this run made from the tag and `case_server_images` removes them first.
+#
+# The tag's own image id decides, not the filter's answer alone: `ancestor=` is documented over the image *and* what was
+# built from it on some daemons, and only the image the tag names is what `docker image rm` refuses over — a session in
+# this repository's project image is built from the base and does not hold the base's tag.
+tag_held_by() {
+  local image="$1" id container
+  id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null | tr -d '\r' || true)"
+  [ -n "$id" ] || return 0
+  for container in $(docker ps -a --format '{{.Names}}' --filter "ancestor=$image" 2>/dev/null || true); do
+    case "$container" in
+      "$gate_prefix"*) continue ;;
+    esac
+    [ "$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null | tr -d '\r' || true)" = "$id" ] ||
+      continue
+    printf '%s' "$container"
+    return 0
+  done
+}
+
 # The image a project's sessions run, built by the first session that needs it (ADR-0124).
 #
 # The recipe is two lines over the base `case_server_images` built and left in place, so what this case costs is one
@@ -11119,7 +11309,9 @@ project_image_tag() {
 #             `docker run`: `holosmith-base` is removed first and asserted absent, the row reached `idle` — which is
 #             only possible from an image that existed — and both logs are under `<data>/images`. That the project's
 #             build succeeded at all is the order: its recipe is `FROM holosmith-base`, so a project image built before
-#             the base is not a thing that can happen.
+#             the base is not a thing that can happen. A container of the machine's can hold the base's tag — a live
+#             session in a project without a recipe runs exactly it — and then the absence, the rebuild and the log are
+#             the one arm this case says it could not measure (`tag_held_by`, ADR-0186 D3).
 #   again     a second create of the same project does not rebuild it. Measured by the image's `Created`, and with
 #             teeth: the case rewrites a file the recipe `COPY`s and the digest cannot see (ADR-0123's excluded case),
 #             so a rebuild would produce a different image and a later `Created`.
@@ -11143,7 +11335,7 @@ case_project_image() {
   local name=case_project_image root="$repo_root/target/verify-project-image-$$"
   local projects="$root/projects" repo="$root/projects/recipe" data="$root/data"
   local version base first second third fourth fifth created again forced body status image image_id
-  local plain which id real saved_path builds
+  local plain which id real saved_path builds base_holder
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
     return 0
@@ -11160,11 +11352,23 @@ case_project_image() {
   rm -rf "$root"
   # The absent base is this case's first half: the container step asks about it before it asks about the project's own
   # tag, and a project's recipe is `FROM` it. The layer cache stays, so the rebuild answers every RUN `CACHED`.
-  timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
-  if docker image inspect "$base" >/dev/null 2>&1; then
-    fail "$name/absent_base" "$base survived its removal, so the rebuild below would not be measured"
+  #
+  # **A container of the machine's can hold that tag, and then it is not this run's to take away.** A session in a
+  # project with no recipe runs exactly this image, so a serving machine with one live session has a container built from
+  # `holosmith-base:<version>`: `tag_held_by` names it, `docker image rm` refuses the tag while it exists, and neither the
+  # absence nor the rebuild the absent state measures is this case's to have (ADR-0186 D3). One `SKIP` names what could
+  # not be measured, and every other arm below runs.
+  base_holder="$(tag_held_by "$base")"
+  if [ -n "$base_holder" ]; then
+    skip "SKIP %s/absent_base: a container of the machine's (%s) is built from %s, so the base cannot be made absent and neither its rebuild nor its log is measured below\n" \
+      "$name" "$base_holder" "$base"
+  else
+    timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
+    if docker image inspect "$base" >/dev/null 2>&1; then
+      fail "$name/absent_base" "$base survived its removal, so the rebuild below would not be measured"
+    fi
+    assertions=$((assertions + 1))
   fi
-  assertions=$((assertions + 1))
   mkdir -p "$repo/docker" || fail "$name/mkdir" "could not create $repo/docker"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
   # The context is the project root, not a worktree (ADR-0123), so `stamp` is copied from the checkout and an
@@ -11218,13 +11422,20 @@ SHIM
     fail "$name/tag" "no hs-recipe image was built: $(docker image ls --format '{{.Repository}}:{{.Tag}}' | head -20)"
   assertions=$((assertions + 1))
   # The base is back, built by the same step and before the project's image: one log each, and the base's is what
-  # proves the order the decision names rather than a machine that happened to have it.
-  docker image inspect "$base" >/dev/null 2>&1 ||
-    fail "$name/base" "$base was not rebuilt before the project's image"
-  assertions=$((assertions + 1))
+  # proves the order the decision names rather than a machine that happened to have it. **Both halves are the skipped
+  # arm when a container of the machine's held the tag**: a pinned base is there and the step never saw it absent, so
+  # neither its rebuild nor its log is a fact this run can have.
+  if [ -z "$base_holder" ]; then
+    docker image inspect "$base" >/dev/null 2>&1 ||
+      fail "$name/base" "$base was not rebuilt before the project's image"
+    assertions=$((assertions + 1))
+  fi
   # The whole log is where the decision says, and it is the file the failure's sentence names: its presence is what
   # proves the container step built this image rather than finding it.
   for log in holosmith-base hs-recipe; do
+    if [ "$log" = holosmith-base ] && [ -n "$base_holder" ]; then
+      continue
+    fi
     [ -f "$data/images/$log.log" ] ||
       fail "$name/log" "no $data/images/$log.log: the build kept no log"
     assertions=$((assertions + 1))
@@ -11261,7 +11472,7 @@ SHIM
     fail "$name/rebuild" "the tag was rebuilt by a later create: $created then $again"
   assertions=$((assertions + 1))
   for id in "$first" "$second"; do
-    [ "$(docker inspect --format '{{.Image}}' "s_$id" 2>/dev/null)" = "$image_id" ] ||
+    [ "$(docker inspect --format '{{.Image}}' "$(gate_session_container "$id")" 2>/dev/null)" = "$image_id" ] ||
       fail "$name/same_image" "session $id is not running the image the build tagged"
     assertions=$((assertions + 1))
   done
@@ -11313,7 +11524,7 @@ SHIM
   image_id="$(docker image inspect --format '{{.Id}}' "$(project_image_tag)" 2>/dev/null)"
   [ -n "$image_id" ] || fail "$name/lock/inspect" "the rebuild left no $image to inspect"
   for id in "$fourth" "$fifth"; do
-    [ "$(docker inspect --format '{{.Image}}' "s_$id" 2>/dev/null)" = "$image_id" ] ||
+    [ "$(docker inspect --format '{{.Image}}' "$(gate_session_container "$id")" 2>/dev/null)" = "$image_id" ] ||
       fail "$name/lock/same_image" "session $id is not running the image the one build tagged"
     assertions=$((assertions + 1))
   done
@@ -11375,12 +11586,14 @@ SHIM
 # line the app's badge reads, and the recipe sleeps so that the window is observable rather than raced. It then leaves
 # `starting` for `error` rather than sitting there, its `status_reason` carries the failing instruction (so an operator
 # sees *which* `RUN` without hunting), and the log that sentence names exists and holds the child's own output. A fifth
-# is an absence: no container is left behind, because the step fails before `docker run`.
+# is an absence: no container is left behind, because the step fails before `docker run`. The base's absence is the
+# instrument the row's progress line is read with, and a container of the machine's holding that tag is one `SKIP`
+# rather than a `FAIL` (`tag_held_by`, ADR-0186 D3) — the broken recipe fails over the base as it stands either way.
 case_project_image_failure() {
   # daemon-only: a recipe that does not build leaves its tail on the row and its log on disk
   local name=case_project_image_failure root="$repo_root/target/verify-image-failure-$$"
   local projects="$root/projects" repo="$root/projects/broken" data="$root/data"
-  local version base id body log saw
+  local version base id body log saw base_holder
   local plain
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers\n' "$name"
@@ -11397,11 +11610,22 @@ case_project_image_failure() {
   rm -rf "$root"
   # The absent base is this case's first half: the container step asks about it before it asks about the project's own
   # tag, and a project's recipe is `FROM` it. The layer cache stays, so the rebuild answers every RUN `CACHED`.
-  timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
-  if docker image inspect "$base" >/dev/null 2>&1; then
-    fail "$name/absent_base" "$base survived its removal, so the rebuild below would not be measured"
+  #
+  # **A container of the machine's can hold that tag**, a live session in a recipe-less project being the one that does,
+  # and then `docker image rm` refuses it and this case cannot make the base absent at all (`tag_held_by`, ADR-0186
+  # D3). The broken recipe below fails over the base whether that step rebuilt it or found it, so that arm is the only
+  # one the held tag costs, and it is named rather than asserted.
+  base_holder="$(tag_held_by "$base")"
+  if [ -n "$base_holder" ]; then
+    skip "SKIP %s/absent_base: a container of the machine's (%s) is built from %s, so the base cannot be made absent and the row below is measured over the base as it is\n" \
+      "$name" "$base_holder" "$base"
+  else
+    timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
+    if docker image inspect "$base" >/dev/null 2>&1; then
+      fail "$name/absent_base" "$base survived its removal, so the rebuild below would not be measured"
+    fi
+    assertions=$((assertions + 1))
   fi
-  assertions=$((assertions + 1))
   mkdir -p "$repo/docker" || fail "$name/mkdir" "could not create $repo/docker"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
   # The failing instruction is one line, so the sentence has something to name and the log has something to hold. It
@@ -11466,7 +11690,7 @@ case_project_image_failure() {
   assertions=$((assertions + 1))
   # Nothing was started: a failed build leaves no container, which is the "never a container from a torn-down tag"
   # half of the acceptance.
-  if docker container inspect "s_$id" >/dev/null 2>&1; then
+  if docker container inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
     fail "$name/container" "a failed build left a container behind"
   fi
   assertions=$((assertions + 1))
@@ -11542,7 +11766,9 @@ it left is: $(tail -5 "$data/images/holosmith-base.log" 2>/dev/null || printf 'n
 # This is the machine-wide half of the story, and it is the case a machine that never ran `server deploy` meets: the
 # project carries **no** recipe, so its sessions run `holosmith-base:<version>`, and the only thing that can make that
 # image is the container step. The tag is removed and asserted absent first, then one create has to bring it back and
-# run in it.
+# run in it. A container of the machine's can hold that tag — a live session in a recipe-less project runs exactly this
+# image — and a pinned tag is not one this case can make absent, so the absence, the rebuild and the log are the three
+# arms it names in one `SKIP` and the rest of the case runs (`tag_held_by`, ADR-0186 D3).
 #
 # The verb's `--base` arm is here too, because it is executed by nothing else: `holosmith image build --base` says
 # `already there` on the tag the session just made, and `--base --force` rebuilds it — measured by `Created` in both
@@ -11558,7 +11784,7 @@ case_base_image_lazy() {
   # daemon-only: the base's two RUNs are its recipe's network work, and the cache answers them or it does not
   local name=case_base_image_lazy root="$repo_root/target/verify-base-lazy-$$"
   local projects="$root/projects" repo="$root/projects/plain" data="$root/data"
-  local version base id body container_image forced status created
+  local version base id body container_image forced status created base_holder
   local plain bin real_path
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers\n' "$name"
@@ -11578,15 +11804,28 @@ case_base_image_lazy() {
   # rule out. The layer cache stays, so the rebuild below answers every RUN `CACHED` (ADR-0115). The two project tags
   # the cases above this one make are removed with it, by their own repository names and no others — a `grep '^hs-'`
   # would remove a real project's image on a machine that runs this gate over its own projects.
-  timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
+  #
+  # **A container of the machine's can hold the base's tag, and it owns this case's absent state then**: a live session
+  # in a project with no recipe runs exactly this image, so `docker image rm` refuses the tag, and the three arms that
+  # read the absent state — the tag's absence, the create's rebuild of it and the log that rebuild keeps — are not
+  # measurable here (`tag_held_by`, ADR-0186 D3). They are named in one `SKIP`, and every other arm still runs: the
+  # session's container still runs the tag, the verb's `--base` arm still finds it current, and `--force` still rebuilds
+  # it, which is a `docker build -t` over a tag a running container can only survive (only `image rm` refuses).
+  base_holder="$(tag_held_by "$base")"
   for image in $(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null |
     grep -E '^hs-(recipe|broken):'); do
     timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
   done
-  if docker image inspect "$base" >/dev/null 2>&1; then
-    fail "$name/absent" "$base survived its removal, so the rebuild below would not be measured"
+  if [ -n "$base_holder" ]; then
+    skip "SKIP %s/absent: a container of the machine's (%s) is built from %s, so the base cannot be made absent and neither the create's rebuild nor its log is measured below\n" \
+      "$name" "$base_holder" "$base"
+  else
+    timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
+    if docker image inspect "$base" >/dev/null 2>&1; then
+      fail "$name/absent" "$base survived its removal, so the rebuild below would not be measured"
+    fi
+    assertions=$((assertions + 1))
   fi
-  assertions=$((assertions + 1))
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$data" "$base" >"$WORK/config-base-lazy.toml"
   start_serve "$WORK/config-base-lazy.toml" "$data"
@@ -11610,16 +11849,20 @@ case_base_image_lazy() {
   case "$body" in
     *'"status":"error"'*) create_failed_ending "$name/create" "$body" ;;
   esac
-  # The base is back, built by the step, and its log is where a failure's sentence would have pointed.
-  docker image inspect "$base" >/dev/null 2>&1 ||
-    fail "$name/rebuilt" "$base was not rebuilt by the session that needed it"
-  assertions=$((assertions + 1))
-  [ -f "$data/images/holosmith-base.log" ] ||
-    fail "$name/log" "no $data/images/holosmith-base.log: the lazy base build kept no log"
-  assertions=$((assertions + 1))
+  # The base is back, built by the step, and its log is where a failure's sentence would have pointed — **unless a
+  # container of the machine's held the tag**, because a pinned base was already there and the create had nothing to
+  # build: those two arms are the ones the `SKIP` above named, and the session's own container is still this case's fact.
+  if [ -z "$base_holder" ]; then
+    docker image inspect "$base" >/dev/null 2>&1 ||
+      fail "$name/rebuilt" "$base was not rebuilt by the session that needed it"
+    assertions=$((assertions + 1))
+    [ -f "$data/images/holosmith-base.log" ] ||
+      fail "$name/log" "no $data/images/holosmith-base.log: the lazy base build kept no log"
+    assertions=$((assertions + 1))
+  fi
   # And the session ran **in** it: a container whose image is the base tag is the fact that the rebuild was for this
   # session rather than for something else on the machine.
-  container_image="$(docker inspect --format '{{.Config.Image}}' "s_$id" 2>/dev/null)"
+  container_image="$(docker inspect --format '{{.Config.Image}}' "$(gate_session_container "$id")" 2>/dev/null)"
   [ "$container_image" = "$base" ] ||
     fail "$name/image" "the session's container runs $container_image, not $base"
   assertions=$((assertions + 1))
@@ -12113,7 +12356,7 @@ case_image_run() {
 # line that says something was measured.
 case_smoke() {
   local name=case_smoke root="$repo_root/target/verify-smoke-$$" bin
-  local answer code pin containers networks proxies_before proxies_after
+  local answer code pin containers networks proxies_before proxies_after made_proxies proxy
   local judge_root launch recipe
   # A second statement, because `local a=$x b=$a/b` expands every word *before* it assigns anything: under `set -u`
   # that is `b: unbound variable`, which is how this case first failed.
@@ -12282,14 +12525,33 @@ SHIM
   # name — only the id says whether it is the same one. They are made here rather than assumed, because
   # `case_server_images` removed them and an empty string would compare equal to itself: a vacuous check that this
   # ADR cites is the pattern this repository keeps re-finding (S2).
+  #
+  # **A serving machine already has them**, and that is the better sentinel of the two: their ids are what the smoke run
+  # has to leave alone, and this case then creates and removes nothing of the machine's (ADR-0186). The containers it
+  # made itself are its own to remove at the end — and each one's **id** is recorded as it is created, so `cleanup` can
+  # remove them by id if a `fail` gets in the way first. A create that fails after two succeeded leaves two ids here, and
+  # the machine's names are never the handle on any path.
   sentinel="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(holosmith-proxy:|alpine:)' | head -1)"
   proxies_before=""
-  if [ -n "$sentinel" ] && docker create --name hs_egress "$sentinel" >/dev/null 2>&1 &&
-    docker create --name hs_key "$sentinel" >/dev/null 2>&1 &&
-    docker create --name hs_mcp "$sentinel" >/dev/null 2>&1; then
+  made_proxies=0
+  smoke_proxy_ids=""
+  if docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp >/dev/null 2>&1; then
     proxies_before="$(docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp | tr '\n' ' ')"
-  else
-    printf 'note %s: no local image to make the proxy sentinels from, so "the machine proxies were not replaced" was not measured\n' "$name"
+  elif [ -n "$sentinel" ]; then
+    made_proxies=1
+    for proxy in hs_egress hs_key hs_mcp; do
+      if docker create --name "$proxy" "$sentinel" >/dev/null 2>&1; then
+        smoke_proxy_ids="$smoke_proxy_ids $(docker inspect --format '{{.Id}}' "$proxy" 2>/dev/null | tr -d '\r')"
+      else
+        made_proxies=0
+        break
+      fi
+    done
+    [ "$made_proxies" -eq 0 ] ||
+      proxies_before="$(docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp | tr '\n' ' ')"
+  fi
+  if [ "$made_proxies" -eq 0 ] && [ -z "$proxies_before" ]; then
+    printf 'note %s: this machine does not have the three proxies and they could not be made from a local image, so "the machine proxies were not replaced" was not measured\n' "$name"
   fi
   code=0
   answer="$("$repo_root/scripts/smoke.sh" --binary "$artifact" --root "$root/real" 2>&1)" || code=$?
@@ -12320,7 +12582,14 @@ SHIM
       fail "$name/machine_proxies" "the machine's three sentinel proxies are gone: the smoke run took them"
     check "$name/machine_proxies" "$proxies_before" "$proxies_after"
   fi
-  docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
+  # Only what this case made: a serving machine's three are the machine's, and the check above is that their ids did not
+  # move. Removed by **id**, the handle the case recorded where it created them, so the machine's names are unreachable
+  # from here — and `smoke_proxy_ids` is cleared with them, so `cleanup` has nothing left to do on this path.
+  if [ "$made_proxies" -eq 1 ]; then
+    # shellcheck disable=SC2086 # deliberate word splitting: each id is one word, and an empty list is no words.
+    docker rm -f $smoke_proxy_ids >/dev/null 2>&1 || true
+    smoke_proxy_ids=""
+  fi
   # The root is the run's scratch space and goes with it, so a second run cannot inherit a first one's database.
   [ ! -e "$root/real" ] || fail "$name/root" "the run left its root behind: $root/real"
 
@@ -15983,6 +16252,9 @@ case_doctor_full() {
   # 0644 for the data root's reason above: `perms` compares the config against what `server deploy` writes, and a
   # redirect under this shell's umask is 0664. The file `--config` names is the file the check reads.
   chmod 0644 "$WORK/config-doctor-full.toml" || fail "$name/chmod" "could not set the config to 0644"
+  # And the two prefixes, from the one place this run injects them: a boot of its own is still **this run's** machine, so
+  # the proxies `doctor` reports on are the gate's and a serving machine's `hs_*` are not read at all (ADR-0186).
+  ensure_gate_prefixes "$WORK/config-doctor-full.toml"
   # Its own boot, **on the config's own ports**: `start_serve` always passes `--port 0`, which would leave the
   # config naming a port nothing listens on and `doctor`'s port check asking about the wrong address. The banner
   # is what says serve is up (the proxies and the boot's self-test run before it), and `wait_for_banner` gives the
@@ -16007,14 +16279,14 @@ case_doctor_full() {
     fail "$name/header" "the report does not name its depth: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
   # The four additions, each one line. `network` is the self-test's outcome, and its bare probe *is* the
-  # network-off probe (ADR-0044/ADR-0046); `proxy` is one line per container, because `hs_egress`, `hs_key` and
-  # `hs_mcp` are three facts about the machine.
+  # network-off probe (ADR-0044/ADR-0046); `proxy` is one line per container, because the boot's `gate_hs_egress`,
+  # `gate_hs_key` and `gate_hs_mcp` are three facts about the machine this case booted.
   for check in network image; do
     grep -q "^$check: pass: " "$WORK/$name.out" ||
       fail "$name/$check" "$check did not pass while the machine serves: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  for proxy in hs_egress hs_key hs_mcp; do
+  for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
     grep -q "^proxy: pass: $proxy is running" "$WORK/$name.out" ||
       fail "$name/$proxy" "$proxy is not reported up: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
@@ -16035,7 +16307,7 @@ case_doctor_full() {
   # A `doctor` leaves nothing behind: the self-test's network and probe container are its own (ADR-0044), and a
   # network left over is the name the next boot has to work around.
   networks="$(docker network ls --format '{{.Name}}' 2>/dev/null || true)"
-  if printf '%s\n' "$networks" | grep -qx 'holosmith-selftest'; then
+  if printf '%s\n' "$networks" | grep -qxF "$(gate_probe_network)"; then
     fail "$name/network_left" "the self-test's network outlived doctor"
   fi
   assertions=$((assertions + 1))
@@ -16087,6 +16359,9 @@ case_status() {
   # nothing else (`--port` and `--data-dir` are `serve` overrides).
   printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nidle_stop_min = 0\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" "$control" "$control" >"$WORK/config-status.toml"
+  # The prefixes, so the `proxy` lines `status` prints are about this run's own three and not about a serving machine's:
+  # a stub-backed boot starts none of them, and a name it never composed is the answer either way (ADR-0186).
+  ensure_gate_prefixes "$WORK/config-status.toml"
   serve_err="$WORK/serve-status.err"
   "$artifact" serve --config "$WORK/config-status.toml" --data-dir "$root/data" \
     --admin-dir "$WORK/data/run" \
@@ -16132,7 +16407,7 @@ case_status() {
     assertions=$((assertions + 1))
   done
   # Every proxy's line, each the daemon's own answer.
-  for proxy in hs_egress hs_key hs_mcp; do
+  for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
     state=""
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
       state="$(docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null || true)"
@@ -16333,6 +16608,16 @@ SHIM
 # The machine's own network is **restored** at the end: `tests/container.rs`'s egress test needs it, and a case that
 # left the machine worse than it found it is the orphan a later change owns.
 #
+# **The proxies are this run's, and the network is the machine's.** The three containers the teardown's second step
+# removes are composed from the config's `container_prefix`, so this case's config carries this run's and every name here
+# is the gate's own (ADR-0186): a serving machine's `hs_egress`, `hs_key` and `hs_mcp` are not this case's to remove, and
+# they are not removed. The `egress` **network** has no prefix — it is the machine's, created by whichever `serve` booted
+# first — so a machine's proxies are attached to it and `docker network rm` refuses it. That is the product's own
+# refusal, and this case measures it as a refusal rather than engineering it away: `egress_held` is the one fact that
+# says which of the two states this machine is in, and what it asserts in the held state is the **set of container ids
+# attached to the network**, before and after — not the three names, of which only two are ever endpoints and of which a
+# machine's key proxy may be down.
+#
 # The refusal's live row comes from a boot of its own over the tree's data root, which is the only way to put a row
 # in a database this case is about to delete without writing SQL by hand.
 #
@@ -16349,7 +16634,7 @@ case_uninstall() {
   # daemon-only: what an uninstall leaves behind, asked of the daemon that still holds it
   local name=case_uninstall root="$repo_root/target/verify-uninstall-$$"
   local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local tree status line id networks egress_before control unit shims
+  local tree status line id networks egress_before egress_held egress_endpoints uninstall_exit control unit shims
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
 
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -16386,11 +16671,38 @@ SHIM
   chmod 0755 "$shims/rm" "$shims/systemctl" "$shims/loginctl"
   printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\nmin_free_gb = 1\n' \
     "$owner" >"$WORK/config-uninstall.toml"
+  # The teardown's second step removes the names *this config* composes, so the config is this run's machine like every
+  # boot here: the three containers are `gate_hs_*`, which is what makes them the gate's and not the machine's.
+  ensure_gate_prefixes "$WORK/config-uninstall.toml"
+  # …and the boot's own three go first, because a boot starts them and nothing stops them: what the network step then
+  # finds attached is the **machine's** or nothing. A later arm's boot puts them back.
+  docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
   # The machine's network, as this case found it: `uninstall` removes it, so a run that did not put it back would
   # break `tests/container.rs` — and this machine's own egress network is not a container either case made.
   networks="$(docker network ls --format '{{.Name}}')"
   egress_before=0
   printf '%s\n' "$networks" | grep -qx 'egress' && egress_before=1
+  # **Whether the network is this case's to take away at all.** A serving machine's proxies are attached to `egress`,
+  # so `docker network rm` refuses and the teardown says so in its own sentence — a failed step, which stops the report
+  # and exits 1. Nothing of the machine's is removed in that state, and the arms below assert the refusal.
+  #
+  # **What holds it is a set, read before and after, and never three names.** Only `hs_egress` and `hs_mcp` are ever
+  # joined to `egress` (`selftest.rs`'s two names are the ones that are; `hs_key` is a mount, not an endpoint), and a
+  # machine's key proxy may simply be down — so an assertion over the three names would fail a case that measured its
+  # subject correctly. The attached container ids are the fact the refusal is about.
+  egress_held=0
+  egress_endpoints=""
+  if docker network inspect egress >/dev/null 2>&1; then
+    egress_endpoints="$(egress_endpoint_ids)"
+    if [ -n "$egress_endpoints" ]; then
+      egress_held=1
+    fi
+  fi
+  # What every arm's teardown answers while the machine holds the network: a failed step is exit 1.
+  uninstall_exit=0
+  if [ "$egress_held" -eq 1 ]; then
+    uninstall_exit=1
+  fi
 
   # ---- 1. the tree: the unit goes, the data stays, the second run says nothing -------------------
   # The unit is the user manager's file beside `--config` (ADR-0088), which is where the deploy wrote it and therefore
@@ -16406,7 +16718,7 @@ SHIM
   status=0
   PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
     >"$root/first.out" 2>&1 || status=$?
-  check "$name/first/exit" 0 "$status"
+  check "$name/first/exit" "$uninstall_exit" "$status"
   # The unit is this tree's file and not the account's, so the only child is the `rm` that removes it: a `systemctl
   # --user` here would have disabled the account's own unit, and a `loginctl` its linger flag. The stand-ins record, so
   # this equality is also what contains a regression — one extra line, and the case fails instead of the machine.
@@ -16418,17 +16730,41 @@ SHIM
   grep -q '^uninstall: unit: removed: ' "$root/first.out" ||
     fail "$name/first/unit" "the unit was not reported removed: $(cat "$root/first.out")"
   assertions=$((assertions + 1))
-  grep -q '^uninstall: data: kept: ' "$root/first.out" ||
-    fail "$name/first/data" "the data was not reported kept: $(cat "$root/first.out")"
+  if [ "$egress_held" -eq 0 ]; then
+    grep -q '^uninstall: data: kept: ' "$root/first.out" ||
+      fail "$name/first/data" "the data was not reported kept: $(cat "$root/first.out")"
+  else
+    # A failed step stops the report, which is the product's rule, so the data line is not there at all: the tree is
+    # what says the data stayed, and the two assertions below are that.
+    grep -q '^uninstall: data: ' "$root/first.out" &&
+      fail "$name/first/data" "the report went past the step that failed: $(cat "$root/first.out")"
+  fi
   assertions=$((assertions + 1))
-  if [ "$egress_before" -eq 1 ]; then
+  if [ "$egress_held" -eq 1 ]; then
+    # The machine's proxies hold the network: the sentence names a container still attached, which is what an operator
+    # acts on, and the network is still there.
+    line="$(grep '^uninstall: network: failed: ' "$root/first.out" || true)"
+    [ -n "$line" ] ||
+      fail "$name/first/network" "the machine holds the egress network and the teardown did not say so: $(cat "$root/first.out")"
+    case "$line" in
+      *'container is still attached'*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/first/network/sentence" "the refusal does not name what holds the network: $line" ;;
+    esac
+    docker network inspect egress >/dev/null 2>&1 ||
+      fail "$name/first/network/kept" "a refused teardown took the machine's egress network anyway"
+    assertions=$((assertions + 1))
+    # …and what holds it is exactly what held it: the refusal is about attached containers, so the set of them is the
+    # assertion, asked of the same network rather than of names this case guessed.
+    check "$name/first/network/attached" "$egress_endpoints" "$(egress_endpoint_ids)"
+  elif [ "$egress_before" -eq 1 ]; then
     grep -q '^uninstall: network: removed: ' "$root/first.out" ||
       fail "$name/first/network" "the machine's egress network was there and is not reported removed: $(cat "$root/first.out")"
+    assertions=$((assertions + 1))
   else
     grep -q '^uninstall: network: nothing: ' "$root/first.out" ||
       fail "$name/first/network" "there was no egress network and the line claims one: $(cat "$root/first.out")"
+    assertions=$((assertions + 1))
   fi
-  assertions=$((assertions + 1))
   [ ! -e "$unit" ] ||
     fail "$name/first/file" "the unit file is still there"
   assertions=$((assertions + 1))
@@ -16445,51 +16781,75 @@ SHIM
   status=0
   PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
     >"$root/second.out" 2>&1 || status=$?
-  check "$name/second/exit" 0 "$status"
-  for what in unit proxies network; do
+  check "$name/second/exit" "$uninstall_exit" "$status"
+  for what in unit proxies; do
     grep -q "^uninstall: $what: nothing: " "$root/second.out" ||
       fail "$name/second/$what" "the second run does not say \`$what: nothing\`: $(cat "$root/second.out")"
     assertions=$((assertions + 1))
   done
-  grep -q '^uninstall: data: kept: ' "$root/second.out" ||
-    fail "$name/second/data" "the second run does not say \`data: kept\`: $(cat "$root/second.out")"
-  assertions=$((assertions + 1))
-  grep -q '^uninstall: resume: ' "$root/second.out" &&
-    fail "$name/second/resume" "a successful run printed a resume command: $(cat "$root/second.out")"
-  assertions=$((assertions + 1))
+  if [ "$egress_held" -eq 1 ]; then
+    grep -q '^uninstall: network: failed: ' "$root/second.out" ||
+      fail "$name/second/network" "the second run does not report the same refusal: $(cat "$root/second.out")"
+    assertions=$((assertions + 1))
+    # The recovery a failed step names is the resume command, and it is the one line an operator acts on.
+    grep -q '^uninstall: resume: holosmith uninstall ' "$root/second.out" ||
+      fail "$name/second/resume" "a failed step printed no resume command: $(cat "$root/second.out")"
+    assertions=$((assertions + 1))
+  else
+    grep -q '^uninstall: network: nothing: ' "$root/second.out" ||
+      fail "$name/second/network" "the second run does not say \`network: nothing\`: $(cat "$root/second.out")"
+    assertions=$((assertions + 1))
+    grep -q '^uninstall: resume: ' "$root/second.out" &&
+      fail "$name/second/resume" "a successful run printed a resume command: $(cat "$root/second.out")"
+    assertions=$((assertions + 1))
+  fi
+  if [ "$egress_held" -eq 0 ]; then
+    grep -q '^uninstall: data: kept: ' "$root/second.out" ||
+      fail "$name/second/data" "the second run does not say \`data: kept\`: $(cat "$root/second.out")"
+    assertions=$((assertions + 1))
+  else
+    grep -q '^uninstall: data: ' "$root/second.out" &&
+      fail "$name/second/data" "the second run's report went past the step that failed: $(cat "$root/second.out")"
+    assertions=$((assertions + 1))
+  fi
   # `nothing` in children as well as in words: the read found no file, so nothing was asked to retire one — the first
   # run above proved **which** child ran, this one proves none ran once the file was gone.
   [ ! -s "$HS_UNIT_LOG" ] ||
     fail "$name/second/children" "the second run ran a child over a unit file that is not there: $(cat "$HS_UNIT_LOG")"
   assertions=$((assertions + 1))
 
-  # ---- 2. the proxies: `rm --force` by the names the machine's install gave them -------------------
+  # ---- 2. the proxies: `rm --force` by the names the *config* gave them ------------------------------
+  #
+  # The names are this run's (`gate_hs_egress`, …) because the config the teardown is handed carries this run's prefix,
+  # and the stand-ins are made under exactly those: a stand-in under a name the config cannot compose is a container the
+  # case removes itself, which measures nothing (ADR-0186).
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     skip 'SKIP %s/proxies: no %s image to stand in for the proxies (tests/uninstall.rs covers the removal)\n' \
       "$name" "$image"
   else
-    timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
-    docker run --detach --name hs_egress --entrypoint /bin/sleep "$image" 120 >/dev/null ||
-      fail "$name/proxies/egress" "could not start a stand-in for hs_egress"
-    docker run --detach --name hs_key --entrypoint /bin/sleep "$image" 120 >/dev/null ||
-      fail "$name/proxies/key" "could not start a stand-in for hs_key"
-    docker run --detach --name hs_mcp --entrypoint /bin/sleep "$image" 120 >/dev/null ||
-      fail "$name/proxies/mcp" "could not start a stand-in for hs_mcp"
+    timeout 60 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
+    docker run --detach --name "$(gate_proxy egress)" --entrypoint /bin/sleep "$image" 120 >/dev/null ||
+      fail "$name/proxies/egress" "could not start a stand-in for the egress proxy"
+    docker run --detach --name "$(gate_proxy key)" --entrypoint /bin/sleep "$image" 120 >/dev/null ||
+      fail "$name/proxies/key" "could not start a stand-in for the key proxy"
+    docker run --detach --name "$(gate_proxy mcp)" --entrypoint /bin/sleep "$image" 120 >/dev/null ||
+      fail "$name/proxies/mcp" "could not start a stand-in for the MCP proxy"
     install -d -m 0755 "$tree/data" || fail "$name/proxies/tree" "could not recreate the data root"
     status=0
     PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
       >"$root/proxies.out" 2>&1 || status=$?
-    check "$name/proxies/exit" 0 "$status"
-    grep -q '^uninstall: proxies: removed: hs_egress and hs_key and hs_mcp' "$root/proxies.out" ||
+    check "$name/proxies/exit" "$uninstall_exit" "$status"
+    grep -q "^uninstall: proxies: removed: $(gate_proxy egress) and $(gate_proxy key) and $(gate_proxy mcp)" \
+      "$root/proxies.out" ||
       fail "$name/proxies/line" "every proxy was running and the line does not say so: $(cat "$root/proxies.out")"
     assertions=$((assertions + 1))
-    for proxy in hs_egress hs_key hs_mcp; do
+    for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
       if docker inspect "$proxy" >/dev/null 2>&1; then
         fail "$name/proxies/gone" "$proxy outlived the teardown"
       fi
       assertions=$((assertions + 1))
     done
-    timeout 60 docker rm -f hs_egress hs_key hs_mcp >/dev/null 2>&1 || true
+    timeout 60 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
   fi
   # ---- 3. --purge: refused over a live row, and it removes nothing --------------------------------
   tree="$root/purge"
@@ -16530,22 +16890,30 @@ SHIM
   [ -d "$tree/data" ] || fail "$name/refused/root" "a refused purge removed the data root"
   assertions=$((assertions + 1))
 
-  # With `--force`, the data root goes and the session that was live is named in the line.
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --purge --force --config "$WORK/config-uninstall.toml" \
-    >"$root/forced.out" 2>&1 || status=$?
-  check "$name/forced/exit" 0 "$status"
-  grep -q '^uninstall: data: removed: ' "$root/forced.out" ||
-    fail "$name/forced/data" "the purge did not report the data removed: $(cat "$root/forced.out")"
-  assertions=$((assertions + 1))
-  [ ! -e "$tree/data" ] || fail "$name/forced/root" "the data root outlived --purge"
-  assertions=$((assertions + 1))
+  # With `--force`, the data root goes and the session that was live is named in the line — **unless the machine holds
+  # the network**, because a failed step stops the report before the data step and `--purge` therefore cannot reach it.
+  # That is the product's order and not this case's to reorder; the arm says so instead of asserting a purge it could not
+  # perform.
+  if [ "$egress_held" -eq 1 ]; then
+    skip "SKIP $name/forced: the machine's proxies hold the egress network, so the teardown stops at its third step and --purge cannot reach the data root; tests/uninstall.rs is the arms over a fake machine\n"
+  else
+    status=0
+    PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --purge --force --config "$WORK/config-uninstall.toml" \
+      >"$root/forced.out" 2>&1 || status=$?
+    check "$name/forced/exit" 0 "$status"
+    grep -q '^uninstall: data: removed: ' "$root/forced.out" ||
+      fail "$name/forced/data" "the purge did not report the data removed: $(cat "$root/forced.out")"
+    assertions=$((assertions + 1))
+    [ ! -e "$tree/data" ] || fail "$name/forced/root" "the data root outlived --purge"
+    assertions=$((assertions + 1))
+  fi
   stop_serve
   start_serve
   # The machine's network, back as this case found it — and **last**, because every `uninstall` above removed it
   # again (it is the machine's, not the tree's) and `tests/container.rs`'s egress test needs it. A case that left
-  # the machine worse than it found it is the orphan a later change owns.
-  if [ "$egress_before" -eq 1 ]; then
+  # the machine worse than it found it is the orphan a later change owns. A machine that held it needed no restore: the
+  # teardown's refusal is what kept it, which is the half this case measured instead.
+  if [ "$egress_before" -eq 1 ] && [ "$egress_held" -eq 0 ]; then
     docker network create egress >/dev/null 2>&1 ||
       fail "$name/restore" "could not put the machine's egress network back"
   fi
@@ -16573,6 +16941,27 @@ ensure_projects_root() {
   mkdir -p "$root" || fail "serve/config" "could not create the projects root $root"
   sed -i "1i projects_root = \"$root\"" "$config" ||
     fail "serve/config" "could not give $config a projects root of its own"
+  chmod 0644 "$config" || fail "serve/config" "could not set $config to 0644"
+}
+
+# Every boot this run starts is a machine of its own, and these are the two keys that say so (ADR-0186).
+#
+# `ensure_projects_root`'s shape and its reason, one level up: the prefix is a fact about the *run* and not about the
+# case, so it is injected where every boot passes instead of being repeated in thirty config fixtures. A config that
+# already names a prefix keeps it — a fixture that is *about* prefixes spells its own, and the deploy's rendered config
+# names an explicit empty one — which is why this is two `sed`s and not a rewrite of anybody's file. The value is
+# `gate_prefix`, and the names it composes are the four helpers above: a boot given a different prefix by hand is a boot
+# whose containers no case in this script can read.
+ensure_gate_prefixes() {
+  local config="$1"
+  if ! grep -qE '^[[:space:]]*container_prefix[[:space:]]*=' "$config"; then
+    sed -i "1i container_prefix = \"$gate_prefix\"" "$config" ||
+      fail "serve/config" "could not give $config a container prefix of its own"
+  fi
+  if ! grep -qE '^[[:space:]]*network_prefix[[:space:]]*=' "$config"; then
+    sed -i "1i network_prefix = \"$gate_prefix\"" "$config" ||
+      fail "serve/config" "could not give $config a network prefix of its own"
+  fi
   chmod 0644 "$config" || fail "serve/config" "could not set $config to 0644"
 }
 
@@ -16702,6 +17091,7 @@ start_serve() {
   local config="${1:-$WORK/config.toml}" data="${2:-$WORK/data}" listen="${3:-0}" tag=serve
   [ "$data" = "$WORK/data" ] || tag="serve-$(basename "$data")"
   ensure_projects_root "$config" "$data"
+  ensure_gate_prefixes "$config"
   serve_err="$WORK/$tag.err"
   # --port 0 asks the kernel for the port, and it is also what makes serve re-derive
   # control_origin from the bound address (ADR-0007): the passing case can then send exactly
@@ -16750,6 +17140,7 @@ stop_serve() {
 start_peer() {
   local config="$1" data="$2" listen="$3"
   ensure_projects_root "$config" "$data"
+  ensure_gate_prefixes "$config"
   peer_err="$WORK/serve-peer.err"
   "$artifact" serve --config "$config" --port "$listen" --data-dir "$data" \
     --admin-dir "$WORK/run/peer/holosmith" \
@@ -17238,6 +17629,13 @@ FIXTURE
 # The subject is this script's parser and its plan, and the runs are real invocations of `scripts/verify.sh` — this
 # gate's own cases, whole — which cost seconds because the cases they name need no artifact: a claim, the crate-set
 # precheck, then a case of greps. Nothing here is cargo's, npm's, a daemon's or the artifact's.
+#
+# **Those nested runs sweep, so where this case sits is load-bearing.** Each child is this script, and its preamble runs
+# `gate_sweep` before its first phase and again from its `EXIT` trap: a nested run deletes every `gate_…` container and
+# network on the machine. That is safe only because this case is in the `selection` phase, which every run reaches before
+# `build`, `embed` and `serve` — the outer run holds no `gate_`-named container at that moment, so a child's sweep takes
+# only its own (ADR-0186, "What this does not measure"). A nested-gate case moved after a phase that boots a machine
+# would have the two runs sweeping each other's containers.
 #
 # What it cannot measure, and does not pretend to: a selected run of a phase that **builds**. `--case case_health` is
 # `build`, `embed` and the serve phase around one case, and this case runs inside the run whose `dist/` those phases

@@ -251,6 +251,40 @@ A `~` on a group's cost is a group whose case count moved since the run the figu
 no later run has re-measured: ADR-0144 added the terminal cases, ADR-0147 removed the transcript's, and the counts
 above are the list `scripts/verify.sh` runs today. Every unmarked cell is the run above's own.
 
+### A gate boot is another machine
+
+Every `serve` this phase starts — and every other phase's, `case_doctor_full`'s and `case_status`'s own included — is
+booted with `container_prefix` and `network_prefix` set to the gate's `gate_` (ADR-0186), the way `scripts/smoke.sh`
+boots its own run with `smoke_`. So the session containers, the session networks, the three proxies and the self-test's
+probe network are the run's: `gate_s_<id>`, `gate_agents_<id>`, `gate_hs_egress`/`gate_hs_key`/`gate_hs_mcp`, and
+`gate_holosmith-selftest`. **A gate run on a machine that is serving therefore leaves that machine's `hs_egress`,
+`hs_key` and `hs_mcp` alone** — they are names no boot here composes — and the run sweeps its own, at its start and in
+its `EXIT` trap, so a green run leaves nothing of its own on the machine either.
+
+Two names a case has to read or take away are still the machine's, and the cases say so rather than taking them:
+
+- **the product image tags.** Four cases assert an absent tag, and a container of the machine's pins the tag it was built
+  from — `docker image rm` refuses while one exists, running or stopped — so `tag_held_by <image>` is what all four ask
+  first (`case_server_images`, `case_project_image`, `case_project_image_failure`, `case_base_image_lazy`). A serving
+  machine's proxies hold `holosmith-proxy:<version>`; a live session in a project **without** a recipe holds
+  `holosmith-base:<version>`, and one in this project holds the project tag. Each case prints one `SKIP` per held tag
+  naming the container that holds it, and their other arms run. The build sentence is then stated from the tags the case
+  actually made absent: it must name every one of them, and `no image needed building` is accepted only when it made none
+  absent — a held tag is *pinned*, not necessarily *current* (the labels decide that, and a promotion gates a candidate
+  tree whose labels differ from the running release's), so that arm reads the sentence as `built 2 images: …` or
+  `built 1 image: <the one removed>` rather than predicting the no-op.
+- **the `egress` network.** `uninstall`'s third step removes it, and a serving machine's proxies are attached to it, so
+  the step refuses — `uninstall: network: failed: … a container is still attached` — and stops the report there.
+  `case_uninstall` measures that refusal, the network still there with the **same endpoint ids** attached, and the
+  `resume` line a failed step prints; the one arm it then skips is `--purge --force`, whose data step is behind the
+  network step. On a machine with nothing of the machine's attached the network is removed and put back, as it always
+  was.
+
+`case_smoke`'s fifth arm keeps its sentinel honest the same way: a machine that already has the three proxies has their
+**ids** compared before and after the run, and only the stand-ins the case made itself are removed — by id, recorded
+where they were created and removed by `cleanup` too, so a `fail` in between cannot leave three containers under the
+machine's names for the next run to mistake for the machine's.
+
 ### Where the time actually is
 
 | Case | Cost | Why |

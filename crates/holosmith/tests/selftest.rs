@@ -21,6 +21,31 @@ fn image() -> String {
     std::env::var("HOLOSMITH_TEST_IMAGE").unwrap_or_else(|_| "pi-agent:local".to_string())
 }
 
+/// The names this file's self-test run composes: a config with a prefix of its own.
+///
+/// **A test that asked for the default names would join the machine's live proxies.** `cargo test` runs on a host that
+/// may be serving, and a serving machine has `hs_egress` and `hs_key` running and joined to its sessions' networks: a
+/// self-test given the default names creates `holosmith-selftest`, joins the *machine's* proxies to it and leaves again —
+/// handing a running session a route it did not ask for, and making the assertion that the network is gone an assertion
+/// about the machine. With a prefix the probe network and the three names are this test's own, exactly as a smoke run's
+/// are (ADR-0186), and the pair simply is not measured here on a machine that has none of these containers: that arm is
+/// the gate's `case_network_selftest`, which boots a machine of its own.
+///
+/// **`verify_` and not the gate's `gate_`, and the difference is the only thing keeping the two from colliding.**
+/// `scripts/verify.sh` sweeps every container and network named `gate_…` at its start and again from its `EXIT` trap, and
+/// a `cargo test` runs on the same daemon while that run is going on: sharing the value would put this test's probe
+/// network and stand-ins inside a concurrent gate run's namespace, so that run's sweep would delete this test's network
+/// mid-measurement and this test's own cleanup would delete the run's containers. `verify_` is composed by this file
+/// alone and no sweep owns it, which is safe because nothing else uses it — `Runner::create_network` reuses a network
+/// that is already there.
+fn test_config() -> holosmith::config::Config {
+    holosmith::config::Config {
+        container_prefix: "verify_".to_string(),
+        network_prefix: "verify_".to_string(),
+        ..Default::default()
+    }
+}
+
 /// The daemon answers, or these tests say so once and return.
 fn ready() -> bool {
     let daemon = Command::new("docker")
@@ -46,14 +71,16 @@ fn an_internal_network_reaches_nothing_while_the_default_bridge_reaches_the_host
     let docker = Docker::new(None);
     let image = image();
 
-    let outcome = selftest::run(
-        &docker,
-        &selftest::Names::of(&holosmith::config::Config::default()),
-        &image,
-    );
+    let names = selftest::Names::of(&test_config());
+    let outcome = selftest::run(&docker, &names, &image);
     eprintln!("selftest on an internal network: {outcome}");
     match &outcome {
-        Outcome::Passed => {}
+        Outcome::Passed => {
+            // Nothing was reachable. The pair — the probe seeing the proxy once it is joined — was not measured on this
+            // machine, and not measuring it is the point: the names are this test's own and nothing runs `verify_hs_egress`
+            // here (see `test_config`). `selftest::run` answers that arm with a `debug` line and this outcome, which is
+            // the arm `case_network_selftest` measures on a machine it booted itself.
+        }
         Outcome::Failed(sentence) => panic!(
             "this machine's internal network reaches something, so it would run sessions that are not \
              isolated: {sentence}"
@@ -65,7 +92,7 @@ fn an_internal_network_reaches_nothing_while_the_default_bridge_reaches_the_host
         }
     }
     assert!(
-        !docker.succeeds(&["network", "inspect", selftest::NETWORK]),
+        !docker.succeeds(&["network", "inspect", &names.network]),
         "the temporary network outlived the test"
     );
 
@@ -246,13 +273,14 @@ fn a_listener_on_the_proxy_alias_is_what_the_off_case_looks_for() {
         "the finding names the address that answered: {}",
         attached.reached
     );
-    // And the decision turns that report into the proxy's own sentence, not the bridge's.
-    let names = selftest::Names::of(&holosmith::config::Config::default());
+    // And the decision turns that report into the proxy's own sentence, not the bridge's — naming the container the run
+    // that measured it would look at, which for this file is one of its own prefixed names.
+    let names = selftest::Names::of(&test_config());
     let Outcome::Failed(sentence) = selftest::decide(&attached, &targets, &names) else {
         panic!("the report must refuse the boot");
     };
     assert!(
-        sentence.contains(holosmith::container::PROXY_NAME),
+        sentence.contains(&names.egress),
         "the sentence names the container to look at: {sentence}"
     );
 
