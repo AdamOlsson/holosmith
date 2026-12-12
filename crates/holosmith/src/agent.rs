@@ -91,8 +91,11 @@ pub const SUBAGENT_CONFIG: &str = "extensions/subagent/config.json";
 ///
 /// The product's own text, embedded for [`TEMPLATE`]'s reason: a deployment has no `prompts/` beside the executable.
 /// The file is `prompts/session.md` — the repository's one copy, so the prose is a markdown file a reader can find and
-/// pi's user-level instructions at once — and it carries the **environment** rather than a workflow: a paragraph, on
-/// every turn of every session in every project.
+/// pi's user-level instructions at once — and it carries the **environment** rather than a workflow: two short
+/// sections, on every turn of every session in every project.
+///
+/// The second section is the one way to change that environment, the project's own recipe, because no daemon, no
+/// network and no base tag the container can read make that answer unreadable from inside.
 pub const INSTRUCTIONS: &str = include_str!("../../../prompts/session.md");
 
 /// The file [`INSTRUCTIONS`] is written to, inside the agent directory.

@@ -1470,14 +1470,23 @@ mod tests {
             crate::agent::INSTRUCTIONS,
             "the file a start writes is the product's instructions and nothing else"
         );
-        // The four facts the file exists to carry, asserted once where the text is written: the session's name, its
-        // worktree, the missing daemon, and the writable paths. A rewrite that dropped one would leave a session
-        // guessing about the container it is in.
+        // The four container facts the file exists to carry, asserted once where the text is written: the session's
+        // name, its worktree, the missing daemon, and the writable paths. A rewrite that dropped one would leave a
+        // session guessing about the container it is in.
         let written = std::fs::read_to_string(&path).expect("the file was written");
         for fact in ["HS_SESSION_ID", "/work", "Docker daemon", "/tmp"] {
             assert!(
                 written.contains(fact),
                 "the instructions do not tell the agent about {fact}: {written}"
+            );
+        }
+        // The three recipe facts, asserted the same way: where a tool belongs, the argument that keeps an agent from
+        // guessing at a tag it cannot read, and the one session in which a merged recipe takes effect. A rewrite that
+        // dropped one would leave an agent on an image it cannot extend.
+        for fact in ["docker/Dockerfile", "HOLOSMITH_BASE_IMAGE", "new session"] {
+            assert!(
+                written.contains(fact),
+                "the instructions do not tell the agent the recipe facts, missing {fact}: {written}"
             );
         }
         std::fs::write(&path, "an earlier start's notes\n").expect("the decoy is writable");

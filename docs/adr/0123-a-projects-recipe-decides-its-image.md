@@ -71,6 +71,11 @@ certificates — and a session there can commit, ask questions and edit files; i
 then write its Dockerfile" is the path this milestone exists to make easy, so `doctor` says what such a project's
 sessions cannot do instead of a create refusing them.
 
+**Amended by ADR-0183:** the agent is told this in-session. `prompts/session.md` names `docker/Dockerfile` as the one
+file a tool belongs in, opens with the `ARG HOLOSMITH_BASE_IMAGE` / `FROM ${HOLOSMITH_BASE_IMAGE}` pair because the base's
+tag is unreadable from inside a container, and says a committed recipe takes effect after the merge and in a new session
+only.
+
 ## D5 — a recipe that cannot become an image is refused at session start
 
 A `docker/Dockerfile` that is a directory, a symlink to nothing, empty (zero bytes or whitespace only) or unreadable is
