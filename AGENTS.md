@@ -212,8 +212,9 @@ its name with `scripts/verify.sh`'s `unix_socket_fits` — a checkout too deep f
 rather than a `FAIL` naming a missing socket, which is why its root is `verify-web-` and the pid, eleven bytes
 before the digits. The five deploy cases that boot a machine bind their socket **inside** a container, where the
 tree is mounted a second time at `deploy_short_tree`, so `AF_UNIX`'s cap is the container path's business and not
-the checkout's; the two that do not boot one (`case_deploy_ssh`, `case_deploy_with_gate`) keep their sockets under
-`$WORK` and audit them. `case_smoke`'s drain socket is the one binder a long path costs nothing, because `serve` warns
+the checkout's; the three that do not boot one (`case_deploy_ssh` and `case_deploy_with_gate` keep their sockets under
+`$WORK` and audit them, and `case_deploy_switch_back` binds none — it never serves: one arm refuses at the preflight and
+the other is a plan). `case_smoke`'s drain socket is the one binder a long path costs nothing, because `serve` warns
 rather than refusing and the case measures the turn, not the drain. Every socket a case binds for itself except
 that one is audited by the same helper, so a `TMPDIR` deep enough to overrun the cap is a `SKIP` naming the byte
 count and the cap: the bind raises in a python child whose stderr the gate discards, and a missing socket is
@@ -625,6 +626,12 @@ the job runs the *candidate* tree's own script. Read the script's header before 
   the machine draining and says the restart is what clears it. **No database backup is taken**: the promotion's
   `VACUUM INTO backups/app-<ts>.db` went with the verb, `backup::Snapshots` is deleted, and `db::Reader::snapshot` has
   no caller. Do not describe one in a sentence, a refusal or a doc (ADR-0134 D7).
+- **The config file belongs to the release that is live, and a switch back hands that release the file it found**
+  (ADR-0184). The tree phase writes this binary's whole key table over the machine's, and a release that has added or
+  removed a key refuses the other release's spelling of it — so an upgrade has the release `current` names load the file
+  as it stands and refuses at the preflight when it cannot, and a run that ends with `current` still naming the release
+  it found puts the bytes it found back before that release is restarted. `docs/config.md`'s "Keys that are gone" states
+  the order an operator is meant to follow: a removed name is deleted, not renamed.
 - **One writer.** The script writes the release tree, the config and the unit; `paths::Root` is how the binary *reads*
   them, and nothing in the artifact writes any of the three. `ExecStartPre=<current/holosmith> doctor --quick` and
   `case_deploy_install`'s boot of the unit through a `systemctl` stand-in are what keep the two honest.

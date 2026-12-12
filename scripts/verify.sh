@@ -87,7 +87,12 @@
 # exactly two restarts and one `deploy: failed: health — log:` line, then the upgrade itself (the release, a switch the
 # case samples for a `current` that is never absent and never the same inode, one restart and the prune that keeps the
 # live release and the one behind it out of four), then the same tag with different bytes refused with nothing replaced,
-# then a `docker` whose build cannot reach musl.cc answering **4**; `case_deploy_rollback`: the release behind the live
+# then a `docker` whose build cannot reach musl.cc answering **4**; `case_deploy_switch_back`: the file a switch back
+# would restart the previous release on, refused by that release's own binary at the `preflight` — before the image
+# build, the smoke run, the drain and the first write — with the sentence naming that release, the file, the key and
+# the binary this run installs, the release asked exactly once with `config validate`, the machine's fingerprint
+# unchanged, and the same release loading the file as the control arm — a plan whose preflight passes and whose last
+# line is `deploy: plan: nothing was written`; `case_deploy_rollback`: the release behind the live
 # one by the tree's **mtime** and not its tag, `--to` naming a newer release to undo a mistaken rollback, the four
 # refusals that write nothing at all — not even a log section — and drain nothing, and a fingerprint across the two runs
 # whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
@@ -248,6 +253,7 @@ serve_cases=(
   case_deploy_install
   case_deploy_repair
   case_deploy_upgrade
+  case_deploy_switch_back
   case_deploy_rollback
   case_deploy_dry_run
   case_deploy_with_gate
@@ -14196,10 +14202,18 @@ case_deploy_upgrade() {
   # The `docker` the pinned-fetch arm runs: `image build --product`'s three questions answered, and its build the
   # musl.cc failure `scripts/verify.sh`'s own fetch case uses for the same fact.
   fake_pinned_fetch "$root/fetch-bin"
+  # The config as the machine is staged with it, kept **outside** the tree the run writes: the first arm's tree phase
+  # renders this binary's whole key table over this file, and the switch back has to leave the bytes it found — the file
+  # the release it restarts was serving (ADR-0184). Compared with the first arm's own snapshot (`failed-poll.config`,
+  # taken by the driver's `arm`), because the second arm renders the file again and the end of the case is not the end
+  # of the arm this one is about.
+  cp -- "$deploy_config_path" "$root/config.staged"
 
   # One driver, four arms — a container exists while its main process does, and the process each arm's restart leaves has
   # to outlive the arm for the next one to find. `arm` keeps what a single log at the end cannot: the status, both
-  # streams, what `current` named afterwards, the pid the manager left, and the manager's log **as of that arm**.
+  # streams, what `current` named afterwards, the pid the manager left, the config **as that arm left it** and the
+  # manager's log **as of that arm**. The config is one of them because a later arm renders it again: what arm 1's switch
+  # back left can only be read before arm 2 writes, and `deploy_run` runs the whole driver before the first assertion.
   cat >"$root/driver.sh" <<'DRIVER'
 #!/bin/bash
 "$HS_TREE/current/holosmith" serve --config "$HS_CONFIG" >"$HS_OUT/fixture-serve.log" 2>&1 &
@@ -14220,6 +14234,7 @@ arm() {
   cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid.before"
   "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
   printf '%s\n' "$status" >"$HS_OUT/$label.status"
+  cp -- "$HS_CONFIG" "$HS_OUT/$label.config" 2>/dev/null || : >"$HS_OUT/$label.config"
   readlink -- "$HS_SHORT_TREE/current" >"$HS_OUT/$label.current"
   cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid.after"
   cp "$HS_SYSTEMCTL_LOG" "$HS_OUT/$label.manager" 2>/dev/null || : >"$HS_OUT/$label.manager"
@@ -14350,15 +14365,37 @@ DRIVER
     fail "$name/failed-poll/version" "the restored release does not answer as this version: $(cat "$root/failed-poll.health")"
   assertions=$((assertions + 1))
   check "$name/failed-poll/stderr" 0 "$(grep -c . "$root/failed-poll.err" || true)"
+  # **The file the switch back restarted that release on is the one it found** (ADR-0184): the tree phase writes this
+  # binary's key table over the machine's config, and a release one release older may not know that table — so the switch
+  # back puts the bytes it found back *before* the restart, and this arm's config is again the one the machine was staged
+  # with. `cmp` and not a fingerprint: the claim the sentence makes is about the bytes, and a restored file whose mtime
+  # moved is still a file that release starts. Read from the arm's own snapshot and not from the file at the end: arm 2 is
+  # a successful upgrade whose tree phase renders this binary's table again, which is exactly the write this pairing
+  # exists to undo, so the snapshot is the only place the restored bytes still exist.
+  cmp -s "$root/config.staged" "$root/failed-poll.config" ||
+    fail "$name/failed-poll/config" \
+      "the switch back did not put the config the machine was staged with back ($(diff "$root/config.staged" "$root/failed-poll.config" | head -20))"
+  assertions=$((assertions + 1))
+  # And the second arm's own evidence that they were put back: a tree phase handed the operator's bytes has to render
+  # them, so `changed (1 writes: …)` is that arm saying it found a config that was not its own rendering.
+  check "$name/failed-poll/config-restored-before-next-arm" 1 \
+    "$(grep -c '^deploy: tree: changed (1 writes: ' "$root/upgrade.out" || true)"
+  grep -qF "$deploy_config_path was put back to the bytes this run found" "$root/failed-poll.out" ||
+    fail "$name/failed-poll/config-sentence" \
+      "the ending does not say the config went back with the release: $(grep '^deploy: health:' "$root/failed-poll.out")"
+  assertions=$((assertions + 1))
 
   # ---- 2. the upgrade --------------------------------------------------------------------------------
   check "$name/upgrade/exit" 0 "$(cat "$root/upgrade.status")"
   check "$name/upgrade/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/upgrade.out")"
   check "$name/upgrade/phases" "build preflight images smoke drain tree release switch restart health prune" \
     "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/upgrade.out" | tr '\n' ' ' | sed 's/ $//')"
-  # The tree phase found every file the first arm wrote, so this arm restarts and switches and writes no file: `release`
-  # is the one phase that says so in its own words, and it is what makes the manager's log below one line.
-  check "$name/upgrade/tree" 1 "$(grep -c "^deploy: tree: ok (" "$root/upgrade.out" || true)"
+  # The one file this arm writes is the config: the first arm's switch back put the operator's own bytes back over the
+  # rendering the tree phase had written (the `cmp` above), so this arm is handed a file that differs from its own and
+  # renders it again. Every directory, the key store, the unit and the release's bytes are the first arm's, which is why
+  # the count is one; `release` is the phase that says the candidate's bytes are already there, and a unit that did not
+  # change is what keeps the manager's log below one line.
+  check "$name/upgrade/tree" 1 "$(grep -c "^deploy: tree: changed (1 writes: " "$root/upgrade.out" || true)"
   check "$name/upgrade/release" 1 \
     "$(grep -c "^deploy: release: ok (releases/$tag/holosmith already holds these bytes)$" "$root/upgrade.out" || true)"
   check "$name/upgrade/switch" 1 "$(grep -c "^deploy: switch: changed (current -> releases/$tag)$" "$root/upgrade.out" || true)"
@@ -14484,6 +14521,101 @@ DRIVER
 
   docker kill "$container" >/dev/null 2>&1 || true
   unset HS_SHIM_LOG HS_SHIM_STATE
+  rm -rf "$root"
+}
+
+# The config a **switch back** hands the previous release, refused before the machine is touched.
+#
+# A promotion's revert arm restarts the release it replaced (ADR-0184), and the config walk refuses a key it does not
+# know — deliberately, so a name an older machine still carries is an answer rather than a silent default. A file the
+# release `current` names cannot load is therefore a revert arm that cannot come up, and the guarantee is two cases:
+# **this one** is the refusal, which a machine without a daemon can measure, and `case_deploy_upgrade`'s first arm is
+# the other half — the tree phase's own rendering put back before that release is restarted.
+#
+# The machine is the deploy cases' own, minus its container: `--role hub` is asked no Docker and no git question, so a
+# tree under `target/` is a machine whose preflight passes and nothing here needs a daemon. The **previous release** is a
+# stand-in, because a case has one build and a promotion replaces another: all a stand-in has to be is a release whose
+# key table differs, and its answer is the words this build's walker gives a file naming a removed key —
+# `config.toml:1:1: agent_image: unknown key` and `1 problem in config.toml`, which is `config`'s own
+# `a_removed_key_is_refused_by_the_unknown_key_sentence`. `<root>/accepts` is the second arm: the same release answering
+# a load, so "the question was asked" is measured against a run that goes on rather than against a wall that refuses
+# everything.
+case_deploy_switch_back() {
+  local name=case_deploy_switch_back root="$repo_root/target/verify-deploy-switch-back-$$"
+  local tree config live argv status line line_needle before after
+  tree="$root/tree"
+  config="$root/config.toml"
+  live="$tree/releases/old"
+  argv="$root/live.argv"
+  rm -rf "$root"
+  mkdir -p "$live" "$tree/data"
+  # The fixture config, with this machine's two roots under the tree rather than the account's own: `min_free_gb` is 1 and
+  # the disk question is this host's, which is what a machine's own preflight asks and is never a refusal here.
+  deploy_config "$config" 28471 "unix:///var/run/docker.sock" "${HOLOSMITH_TEST_IMAGE:-pi-agent:local}" hub
+  deploy_config_roots "$config" "$tree/data"
+  cat >"$live/holosmith" <<SHIM
+#!/bin/sh
+# The previous release, as this case's one fact about it: a key table without the name the config carries. Its answer is
+# the walker's own sentence for that, and the accepts marker file is the other arm — the same release loading what it
+# knows. (No backticks in this heredoc: it is unquoted, so one would be a command substitution.)
+printf '%s %s\n' "\$0" "\$*" >>"$argv"
+if [ -f "$root/accepts" ]; then
+  printf 'config valid: %s\n' "$config"
+  exit 0
+fi
+printf '%s:1:1: agent_image: unknown key\n1 problem in %s\n' "$config" "$config" >&2
+exit 1
+SHIM
+  chmod 0755 "$live/holosmith"
+  ln -s releases/old "$tree/current"
+  : >"$argv"
+
+  # ---- 1. the file the running release cannot load is refused, and the machine is not touched ---------
+  before="$(deploy_fingerprint "$config" "$tree/current" "$live/holosmith")"
+  status=0
+  "$repo_root/scripts/deploy.sh" --root "$tree" --config "$config" --binary "$artifact" --no-build --role hub \
+    >"$root/refused.out" 2>&1 || status=$?
+  check "$name/refused/exit" 1 "$status"
+  check "$name/refused/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/refused.out")"
+  # The phases up to the refusal and nothing after it: the question is the preflight's, so no image is built, no candidate
+  # is smoke-run, no session is drained and no file is written.
+  check "$name/refused/phases" "build preflight" \
+    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/refused.out" | tr '\n' ' ' | sed 's/ $//')"
+  line="$(grep '^deploy: preflight: failed' "$root/refused.out" || true)"
+  # The sentence names both sides — the release `current` names cannot load the file and the one this run installs does —
+  # the file, the key, and that nothing was touched. The key is quoted from the child's own problem line.
+  for line_needle in 'releases/old cannot load' "$config" 'agent_image: unknown key' "$artifact" \
+    'nothing was drained, nothing was written and nothing was switched'; do
+    case "$line" in
+      *"$line_needle"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/refused/sentence" "the refusal does not carry '$line_needle': $line" ;;
+    esac
+  done
+  # The release `current` names is the one asked, with the binary systemd would start: `config validate` loads the file
+  # and nothing else, so no port, no disk and no daemon can refuse a promotion through this line. Once, and no more.
+  check "$name/refused/argv" "$tree/current/holosmith config validate --config $config" "$(cat "$argv")"
+  # Nothing was written: the config, the link and the release's bytes are what they were, no release directory appeared
+  # beside `old`, and the tree phase that would keep a copy of the config never ran.
+  after="$(deploy_fingerprint "$config" "$tree/current" "$live/holosmith")"
+  [ "$before" = "$after" ] ||
+    fail "$name/refused/written" "the refusal changed the machine: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -20)"
+  assertions=$((assertions + 1))
+  check "$name/refused/releases" "old" "$(ls "$tree/releases" | tr '\n' ' ' | sed 's/ $//')"
+  check "$name/refused/staging" 0 "$(find "$tree" -maxdepth 1 -name '.deploy-*' | wc -l | tr -d ' ')"
+
+  # ---- 2. the same machine, the release loading the file: a measurement and not a wall -----------------
+  : >"$root/accepts"
+  : >"$argv"
+  status=0
+  "$repo_root/scripts/deploy.sh" --root "$tree" --config "$config" --binary "$artifact" --no-build --role hub --dry-run \
+    >"$root/accepted.out" 2>&1 || status=$?
+  check "$name/accepted/exit" 0 "$status"
+  grep -qE '^deploy: preflight: ok \([0-9]+ findings: ' "$root/accepted.out" ||
+    fail "$name/accepted/preflight" "the plan's preflight is not a pass with a tally: $(grep '^deploy: preflight:' "$root/accepted.out")"
+  assertions=$((assertions + 1))
+  check "$name/accepted/plan" "deploy: plan: nothing was written" "$(tail -1 "$root/accepted.out")"
+  check "$name/accepted/argv" "$tree/current/holosmith config validate --config $config" "$(cat "$argv")"
+
   rm -rf "$root"
 }
 

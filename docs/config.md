@@ -307,6 +307,22 @@ still carries finds the answer.
 | `preview_upstream_port` | Nothing: the port it named was the one the deleted listener dialled inside a session's container. The container is no longer told a port (`HS_PREVIEW_PORT` is gone with it), so an agent's dev server binds whatever it would bind without Holosmith (ADR-0151). |
 | `agent_image` | The same value under the name `base_image`: the image Holosmith owns and projects extend, defaulting to `holosmith-base:<version>`, which is what a deploy's images phase builds and what a session runs when its project has no recipe (ADR-0117, ADR-0123). A project that needs more writes `<project root>/docker/Dockerfile` instead, and its sessions run `hs-<project>:<digest>` (ADR-0126). |
 
+**A removed name is deleted rather than renamed, and the order is part of it.** Each release refuses the other's
+spelling, so no file that names either one loads in both: renaming a key before promoting writes a file the **running**
+release can no longer start, and leaving the old name in writes one the new release refuses. What a promotion needs is a
+file **both** releases load, so take the gone name out and leave the new one out too — each release then applies its own
+default, the promotion's tree phase writes the new release's whole table afterwards, and the value is written back once
+the machine serves the release that knows the name.
+
+A promotion asks the question **before** the machine is touched: an upgrade has the release `current` names load the file
+with its own binary (`config validate`) at the preflight, and refuses there — naming that release, the release this run
+installs, the file and the key — before the smoke run, the drain and the first write. And if a promotion fails after the
+tree phase, `scripts/deploy.sh` puts the file it found back before it restarts the release it switches back to, so a
+revert never starts a release on a file a newer release rendered (ADR-0184). Two endings that order does not cover: a
+restart the manager itself refuses stops the run with `current` and this file both the candidate's — a pair that agrees,
+and the journal names why — and a `serve` started by hand on a file its own release refuses is a boot that fails rather
+than a deploy, because the walk is fatal in every command that loads a config.
+
 ## Where the reasons are
 
 The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed config, defaults < file < CLI), ADR-0010

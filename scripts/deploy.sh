@@ -57,6 +57,14 @@
 # leaves what is already there — a live release is never reseeded, and the config is written only where the renderer's
 # own output differs — and a **rollback** writes its log line and one symlink, nothing else.
 #
+# **The config is the live release's, and a switch back hands that release the file it found** (ADR-0184). The tree phase
+# writes this binary's whole key table over the machine's file, and the walk refuses a key a release does not know — so a
+# release that has added or removed a key refuses the other release's spelling of it. An **upgrade** therefore asks the
+# release `current` names, with its own binary, whether it can load the file as it stands, and refuses at the preflight —
+# naming both releases and the key, before a smoke run, a drain or a write — when it cannot; and a run that ends with
+# `current` still naming the release it found puts the bytes it found back before that release is restarted, so its
+# ending says so. `docs/config.md`'s "Keys that are gone" is the order an operator is meant to follow.
+#
 # It never escalates: no `sudo`, no account to create, nothing outside the root, the config, the unit and the log.
 # A command that needs root is printed for you to run.
 #
@@ -143,9 +151,15 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # machine keeps refusing new work until it is restarted, and a refusal that left that unsaid would read as "nothing
 # happened" on a machine where the turns have already been stopped. It is appended by the two helpers rather than
 # written at thirty call sites, so a phase added later cannot forget it.
+#
+# The same two helpers give back the **config file** a run that ends without the candidate live has replaced
+# (`restore_config`, ADR-0184), and say so with `config_clause`: a run that stops after the tree phase and before the
+# switch leaves a machine whose live release is handed a file this binary rendered, and that release may not know the
+# key table this one writes.
 refuse() {
   local said
-  said="$1$(draining_clause)"
+  restore_config
+  said="$1$(draining_clause)$(config_clause)"
   printf 'deploy.sh: %s\n' "$said" >&2
   # A refusal is an ending like any other: the report a caller polls says `refused` and carries this sentence, because a
   # file still reading `running` is the one lie this report can hold (a killed run is the other, and it has no better
@@ -160,6 +174,47 @@ draining_clause() {
   if [ "${drained:-0}" = 1 ]; then
     printf ' — this machine is draining until it is restarted (`systemctl --user restart holosmith.service`)'
   fi
+}
+
+# **The config file the switch back is handed** (ADR-0184). The tree phase writes this binary's whole key table over
+# the machine's file — that is what `config show` is — and a release that has added or removed a key refuses the other
+# release's spelling of it, so the release a switch back restarts could be handed a file it cannot load. The bytes the
+# run found are kept before that write and put back here.
+#
+# It runs wherever the run ends with `current` still naming the release it found: the switch back, and a refusal after
+# the tree phase and before the switch. A path where `current` has already moved to the candidate keeps the file this
+# run wrote, because the file and the release it is named for move together — putting the old bytes back under a live
+# candidate would be a machine whose next restart refuses its own config.
+restore_config() {
+  local detail
+  config_restore=""
+  [ "$config_before" = saved ] || return 0
+  current_is_previous || return 0
+  if install -m 0644 -- "$staging/config.toml.before" "$config" 2>"$staging/restore.err"; then
+    config_restore=restored
+  else
+    detail="$(first_line "$(cat -- "$staging/restore.err" 2>/dev/null)")"
+    config_restore="failed: ${detail:-install answered non-zero}"
+  fi
+}
+
+# Whether `current` still names the release this run found: `previous_link` is read before any phase can move it, and a
+# tree whose link an operator wrote by hand is put back byte for byte, so the comparison is the link's own text. A machine
+# with no `current` has no release to be handed the file, so there is nothing to put back — an install writes the file
+# the release it installs will run on, and no earlier release is waiting for it.
+current_is_previous() {
+  [ -n "$previous_link" ] || return 1
+  [ "$(readlink -- "$root/current" 2>/dev/null || true)" = "$previous_link" ]
+}
+
+# `restore_config`'s own words for a sentence, in the shape `draining_clause` has: appended by `refuse`, `failed` and the
+# switch back rather than written at four call sites. Empty is the ordinary run, which replaced nothing.
+config_clause() {
+  case "$config_restore" in
+    restored) printf ' — %s was put back to the bytes this run found, so the release `current` names is handed the file it was serving' "$config" ;;
+    failed:*) printf ' — %s could not be put back (%s), so the release `current` names is handed a file this run wrote' "$config" "${config_restore#failed: }" ;;
+    *) printf '' ;;
+  esac
 }
 
 misuse() {
@@ -225,6 +280,13 @@ release_tag=""
 previous_link=""
 previous_tag=""
 live_ok=0
+# The config file this run found, kept before the tree phase writes over it: `saved` when the bytes are in the staging
+# directory, empty when this run has replaced nothing (no file, or a rendering the file already held). Read by
+# `restore_config`, which is the switch back's own half of the same guarantee (ADR-0184).
+config_before=""
+# What `restore_config` came to — empty when there was nothing to put back, `restored`, or `failed: <sentence>` — which
+# `config_clause` is the sentence's words for.
+config_restore=""
 output=""
 value=""
 
@@ -287,7 +349,8 @@ detail() {
 # failed <phase> <sentence>: the phase's last word, and the run's end.
 failed() {
   local said
-  said="$2$(draining_clause)"
+  restore_config
+  said="$2$(draining_clause)$(config_clause)"
   say "$1" failed "$said"
   report_end failed "$said"
   exit 1
@@ -1006,6 +1069,10 @@ log="$data/deploy.log"
 # nothing is installed. It still reads the tree's own bytes — `resolve_rollback` below — because which release is live
 # and which one is behind it are facts about the tree.
 live="$(readlink -f -- "$root/current/holosmith" 2>/dev/null || true)"
+# The link `current` names **at the moment this run found the machine**, read here and nowhere else: `restore_config` asks
+# whether the machine still points at it before it puts a config file back (ADR-0184), and the switch reads this variable
+# rather than a second `readlink` of the same link. An operator's own target is kept verbatim, absolute or not.
+previous_link="$(readlink -- "$root/current" 2>/dev/null || true)"
 # Whether `$bin` holds the bytes this run installs, or the file a build is about to overwrite: `--binary` names a file
 # and `--no-build` installs the one `dist/` already holds, so both are final; a plan builds nothing; every other run
 # rebuilds `dist/`, which is the one case where the answer below can be out of date.
@@ -1117,7 +1184,6 @@ release_listing() {
 resolve_rollback() {
   local order back
   order="$(release_order)"
-  previous_link="$(readlink -- "$root/current" 2>/dev/null || true)"
   previous_tag="$(link_tag "$previous_link")"
   if [ -z "$previous_tag" ]; then
     refuse "$root/current names ${previous_link:-nothing at all}, which is not one of this tree's releases: a rollback switches \`current\` between releases/<tag> directories and has to know which one is live. Nothing was drained and nothing was switched"
@@ -1698,6 +1764,11 @@ phase_build() {
 # a fresh machine the defaults and the half are both the server's, and on a hub-configured machine both are the hub's —
 # and they differ only for a `--role` that contradicts the config, where this phase asks one extra question rather than
 # one too few.
+#
+# **The second question is the release the switch back would restart** (`switch_back_loads_config`), and it is here
+# because this is the last cheap point before the machine is touched: a refusal above costs no smoke run, no drain and no
+# write. Nothing else in the run asks it — every other phase asks the binary this run installs, and the release that is
+# replaced answers nothing until a switch back hands it the file.
 phase_preflight() {
   local status=0 tally remarks
   holosmith doctor --quick --deploy --root "$root" || status=$?
@@ -1706,11 +1777,65 @@ phase_preflight() {
   fi
   tally="$(printf '%s\n' "$output" | sed -n 's/^doctor: \([0-9][0-9]* findings: .*\)$/\1/p' | tail -1)"
   remarks="$(printf '%s\n' "$output" | sed -n 's/^doctor: deploy: remarks: //p')"
+  # **After** the doctor's answer has been read out of `output`: the second question is another child, and `run` leaves
+  # that one's output there.
+  switch_back_loads_config
   if [ -n "$remarks" ]; then
     say preflight ok "$tally; this run repairs $remarks"
   else
     say preflight ok "$tally"
   fi
+}
+
+# ---- the file the switch back restarts the release it replaced on ----------------------------------
+#
+# **A promotion's revert arm starts the release it replaced, on the file this run leaves** — and that file is the
+# candidate's own rendering, because `config_body` is `config show` of this binary's key table. The walk refuses a name it
+# does not know, deliberately, so a release that has added or removed a key refuses the other release's spelling of it:
+# `agent_image` is `unknown key` to the release that named `base_image` and the other way round (`docs/config.md`'s "Keys
+# that are gone"). A promotion that ends on a failed poll would put `current` back to a release handed a file it cannot
+# load, restart it, and leave nothing live — an ending neither arm caused, which is the window this and `restore_config`
+# close between them.
+#
+# **This half is the operator's own edit, which a copy taken at run start cannot help with**: a file already written in
+# the candidate's spelling is one the *running* release cannot load, so the switch back would restore the same broken
+# file. Asking the release `current` names — with its own binary, which is the one systemd would start — is the only
+# answer that is about the release the switch back restarts, and it is asked before the machine is touched. The verb is
+# `config validate`: it loads the file and nothing else, so a held port or a machine's disk cannot refuse a promotion
+# through it, and it is a verb of the config module's first landing rather than one this release adds (ADR-0006).
+#
+# **The other half is the run's own write** (`restore_config`): a candidate that *adds* a key would otherwise be
+# unpromotable, because the file this run writes names the added key and no file that names it loads in the release a
+# switch back restarts — refusing that would refuse every release that grows the key table. So the tree phase keeps the
+# bytes it found and the switch back puts them back. Two facts, and neither alone is the guarantee.
+#
+# A **rollback** shares none of this window and needs no second question: its own preflight above asks `$bin`, which for a
+# rollback is the release it switches to, so a file that release cannot load is already refused before the drain. An
+# **install** has nothing to switch back to and writes the file it will run on, and a **repair** writes nothing.
+switch_back_loads_config() {
+  local live_tag said
+  if [ "$mode" != upgrade ] || [ ! -f "$config" ]; then
+    return 0
+  fi
+  live_tag="$(current_release)"
+  if run "$root/current/holosmith" config validate --config "$config"; then
+    return 0
+  fi
+  said="$(first_line "$output")"
+  failed preflight "$live_tag cannot load $config ($said), and it is the release \`current\` names — the one a switch back restarts on the file this run leaves — so a revert would restart it on a file that refuses it and leave nothing live, an ending neither arm caused. The release this run installs ($bin) does load that file, so this run will not guess a file both releases can load: nothing was drained, nothing was written and nothing was switched — edit $config so both releases can load it (a key one release no longer names is left out, not renamed), and run this again"
+}
+
+# The release `current` names, as a sentence can carry it: `releases/<tag>` when the link names one of this tree's
+# releases, and the path it resolves to otherwise — an operator's own link is theirs, and a refusal has to name it.
+current_release() {
+  local tag resolved
+  tag="$(link_tag "$previous_link")"
+  if [ -n "$tag" ]; then
+    printf 'releases/%s\n' "$tag"
+    return 0
+  fi
+  resolved="$(readlink -f -- "$root/current" 2>/dev/null || true)"
+  printf '%s\n' "${resolved:-${previous_link:-$root/current}}"
 }
 
 # ---- images ---------------------------------------------------------------------------------------
@@ -1866,7 +1991,7 @@ phase_drain() {
 # while it is absent: they are the operator's own directories, already there on a machine that has a session, and their
 # modes are not this run's to change.
 phase_tree() {
-  local wrote=0 body unit_body config_dir unit_dir unit keys
+  local wrote=0 body unit_body config_dir unit_dir unit keys differs
 
   resolve_half tree
   config_value role tree
@@ -1906,7 +2031,20 @@ phase_tree() {
   # `scripts/deploy/config.toml.in`, and what it produced is checked against `config show` below.
   body="$(config_body "$machine_role")" ||
     failed tree "the config could not be rendered: the child that refused is in the log, and a config this run wrote and could not check is a step that failed rather than one that changed something"
+  differs=0
   if cfg_differs "$body" "$config"; then
+    differs=1
+  fi
+  # **The bytes this phase is about to replace**, kept before it writes and only when it writes both something — the file
+  # is `config show`'s rendering of *this* binary's key table, and a release that has added or removed a key refuses the
+  # other release's spelling of it. The copy is what `restore_config` puts back when the run ends with `current` still
+  # naming the release it found, so a switch back restarts that release on the file it was serving (ADR-0184).
+  if [ "$differs" = 1 ] && [ "$dry_run" = 0 ] && [ -f "$config" ]; then
+    install -m 0600 -- "$config" "$staging/config.toml.before" ||
+      refuse "$config cannot be copied into $staging: the switch back restarts the release this file was serving on, and a run that could not keep those bytes would hand that release a file written by another one"
+    config_before=saved
+  fi
+  if [ "$differs" = 1 ]; then
     wrote=$((wrote + 1))
     detail "install -m 0644 <staged> $config"
     if [ "$dry_run" = 0 ]; then
@@ -2135,12 +2273,13 @@ write_digest() {
 #
 # **The link this run found is kept, verbatim**, and its tag beside it: the failure path below puts exactly that target
 # back after a candidate that never answered, and a rollback's `--to` is judged against the tag. Verbatim because an
-# operator's link is theirs — replacing an absolute target with a relative one would be a change nobody asked for.
+# operator's link is theirs — replacing an absolute target with a relative one would be a change nobody asked for. It was
+# read before the run's first phase (`previous_link`), so this phase reads the variable rather than the link again: no
+# phase moves `current` but this one and the switch back, and both of those are below it.
 phase_switch() {
   local link
   [ -n "$release_tag" ] || failed switch "the release phase named no tag, so there is nothing to point \`current\` at: a switch is one release directory's name, read from the release this run wrote"
-  link="$(readlink -- "$root/current" 2>/dev/null || true)"
-  previous_link="$link"
+  link="$previous_link"
   previous_tag="$(link_tag "$link")"
   if [ "$link" = "releases/$release_tag" ]; then
     say switch ok "current -> releases/$release_tag"
@@ -2362,11 +2501,15 @@ phase_health() {
   upgrade_switch_back "$said"
 }
 
-# The upgrade's failure ending: `current` back to the link read before the switch, the manager restarted, one more poll.
+# The upgrade's failure ending: `current` back to the link read before the switch, the config file back to the bytes
+# the tree phase found, the manager restarted, one more poll.
 #
 # The switch back is `release::restore`'s — the captured target, verbatim, staged beside the link and renamed onto it —
 # so a machine whose candidate never answered ends where it started, and a link an operator wrote by hand is put back
-# byte for byte. Nothing here is a second guess: after this poll the run ends wherever the tree is.
+# byte for byte. **The config file goes back with it** (`restore_config`, ADR-0184): the tree phase wrote this binary's
+# key table over the machine's file, and the release being restarted here may not know that table, so it is handed the
+# file it was serving rather than one a newer release rendered. Nothing here is a second guess: after this poll the run
+# ends wherever the tree is.
 upgrade_switch_back() {
   local said="$1" restart_said="" answered=0 second sentence
   if [ -z "$previous_link" ]; then
@@ -2375,6 +2518,7 @@ upgrade_switch_back() {
   if ! point_current "$previous_link"; then
     failed health "no process of the new release answered /api/health within $restart_window ($said), and \`current\` could not be put back to $previous_link: this machine names the release that did not answer, and the log is $log"
   fi
+  restore_config
   since="$(date +%s)"
   if run systemctl --user restart holosmith.service; then
     drained=0
@@ -2386,11 +2530,11 @@ upgrade_switch_back() {
     second="$(first_line "$output")"
   fi
   if [ "$answered" = 1 ]; then
-    sentence="no process of the new release answered /api/health within $restart_window ($said), so \`current\` was put back to $previous_link and the manager restarted it: $second — the candidate is not live, and nothing was guessed a second time"
+    sentence="no process of the new release answered /api/health within $restart_window ($said), so \`current\` was put back to $previous_link and the manager restarted it: $second — the candidate is not live, and nothing was guessed a second time$(config_clause)"
   elif [ -n "$restart_said" ]; then
-    sentence="no process of the new release answered /api/health within $restart_window ($said), \`current\` was put back to $previous_link and the restart itself was refused ($restart_said): nothing is confirmed live, \`systemctl --user status holosmith.service\` says what the user manager makes of the unit and \`journalctl --user -u holosmith.service\` says what it printed$(draining_clause)"
+    sentence="no process of the new release answered /api/health within $restart_window ($said), \`current\` was put back to $previous_link and the restart itself was refused ($restart_said): nothing is confirmed live, \`systemctl --user status holosmith.service\` says what the user manager makes of the unit and \`journalctl --user -u holosmith.service\` says what it printed$(draining_clause)$(config_clause)"
   else
-    sentence="no process of the new release answered /api/health within $restart_window ($said), and neither did $previous_link after \`current\` was put back to it and the manager restarted it: nothing is confirmed live, \`systemctl --user status holosmith.service\` says what the user manager makes of the unit and \`journalctl --user -u holosmith.service\` says what it printed"
+    sentence="no process of the new release answered /api/health within $restart_window ($said), and neither did $previous_link after \`current\` was put back to it and the manager restarted it: nothing is confirmed live, \`systemctl --user status holosmith.service\` says what the user manager makes of the unit and \`journalctl --user -u holosmith.service\` says what it printed$(config_clause)"
   fi
   # The ending is a phase line **and** the report's, through the same sentence: this path leaves the shell with its own
   # `exit` rather than through `failed`, and a report left at the seed would tell a caller polling `--report` that the

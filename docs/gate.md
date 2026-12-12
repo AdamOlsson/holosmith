@@ -224,7 +224,7 @@ with the replay command the class's actor can actually run, the tree's for a `sa
 `daemon` or `network` one
 tier — a host's sentence, or the one command with what running it does (ADR-0175, ADR-0177).
 
-## The serve phase: one booted artifact, 97 cases
+## The serve phase: one booted artifact, 98 cases
 
 The phase boots the shipped musl artifact on a random port with a temp config (`owner`, `max_live_sessions = 1`,
 `backend = "stub"`, `idle_stop_min = 1`) and a temp data root, runs `serve_cases` in order, and
@@ -245,7 +245,7 @@ passed, so the log names the check behind every verdict.
 | doctor and disk | 5 | 22 s | `--quick`, the tool-key and `linear` findings, `--full`, the disk floor and the disk quota |
 | images and builds | 9 | ~316 s | the two product images and this repository's own project image, each pinned fetch — the musl cross toolchain's and the base recipe's own npm install — classified as exit 4 rather than as a broken recipe, and the npm install a registry rejects still exit 1, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent — and that create's failed build classified on the row, so a registry that did not answer ends the run `UNREACHABLE` and a pin the registry does not have still fails the case — a build in the session's shape on a fixture project, the verb's own `docker run`, and the smoke run — `scripts/smoke.sh` — whose five arms include three synthetic session logs through its own `judge` and its recipe compared with the base image's |
 | promotion and release | 2 | 22 s | the release tree's order and report, and a promotion pressed from the app: the route pair, the report it polls, the restart it survives, a refused press whose report carries the class, the case and the replay command, and a hub answering a press as a hub |
-| deploy and service | 11 | 37 s | the script's whole lifecycle, one case per mode — install (a machine of its own in a container, the unit booted by a `systemctl` stand-in), repair (nothing written, a fingerprint identical), upgrade (a candidate that never answers, then a real promotion, then a prune), rollback (the tree's own order and four refusals that write nothing), the three plans diffed byte for byte, the gate as a phase in front of the promotion, and the five-file `--ssh` copy — then the root refusal, `status`, `logs` and `uninstall` |
+| deploy and service | 12 | ~37 s | the script's whole lifecycle, one case per mode — install (a machine of its own in a container, the unit booted by a `systemctl` stand-in), repair (nothing written, a fingerprint identical), upgrade (a candidate that never answers, then a real promotion, then a prune), rollback (the tree's own order and four refusals that write nothing), the three plans diffed byte for byte, the gate as a phase in front of the promotion, the file a switch back would restart the previous release on refused at the preflight, and the five-file `--ssh` copy — then the root refusal, `status`, `logs` and `uninstall` |
 
 A `~` on a group's cost is a group whose case count moved since the run the figures were taken from, and whose spend
 no later run has re-measured: ADR-0144 added the terminal cases, ADR-0147 removed the transcript's, and the counts
@@ -313,11 +313,11 @@ phase holds is said once, in the heading above the group table, and is not resta
 | Needs | Which cases |
 | --- | --- |
 | nothing beyond the artifact | the boot, guard, event-log, session-lifecycle, git and deploy cases — this is the cheap majority |
-| a Docker daemon | the container, isolation, image and build cases, the session's terminal with a pane on it, five of the seven deploy cases in their container, and `case_docker_preflight` |
+| a Docker daemon | the container, isolation, image and build cases, the session's terminal with a pane on it, five of the eight deploy cases in their container, and `case_docker_preflight` |
 | `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the mount and reconcile cases, the two terminal cases (which build a stand-in `pi` over it), and the five deploy cases that boot a machine in a container |
 | python3 | the cases that read a database or speak a socket by hand, `case_terminal_pane` (the pane's WebSocket), and `case_web_update` (it needs `free_port`) |
 | a network for one pinned base | the two product images and the project image: a host that cannot fetch is red here, not quiet |
-| a path short enough for `AF_UNIX` | `case_web_update`, whose drain socket is under the checkout, and `case_deploy_ssh` and `case_deploy_with_gate`, whose own sockets are under `$WORK`: each prints `SKIP … the socket path is <n> bytes and AF_UNIX caps one at 107` rather than failing. The five other deploy cases bind inside a container, where the tree is mounted a second time at a short path (`deploy_short_tree`) |
+| a path short enough for `AF_UNIX` | `case_web_update`, whose drain socket is under the checkout, and `case_deploy_ssh` and `case_deploy_with_gate`, whose own sockets are under `$WORK`: each prints `SKIP … the socket path is <n> bytes and AF_UNIX caps one at 107` rather than failing. The five deploy cases that boot a machine bind inside a container, where the tree is mounted a second time at a short path (`deploy_short_tree`), and `case_deploy_switch_back` binds no socket at all |
 
 ## Four traps, in the order they bite
 
@@ -329,7 +329,7 @@ phase holds is said once, in the heading above the group table, and is not resta
 2. **The build phase is red on a dirty tree** — by design: the artifact's `git_tag` must be this tree's, and a
    `-dirty` describe is not.
 3. **The deploy cases want a container, not a daemon-facing boot.** A run's unit has to be the one the account's user
-   manager loads, which needs a `/etc/passwd` whose home is inside a scratch tree, so five of the seven run the artifact
+   manager loads, which needs a `/etc/passwd` whose home is inside a scratch tree, so five of the eight run the artifact
    as a machine of its own in a container — `SKIP` on a host with no daemon or no `$HOLOSMITH_TEST_IMAGE`, and each
    `SKIP` sentence names which. Their tree must also be a path the daemon can see: theirs is under `target/`, never a
    `mktemp -d` under a tmpfs `/tmp`, which the daemon turns into an empty root-owned directory.

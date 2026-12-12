@@ -19,6 +19,12 @@ it changes subject from "what a session runs" to "the image Holosmith owns and p
 recipe's, but the sentence that a recipe Holosmith reads itself is planned rather than shipped is not: the tree reads a
 project's `docker/Dockerfile` and names the image it builds.
 
+**Amended by ADR-0184:** the promotion half of "The refusal at a boot and at a promotion" below is measured now, and
+the consequence that a promotion "fails its health poll and rolls back, and the poll says the new release did not
+answer" is no longer the ending of a renamed key: a promotion asks the release it would switch back to whether it can
+load the file the run found, refuses before the drain when it cannot, and otherwise puts the file it found back before
+that release is restarted.
+
 **Supersedes ADR-0057's** toolchain label: the labels are still the read and the recipes are still embedded, but the
 set is four and the toolchain list is not one of them. **Supersedes ADR-0105's** `agent_toolchains` sentence: the fixed
 set is still fixed, and there is no configurable half beside it. **Supersedes ADR-0114's** configured `agent_image`:
