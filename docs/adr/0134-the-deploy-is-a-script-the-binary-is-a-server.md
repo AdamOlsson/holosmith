@@ -121,6 +121,12 @@ is; after that poll the run ends wherever the tree is. That is ADR-0082 D12's au
 "nothing is guessed a second time", in one function. A rollback does not switch at all: it has already moved the link
 to the release the operator asked for, and a second guess would leave them unable to say where they are.
 
+**Amended by ADR-0184:** the switch back moves the **config file** back with the link — the tree phase keeps the bytes it
+found and `restore_config` puts them back before the restart, so the release being restarted is handed the file it was
+serving — and an upgrade has the release `current` names load the machine's file at the `preflight`, refusing there
+rather than at the switch back. The four phase lists are unchanged: the question is the `preflight` phase's and the
+restore is the ending helpers'.
+
 The health fact is unchanged: an answer counts when `name` is `holosmith`, `version` is the release's **and** `uptime_s`
 is younger than the restart this run issued. That last clause is what makes the poll falsifiable, because every build
 of this program answers the same version.
