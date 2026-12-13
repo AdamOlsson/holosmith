@@ -17690,11 +17690,13 @@ case_no_cors_header() {
 #
 # What is measured, each from the reader that owns it: `role` and `version` against the endpoint's own answer,
 # `uptime` against its `uptime_s`, the six `sessions <status>` lines against the sessions list's own length (and
-# `idle` moving by one when a session is created), both `proxy` lines against the daemon's answer, and the
-# `machines` line naming — the story that will build the registry it cannot read yet.
+# `idle` moving by one when a session is created), the three `proxy` lines (egress, key, mcp) against the daemon's
+# answer in whichever of `status`'s three arms that answer leaves possible, and the `machines` line naming — the story
+# that will build the registry it cannot read yet.
 case_status() {
   local name=case_status root="$repo_root/target/verify-status-$$"
   local control status body role_word uptime listed total line proxy state id
+  local daemon_line daemon_arm daemon_sentence expected inspected cli_host config_host
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
 
   if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
@@ -17710,6 +17712,13 @@ case_status() {
   # The prefixes, so the `proxy` lines `status` prints are about this run's own three and not about a serving machine's:
   # a stub-backed boot starts none of them, and a name it never composed is the answer either way (ADR-0186).
   ensure_gate_prefixes "$WORK/config-status.toml"
+  # The daemon's own answer, asked by the binary that will print the proxy lines: `doctor --quick`'s `docker:` line is
+  # `preflight::daemon(config)`'s finding printed, and that is the identical function `status` asks **first** on this
+  # identical file — so what those lines must say is read here rather than guessed from a CLI. It runs before the boot
+  # below, and its exit code is deliberately not read: `ports`, `perms` and `release` are findings about a machine this
+  # case is not, and a failure there is no fact about a proxy line.
+  "$artifact" doctor --quick --config "$WORK/config-status.toml" --root "$root" \
+    >"$WORK/$name.doctor.out" 2>"$WORK/$name.doctor.err" || true
   serve_err="$WORK/serve-status.err"
   "$artifact" serve --config "$WORK/config-status.toml" --data-dir "$root/data" \
     --admin-dir "$WORK/data/run" \
@@ -17754,18 +17763,77 @@ case_status() {
       fail "$name/sessions" "no \`sessions $word N\` line: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  # Every proxy's line, each the daemon's own answer.
+  # `status`'s proxy lines have **three** arms, not two (ADR-0054, `status.rs`'s `proxies`): `running`, `not running`,
+  # and `unknown: whether it is running was not measured: <the daemon's sentence>`. The third exists because
+  # `Docker::running` folds every daemon error into `false`, so a `status` that asked it alone would print `not running`
+  # for a machine nobody looked at: the daemon is asked first with `preflight::daemon` (`GET /_ping`), and only an
+  # answering daemon makes reading a container meaningful at all.
+  #
+  # Which arms are possible is that same question, and `doctor --quick` is how this shell asks it with no CLI, no
+  # python3 and no curl: a `docker: pass:` line means the daemon answered on the config's `docker_host`, so each line
+  # must be one of the two measured words; a `fail` means the question could not be put, so each line must be
+  # the `unknown:` arm **with the sentence the binary itself printed in doctor's line**, byte for byte — the strongest
+  # assertion this shell can make, and the proof that the two commands ask one question. `unknown` is matched too
+  # although `preflight::daemon` prints only `pass` and `fail` today: it is the third outcome the `Finding` type allows,
+  # and `status` makes any non-pass the unmeasured arm, so a check that grows one must not be silently misread.
+  # The `docker` CLI is not that question: it may be absent while `/_ping` answers, it may talk to a daemon
+  # `DOCKER_HOST` names rather than the config's `docker_host`, and `docker info` can refuse for a reason that is not
+  # the daemon's silence. The CLI is still how each container's state is read below, because it is the only reader of
+  # a container there is.
+  daemon_line="$(grep -m1 '^docker: ' "$WORK/$name.doctor.out" || true)"
+  case "$daemon_line" in
+    'docker: pass: '*) daemon_arm=answered ;;
+    'docker: fail: '* | 'docker: unknown: '*)
+      daemon_arm=silent
+      daemon_sentence="${daemon_line#docker: *: }"
+      ;;
+    *)
+      fail "$name/daemon" "doctor --quick printed no \`docker: <outcome>: <sentence>\` line, so the proxy lines have no expectation: $(cat "$WORK/$name.doctor.out" "$WORK/$name.doctor.err")"
+      ;;
+  esac
+  # The word must come from the daemon the question was asked of: `daemon_arm` is what the config's `docker_host`
+  # answered, while the CLI follows its own `DOCKER_HOST`, and another daemon's word is a measurement of a different
+  # machine. The default is the binary's own (`preflight::DEFAULT_DOCKER_HOST`); this case's config writes no such key.
+  cli_host="${DOCKER_HOST:-unix:///var/run/docker.sock}"
+  config_host="$(sed -n 's/^[[:space:]]*docker_host[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$WORK/config-status.toml" | sed -n '1p')"
+  config_host="${config_host:-unix:///var/run/docker.sock}"
+  # Every proxy's line, in the arm the daemon's answer allows.
   for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
-    state=""
-    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-      state="$(docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null || true)"
-    fi
-    if [ "$state" = true ]; then
-      grep -qx "proxy $proxy running" "$WORK/$name.out" ||
-        fail "$name/proxy" "$proxy is running and status does not say so: $(cat "$WORK/$name.out")"
+    line="$(grep -m1 "^proxy $proxy " "$WORK/$name.out" || true)"
+    [ -n "$line" ] || fail "$name/proxy" "status printed no \`proxy $proxy\` line: $(cat "$WORK/$name.out")"
+    if [ "$daemon_arm" = silent ]; then
+      # The question could not be put, so `unknown:` is the only honest arm and its sentence is the daemon's own —
+      # `not running` here would claim a machine somebody looked at.
+      expected="proxy $proxy unknown: whether it is running was not measured: $daemon_sentence"
+      [ "$line" = "$expected" ] ||
+        fail "$name/proxy" "the daemon did not answer, so the line must read \`$expected\`: $(cat "$WORK/$name.out")"
     else
-      grep -qx "proxy $proxy not running" "$WORK/$name.out" ||
-        fail "$name/proxy" "$proxy is not running and status does not say so: $(cat "$WORK/$name.out")"
+      # The daemon answered, so the two measured words are the honest ones and `docker inspect` is what says which.
+      # A machine whose CLI cannot read that daemon — none on `PATH`, `docker info` refused, or a `DOCKER_HOST` naming
+      # another socket than the config's `docker_host` — leaves the container's state unread here; `unknown:` is
+      # impossible over a daemon that answered, so either measured word is accepted rather than guessed at, and the
+      # case never fails on a fact it did not measure.
+      state=""
+      inspected=0
+      if [ "$cli_host" = "$config_host" ] && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        inspected=1
+        state="$(docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null || true)"
+      fi
+      if [ "$inspected" = 0 ]; then
+        case "$line" in
+          "proxy $proxy running" | "proxy $proxy not running") ;;
+          *)
+            fail "$name/proxy" "the daemon answered, so $proxy's line must be \`running\` or \`not running\`: $(cat "$WORK/$name.out")"
+            ;;
+        esac
+      elif [ "$state" = true ]; then
+        [ "$line" = "proxy $proxy running" ] ||
+          fail "$name/proxy" "$proxy is running and status does not say so: $(cat "$WORK/$name.out")"
+      else
+        [ "$line" = "proxy $proxy not running" ] ||
+          fail "$name/proxy" "$proxy is not running and status does not say so: $(cat "$WORK/$name.out")"
+      fi
     fi
     assertions=$((assertions + 1))
   done

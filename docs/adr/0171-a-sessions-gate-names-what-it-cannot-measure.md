@@ -131,9 +131,15 @@ distinction this ADR draws, and why it names cases rather than counting `SKIP` l
 Two neighbours are **not** in the list and must not be read as covered. `case_smoke` degrades with a `note` rather than
 a `SKIP`: its four daemon-free arms run and it says out loud that the real smoke run was not measured, so its `ok` line
 is a partial measurement whose own output names the missing part. `case_status` has a daemon in it and does not skip at
-all: its proxy arm asks the daemon for each proxy's state when one answers and otherwise asserts the binary printed
-`proxy <name> not running`, which is a weaker measurement of the same line rather than a missing one — so an `ok` there
-is not a claim about a daemon, and it is why this list is the cases that **skip**, not every case with `docker` in it.
+all: its proxy arm asserts whichever of `status`'s **three** arms the daemon's own answer leaves possible (ADR-0054) —
+`running` or `not running` when a daemon answers, `proxy <name> unknown: whether it is running was not measured:
+<sentence>` when the question could not be put — and which **kind** it is comes from `doctor --quick` on the case's
+own config, whose `docker:` line **is** `preflight::daemon`'s finding, the identical function `status` asks first,
+while the choice between the two measured words is `docker inspect`'s, the only reader of a container there is. So a
+session's run measures the `unknown:` arm and a host's the two measured ones, and the sentence the third arm repeats is
+the binary's own rather than this script's guess: a measurement of the same line either way rather than a missing one,
+so an `ok` there is not a claim about a daemon — and it is why this list is the cases that **skip**, not every case
+with `docker` in it.
 The phases above the serve phase are daemon-free and unchanged in a session — `fmt`, `clippy`, `web`, `test`,
 `migrations`, `quick`, `summary`, `cleanup` — and so are the two artifact phases, `build` and `embed`, which need the
 toolchain the image carries rather than a daemon.
