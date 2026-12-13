@@ -50,6 +50,12 @@ no marker; and nothing goes to stdout.
 No code in this binary knows the marker's path, runs `scripts/check-crate-set.sh`, writes a label for a project's image,
 or asks a session's start to compare anything. A session on a stale image starts.
 
+**Amended by ADR-0187:** a promotion's press asks the project's own `scripts/deploy.sh --check` — the script the press
+already runs — and refuses on its exit **3**, so the *promotion route* reaches a project's crate set through the
+project's own code. The decision stands in substance: the binary still names no marker, reads no lock, runs no check
+itself, writes no label, and compares nothing at a session's start; what it does is hand one question to a script it
+already trusts with the machine.
+
 **Rejected: nothing, stated — as the whole answer.** Stating only that the gap is a project's would have been cheap and
 wrong twice over: the pattern is one clause in a recipe the project already has and one script beside it, and this tree
 has both, so there is nothing to discover; and the sentence a project author needs — *you check this, we do not* — is
@@ -121,6 +127,10 @@ code of its own, one sentence on stderr — is what runs today and is what this 
 - **A stale image through any product path.** It is not refused there by design: nothing in the binary reads the marker,
   so the only captures are this tree's two gates (`case_gate_quick`'s arms and `case_agent_toolchain`'s `vendor/lock`
   assertion) and `tests/images.rs`'s assertion that the vendor step writes the name.
+- **Amended by ADR-0187:** a product path does refuse one now. A promotion's press runs the candidate tree's own
+  `scripts/deploy.sh --check` — the same precondition this bullet's two gates run, asked where no gate has been spawned —
+  so the press is the fourth capture, and what is unchanged is this bullet's own: the binary still reads no marker, and
+  the two gates and `tests/images.rs` are the code's measurements exactly as above.
 - **The exact sentence a stale image produces inside a session.** D4's text is cargo's, measured in this project's
   image rather than inside a session's container; a session's own build is what a project's check exists to keep from
   happening, so no case runs one.

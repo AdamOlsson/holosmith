@@ -204,6 +204,18 @@ pub const UPDATE_DISABLED: &str = "update_disabled";
 /// is the machine's fact and not the request's. One code for the one thing to change, and the message names it.
 pub const SYSTEMD_TOO_OLD: &str = "systemd_too_old";
 
+/// A promotion's candidate carries a lock the image the gate would run in never vendored (ADR-0187).
+///
+/// `409` for [`SYSTEMD_TOO_OLD`]'s reason rather than the `422` [`STALE_CANDIDATE`] carries: the request is the page's
+/// own — that commit is `master`'s — and what refuses is the pair (this candidate's lock, the image this machine has),
+/// which a host act changes: fetch the lock, rebuild this project's image from it, and the same press answers. The
+/// message is the check's, which names that act (ADR-0127).
+///
+/// This is the one refusal in the family that is a **measurement**, and it is measured through the candidate tree's own
+/// `scripts/deploy.sh --check` rather than by anything in this binary (ADR-0187): the route asks the script the gate's
+/// own first precondition, and a check that could not be made refuses nothing.
+pub const STALE_CRATE_SET: &str = "stale_crate_set";
+
 /// A changes view was refused because there is no worktree to read (spec item 12).
 ///
 /// One code for four facts — the row never recorded a worktree, the directory is gone, git no longer registers
@@ -786,6 +798,16 @@ impl ApiError {
     /// one version cannot be spelled four ways.
     pub fn systemd_too_old(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(StatusCode::CONFLICT, SYSTEMD_TOO_OLD, message)
+    }
+
+    /// What a promotion request answers when the candidate's locks are not the ones this machine's image vendored.
+    ///
+    /// The message is the candidate tree's own `scripts/deploy.sh --check`'s sentence, which names the host act: a
+    /// second wording here would be a second answer to one question, and the script is where the repair is spelled
+    /// (ADR-0187). A check that could not be made is not this refusal — [`crate::http::update`]'s route lets that press
+    /// through (ADR-0044).
+    pub fn stale_crate_set(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::CONFLICT, STALE_CRATE_SET, message)
     }
 
     /// What a promotion request answers on a machine with no candidate.

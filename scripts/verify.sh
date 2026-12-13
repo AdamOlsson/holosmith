@@ -104,8 +104,10 @@
 # whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
 # byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
 # container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
-# twenty-one runs on one machine under the work dir, the nine statuses it can answer (0 in the green arm and the other
-# eight in a table) answered by a stand-in that records its argv, its
+# thirty runs on one machine under the work dir, seven of them `scripts/deploy.sh --check`'s over a stand-in `docker`
+# of their own (the tag it inspects, the `docker run` argv, `3` with its sentence and an empty stdout, the `0`/`125`/`127`
+# endings that must not refuse, and a run's flag beside it refused with nothing written), the nine statuses it can
+# answer (0 in the green arm and the other eight in a table) answered by a stand-in that records its argv, its
 # working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
 # answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
 # runs at all, every ending's `update.json` parsed by
@@ -15260,7 +15262,7 @@ DRIVER
 # closes — and it is probed **once by the case itself**, so "the drain never ran" is a fact about the run and not about a
 # recorder that never worked.
 #
-# Twenty-one runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
+# Thirty runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
 # `<machine>/gate.exit`, so no arm can be a different gate, and its recorder logs the argv, the cwd and whether
 # `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
 # value that was there. Its body is a second file, `<machine>/gate.body`, so the arms whose subject is the *line*
@@ -15279,11 +15281,21 @@ DRIVER
 # watcher records every sample's inode and the state it parsed, so a writer that truncated the file in place would be
 # caught mid-object, and the two inodes over the run are the temporary-and-rename — the same shape `case_deploy_upgrade`
 # reads off the `current` swap.
+#
+# **Seven of the runs are not a promotion at all**, and they are the point of section 6b: `scripts/deploy.sh --check`,
+# the gate's first precondition as the question a press asks (ADR-0187), over a stand-in `docker` in a directory of its
+# own so no other arm can be answered by it. What they read is the tag the check inspects, the argv its `docker run`
+# carries, `3` in the exit-3 sentence with nothing on stdout — and, under `--verbose`, the check's own line beside it —
+# the endings that must not refuse, and the sentinel a run's flag beside `--check` must leave empty. They make no real
+# `docker run` — that is a host's measurement — and their tree is this one, whose `scripts/project-image.sh` and
+# `docker/Dockerfile` compose the tag; `--check` writes nothing, which is what lets a case about a machine under
+# `$WORK` run the tree it is part of.
 case_deploy_with_gate() {
   local name=case_deploy_with_gate root
   local machine source tree config recorder codefile bodyfile drainlog drain_socket
   local report repair_report port digest watcher arm_path seen
   local label code ending run_exit state repair repair_verb fixture_skipped
+  local expected_tag tag_digest said sentinel word
   # One record per run that reached the stand-in gate, written once here because two assertions read it: the arms above it
   # that refused before the gate (the floor's, the stale commit's) left none, and the green arm adds its own — so the
   # second assertion is this number plus one rather than a second literal to keep true.
@@ -15316,7 +15328,7 @@ case_deploy_with_gate() {
 
   # ---- the machine ---------------------------------------------------------------------------------
   rm -rf "$root"
-  mkdir -p "$machine/bin" "$machine/lowroom" "$source/scripts" "$tree/releases/old" "$tree/data/run"
+  mkdir -p "$machine/bin" "$machine/check/bin" "$machine/lowroom" "$source/scripts" "$tree/releases/old" "$tree/data/run"
   digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
   # The live release is **this artifact plus a trailer**, so the mode is `upgrade` and not `repair` (a release holding
   # exactly these bytes is what a repair is), and the file still runs and still reports this tree's tag.
@@ -16104,6 +16116,153 @@ BODY
   assert_detail rollback "$machine/rollback.json" null
   check "$name/rollback/current" "releases/old" "$(readlink "$tree/current")"
   check "$name/rollback/gate-runs" "$seen" "$(gate_runs)"
+
+  # ---- 6b. `--check`: the answer a press reads, and the nothing it writes -----------------------------
+  #
+  # The one invocation `POST /api/update` adds to a press, and the half of ADR-0187 that ships into the promotion path:
+  # the candidate tree's own `scripts/deploy.sh --check`. What the route does with the answer is `http/update.rs`'s own
+  # test and `tests/update_api.rs`'s two arms; what neither can see is the script's answers, which is what these seven
+  # arms read — the tag it asks the daemon for, the argv its `docker run` carries, `3` in the exit-3 sentence with
+  # nothing on stdout and the check's own line a detail behind `--verbose`, and the endings that must **not** refuse a
+  # press. No arm makes a real `docker run`: that is a host's measurement, and this case's machine has no daemon
+  # (ADR-0105, ADR-0106).
+  #
+  # The tree is this one — `--check` reads `scripts/project-image.sh`, `docker/Dockerfile`, `VERSION` and
+  # `scripts/check-crate-set.sh` from the tree the script is in — and it writes nothing at all, which is the sentinel in
+  # the last arm. `HOLOSMITH_VERIFY_IMAGE` arrives from `run_arm` and `HOLOSMITH_BASE_IMAGE` from here, so "both are
+  # removed before the tag is composed" is a fact about the script and not about an environment that never had them.
+  #
+  # The daemon is a stand-in in a directory of its own rather than in `$machine/bin`: that directory is every other
+  # arm's PATH, and a `docker` there would be an answer for the arms whose subject is the preflight or the images phase.
+  # It records the argv it was given whatever the mode, and answers `image inspect` from `<check>/inspect.status` and
+  # `run` from `<check>/run.status` with `<check>/run.err` on its stderr — one stand-in, every arm, never rewritten.
+  cat >"$machine/check/bin/docker" <<SHIM
+#!/bin/sh
+printf 'argv %s\n' "\$*" >>"$machine/check/argv"
+case "\$1" in
+  image) exit "\$(cat -- "$machine/check/inspect.status")" ;;
+  run)
+    cat -- "$machine/check/run.err" >&2
+    exit "\$(cat -- "$machine/check/run.status")"
+    ;;
+esac
+exit 0
+SHIM
+  chmod 0755 "$machine/check/bin/docker"
+  arm_path="$machine/check/bin:$machine/bin"
+  export HOLOSMITH_BASE_IMAGE="someone-elses-base:9"
+  # The tag the check has to inspect: `scripts/project-image.sh tag` with both variables unset, which is what the
+  # caller's `HOLOSMITH_BASE_IMAGE` would otherwise move to another digest — and `hs-holosmith:<64 hex>`, because a
+  # digest that was not composed is not the name the gate would run in.
+  expected_tag="$(env -u HOLOSMITH_VERIFY_IMAGE -u HOLOSMITH_BASE_IMAGE \
+    bash "$repo_root/scripts/project-image.sh" tag)" ||
+    fail "$name/check-crate-set/tag" "scripts/project-image.sh answered nothing, so the tag the check asks for cannot be composed here"
+  check "$name/check-crate-set/tag/project" hs-holosmith "${expected_tag%%:*}"
+  tag_digest="${expected_tag#*:}"
+  check "$name/check-crate-set/tag/digest" 64 "${#tag_digest}"
+
+  # 1. the image is not on the daemon: a pass, because the gate's wrapper builds it from this tree — so the crate set
+  #    the gate would run against is this tree's whatever the daemon holds now. The recorder is the whole of it: one
+  #    `image inspect` of that tag, and no `docker run` at all.
+  : >"$machine/check/argv"
+  printf '1\n' >"$machine/check/inspect.status"
+  printf '0\n' >"$machine/check/run.status"
+  : >"$machine/check/run.err"
+  run_arm check-absent --check
+  check "$name/check-crate-set/absent/exit" 0 "$(cat "$machine/check-absent.status")"
+  check "$name/check-crate-set/absent/inspect" "argv image inspect $expected_tag" "$(cat "$machine/check/argv")"
+  check "$name/check-crate-set/absent/stdout" "" "$(cat "$machine/check-absent.out")"
+  check "$name/check-crate-set/absent/refusal" 0 \
+    "$(grep -cE 'cannot pass its own gate|image build holosmith --force' "$machine/check-absent.err" || true)"
+
+  # 2. the image is there and its check answers 3: the refusal a press is answered with. **What the route relays is one
+  #    spelling** — the exit-3 sentence, which carries the host act and the clause that says nothing was asked of the
+  #    machine — and the check's own line about which set is stale is `detail`'s, which is to say `--verbose`'s, because
+  #    the sentence an operator reads is the one `gate_verdict` reads too (ADR-0187 D3). The empty stdout is the
+  #    measurement of `2>&1 >/dev/null`: a child printed on stdout would be in the press's answer, and a refusal on
+  #    stdout is one a caller reading only stdout would read as a pass.
+  : >"$machine/check/argv"
+  printf '0\n' >"$machine/check/inspect.status"
+  printf '3\n' >"$machine/check/run.status"
+  said="a lock the candidate tree carries is not the one the image the gate runs in vendored"
+  printf '%s\n' "$said" >"$machine/check/run.err"
+  run_arm check-stale --check
+  check "$name/check-crate-set/stale/exit" 3 "$(cat "$machine/check-stale.status")"
+  check "$name/check-crate-set/stale/stdout" "" "$(cat "$machine/check-stale.out")"
+  for word in 'this tree cannot pass its own gate on this machine' 'cargo fetch --locked' \
+    'holosmith image build holosmith --force' 'Nothing was asked of the machine'; do
+    grep -qF -- "$word" "$machine/check-stale.err" ||
+      fail "$name/check-crate-set/stale/sentence" "the refusal does not carry '$word': $(cat "$machine/check-stale.err")"
+    assertions=$((assertions + 1))
+  done
+  #    And the checker's own sentence is a detail and not a second half of the refusal: one spelling is what makes the
+  #    host act an operator acts on the same words whether the gate or the press is what said no.
+  check "$name/check-crate-set/stale/child" 0 \
+    "$(grep -cF -- "$said" "$machine/check-stale.err" || true)"
+  # And the argv the `docker run` carries, read verbatim: the mount shape the wrapper's own "can the daemon see this
+  # tree" question uses, under the tag the check composed, running that script. A dropped `--network none` or a
+  # writable mount is a red line here rather than a press that writes to the candidate tree it is asking about.
+  check "$name/check-crate-set/stale/run-argv" \
+    "argv run --rm --network none --user $(id -u):$(id -g) --volume $repo_root:$repo_root:ro --workdir $repo_root --entrypoint /bin/bash $expected_tag scripts/check-crate-set.sh" \
+    "$(grep '^argv run ' "$machine/check/argv" || true)"
+
+  # 2b. the same ending with `--verbose`: the checker's own sentence — which marker named which lock — is on stderr
+  #     beside the refusal, which is the whole of what "the child's sentence reaches a reader" claims here. It is the
+  #     log's line and not the page's, and that is the distinction this pair of arms measures.
+  : >"$machine/check/argv"
+  run_arm check-stale-verbose --check --verbose
+  check "$name/check-crate-set/stale-verbose/exit" 3 "$(cat "$machine/check-stale-verbose.status")"
+  check "$name/check-crate-set/stale-verbose/stdout" "" "$(cat "$machine/check-stale-verbose.out")"
+  check "$name/check-crate-set/stale-verbose/detail" 1 \
+    "$(grep -cF -- "$said" "$machine/check-stale-verbose.err" || true)"
+  check "$name/check-crate-set/stale-verbose/clause" 1 \
+    "$(grep -cF -- 'this tree cannot pass its own gate on this machine' "$machine/check-stale-verbose.err" || true)"
+
+  # 3. the endings that must not refuse, and the line a human reads: `0` is a matching set, and `125` and `127` are
+  #    `docker run`'s own codes for a run that itself failed and a command the image does not carry. Each answers `0`
+  #    with nothing on stdout and no refusal sentence, because a measurement nobody could make is not a stale set
+  #    (ADR-0044, ADR-0187) — and `--verbose` is what makes the difference between them a fact rather than a claim: the
+  #    "not measured" line is the two that measured nothing and not the set that matched.
+  for code in 0 125 127; do
+    : >"$machine/check/argv"
+    printf '0\n' >"$machine/check/inspect.status"
+    printf '%s\n' "$code" >"$machine/check/run.status"
+    printf 'docker: the check answers %s\n' "$code" >"$machine/check/run.err"
+    run_arm "check-ending-$code" --check --verbose
+    check "$name/check-crate-set/ending-$code/exit" 0 "$(cat "$machine/check-ending-$code.status")"
+    check "$name/check-crate-set/ending-$code/stdout" "" "$(cat "$machine/check-ending-$code.out")"
+    check "$name/check-crate-set/ending-$code/refusal" 0 \
+      "$(grep -cF 'cannot pass its own gate' "$machine/check-ending-$code.err" || true)"
+    if [ "$code" = 0 ]; then
+      check "$name/check-crate-set/ending-$code/measured" 0 \
+        "$(grep -cF 'was not measured' "$machine/check-ending-$code.err" || true)"
+    else
+      check "$name/check-crate-set/ending-$code/measured" 1 \
+        "$(grep -cF 'was not measured' "$machine/check-ending-$code.err" || true)"
+    fi
+  done
+
+  # 4. a run's flag beside it: `--check` is the whole invocation, so `--root` is this script's own misuse with a 2 —
+  #    and nothing is written, which is the sentinel's measurement and the whole of "a question is not a run": no data
+  #    root, no `deploy.log`, and no report even though `--report` is in the argv, because a run that never seeded one
+  #    has no report to write. The recorder is empty too: a misuse is answered before the daemon is asked anything.
+  sentinel="$machine/check/sentinel"
+  mkdir -p "$sentinel"
+  : >"$machine/check/argv"
+  run_arm check-misuse --check --root "$sentinel" --report "$machine/check/update.json"
+  check "$name/check-crate-set/misuse/exit" 2 "$(cat "$machine/check-misuse.status")"
+  check "$name/check-crate-set/misuse/stdout" "" "$(cat "$machine/check-misuse.out")"
+  grep -qF -- '--check answers one question about the tree this script is in and exits before a run exists' \
+    "$machine/check-misuse.err" ||
+    fail "$name/check-crate-set/misuse/sentence" "the misuse is not the script's: $(head -1 "$machine/check-misuse.err")"
+  assertions=$((assertions + 1))
+  check "$name/check-crate-set/misuse/daemon" "" "$(cat "$machine/check/argv")"
+  check "$name/check-crate-set/misuse/written" "" "$(find "$sentinel" -mindepth 1 | head -5)"
+  [ ! -e "$machine/check/update.json" ] ||
+    fail "$name/check-crate-set/misuse/report" "a --check wrote the report it was given: $machine/check/update.json"
+  assertions=$((assertions + 1))
+  unset HOLOSMITH_BASE_IMAGE
+  arm_path="$machine/bin"
 
   # ---- 7. a stale `dist/` is not a repair: the mode is the bytes the run installs ------------------------
   #

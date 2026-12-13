@@ -25,7 +25,9 @@
 # clauses is how *this project* finds a stale image: both gates run it before their first phase. Nothing in the
 # `holosmith` binary knows either marker's path, invokes this file, or compares a project's lock set — a project that
 # vendors content writes its own two halves by copying these, and this is the reference implementation (ADR-0127). That
-# is why the sentences below name no project but this one, and why "the image" in them means this repository's.
+# is why the sentences below name no project but this one, and why "the image" in them means this repository's. The one
+# caller that is neither a gate nor a person is a promotion's press: it asks this tree's own `scripts/deploy.sh
+# --check`, which runs this file inside that image and refuses the press on its 3 (ADR-0187).
 #
 # Absent means "not a session": a host carries no marker because it fetches its packages, so that is a pass and not an
 # error. `HOLOSMITH_CRATE_SET` and `HOLOSMITH_WEB_LOCK` override the markers' paths, which is what makes a mismatch

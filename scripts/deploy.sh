@@ -6,7 +6,7 @@
 #                           [--role auto|server|hub|both] [--rollback [--to TAG]]
 #                           [--with-gate] [--report PATH] [--commit SHA]
 #                           [--no-drain] [--wait 10m] [--dry-run] [--verbose] [--quiet]
-#                           [--ssh USER@HOST]
+#                           [--ssh USER@HOST] [--check]
 #
 # The mode is decided by **bytes**, and no flag can force it: a run whose `current` resolves to nothing installs, one
 # whose `current` holds exactly this binary repairs, and anything else upgrades. So a run through `current/holosmith`,
@@ -99,6 +99,12 @@
 #                       `detail`, first `running` and then for the ending, in the shape `GET /api/update` answers
 #   --commit SHA        the commit the gate must find on `[update] source`'s `master`; a `master` that is another commit
 #                       is a refusal before the gate runs. Needs `--with-gate`
+#   --check             answer one question about the tree this script is in and exit: is it the crate set the image its
+#                       own gate would run in was built from? It is what `scripts/verify.sh` asks before its first
+#                       phase, asked where a gate has not been spawned yet, so a promotion's press can be answered
+#                       instead of its opening seconds (ADR-0187). 0 is a matching set and every ending that measured
+#                       nothing — no daemon, no `docker`, a tag that could not be composed — and 3 is a marker naming
+#                       another lock. It is the whole invocation: no root, no config, no log, nothing written
 #   --dry-run           print the plan and change nothing (the artifact has to be built already: a plan builds nothing)
 #   --verbose           print every child's argv and output, on stderr, as it runs
 #   --quiet             print only the phases that failed
@@ -132,6 +138,10 @@
 # judged nothing: 3 is a stale crate set and a host act, 2 is the wrapper refusing to start, and the rest are `docker
 # run`'s own. The gate's own status is in the report and in its line either way, which is where a reader who needs the
 # difference looks.
+#
+# **`--check` is not a run, and its 3 is its own.** No phase answers 3, and the one flag that is a question answers two
+# codes: 3 when a marker in the image the gate would run in names another lock, and 0 for every other ending — a
+# matching set, and a question that could not be put, which is most of them (ADR-0044, ADR-0187).
 
 set -euo pipefail
 
@@ -255,6 +265,9 @@ staging=""
 quiet=0
 verbose=0
 dry_run=0
+# Whether `--check` was given: the one flag that is a question rather than a run, answered before a root, a config or a
+# log exists.
+check=0
 build=1
 role=auto
 wait=10m
@@ -923,6 +936,11 @@ while [ $# -gt 0 ]; do
       shift
       continue
       ;;
+    --check)
+      check=1
+      shift
+      continue
+      ;;
     --no-drain)
       # The upgrade's and the rollback's own decision, and the drain phase is where it is read: a run that does not
       # drain ends the turns the restart finds.
@@ -1026,6 +1044,97 @@ if [ -n "$to_tag" ] && [ "$rollback" = 0 ]; then
 fi
 if [ "$rollback" = 1 ] && [ -n "$binary_flag" ]; then
   misuse "--binary names the artifact an install or an upgrade would install, and --rollback installs nothing: the release a rollback switches to is one the tree already holds"
+fi
+
+# ---- `--check`: the gate's first precondition, as a question -------------------------------------
+#
+# `--check` answers one question and exits: would this tree's own gate get past its first precondition on this machine,
+# or does a marker in the image the gate would run in name another lock? `POST /api/update` asks it before it starts a
+# job, so a candidate that cannot be verified here is answered on the press rather than in a run's opening seconds
+# (ADR-0187). It is `scripts/verify.sh`'s pre-phase question, asked where the gate cannot answer yet — and asked of the
+# **candidate tree's own** script, which is why it names no lock, no marker and no image of this script's own:
+#
+#   1. **the tag.** `scripts/project-image.sh tag` composes this tree's project image from this tree's recipe — no
+#      daemon, no build, and the same script `scripts/verify-in-container.sh` composes its own image with, so the two
+#      names cannot drift. `HOLOSMITH_VERIFY_IMAGE` and `HOLOSMITH_BASE_IMAGE` are removed first because the gate phase
+#      removes them before it runs the wrapper: a tag composed over a caller's base is not the tag the gate would use.
+#   2. **the image.** Absent is a pass: the wrapper builds it from this tree, so the crate set the gate would run
+#      against is this tree's, whatever the daemon holds now.
+#   3. **the check.** This tree's own `scripts/check-crate-set.sh`, in that image, with the tree mounted read-only at its
+#      own path — the mount shape the wrapper asks its own "can the daemon see this tree" question with. Under
+#      `/bin/bash`, because that script is bash and a `dash` reading it stops at `set -o pipefail` with a 2, which would
+#      read as "not measured" on every machine.
+#
+# **3 is the only refusal, and it exits 3**; everything else is 0 and the press goes on — no daemon, no `docker` CLI, a
+# tag that could not be composed, a `docker run` that itself failed, a `bin/bash` the image does not carry. A question
+# that could not be put refuses nothing (ADR-0044, ADR-0187), and a refusal here would refuse presses on machines whose
+# images are fine. One question, so `--check` is the whole invocation: a run's flag beside it would be dropped rather
+# than read, and that is a refusal rather than a silence.
+
+# The one command a `machine state` refusal names: a rebuild of this project's image from the candidate tree's own lock.
+# `--force` because the tag exists and what is stale is its vendored set (ADR-0127), and the project's own name because the
+# image a session here runs is this repository's (ADR-0126). One spelling, read three times: the exit-3 sentence quotes
+# it, `--check`'s refusal quotes that same sentence, and the report's `gate.repair.verb` carries it, so the app can draw
+# the command without parsing a sentence (ADR-0175).
+machine_state_verb() {
+  printf 'holosmith image build holosmith --force'
+}
+
+# The sentence a stale crate set owns: what it is, and the one host act that repairs it. `gate_verdict`'s exit-3 arm and
+# `--check`'s refusal both quote it, so the repair an operator reads is one spelling whether it arrives before the gate
+# is asked for or after it.
+stale_crate_set_sentence() {
+  printf "a lock the candidate tree carries — its \`Cargo.lock\` or its \`web/package-lock.json\` — is not the one the image the gate runs in vendored, which is a host act and not a broken registry: fetch that lock on a host that has one (\`cargo fetch --locked\` in the candidate tree), build the candidate tree's own image from it (\`%s\`), and run this again" "$(machine_state_verb)"
+}
+
+# The question itself: one tag, one `docker image inspect`, and at most one `docker run`. Answers 3 with the sentence on
+# stderr when a marker names another lock, and 0 for every other ending — a pass and a measurement that could not be made
+# are the same answer here, because neither is a reason to refuse a press.
+check_crate_set() {
+  local tag status=0 said
+  unset HOLOSMITH_VERIFY_IMAGE HOLOSMITH_BASE_IMAGE
+  tag="$(bash "$repo_root/scripts/project-image.sh" tag)" || status=$?
+  if [ "$status" != 0 ] || [ -z "$tag" ]; then
+    detail "this tree's project image tag could not be composed, so the crate set is not measured here"
+    return 0
+  fi
+  if ! docker image inspect "$tag" >/dev/null 2>&1; then
+    detail "$tag is not on this machine's daemon, and the gate builds it from this tree, so the crate set it would run against is this tree's"
+    return 0
+  fi
+  status=0
+  # `2>&1 >/dev/null`: the child's sentence is on its stderr, and its stdout is not one — one line per stale set, and
+  # nothing at all when the sets match.
+  said="$(docker run --rm --network none \
+    --user "$(id -u):$(id -g)" \
+    --volume "$repo_root:$repo_root:ro" \
+    --workdir "$repo_root" \
+    --entrypoint /bin/bash \
+    "$tag" scripts/check-crate-set.sh 2>&1 >/dev/null)" || status=$?
+  [ -z "$said" ] || detail "$said"
+  if [ "$status" != 3 ]; then
+    # 0 is a matching set and not a measurement that could not be made, so it is the one ending that earns no line: a
+    # human running `--check --verbose` reads "not measured" for the endings that measured nothing and nothing at all
+    # for the sets that match.
+    [ "$status" = 0 ] || detail "the crate set was not measured: $tag's scripts/check-crate-set.sh answered $status"
+    return 0
+  fi
+  printf 'deploy.sh: this tree cannot pass its own gate on this machine: %s. Nothing was asked of the machine — no gate ran, nothing was drained, switched or restarted.\n' \
+    "$(stale_crate_set_sentence)" >&2
+  return 3
+}
+
+if [ "$check" = 1 ]; then
+  for word in "${argv[@]}"; do
+    case "$word" in
+      --check | --verbose) ;;
+      *) misuse "--check answers one question about the tree this script is in and exits before a run exists, so $word cannot be given with it: run --check on its own" ;;
+    esac
+  done
+  # Its status is the answer: 0 is "nothing stale, or nothing measured" and 3 is the crate set, which `set -e` carries
+  # out as this script's own exit either way.
+  check_crate_set
+  exit "$?"
 fi
 
 # A remote run happens **here and now**, before a local path is resolved: `--config` and `--root` are the target's, so
@@ -1584,14 +1693,6 @@ gate_replay() {
   fi
 }
 
-# The one command a `machine state` refusal names: a rebuild of this project's image from the candidate tree's own lock.
-# `--force` because the tag exists and what is stale is its vendored set (ADR-0127), and the project's own name because
-# the image a session here runs is this repository's (ADR-0126). One spelling, read twice: the exit-3 sentence quotes it
-# and the report's `gate.repair.verb` carries it, so the app can draw the command without parsing a sentence (ADR-0175).
-machine_state_verb() {
-  printf 'holosmith image build holosmith --force'
-}
-
 # The wrapper's status in the three values a caller needs: the verdict's own word, the run's exit code, and the sentence
 # the report carries.
 #
@@ -1667,7 +1768,7 @@ gate_verdict() {
       gate_code=2
       report_repair_class="machine state"
       report_repair_verb="$(machine_state_verb)"
-      gate_said="the gate answered 3: a lock the candidate tree carries — its \`Cargo.lock\` or its \`web/package-lock.json\` — is not the one the image the gate runs in vendored, which is a host act and not a broken registry: fetch that lock on a host that has one (\`cargo fetch --locked\` in the candidate tree), build the candidate tree's own image from it (\`$(machine_state_verb)\`), and run this again. Nothing was asked of the machine — no smoke run, no drain, nothing switched."
+      gate_said="the gate answered 3: $(stale_crate_set_sentence). Nothing was asked of the machine — no smoke run, no drain, nothing switched."
       return 0
       ;;
     2)
