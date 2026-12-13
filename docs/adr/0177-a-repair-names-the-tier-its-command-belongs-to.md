@@ -16,7 +16,7 @@ right and its command was the host's spelling of it.
 Two facts were already in the tree and neither was written down where a reader could use them. `scripts/verify.sh
 --case <case>` is the gate's own selection — no daemon, and its last line names what it could not measure (ADR-0171,
 ADR-0173) — so the tree's spelling of the same case existed and was measured. And whether a case can be measured
-without a daemon is the **gate's** answer: it is the `command -v docker` guard each of ADR-0171 D3's 26 case bodies
+without a daemon is the **gate's** answer: it is the `command -v docker` guard each of ADR-0171 D3's case bodies
 opens with — that test, the daemon question beside it (`docker info`, or `docker version` where the case asks for the
 version) and the `SKIP` they print — which is exactly the fact `deploy.sh` was guessing at by handing every case the
 wrapper. What was missing is the one word that ties them together.
@@ -32,7 +32,7 @@ sentence `curl` and `deploy.log` read, the route relaying the file's bytes — a
 > bodies in both directions, and read by `scripts/deploy.sh` rather than kept in a list — is unchanged.
 
 `scripts/verify.sh --list` prints `<phase> <case> <tier>`: `host` for a case whose subject is a container, a session
-network, an image or a machine deployed in one, and `session` for every other case the script has. The 26 are declared
+network, an image or a machine deployed in one, and `session` for every other case the script has. They are declared
 once, in `daemon_cases` beside `serve_cases`, and `case_gate_selection` holds the declaration to the script's own bytes
 in **both** directions: a declared name whose body holds no guard is red, and so is a `serve_cases` entry whose body
 holds one and was not declared. The guard is read as one statement rather than as three words somewhere in the body:
@@ -80,7 +80,7 @@ their fields are `null` and their sentences are the same.
 
 ## What measures it
 
-- `case_gate_selection` measures `--list`'s third column against the 26 case bodies, and the declaration against them.
+- `case_gate_selection` measures `--list`'s third column against the case bodies, and the declaration against them.
 - `case_deploy_with_gate` asserts the new fields on every arm it already reads — so the `machine state`, `host fact` and
   `unattributed` objects are asserted to carry no tier and no tree command — and its two arms at different tiers are
   `FAIL case_x` (a session's case, the tree's command) and `FAIL case_daemon` (`--list`'s `host` line, the wrapper's),

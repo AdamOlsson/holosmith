@@ -1606,7 +1606,7 @@ gate_refuse() {
 #
 # **The tier is the third column of that same list** (ADR-0177, ADR-0179). `--list` prints `<phase> <case> <tier>`, and a
 # case's line says `sandbox` when its measurement needs no Docker daemon, `daemon` when its subject is one of ADR-0171
-# D3's 26, and `network` when the measurement builds an image whose pinned source has to answer — so the gate that knows
+# D3's 20, and `network` when the measurement builds an image whose pinned source has to answer — so the gate that knows
 # which case it dropped is the one that says who can pick it up, and no list of daemon-shaped
 # cases is kept here. The two words an older gate printed, `session` and `host`, are read as the same answers: a
 # candidate tree one release older is the shape a promotion meets on its first upgrade. A phase is the strongest answer

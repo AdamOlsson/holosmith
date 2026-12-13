@@ -125,17 +125,20 @@ sentence word for word, that a session's withholds `ok` however its count reads,
 `image run` in the script is `run_build`'s or a direct read carrying a `# build-status:` line (ADR-0167 D3, ADR-0171 D2,
 D4).
 
-What a session's run can **never** measure is the 26 serve-phase cases whose subject is a container, a session
+What a session's run can **never** measure is the 20 serve-phase cases whose subject is a container, a session
 network, an image, or a machine deployed in one; ADR-0171 D3 lists them by name with the guard each one skips at, and
-it says why handing a session a daemon stays refused. `--list`'s third column says the same thing one case at a time —
-`daemon` and `network` are a session's `SKIP`, three of the `network` ones on top of the daemon, because their build's
-source has to answer — which is where a refusal's reader gets it (ADR-0177, ADR-0179). The rest of the phase depends on
-what its image carries: a case
-that needs python3, `openssl`, `git` or `setsid` prints its own `SKIP` where the image has none of it — this
-repository's own project recipe installs python3 for that reason, so a session here skips these 26 and a project whose
-image carries less skips more. The same facts are also what `cargo test`'s daemon-shaped integration binaries skip
-there, so the gap is at both layers. A session's proof of the tree is therefore still `scripts/gate-quick.sh` over the
-binaries a change touched, plus the host's run of this gate.
+it says why handing a session a daemon stays refused. That number was 26 and is 20 because six cases moved down a tier
+(ADR-0188): a case whose subject is bookkeeping *around* containers — a row, a git name, a ledger's call — is
+measured by a stand-in for the `docker` CLI (five of them) or, for `case_disk_quota`, by a stub backend, the `du`
+stand-in and the two columns a launch would have written; only a case that needs a container to **run** stays here. `--list`'s
+third column says the same thing one case at a time — `daemon` and `network` are a session's `SKIP`, three of the
+`network` ones on top of the daemon, because their build's source has to answer — which is where a refusal's reader
+gets it (ADR-0177, ADR-0179). The rest of the phase depends on what its image carries: a case that needs python3,
+`openssl`, `git` or `setsid` prints its own `SKIP` where the image has none of it — this repository's own project
+recipe installs python3 for that reason, so a session here skips these 20 and a project whose image carries less skips
+more. The same facts are also what `cargo test`'s daemon-shaped integration binaries skip there, so the gap is at both
+layers. A session's proof of the tree is therefore still `scripts/gate-quick.sh` over the binaries a change touched,
+plus the host's run of this gate.
 
 ### The selected shape, and what it may never claim
 

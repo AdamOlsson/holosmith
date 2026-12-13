@@ -128,7 +128,7 @@ the work dir — an append survives a command substitution or a backgrounded cas
 `<k>` is that file's lines, so it counts this gate's own cases (a phase's own skip prints and is not counted) and not the
 `SKIP` lines `cargo test`'s daemon-shaped binaries and the build print beside them.
 Every shape exits **0** — a `SKIP` measures nothing and is never a red gate — and the `summary` phase
-(`case_gate_summary`) is what holds the sentences. The 26 cases a session's run can never measure are named, with the
+(`case_gate_summary`) is what holds the sentences. The 20 cases a session's run can never measure are named, with the
 guard each one skips at, in ADR-0171 D3, which `docs/gate.md`'s "Three shapes of run" points at. A session's proof of the
 tree is unchanged: `scripts/gate-quick.sh` over the binaries its change touched, plus the host's run.
 

@@ -1,6 +1,10 @@
 # A session's gate names what it cannot measure
 
-A run of `scripts/verify.sh` inside a session's container cannot measure the 26 serve-phase cases collected below, and
+> **Amended by ADR-0188**, which moved six of the cases D3 collects from `daemon` to `sandbox`: the counts here were
+> 26 when this ADR was written and are 20 in the tree. D3's table is where the rows lost them; ADR-0188 D2 says what
+> each sandbox arm measures instead.
+
+A run of `scripts/verify.sh` inside a session's container cannot measure the 20 serve-phase cases collected below, and
 until now its last line read `verify: <n> assertions, ok` either way, so a session's green was a green over the
 daemon-free half of the tree presented in the same words as a host's proof of the whole of it. The cases it cannot
 measure there are the ones a server-side change is most likely to break, which is what made the sentence worth fixing
@@ -95,25 +99,32 @@ The cases a session's run cannot measure, by why the daemon is in them. Each nam
 
 | Why the daemon is in it | Cases | The guard |
 | --- | --- | --- |
-| the subject is a container | `case_container_mounts`, `case_agent_launch`, `case_terminal_chunks`, `case_terminal_pane`, `case_docker_resume`, `case_delete_takes_everything`, `case_reconcile_orphans`, `case_root_refusal` | `! command -v docker \|\| ! docker info` (`case_container_mounts` and `case_root_refusal` ask the CLI first and then for an answering daemon) |
+| the subject is a container | `case_container_mounts`, `case_agent_launch`, `case_terminal_chunks`, `case_terminal_pane`, `case_docker_resume`, `case_root_refusal` | `! command -v docker \|\| ! docker info` (`case_container_mounts` and `case_root_refusal` ask the CLI first and then for an answering daemon) |
 | the subject is the isolation topology | `case_network_selftest`, `case_internet_toggle` | the same |
 | the subject is an image | `case_server_images`, `case_project_image`, `case_project_image_failure`, `case_base_image_lazy`, `case_session_build`, `case_image_run` | the same, and `! docker version` for `case_server_images`, which builds the three product images |
 | a deployed machine run in a container | `case_deploy_install`, `case_deploy_repair`, `case_deploy_upgrade`, `case_deploy_rollback`, `case_deploy_dry_run` | the same |
-| the command under test is the daemon's own | `case_stopped_expiry`, `case_disk_quota`, `case_doctor_full`, `case_uninstall` | the same |
+| the command under test is the daemon's own | *(none — ADR-0188 moved the four that were here)* | — |
 | a promotion that builds and smoke-runs | `case_web_update` | `! command -v docker \|\| ! timeout 60 docker version` |
 
-That is **26 cases**, and the count is a correction of the 23 that prompted this ADR: the three the observation did not
+That is **20 cases**, and the count is a correction of the 23 that prompted this ADR: the three the observation did not
 name are `case_container_mounts` (a fact about a real `docker run`'s mounts, whose guard asks for the CLI and then for an
 answering daemon), `case_root_refusal` (the artifact run as uid 0 in a container made from its own bytes, guarded the
 same two ways) and `case_web_update` (a promotion whose smoke run is `failed`, not skipped, when the machine has a daemon
 and the candidate does not run). The guards are the evidence and they are in the script, not in this paragraph: every
 case in `serve_cases` whose body holds a `command -v docker` / `docker info` guard that prints a `SKIP` and returns is
-one of these 26, and no other case in that list is.
+one of these 20, and no other case in that list is.
 
-**These 26 are the facts a session can never reach, on any image; the rest of the phase depends on what its image
+**The row that read "the command under test is the daemon's own" held four cases and now holds none**, and that is
+ADR-0188's doing: `case_stopped_expiry`, `case_doctor_full`, `case_uninstall` and `case_disk_quota` all moved to
+`sandbox`, because what each needed a daemon for was bookkeeping around containers — a row, a ledger's call, a report's
+line — rather than a container's own enforcement. The row's own removals are not the whole story: ADR-0188 also moved
+`case_delete_takes_everything` and `case_reconcile_orphans` out of **"the subject is a container"**, which is where this
+table had them, so the six movers came from two rows and the container row is six names long now rather than eight.
+
+**These 20 are the facts a session can never reach, on any image; the rest of the phase depends on what its image
 carries.** A case that needs python3, `openssl`, `git` or `setsid` — or a socket path short enough for `AF_UNIX` — prints
 its own `SKIP` when the image has none of it. This repository's own project recipe installs python3 for that reason
-(`docker/Dockerfile`, and the comment beside the package says so), so a session here skips these 26; a project whose
+(`docker/Dockerfile`, and the comment beside the package says so), so a session here skips these 20; a project whose
 image carries less skips more, and every one of those is a case the image could be given a tool for — which is the
 distinction this ADR draws, and why it names cases rather than counting `SKIP` lines.
 
@@ -129,10 +140,10 @@ toolchain the image carries rather than a daemon.
 
 **What a session's green therefore does not cover:** every fact whose subject is a container, a session network, an
 image or a machine deployed in one — the launch line, the pty and the terminal's recorded bytes, the resume, the
-orphan sweep, the isolation probe, the internet toggle, the three product images and a project's own, the session's
-build shape, `image run`, the five deploy modes, `doctor --full`, `uninstall`, disk quota, stopped expiry, and a
-promotion. The same facts are also the ones `cargo test`'s daemon-shaped integration binaries skip in a session, so the
-gap is at both layers and a green session run does not narrow it.
+isolation probe, the internet toggle, the three product images and a project's own, the session's
+build shape, `image run`, the five deploy modes, and a promotion. The same facts are also the ones `cargo test`'s
+daemon-shaped integration binaries skip in a session, so the gap is at both layers and a green session run does not
+narrow it.
 
 ## D4 — The line is measured by a phase, not by prose
 

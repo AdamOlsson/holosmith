@@ -10,7 +10,7 @@ stays the one *red* line it quotes.
 The one ending that stayed a number is the one where the gate says it measured nothing: `gate.skips`, and the clause the
 phase line and a refusal's sentence carry, `, 1 SKIP (a line the gate measured nothing for)`. `phase_gate`'s loop already
 reads every line the gate prints — `SKIP ` increments a count, `FAIL ` is kept verbatim, everything else is dropped — so
-which case skipped, and why, is a fact that loop held and threw away. A session's gate skips these 26 by design (ADR-0171
+which case skipped, and why, is a fact that loop held and threw away. A session's gate skips these 20 by design (ADR-0171
 D3), and a project whose image carries less skips more, so a refusal read on a phone could say only how many.
 
 ## D1 — The lines are quoted beside the count, and the count stays
