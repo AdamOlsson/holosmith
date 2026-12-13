@@ -321,9 +321,9 @@ impl DockerBackend {
     /// The create asks this **before** the session row exists, so it cannot go through [`Self::worktree`]:
     /// the repository is named by the projects root and the project alone. It is a host read like every
     /// other in this backend, and [`crate::worktree::refuse`] is where the mount rules are. The recipe's is the
-    /// second half: `<project root>/docker/Dockerfile` decides the image ([`crate::projectimage::resolve`]), and a
-    /// create that would fail at the container step is refused here, in one sentence naming the path, rather than
-    /// by a `docker run` three steps later.
+    /// second half: the recipe the project's own `holosmith.toml` names (`docker/Dockerfile` by default) decides the
+    /// image ([`crate::projectimage::resolve`]), and a create that would fail at the container step is refused here, in
+    /// one sentence naming the path, rather than by a `docker run` three steps later.
     pub fn refuse_project(&self, project: &str) -> Result<(), Refusal> {
         let repository = repository_of(&self.settings.projects_root, project);
         refuse(&repository)?;
@@ -1480,10 +1480,16 @@ mod tests {
                 "the instructions do not tell the agent about {fact}: {written}"
             );
         }
-        // The three recipe facts, asserted the same way: where a tool belongs, the argument that keeps an agent from
-        // guessing at a tag it cannot read, and the one session in which a merged recipe takes effect. A rewrite that
-        // dropped one would leave an agent on an image it cannot extend.
-        for fact in ["docker/Dockerfile", "HOLOSMITH_BASE_IMAGE", "new session"] {
+        // The four recipe facts, asserted the same way: where a tool belongs, the project's own file that names that
+        // path, the argument that keeps an agent from guessing at a tag it cannot read, and the one session in which a
+        // merged recipe takes effect. A rewrite that dropped one would leave an agent on an image it cannot extend, or
+        // editing a recipe the project does not build.
+        for fact in [
+            "docker/Dockerfile",
+            "holosmith.toml",
+            "HOLOSMITH_BASE_IMAGE",
+            "new session",
+        ] {
             assert!(
                 written.contains(fact),
                 "the instructions do not tell the agent the recipe facts, missing {fact}: {written}"

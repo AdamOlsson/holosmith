@@ -13,6 +13,7 @@ pub mod health;
 // re-declared `HostList` would be a second spelling of one wire shape.
 pub(crate) mod hosts;
 mod merge;
+mod projects;
 mod publish;
 mod sessions;
 mod streams;

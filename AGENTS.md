@@ -35,11 +35,13 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `crates/holosmith/migrations/` | Embedded, forward-only SQL migrations |
 | `crates/holosmith/images/` | Embedded Dockerfiles for the proxy and base images (the smoke run's recipe is `scripts/smoke.sh`'s) |
 | `docker/Dockerfile` | This repository's own session recipe — a project's image, built from the project root, not a product one |
+| `holosmith.toml` | This repository's own **project file**: the setting the resolver and `scripts/project-image.sh` follow for its recipe's path, committed with the project — not read by `scripts/build.sh`, which builds this tree's release from the default `docker/Dockerfile` because it is not a project-image reader |
 | `web/` | Vite + TypeScript PWA; built into `web/dist` and embedded in the binary |
 | `scripts/` | Build, static-artifact checks, embed checks and the end-to-end gate |
 | `README.md` | The human overview, including the getting-started path: install, key, project, phone, tailnet |
 | `docs/*.md` | Operator guides: requirements, egress, remote access, hub, keys, troubleshooting, architecture |
-| `docs/config.md` | Every config key: type, default, rule, and what reads it |
+| `docs/config.md` | Every config key: type, default, rule, and what reads it — the **machine's** file, not a project's |
+| `docs/project-file.md` | The project's own `holosmith.toml`: the recipe it names, what writes it, and what a project without one runs |
 | `docs/keys.md` | The tool-key runbook: rotating a stored key, why no restart is needed, and the `tool-key` and `linear` lines `doctor --full` prints |
 | `docs/gate.md` | What a full verification measures, phase by phase and case by case, and what each piece costs |
 | `docs/adr/` | Architecture decisions, one decision per file |

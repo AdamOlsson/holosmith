@@ -50,6 +50,7 @@ pub mod paths;
 pub mod pins;
 pub mod preflight;
 pub mod progress;
+pub mod projectfile;
 pub mod projectimage;
 pub mod projects;
 pub mod provisioner;

@@ -1,6 +1,6 @@
 //! Which image a project's sessions run, and what a build of it is handed.
 //!
-//! A project may carry its own recipe at `<project root>/docker/Dockerfile`. When it does, its sessions run
+//! A project may carry its own recipe, at the path its own [`crate::projectfile`] names. When it does, its sessions run
 //! `hs-<project>:<digest>` — a content address over the recipe's bytes and the base image's tag, so the whole
 //! currency question is "does that tag exist?" and no label is read — and a build of it is handed the project
 //! root. When it does not, its sessions run the base image, which has pi, git and certificates and no compiler.
@@ -13,9 +13,10 @@
 //! `image build` verb that follows cannot disagree about the tag or about the directory Docker is handed. Nothing
 //! else in the tree may compose `hs-<project>:<digest>`.
 //!
-//! **`docker/Dockerfile` is the spelling** because the recipe is a project's own file in a project's own
-//! repository: it is reviewable in the same diff as the toolchain it installs, and `<project root>` is already
-//! where the worktree's repository lives.
+//! **The recipe is a project's own file in a project's own repository**, which is why it is reviewable in the same
+//! diff as the toolchain it installs and why `<project root>` is already where the worktree's repository lives. The
+//! path is the project's to state: [`crate::projectfile`]'s `dockerfile`, [`DEFAULT_RECIPE`] when it states none.
+//! The file is what makes the path a per-project setting that lives with the project (ADR-0189).
 //!
 //! **The build context is the project root**, filtered by the project's own `.dockerignore` if it has one — which
 //! is Docker's read, not this module's: the resolver answers *which directory* and never parses the filter, and an
@@ -32,8 +33,11 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// The recipe's path inside a project, from the project root: `docker/Dockerfile`.
-pub const RECIPE: &str = "docker/Dockerfile";
+/// The recipe's path inside a project when its own file names none: `docker/Dockerfile`.
+///
+/// One spelling of the default, so a project without a `holosmith.toml` keeps the path every project had and a
+/// refusal can name the file the reader expected. [`crate::projectfile::FILE`]'s `dockerfile` key replaces it.
+pub const DEFAULT_RECIPE: &str = "docker/Dockerfile";
 
 /// The repository-name prefix of a project's image: `hs-<project>:<digest>`.
 pub const NAME_PREFIX: &str = "hs-";
@@ -123,7 +127,10 @@ pub fn resolve(
     project: &str,
     base_image: &str,
 ) -> Result<ProjectImage, Unusable> {
-    let recipe = project_root.join(RECIPE);
+    // The project's own file first: it names the recipe, and a file that cannot be read is a refusal of its own kind
+    // (`422 project_file`) rather than a recipe that is missing.
+    let file = crate::projectfile::read(project_root).map_err(Unusable::File)?;
+    let recipe = project_root.join(&file.dockerfile);
     // `symlink_metadata`, so a link at the recipe's path is something rather than nothing: a link to nothing is a
     // recipe that cannot be built, and reporting it as absent would run a session in the base image while the
     // operator's file sits there looking like it was used.
@@ -173,6 +180,21 @@ pub fn resolve(
             arguments: declared_arguments(&bytes, base_image),
         }),
     })
+}
+
+/// The path [`resolve`] looks for in `project_root`: the recipe the project's own file names, or [`DEFAULT_RECIPE`] when
+/// it names none.
+///
+/// For the two sentences that have to name the file a project **without** a recipe would use — `doctor`'s project line
+/// and `image build`'s "nothing to build" — because a project that named another path must not be told about the default
+/// one. It is not a second resolver: the tag, the context and the refusals are [`resolve`]'s, and this answers the one
+/// path all three lead to. A file that cannot be read answers the default, because a project whose file is broken is
+/// already [`Unusable::File`] everywhere a recipe matters.
+pub fn recipe(project_root: &Path) -> PathBuf {
+    let named = crate::projectfile::read(project_root)
+        .map(|file| file.dockerfile)
+        .unwrap_or_else(|_| DEFAULT_RECIPE.to_string());
+    project_root.join(named)
 }
 
 /// `hs-<project>:<digest>`: the tag a project's own recipe is built and run under.
@@ -261,6 +283,12 @@ pub enum Unusable {
     Unreadable { path: PathBuf, error: String },
     /// The project's name is not one Docker can spell as a repository, so its image has no name to build under.
     NameNotDocker { project: String, path: PathBuf },
+    /// The project's own `holosmith.toml` cannot be read: unreadable, unparsable, a key this build does not have, or a
+    /// recipe path outside the project.
+    ///
+    /// A separate arm because the operator's next step is that file rather than the recipe: the create answers it
+    /// `422 project_file`, and every other arm `422 unusable_image`.
+    File(crate::config::Problems),
 }
 
 impl Unusable {
@@ -288,6 +316,10 @@ impl Unusable {
                  rename the directory, or remove the recipe so its sessions run the base image",
                 path.display()
             ),
+            // `Problems`' own rendering, one `path:line:col: key: message` per problem with the count under them, and
+            // no trailing newline: this sentence is a JSON body's message and a report's line, and a blank line after
+            // it is a layout artefact in both.
+            Self::File(problems) => problems.to_string().trim_end().to_string(),
         }
     }
 }
@@ -311,8 +343,23 @@ mod tests {
     fn project(root: &Path, name: &str, recipe: &[u8]) -> PathBuf {
         let path = root.join(name);
         std::fs::create_dir_all(path.join("docker")).expect("the recipe's directory is creatable");
-        std::fs::write(path.join(RECIPE), recipe).expect("the recipe is writable");
+        std::fs::write(path.join(DEFAULT_RECIPE), recipe).expect("the recipe is writable");
         path
+    }
+
+    /// A project that states the path of its recipe in the file it carries.
+    fn names(project: &Path, dockerfile: &str) {
+        std::fs::write(
+            project.join(crate::projectfile::FILE),
+            crate::projectfile::render(
+                project
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("project"),
+                dockerfile,
+            ),
+        )
+        .expect("the project's file is writable");
     }
 
     #[test]
@@ -329,7 +376,7 @@ mod tests {
         assert_eq!(first.image, again.image, "one recipe gave two tags");
         // The same project, one line of its recipe changed: the digest is the recipe's, so the tag moves.
         std::fs::write(
-            one.join(RECIPE),
+            one.join(DEFAULT_RECIPE),
             b"FROM holosmith-base:0.1.0\nRUN apt-get install -y jq\n",
         )
         .expect("the recipe is writable");
@@ -337,6 +384,96 @@ mod tests {
         assert_ne!(
             first.image, second.image,
             "two recipes over one base gave one tag"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_tag_follows_the_recipe_the_project_s_file_names() {
+        // The repo's own file is what makes the path a per-project setting: the resolver reads the path it names, and
+        // moving a recipe with identical bytes keeps the tag — the digest is over the bytes, not over the path.
+        let root = scratch("named-recipe");
+        let base = "holosmith-base:0.1.0";
+        let one = project(&root, "one", b"FROM holosmith-base:0.1.0\n");
+        let default = resolve(&one, "one", base).expect("a written recipe resolves");
+        // A second recipe in the same tree, with the default still there and different: what the file names is what a
+        // session runs, so the tag must be the moved one's and not the default's.
+        std::fs::write(
+            one.join("docker/Other.Dockerfile"),
+            b"FROM holosmith-base:0.9.0\n",
+        )
+        .expect("the other recipe is writable");
+        names(&one, "docker/Other.Dockerfile");
+        let named = resolve(&one, "one", base).expect("a named recipe resolves");
+        assert_ne!(
+            named.image, default.image,
+            "the default recipe named the tag"
+        );
+        let build = named.build.expect("a named recipe has a build");
+        assert_eq!(build.recipe, one.join("docker/Other.Dockerfile"));
+        assert_eq!(build.context, one, "the context is not the project root");
+        // The same bytes at another path are the same image.
+        std::fs::write(
+            one.join("docker/Moved.Dockerfile"),
+            b"FROM holosmith-base:0.1.0\n",
+        )
+        .expect("the moved recipe is writable");
+        names(&one, "docker/Moved.Dockerfile");
+        assert_eq!(
+            resolve(&one, "one", base)
+                .expect("a moved recipe resolves")
+                .image,
+            default.image,
+            "moving a recipe with identical bytes moved the tag"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_named_recipe_that_is_not_there_runs_the_base_image() {
+        let root = scratch("named-absent");
+        let one = project(&root, "one", b"FROM holosmith-base:0.1.0\n");
+        names(&one, "docker/NotWritten.Dockerfile");
+        let resolved = resolve(&one, "one", "holosmith-base:0.1.0")
+            .expect("a path that is not there is the base image");
+        assert_eq!(resolved.image, "holosmith-base:0.1.0");
+        assert_eq!(resolved.build, None, "an absent recipe had a build");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_s_file_this_build_will_not_take_is_its_own_refusal_naming_the_line() {
+        let root = scratch("bad-file");
+        let one = project(&root, "one", b"FROM holosmith-base:0.1.0\n");
+        let file = one.join(crate::projectfile::FILE);
+        // An unknown key: refused, and the sentence is the file's own with the position that fixes it.
+        std::fs::write(&file, "name = \"one\"\nrecipe = \"docker/Dockerfile\"\n")
+            .expect("the file is writable");
+        let problem =
+            resolve(&one, "one", "holosmith-base:0.1.0").expect_err("an unknown key is refused");
+        assert!(matches!(problem, Unusable::File(_)), "{problem:?}");
+        assert_eq!(
+            problem.sentence(),
+            format!(
+                "{}:2:1: recipe: unknown key\n1 problem in {}",
+                file.display(),
+                file.display()
+            ),
+            "the sentence is not the file's own, with its position and no trailing newline"
+        );
+        // A recipe path outside the tree: the boundary the repository is held to, refused at its line.
+        std::fs::write(&file, "dockerfile = \"../../elsewhere.Dockerfile\"\n")
+            .expect("the file is writable");
+        let problem =
+            resolve(&one, "one", "holosmith-base:0.1.0").expect_err("an escape is refused");
+        assert_eq!(
+            problem.sentence(),
+            format!(
+                "{}:1:1: dockerfile: must be a path inside the project: no absolute path and no `..`\n\
+                 1 problem in {}",
+                file.display(),
+                file.display()
+            )
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -380,13 +517,13 @@ mod tests {
             assert_eq!(
                 problem,
                 Unusable::Empty {
-                    path: path.join(RECIPE)
+                    path: path.join(DEFAULT_RECIPE)
                 },
                 "{name}"
             );
             let sentence = problem.sentence();
             assert!(
-                sentence.contains(&path.join(RECIPE).display().to_string()),
+                sentence.contains(&path.join(DEFAULT_RECIPE).display().to_string()),
                 "the sentence does not name the recipe: {sentence}"
             );
         }
@@ -398,32 +535,33 @@ mod tests {
         let root = scratch("not-a-file");
         // A directory where the recipe should be.
         let directory = root.join("directory");
-        std::fs::create_dir_all(directory.join(RECIPE)).expect("the directory is creatable");
+        std::fs::create_dir_all(directory.join(DEFAULT_RECIPE))
+            .expect("the directory is creatable");
         let problem = resolve(&directory, "directory", "holosmith-base:0.1.0")
             .expect_err("a directory is not a recipe");
         assert_eq!(
             problem,
             Unusable::NotAFile {
-                path: directory.join(RECIPE)
+                path: directory.join(DEFAULT_RECIPE)
             }
         );
         assert!(
             problem
                 .sentence()
-                .contains(&directory.join(RECIPE).display().to_string())
+                .contains(&directory.join(DEFAULT_RECIPE).display().to_string())
         );
         // A link to nothing, which `symlink_metadata` is what makes visible: followed, it would read as absent and
         // the operator's file would sit there looking used.
         let dangling = root.join("dangling");
         std::fs::create_dir_all(dangling.join("docker")).expect("the directory is creatable");
-        std::os::unix::fs::symlink(dangling.join("gone"), dangling.join(RECIPE))
+        std::os::unix::fs::symlink(dangling.join("gone"), dangling.join(DEFAULT_RECIPE))
             .expect("the link is creatable");
         let problem = resolve(&dangling, "dangling", "holosmith-base:0.1.0")
             .expect_err("a link to nothing is not a recipe");
         assert_eq!(
             problem,
             Unusable::NotAFile {
-                path: dangling.join(RECIPE)
+                path: dangling.join(DEFAULT_RECIPE)
             }
         );
         // And a link to a file really is that file, which is the arm the one above must not swallow.
@@ -431,7 +569,8 @@ mod tests {
         std::fs::create_dir_all(linked.join("docker")).expect("the directory is creatable");
         let real = root.join("elsewhere.Dockerfile");
         std::fs::write(&real, b"FROM holosmith-base:0.1.0\n").expect("the recipe is writable");
-        std::os::unix::fs::symlink(&real, linked.join(RECIPE)).expect("the link is creatable");
+        std::os::unix::fs::symlink(&real, linked.join(DEFAULT_RECIPE))
+            .expect("the link is creatable");
         let resolved = resolve(&linked, "linked", "holosmith-base:0.1.0")
             .expect("a link to a file is a recipe");
         assert!(
@@ -578,13 +717,13 @@ mod tests {
             match &problem {
                 Unusable::NameNotDocker { project, path } => {
                     assert_eq!(project, name);
-                    assert!(path.ends_with(RECIPE));
+                    assert!(path.ends_with(DEFAULT_RECIPE));
                 }
                 other => panic!("{name} answered {other:?}"),
             }
             let sentence = problem.sentence();
             assert!(sentence.contains(name), "{sentence}");
-            assert!(sentence.contains(RECIPE), "{sentence}");
+            assert!(sentence.contains(DEFAULT_RECIPE), "{sentence}");
         }
         // The longest name Docker takes, and the first it does not: `hs-` is three of the 255 bytes.
         let longest = "a".repeat(252);

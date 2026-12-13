@@ -268,8 +268,10 @@ fn project_root(settings: &ContainerSettings, project: &str) -> Result<PathBuf, 
     if !crate::projects::name_is_valid(project) {
         return Err(format!(
             "`{project}` is not a project name any create would take: a name is one path segment of letters, \
-             digits, `.`, `_` and `-`, at most {} characters, and not `.` or `..`",
-            crate::projects::MAX_NAME_CHARS
+             digits, `.`, `_` and `-`, at most {} characters, not `.` or `..`, and not `{}`, which is where the \
+             sessions' worktrees live",
+            crate::projects::MAX_NAME_CHARS,
+            crate::worktree::WORKTREES
         ));
     }
     let root = worktree::repository_of(&settings.projects_root, project);

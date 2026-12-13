@@ -35,6 +35,7 @@ use crate::http::guard::{self, Guards};
 use crate::http::health::{self, Health};
 use crate::http::hosts;
 use crate::http::merge;
+use crate::http::projects;
 use crate::http::publish;
 use crate::http::sessions;
 use crate::http::streams;
@@ -534,6 +535,8 @@ pub fn router(state: AppState) -> Routes {
     let publish_state = Arc::clone(&state);
     let resume_state = Arc::clone(&state);
     let delete_state = Arc::clone(&state);
+    let projects_list_state = Arc::clone(&state);
+    let project_create_state = Arc::clone(&state);
     let hosts_state = Arc::clone(&state);
     let host_register_state = Arc::clone(&state);
     let host_remove_state = Arc::clone(&state);
@@ -714,6 +717,22 @@ pub fn router(state: AppState) -> Routes {
                 let state = Arc::clone(&delete_state);
                 let id = id.map(|Path(id)| id).unwrap_or_default();
                 async move { sessions::delete(&state, &id).await }
+            },
+        )
+        // The **projects collection**: the names the new-session sheet offers, and the press that makes one.
+        // The list is `ReadOnly` — it reads the projects root and answers it — and the create is `Mutating` like the
+        // session create beside it, so every guard applies to it. Both go through `worktree::projects` and
+        // `projectfile::create`, the same two values `holosmith project list` and the file's two writers use, so the
+        // form and the command cannot disagree about which names exist. Neither has a body worth a path parameter.
+        .get("/api/projects", move || {
+            let state = Arc::clone(&projects_list_state);
+            async move { projects::list(&state).await }
+        })
+        .post(
+            "/api/projects",
+            move |body: Result<Bytes, BytesRejection>| {
+                let state = Arc::clone(&project_create_state);
+                async move { projects::create(&state, body).await }
             },
         )
         // The **host registry** (spec items 4 and 16): three routes whose subject is a machine rather than a

@@ -389,15 +389,17 @@ export const NO_DETAIL = "—";
 // What a create's refusal says in the form's error area.
 //
 // The project's refusals are the project's, not the request's: the operator has to be told what is wrong with
-// the repository — or with the recipe its sessions' image is built from, whose sentence names the file to edit —
-// and a `git_not_directory:` prefix in front of that sentence is a machine word the phone cannot act on. The
-// story asks for exactly this — "the UI explains the refusal in one sentence rather than showing a code" — so
-// these codes drop the prefix and every other answer keeps the `code: message` shape the rest of the page uses.
+// the repository — or with the recipe its sessions' image is built from, or with the project's own `holosmith.toml`,
+// whose sentence names the file, the line and the column to edit — and a `git_not_directory:` prefix in front of that
+// sentence is a machine word the phone cannot act on. The story asks for exactly this — "the UI explains the refusal
+// in one sentence rather than showing a code" — so these codes drop the prefix and every other answer keeps the
+// `code: message` shape the rest of the page uses.
 export const PROJECT_REFUSALS: readonly string[] = [
   "git_not_directory",
   "submodules_present",
   "worktree_config_enabled",
   "unusable_image",
+  "project_file",
 ];
 
 export function createFailure(code: string, message: string): string {
@@ -413,7 +415,7 @@ export function createFailure(code: string, message: string): string {
 // `unreachable: Error: failed to fetch` printed as `null: unreachable: …` would be a word about the page rather than
 // about the machine.
 //
-// **Not** `createFailure`: its three project codes are the only refusals that drop the prefix, and no route the other
+// **Not** `createFailure`: its five project codes are the only refusals that drop the prefix, and no route the other
 // callers reach answers one of them.
 export function sheetFailure(code: string | null, message: string): string {
   return code === null ? message : `${code}: ${message}`;
@@ -893,45 +895,72 @@ export const NEW_PROJECT_TITLE = "New project";
 export const PROJECT_NAME_PLACEHOLDER = "holosmith";
 export const GIT_URL_PLACEHOLDER = "https://github.com/you/holosmith.git";
 
-// The sentence under the address: where a clone lands, and what an empty address means instead. `<name>` stands in
+// The sentence under the address: where the project lands, and what an empty address does instead. `<name>` stands in
 // while there is no name to print, because the sentence describes the field before it describes the operator's own
 // project — the design draws it that way in the empty frame.
+//
+// **The empty address is the only address this page can act on.** A press with a name and no address is
+// `POST /api/projects`, which makes the project and the `holosmith.toml` its sessions' image is named by; a press with
+// an address in the field is [`CLONE_NOT_AVAILABLE`], because a clone takes as long as a clone takes and belongs to a
+// job rather than to a request that holds. The sentence says which is which before the press, so the refusal is never
+// the first time an operator hears it.
 export function cloneHint(name: string): string {
-  return `Cloned into projects/${name === "" ? "<name>" : name}. Leave empty to use a checkout that is already there.`;
+  return `Creates projects/${name === "" ? "<name>" : name}. Leave the address empty — cloning from this page is not available yet.`;
 }
+
+// What a press with an address in the field answers, in the page and without a request.
+//
+// The route behind the press makes a project and nothing else, so an address has nowhere to go: cloning is
+// `holosmith project add <url>`, which is the command that already does it, and the sentence names it and points at the
+// field that has to be empty — the operator's next move is one edit to a field they are already looking at. No
+// backticks and no code prefix: this is painted into a `<p>` beside the field (ADR-0162).
+export const CLONE_NOT_AVAILABLE =
+  "Cloning from this page is not available yet: run holosmith project add <url> on the machine, then press again with the address empty.";
 
 // The one rule the sheet can check without asking the machine, and the sentence a name that breaks it gets: the
 // checkout is `projects/<name>`, so the name is a single path segment — 1 to 255 characters of letters, digits, dot,
 // underscore and dash, and not `.` or `..`, which are the two segments that leave the projects root while being spelled
-// like a name.
+// like a name — and not `.worktrees`, the reserved directory the sessions' worktrees live in, where a project is one no
+// list and no report would show.
 //
 // **The rule has one owner and it is not this file**: `crates/holosmith/src/projects.rs`'s `name_is_valid` is what the
 // create and `project add` ask, and this is a second spelling of it because the page has to draw the design's refusal
 // frame before there is a route to refuse it. Two things keep the copy honest — `project add`'s own sentence is copied
-// below word for word, and a `bad_project` answer from the route this press will call replaces it (`sheetFailure`).
+// below word for word, and a `bad_project` answer from the route this press calls replaces it (`createFailure`, which
+// the create sheet uses for the same code).
 //
 // **An empty name is not a refusal.** There is nothing to be wrong yet: the sheet's press is off until a character is
 // typed, and a red sentence under an untouched field would be an accusation.
 const PROJECT_NAME = /^[A-Za-z0-9._-]{1,255}$/;
 
+// `crates/holosmith/src/worktree.rs`'s `WORKTREES`: the directory every session's worktree lives in, which that file's
+// two readers skip, so a project of that name is one nothing lists.
+const WORKTREES = ".worktrees";
+
 export function projectNameRefusal(name: string): string | null {
-  if (name === "" || (name !== "." && name !== ".." && PROJECT_NAME.test(name))) {
+  if (
+    name === "" ||
+    (name !== "." && name !== ".." && name !== WORKTREES && PROJECT_NAME.test(name))
+  ) {
     return null;
   }
   // `projects.rs`'s sentence, less the value it names (the field is already showing it), the markdown quotes a
-  // terminal reads and a phone does not, and the trailing clause about the projects root, which is the reason rather
-  // than the rule.
-  return "A project name is one path segment: 1 to 255 characters of letters, digits, dot, underscore and dash, and not \".\" or \"..\".";
+  // terminal reads and a phone does not, and the trailing clauses about the projects root and the worktree directory,
+  // which are the reason rather than the rule.
+  return "A project name is one path segment: 1 to 255 characters of letters, digits, dot, underscore and dash, and not \".\", \"..\" or \".worktrees\".";
 }
 
 // The models the form offers. One, by the design: the machine stores a DeepSeek key and the product is scaffolding
 // for that pair, so a catalog and a route to fetch one are not in this build.
 export const MODELS: readonly string[] = ["deepseek-v4.1-flash"];
 
-// The projects the form offers: the ones the list already knows, in the order the machine answered them, and
-// `holosmith` alone on a machine with no sessions yet. A project list of its own is a route this build does not
-// have; a select of the names in front of the operator is a list with no way to be wrong, and a name the create
-// refuses is one the operator has not got in front of them anyway.
+// The projects the form offers: the ones the machine's project list names, in the order it answered them, then the
+// projects the list's rows name, and `holosmith` alone on a machine with no projects and no sessions yet.
+//
+// Two sources and one list, because the machine's own answer is what makes a project with no sessions selectable at
+// all — `GET /api/projects` — while the rows are what a machine that could not be asked still shows. A name in both is
+// one option, in the order the project list put it. A select of names in front of the operator is a list with no way to
+// be wrong, and a name the create refuses is one the operator has not got in front of them anyway.
 export function projectOptions(projects: readonly string[]): string[] {
   const unique: string[] = [];
   for (const project of projects) {

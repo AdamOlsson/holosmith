@@ -328,8 +328,9 @@ pub fn repository_of(projects_root: &Path, project: &str) -> PathBuf {
 ///
 /// Three mount refusals the spec names, plus the fourth answer that is not a policy: a repository git cannot
 /// read has not been checked at all, and saying it may be mounted would be a lie. The fifth is the image's
-/// ([`crate::projectimage`]): a project carries its own recipe at `docker/Dockerfile`, and a create that cannot
-/// turn it into a tag is refused here rather than by a `docker run` three steps later.
+/// ([`crate::projectimage`]): a project's sessions run the recipe its own `holosmith.toml` names
+/// (`docker/Dockerfile` by default), and a create that cannot turn it into a tag is refused here rather than by a
+/// `docker run` three steps later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// `<project>/.git` is not a directory: a linked worktree, a submodule checkout, or no checkout.
@@ -399,6 +400,74 @@ pub fn refuse(repository: &Path) -> Result<(), Refusal> {
             &output,
         ))),
     }
+}
+
+/// The projects a projects root holds, by name: the directories a create's repository refusals accept.
+///
+/// One spelling for the two readers of the same answer — `holosmith project list`, which prints it, and
+/// `GET /api/projects`, which answers it as JSON — because a name the command prints and a name the form offers are
+/// one question: *can a session be created here?*
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Projects {
+    /// The names, sorted: `.worktrees` is not one (it holds every session's worktree, not a repository of its own),
+    /// a directory a create would refuse is not one, and a name that is not UTF-8 is not one — it cannot be typed into
+    /// the form either.
+    pub names: Vec<String>,
+    /// The name and git's words for every name git could not be asked about, sorted.
+    ///
+    /// These **are** in [`names`](Self::names): nothing about the repository is known either way, so dropping one
+    /// silently would be a claim the read did not make. `holosmith project list` prints the pair and exits 1, and the
+    /// route logs it and answers the name.
+    pub unreadable: Vec<(String, String)>,
+}
+
+/// The projects `projects_root` holds. An absent root is an empty list and not a failure: the first `project add`
+/// makes the directory.
+pub fn projects(projects_root: &Path) -> std::io::Result<Projects> {
+    let entries = match std::fs::read_dir(projects_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Projects::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut listing = Projects::default();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name == WORKTREES {
+            continue;
+        }
+        match refuse(&path) {
+            Ok(()) => listing.names.push(name.to_string()),
+            // The three repository shapes a create refuses: the repository is there and one of the holes it will not
+            // mount, so it is not a name the form can use and printing it would be a name that fails one step later.
+            Err(
+                Refusal::NotADirectory
+                | Refusal::SubmodulesPresent
+                | Refusal::WorktreeConfigEnabled,
+            ) => {}
+            // Not a refusal: git could not be asked, so nothing about this repository is known either way.
+            Err(Refusal::Unreadable(error)) => {
+                listing
+                    .unreadable
+                    .push((name.to_string(), error.to_string()));
+                listing.names.push(name.to_string());
+            }
+            // And the recipe's cannot come from `refuse` at all: it is `projectimage::resolve`'s question, asked where
+            // a session is created. A name this list prints is one a create may still refuse for its recipe, which is
+            // `doctor`'s line to say and not this list's.
+            Err(Refusal::UnusableImage(_)) => listing.names.push(name.to_string()),
+        }
+    }
+    listing.names.sort();
+    listing.unreadable.sort();
+    Ok(listing)
 }
 
 /// The id of every WIP ref `repository` carries: the `<id>` in `refs/holosmith/wip/<id>`.

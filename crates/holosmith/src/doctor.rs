@@ -1640,9 +1640,9 @@ fn not_measured(what: &str, because: &str) -> String {
 /// on its first session. The arms are [`project_image`]'s.
 ///
 /// A projects root that does not exist has no projects, which is an empty list and not a failure — the first
-/// `project add` makes the directory, and `commands::project`'s list reads it the same way. `.worktrees` is skipped
-/// by name, because it is the build's own directory inside the projects root rather than a project, and so is a
-/// directory whose name is not one a create would take ([`crate::projects::name_is_valid`]).
+/// `project add` makes the directory, and `commands::project`'s list reads it the same way. A directory whose name is
+/// not one a create would take is not a project ([`crate::projects::name_is_valid`]), which is what keeps
+/// `.worktrees` — the build's own directory inside the projects root — out of the report.
 fn project_images(
     config: &Config,
     machine: &dyn Machine,
@@ -1659,7 +1659,7 @@ fn project_images(
             let name = entry.file_name().to_str()?.to_string();
             // A project name is what the form takes, so a directory that is not one is not a project — and a name
             // that is not UTF-8 cannot be reported by name either.
-            if !crate::projects::name_is_valid(&name) || name == crate::worktree::WORKTREES {
+            if !crate::projects::name_is_valid(&name) {
                 return None;
             }
             Some((name, entry.path()))
@@ -1686,8 +1686,9 @@ fn project_images(
 ///
 /// | state | outcome |
 /// | --- | --- |
-/// | no `docker/Dockerfile` | **info** — its sessions run the base image, which has no compiler |
+/// | nothing at the path its own file names | **info** — its sessions run the base image, which has no compiler |
 /// | a recipe that cannot become an image | **info**, in the recipe's own sentence naming the path — the create refuses, this line does not |
+/// | a `holosmith.toml` this build will not take | **info**, in the file's own sentence with its position |
 /// | a recipe, and the daemon did not answer | **unknown**, in the `because` voice the other container questions use |
 /// | a recipe, and its image is there | **pass**, with the tag |
 /// | a recipe, and its image is not there | **info** — it will be built on the first session |
@@ -1711,7 +1712,7 @@ fn project_image(
             format!(
                 "{project} has no {}, so its sessions run the base image {base_image}: pi, git and certificates, \
                  and no compiler",
-                crate::projectimage::RECIPE
+                crate::projectimage::recipe(root).display()
             ),
         );
     };
@@ -2735,7 +2736,9 @@ mod tests {
         std::fs::create_dir_all(projects.join("beta").join("docker"))
             .expect("the recipe's directory is creatable");
         std::fs::write(
-            projects.join("beta").join(crate::projectimage::RECIPE),
+            projects
+                .join("beta")
+                .join(crate::projectimage::DEFAULT_RECIPE),
             b"FROM holosmith-base:0.1.0\n",
         )
         .expect("the recipe is writable");
@@ -2743,7 +2746,9 @@ mod tests {
         std::fs::create_dir_all(projects.join("gamma").join("docker"))
             .expect("the recipe's directory is creatable");
         std::fs::write(
-            projects.join("gamma").join(crate::projectimage::RECIPE),
+            projects
+                .join("gamma")
+                .join(crate::projectimage::DEFAULT_RECIPE),
             b"",
         )
         .expect("the recipe is writable");

@@ -19,6 +19,7 @@
 // and the agent's own output reaches it as bytes in the pane.
 
 import {
+  CLONE_NOT_AVAILABLE,
   CLOSE_LABEL,
   DEFAULT_THINKING,
   COMMITS_TITLE,
@@ -643,11 +644,16 @@ type SessionsScreen = {
 // `$projects` is read at the moment the sheet opens rather than when the screen is drawn: a create's own answer adds a
 // row, and the next sheet should offer the project that row named. `left` is the screen's own latch, asked here rather
 // than passed as a value because it changes once, after this screen was drawn.
+//
+// `$projectAdded` is the New project sheet's answer reaching that same list: a project created here has no sessions yet,
+// so nothing on screen names it and the read `$projects` makes was taken before it existed — the name has to be handed
+// back, or the create that made it cannot be used until the page is reloaded.
 function sessionsScreen(
   health: Health,
   own: SessionList,
   targets: string[],
   $projects: () => string[],
+  $projectAdded: (name: string) => void,
   left: () => boolean,
 ): SessionsScreen {
   const screen = make("div", "screen");
@@ -673,7 +679,7 @@ function sessionsScreen(
   newProject.type = "button";
   newProject.append(glyphOf(FOLDER_PLUS, 16, 14), make("span", "", "New project"));
   newProject.addEventListener("click", () => {
-    openProjectSheet();
+    openProjectSheet($projectAdded);
   });
   const addMcp = make("button", "button button-quiet");
   addMcp.type = "button";
@@ -712,8 +718,8 @@ function sessionsScreen(
 
 // The machine bar's other action, MCP, is scaffolding this build has no route behind: MCP is one machine-level key and
 // no screen here sets one. It is drawn and inert, which is what the design asks for and what a reader of this file
-// should know before wiring it up. `New project` is beside it and opens its own sheet, which is graphics and nothing
-// else — see `openProjectSheet`.
+// should know before wiring it up. `New project` is beside it and opens its own sheet, whose press is
+// `POST /api/projects` — see `openProjectSheet`.
 
 // ---- the new-session sheet ---------------------------------------------------------------------
 
@@ -922,15 +928,21 @@ function openCreateSheet(
 // The bar's other action, and the design's three frames: the sheet opens empty with the name focused, a typed name
 // fills the address's own sentence, and a name the rule refuses is drawn red beside the field it is about.
 //
-// **The graphics and nothing behind them.** This build has no `POST /api/projects`, so the press makes no request: it
-// asks the name the one rule the sheet can answer for itself — one path segment, because the checkout lands at
-// `projects/<name>` — and a name that rule accepts leaves the sheet exactly where it is. A route behind the press is
-// what turns this into a create, and `holosmith project add <url>` is the command that already does it.
+// **The empty address is what the press sends**, and it is a request: `POST /api/projects {name}`, which makes
+// `projects/<name>` an empty repository on `master` with its own committed `holosmith.toml` (ADR-0189). The name is
+// asked against the one rule the sheet can answer for itself first — one path segment, because the project lands at
+// `projects/<name>` — so the common mistake costs no round trip, and the machine's own answer replaces it in the same
+// place, through `createFailure`'s list: a refusal from this route is a sentence about a project and not a code.
+//
+// **A name in the address field is answered here, without a request.** Cloning is a job with progress rather than a
+// request that holds for as long as a clone takes, so a clone is `holosmith project add <url>` and this sheet says so in
+// one sentence beside the field (ADR-0162). The address field stays as it is drawn: it is what the design has, and the
+// sentence names it as the field to leave empty.
 //
 // A native `<dialog>` like the two sheets beside it, so the focus trap, Escape and a tap on the backdrop are the
 // platform's. The difference is where the focus starts: the create sheet focuses itself, and this one focuses the name
 // field, because the design's first frame is that field ringed with the keyboard up.
-function openProjectSheet(): void {
+function openProjectSheet(created: (name: string) => void): void {
   const dialog = document.createElement("dialog");
   dialog.className = "sheet-dialog";
   dialog.id = "new-project";
@@ -1000,18 +1012,62 @@ function openProjectSheet(): void {
     clear();
   });
 
+  // One press at a time: a second while the first is in flight would be a second project, and the route answers 409 for
+  // the one that lost. The press comes back with the refusal, or with nothing because the sheet closed.
+  const create = async (wanted: string): Promise<void> => {
+    press.disabled = true;
+    try {
+      const response = await fetch(apiPath(LOCAL_HOST, "projects"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-holosmith-client": "1",
+        },
+        body: JSON.stringify({ name: wanted }),
+      });
+      if (!response.ok) {
+        const envelope = (await response.json()) as ErrorEnvelope;
+        // `createFailure`, the create sheet's own: a project's refusals are sentences and every other answer keeps its
+        // code (`bad_project`, `project_exists`, `disk_floor`, `sessions_disabled`).
+        refusal.textContent = createFailure(envelope.code, envelope.message);
+        refusal.hidden = false;
+        name.setAttribute("aria-invalid", "true");
+        return;
+      }
+      // The name is handed back before the sheet closes: the project has no sessions yet, so nothing else on screen
+      // names it and the next sheet offers it only because of this call.
+      created(wanted);
+      dialog.close();
+    } catch (failure) {
+      refusal.textContent = createFailure("unreachable", String(failure));
+      refusal.hidden = false;
+    } finally {
+      press.disabled = name.value === "";
+    }
+  };
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const text = projectNameRefusal(name.value);
-    if (text === null) {
-      // Accepted, and nothing behind the press yet: the sheet stays, the field keeps its ring, and the route this
-      // press would call is the create a later build adds.
+    if (press.disabled) {
       return;
     }
-    refusal.textContent = text;
-    refusal.hidden = false;
-    name.setAttribute("aria-invalid", "true");
-    name.focus();
+    const text = projectNameRefusal(name.value);
+    if (text !== null) {
+      refusal.textContent = text;
+      refusal.hidden = false;
+      name.setAttribute("aria-invalid", "true");
+      name.focus();
+      return;
+    }
+    // The address field is the one thing this press cannot act on, and the sentence says where the clone happens
+    // instead. The focus goes to that field, because emptying it is the next move.
+    if (address.value.trim() !== "") {
+      refusal.textContent = CLONE_NOT_AVAILABLE;
+      refusal.hidden = false;
+      address.focus();
+      return;
+    }
+    void create(name.value);
   });
 
   dialog.addEventListener("click", (event) => {
@@ -2864,6 +2920,10 @@ type HostRow = {
 
 type HostList = { hosts: HostRow[] };
 
+// `GET /api/projects`: the names this machine's projects root holds, sorted. A wrapper rather than a bare array, like
+// the two lists beside it, so a second fact can join without moving the first.
+type ProjectList = { projects: string[] };
+
 // `host` is the machine the session lives on, from the address: it is the segment between `hosts` and `sessions` in
 // the page's own path, and the first argument of every request the screen makes.
 function renderFailure(code: string, message: string): void {
@@ -2909,13 +2969,25 @@ async function home(health: Health, own: Answer<SessionList>): Promise<void> {
   // row is appended, so a row outside the document is the ordinary case. `sessionsScreen` asks it for the third late
   // answer — a create's 202, whose row arrives through the sheet's `created` callback.
   let left = false;
-  const projects = (): string[] =>
-    Array.from(
+  // The machine's project list, read below, and the projects this page has just made: a project created from the
+  // New-project sheet has no sessions yet, so nothing on screen names it and the read was taken before it existed.
+  const named: string[] = [];
+  const projects = (): string[] => [
+    ...named,
+    ...Array.from(
       document.querySelectorAll<HTMLElement>(".session"),
       (row) => row.dataset.project ?? "",
-    );
+    ),
+  ];
   const targets = createOffered(health.role) ? [LOCAL_HOST] : [];
-  const screen = sessionsScreen(health, own.value, targets, projects, () => left);
+  const screen = sessionsScreen(
+    health,
+    own.value,
+    targets,
+    projects,
+    (name) => named.push(name),
+    () => left,
+  );
   if (app !== null) {
     app.replaceChildren(screen.element);
   }
@@ -2928,6 +3000,21 @@ async function home(health: Health, own: Answer<SessionList>): Promise<void> {
   }
   for (const session of own.value.sessions) {
     screen.list.append(sessionRow(session, LOCAL_HOST, health.machine_name));
+  }
+
+  // The projects this machine has, as its own route names them: the sheet's `<select>` is drawn from this list, and a
+  // project with no session — the one an operator has just added — is only in front of them because of it. A machine
+  // that cannot answer still offers the projects its rows name, and the notice says why the rest are missing.
+  const listing = await getJson<ProjectList>(apiPath(LOCAL_HOST, "projects"));
+  if (left) {
+    return;
+  }
+  if (listing.ok) {
+    named.push(...listing.value.projects);
+  } else {
+    screen.say(
+      `the project list could not be read, so the sheet offers only the projects the sessions name: ${listing.message}`,
+    );
   }
 
   const hosts = await getJson<HostList>(apiPath(LOCAL_HOST, "hosts"));

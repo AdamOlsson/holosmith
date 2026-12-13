@@ -656,9 +656,10 @@ impl SessionContainer {
     /// does not name at all: it is `<data>/sessions/<id>/pi-home` by construction ([`crate::agent::home`]).
     ///
     /// **The image is the project's, resolved here** ([`crate::projectimage::resolve`]): `hs-<project>:<digest>`
-    /// when the project carries `docker/Dockerfile`, and the base image's tag when it does not. `Err` is a recipe
-    /// that cannot become an image — not a file, empty, unreadable, or a project name Docker cannot spell — and it
-    /// is the same refusal the create answers before the row exists, so the sentence is one sentence.
+    /// when the project carries the recipe its own `holosmith.toml` names (`docker/Dockerfile` by default), and the
+    /// base image's tag when it carries none. `Err` is a recipe that cannot become an image — not a file, empty,
+    /// unreadable, or a project name Docker cannot spell — and it is the same refusal the create answers before the
+    /// row exists, so the sentence is one sentence.
     ///
     /// The helper is the running binary: [`Self::of_named`] is where that is decided, and it is the only way to name
     /// another one.
@@ -1616,7 +1617,9 @@ mod tests {
         std::fs::create_dir_all(projects.join("plain")).expect("the project is creatable");
         std::fs::create_dir_all(projects.join("built").join("docker"))
             .expect("the recipe's directory is creatable");
-        let recipe = projects.join("built").join(crate::projectimage::RECIPE);
+        let recipe = projects
+            .join("built")
+            .join(crate::projectimage::DEFAULT_RECIPE);
         std::fs::write(&recipe, b"FROM holosmith-base:0.1.0\n").expect("the recipe is writable");
         let mut settings = ContainerSettings::at(&projects, dir.join("data"));
         settings.image = "holosmith-base:0.1.0".to_string();

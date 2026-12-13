@@ -175,7 +175,7 @@ pub fn ensure(
     let Some(recipe) = &resolved.build else {
         let nothing = format!(
             "{project} has no {}, so its sessions run {}: nothing to build",
-            crate::projectimage::RECIPE,
+            crate::projectimage::recipe(project_root).display(),
             resolved.image
         );
         return Ok(if built.is_empty() {

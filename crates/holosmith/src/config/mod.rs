@@ -6,6 +6,7 @@
 mod duration;
 mod editor;
 mod problem;
+pub(crate) mod project;
 mod render;
 mod schema;
 
@@ -23,7 +24,8 @@ pub use editor::{Editor, EditorError};
 pub use problem::Problems;
 pub use render::{RenderError, Resolved, render, render_show, resolved};
 
-use problem::{Position, Problem};
+// Re-exported for the one other reader of a TOML file this build validates the same way: `crate::projectfile`.
+pub(crate) use problem::{Position, Problem};
 
 use crate::runtime::Backend;
 

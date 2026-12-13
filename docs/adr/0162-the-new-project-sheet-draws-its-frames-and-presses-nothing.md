@@ -27,9 +27,10 @@ the page cannot know before it asks, and the route that would answer is the one 
 question a page can answer with no round trip: the one `projects.rs`'s `name_is_valid` already owns, because the
 checkout lands at `projects/<name>` and the name is therefore one path segment — 1 to 255 characters of letters, digits,
 dot, underscore and dash, and not `.` or `..`, the two segments that leave the projects root while being spelled like a
-name. The sentence is `project add`'s own, less the value it names (the field is already showing it) and the markdown a
-terminal reads and a phone does not; the comment beside it names `projects.rs` as the rule's owner, and a `bad_project`
-answer from the route this press will call is what replaces it.
+name, nor the reserved `.worktrees`, the directory every session's worktree lives in. The sentence is `project add`'s
+own, less the value it names (the field is already showing it) and the markdown a terminal reads and a phone does
+not; the comment beside it names `projects.rs` as the rule's owner, and a `bad_project` answer from the route this
+press will call is what replaces it.
 
 **The field's value is the name, untrimmed.** Trimming would accept `" atlas"` — which `name_is_valid` refuses — and
 print `projects/atlas` for a directory the machine would never create, so the hint quotes exactly what was typed and

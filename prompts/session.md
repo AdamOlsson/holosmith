@@ -11,8 +11,10 @@ another machine, and what you can run is what the image installed when it was bu
 ## Adding a tool this image does not have
 
 Tools are the **image's**. Nothing installed here outlives the container, so a tool a project needs goes in one file:
-`docker/Dockerfile` at the project root — `/work/docker/Dockerfile` in your worktree, extending it if it is there. The
-base image's tag is not yours to know, so the file starts with both lines:
+the recipe, `docker/Dockerfile` at the project root — `/work/docker/Dockerfile` in your worktree, extending it if it is
+there. Which file that is, the project states itself: `/work/holosmith.toml` carries `dockerfile`, the recipe's path from
+the project root, so **moving the recipe means editing that line in the same commit** — a recipe at a path the file does
+not name is a file nothing builds. The base image's tag is not yours to know, so the recipe starts with both lines:
 
     ARG HOLOSMITH_BASE_IMAGE
     FROM ${HOLOSMITH_BASE_IMAGE}
