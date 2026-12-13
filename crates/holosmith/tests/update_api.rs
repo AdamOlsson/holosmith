@@ -46,8 +46,8 @@ use std::time::Duration;
 use holosmith::config::{Config, Update};
 use holosmith::http::AppState;
 use holosmith::http::error::{
-    BAD_CLIENT, BAD_ORIGIN, INTERNAL, NO_CANDIDATE, STALE_CANDIDATE, SYSTEMD_TOO_OLD,
-    UPDATE_DISABLED, UPDATE_RUNNING,
+    BAD_CLIENT, BAD_ORIGIN, INTERNAL, NO_CANDIDATE, STALE_CANDIDATE, STALE_CRATE_SET,
+    SYSTEMD_TOO_OLD, UPDATE_DISABLED, UPDATE_RUNNING,
 };
 use holosmith::http::{self, Guards};
 use holosmith::paths::Root;
@@ -436,6 +436,72 @@ async fn a_commit_master_does_not_name_is_stale_and_starts_nothing() {
         "a stale press started a unit: {:?}",
         recorded(&world.ran)
     );
+    served.finish().await.expect("the app stops");
+}
+
+/// The press asks the candidate tree's own script the gate's first precondition, and only its `3` refuses (ADR-0186):
+/// one arm whose script answers `3` — the route answers `409 stale_crate_set` in the child's own sentence and no unit
+/// is asked for — and one whose script answers `2`, a question nobody could put, which leaves the press to start.
+///
+/// Both arms are about the route's **call site**, which no in-process test of the route's own module's check can show,
+/// and both commit the script into the tree because a press against a checkout with uncommitted work is a `404` before
+/// the crate set is ever asked.
+#[tokio::test]
+async fn the_candidates_own_three_is_a_refusal_and_anything_else_is_not() {
+    let world = world("update-api-crate-set");
+    let asked = world.dir.file("bin/candidate.argv");
+    let script = world.source.join("scripts/deploy.sh");
+    std::fs::create_dir_all(script.parent().expect("a scripts directory"))
+        .expect("the candidate tree is writable");
+    let served = world
+        .serving(world.app(&world.config, world.tools()), &world.config)
+        .await;
+
+    // 1. A lock the image the gate would run in never vendored: the press is answered instead of a job's opening
+    //    seconds, and the sentence is the script's own.
+    let said = "a lock the candidate tree carries is not the one the image vendored, so rebuild that image";
+    stand_in(&script, &asked, 3, said);
+    git(&world.source, &["add", "-A"]);
+    git(&world.source, &["commit", "--quiet", "-m", "the check"]);
+    let refused = press(served.addr, &commit_body(&head(&world.source))).await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(code_of(&refused.body), STALE_CRATE_SET);
+    let body: Value = serde_json::from_str(&refused.body).expect("a refusal is one JSON object");
+    assert_eq!(
+        body["message"]
+            .as_str()
+            .expect("a refusal carries a sentence"),
+        said,
+        "the route worded the script's sentence itself"
+    );
+    assert_eq!(
+        recorded(&asked),
+        vec!["--check".to_string()],
+        "the route asked the script a question the gate's precondition is not"
+    );
+    assert!(
+        !world.ran.exists(),
+        "a candidate the gate cannot verify started a unit: {:?}",
+        recorded(&world.ran)
+    );
+
+    // 2. A script that does not know `--check` answers `--check` with its own misuse (2), which is a question nobody
+    //    could put: the press goes on to the job, exactly as an unmeasurable systemd version does (ADR-0044).
+    let before = std::fs::read(&world.ran).ok();
+    stand_in(&script, &asked, 2, "unknown argument: --check");
+    git(&world.source, &["add", "-A"]);
+    git(
+        &world.source,
+        &["commit", "--quiet", "-m", "an older check"],
+    );
+    let started = press(served.addr, &commit_body(&head(&world.source))).await;
+    assert_eq!(started.status, 202, "{}", started.body);
+    assert_ne!(
+        std::fs::read(&world.ran).ok(),
+        before,
+        "the launcher was not asked for a unit, so the press did not go on"
+    );
+    assert_eq!(recorded(&asked), vec!["--check".to_string()]);
     served.finish().await.expect("the app stops");
 }
 

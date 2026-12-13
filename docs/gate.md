@@ -50,6 +50,12 @@ below is what that means, and why it is never the proof.
 
 Both run ahead of the phases, and neither is counted as one.
 
+The same question is asked before a gate is spawned at all: `scripts/deploy.sh --check` composes this tree's project
+image tag, and — only when that image is already on the daemon — runs `scripts/check-crate-set.sh` inside it with the
+tree mounted read-only, answering **3** or nothing. `POST /api/update` runs it on the press (ADR-0186), which is how a
+candidate that cannot be verified on this machine is answered instead of costing a job's opening seconds; the gate's
+own precondition above is unchanged, and it is the one a promotion's run still meets.
+
 ## The phases, cheapest first
 
 | Phase | Command | Cost | What it proves |
@@ -259,7 +265,7 @@ above are the list `scripts/verify.sh` runs today. Every unmarked cell is the ru
 | `case_idle_stop` | 66 s | `idle_stop_min` is whole minutes, so the sweeper is measured at its one-minute floor rather than behind a knob |
 | `case_base_image_lazy` | 45 s | `holosmith-base` removed, then put back by a session in a project with no recipe: the base's own two `RUN`s are network work whenever the cache cannot answer them, and in this run they re-ran — about 11 s of it — and the create that asked for the image is the rest |
 | `case_deploy_upgrade` | a container boot, the script's fixed 20 s poll, and three runs | a machine serving in a container, a candidate whose first start never answers so `current` goes back after exactly one switch-back and one more poll; then a real promotion and its prune, a re-tag with different bytes refused, and an image build that cannot reach musl.cc answering 4 |
-| `case_deploy_with_gate` | nineteen runs on one machine, no container | the gate as a phase: the nine statuses answered by a stand-in that records its argv, cwd and environment, the red lines a refused report names — a failing assertion with its detail, a test's panic in a log with no `FAIL ` line (ADR-0166), a phase's line and the replay each one earns, and a line naming neither a case nor a phase — `df` below the floor and a stale `--commit` refusing before the gate runs, every ending's report parsed by python3, and the report sampled while it is written |
+| `case_deploy_with_gate` | thirty runs on one machine, no container | the gate as a phase: the nine statuses answered by a stand-in that records its argv, cwd and environment, the red lines a refused report names — a failing assertion with its detail, a test's panic in a log with no `FAIL ` line (ADR-0166), a phase's line and the replay each one earns, and a line naming neither a case nor a phase — `df` below the floor and a stale `--commit` refusing before the gate runs, every ending's report parsed by python3, the report sampled while it is written, and seven `scripts/deploy.sh --check` arms over a stand-in `docker` of their own: the tag it inspects, the `docker run` argv, `3` with the exit-3 sentence on stderr and nothing on stdout (plus `--verbose`'s line for the check's own), the `0`/`125`/`127` endings that must not refuse, and a run's flag beside it answering 2 with nothing written (ADR-0186) |
 | `case_forward` | 17 s | two boots: a hub forwarding to a server |
 | `case_disk_quota` | 15 s | the soft limit measured on a real worktree |
 | `case_project_image` | 14 s | a project's first session builds `hs-<project>:<digest>`, and the next two find it current |

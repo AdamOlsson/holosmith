@@ -381,6 +381,14 @@ found in registry index` out of the offline build well after it — and `crates/
 report a caller reads. What is still owed is the *before*: nothing refuses such a candidate before the gate is spawned,
 so the repair is read once the gate has started rather than instead of it.
 
+**Amended by ADR-0186:** the before landed as the press's last refusal. `POST /api/update` runs the candidate tree's own
+`scripts/deploy.sh --check` — the gate's first precondition, asked where no gate has been spawned — and answers
+`409 stale_crate_set` with that script's sentence when it answers **3**; a check that could not be made refuses nothing
+(ADR-0044). The gate's own exit-3 path above is unchanged, and ADR-0127 D3 still holds: the binary reads no lock and
+knows no marker, and what it runs is the project's own script. The names this paragraph is dated by have moved since:
+`pass.rs` is `scripts/deploy.sh`'s `gate_verdict`, with `machine_state_verb` the command it names (ADR-0134), and the
+image is this project's own, `hs-holosmith:<digest>` (ADR-0126).
+
 ## What a promotion costs, and what the operator has to act on
 
 - **The run.** About three quarters of an hour, one log file, nothing else (D2). The unit is the only handle: its name,
@@ -727,7 +735,8 @@ the unit did not start.
 - **A promotion started from a browser, end to end.** The page is the app's, and no browser is in the gate; what the
   routes answer is measured. `tests/update_api.rs` drives the two routes that file is about over a socket — `POST
   /api/update` and the `GET /api/update` it starts a job for — covering the refusals the module asks in order (`403
-  update_disabled`, the four shapes of the `404` it drives, `422 stale_candidate`, `409 update_running`), the `202` that
+  update_disabled`, the four shapes of the `404` it drives, `422 stale_candidate`, `409 stale_crate_set` — the candidate
+  tree's own script answering `3`, and the `202` that follows one answering `2` — `409 update_running`), the `202` that
   starts a job, both guards, and the report a `GET` answers before and after the process that started the job is gone —
   and `case_web_update` presses the artifact itself: `POST /api/update`, the job the route starts, the restart it
   performs, `GET /api/update` answering on the other side of it, and the release **directory** the process answering
@@ -775,3 +784,7 @@ the unit did not start.
   That clause is now the pass of the gate, and an **Update** entry names the verb — the entry was waiting for this change
   both because the route had not landed and because `--acknowledge-review`'s life on `holosmith upgrade` was unsettled;
   it stays, as the hand path's word, while `holosmith update` never takes it.
+- **Amended by ADR-0186:** the middle of that first bullet landed. "A candidate whose lock the image cannot build" is
+  a refusal on the press — `409 stale_crate_set`, from the candidate tree's own `scripts/deploy.sh --check` — rather
+  than an ending the run reaches once the gate has started. The disk this bullet names is still the script's own `df`
+  before its gate, which a plan-time question does not move.

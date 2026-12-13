@@ -50,7 +50,13 @@
 //!    tree, and a version that could not be measured refuses nothing ([`update::below_floor`]);
 //! 6. **the candidate** — [`crate::candidate::resolve`]'s five `git` reads, off the request's task: no candidate at
 //!    all is `404 no_candidate`, one sentence per shape, each naming the command that repairs it;
-//! 7. **the token** — the request's `commit` against `master`'s now: `422 stale_candidate` naming both commits.
+//! 7. **the token** — the request's `commit` against `master`'s now: `422 stale_candidate` naming both commits;
+//! 8. **the crate set** — the gate's own first precondition, asked of the candidate tree's own
+//!    `scripts/deploy.sh --check` in one child: `409 stale_crate_set` carrying that script's sentence when it answered
+//!    `3`, because a candidate whose lock the image the gate would run in never vendored cannot be verified on this
+//!    machine and the repair is a host act (ADR-0186). **Only `3` refuses**: `0`, `1`, `2`, `125`, `127`, a tree whose
+//!    script predates `--check` and a machine with no daemon are a question that could not be put, and a press is not
+//!    refused on a fact nobody has (ADR-0044).
 //!
 //! `GET /api/update/candidate` asks 2, 3 and 6, in that order and with those answers, because a page told "here is
 //! what a press would do" by a machine that would refuse the press would be drawing a button for a `403`.
@@ -104,15 +110,24 @@
 //! **The gate, the space it needs and the promotion.** `scripts/deploy.sh` runs the gate — `--with-gate`'s phase,
 //! after its own `df` — and promotes the artifact that gate left; this module starts that command and reads what it
 //! wrote. **The page's sentences** are the app's (`web/src/service.ts`): what a disabled button says and how a job's
-//! lines are drawn are the browser's to decide, and nothing here spells a sentence a page shows. Neither does anything
-//! here refuse a candidate whose `Cargo.lock` the running release's image cannot build: the gate answers `3` and the
-//! script ends the run there with the host act's sentence, and nothing refuses it before the unit is spawned.
+//! lines are drawn are the browser's to decide, and nothing here spells a sentence a page shows.
 //!
-//! **The page's knowledge of the floor.** `GET /api/update/candidate` asks 2, 3 and 6 and not the floor, so a page on a
-//! machine whose systemd is below [`update::FLOOR`] still draws a button for a press; the press is what answers, with a
-//! `409 systemd_too_old` whose sentence is the version. Adding the question to that `GET` would make it a second child
-//! per page load for a fact the press answers — and the page renders an unknown code as `code: sentence`, which is
-//! enough for a machine that cannot promote at all until its distribution upgrades.
+//! **The crate set, which the route asks and does not read.** Refusal 8 is the gate's own first precondition put to the
+//! candidate tree's script, so what composes the image tag, asks the daemon for it and runs the check in it is that
+//! tree's own code: nothing here reads a lock or consults a marker's path (ADR-0127 D3, ADR-0186). That is one
+//! child and not the gate — a `bash`, a `sha256sum` and one `docker image inspect`, and a `docker run` only where the
+//! image is already there — which is what makes it affordable on a press. **The gate's exit-3 path is unchanged**: a
+//! candidate that meets a stale set anyway — a script older than `--check`, a set that went stale between the two reads
+//! — still ends its run as `stale crate set` with the host act's sentence.
+//!
+//! **The page's knowledge of the floor and of the crate set.** `GET /api/update/candidate` asks 2, 3 and 6 and not the
+//! floor, so a page on a machine whose systemd is below [`update::FLOOR`] still draws a button for a press; the press is
+//! what answers, with a `409 systemd_too_old` whose sentence is the version. The crate set is not asked there either,
+//! one layer down: it is a `docker image inspect` and, when the image is there, a `docker run`, per page load — and the
+//! answer belongs to the press, which is the one place a caller can act on it. Adding either question to that `GET`
+//! would make every page load pay for a fact the press already answers, and the page renders an unknown code as
+//! `code: sentence`, which is enough for a machine that cannot promote at all until its distribution upgrades or its
+//! image is rebuilt.
 
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
@@ -211,6 +226,24 @@ impl Promotion {
         }
     }
 
+    /// The gate's own first precondition, asked of the candidate tree's own script:
+    /// `<source>/scripts/deploy.sh --check`.
+    ///
+    /// **`3` is the only answer that refuses** (ADR-0186). A candidate whose lock the image the gate would run in never
+    /// vendored cannot pass that gate, so the press is answered now rather than by a job's opening seconds — and the
+    /// sentence is the child's own, because the script is where the host act is spelled. Every other status, and a
+    /// script that could not be run at all, is a question nobody could put, which refuses nothing (ADR-0044).
+    ///
+    /// The script is a path in the candidate tree and nothing else of it is here: which image, which lock and which
+    /// marker are that project's own (ADR-0127 D3).
+    async fn stale_crate_set(&self, source: &Path) -> Option<ApiError> {
+        let script = source.join("scripts").join("deploy.sh");
+        match tokio::task::spawn_blocking(move || check_crate_set(&script)).await {
+            Ok(said) => said.map(ApiError::stale_crate_set),
+            Err(error) => Some(internal("update crate set", error)),
+        }
+    }
+
     /// Start one pass as the transient user unit, and say what became of the start.
     ///
     /// [`update::start`] blocks on two children, so its caller runs it on the blocking pool; this is the argument
@@ -293,7 +326,7 @@ impl Promotion {
     }
 }
 
-/// Answer `POST /api/update`: `202 {job, since}`, or one of the seven refusals the module's header lists.
+/// Answer `POST /api/update`: `202 {job, since}`, or one of the eight refusals the module's header lists.
 pub(crate) async fn start(state: &AppState, body: Result<Bytes, BytesRejection>) -> Response {
     let body = match body {
         Ok(body) => body,
@@ -330,6 +363,12 @@ pub(crate) async fn start(state: &AppState, body: Result<Bytes, BytesRejection>)
     // gate reads the same `master` minutes later.
     if let Some(stale) = candidate.stale(&commit) {
         return ApiError::stale_candidate(stale.to_string()).into_response();
+    }
+    // The gate's own first precondition, before the unit exists (ADR-0186): one child, the candidate tree's own
+    // `scripts/deploy.sh --check`, whose `3` is the one answer that refuses. It is the last question and it comes
+    // before the clock below, because a press this machine refuses is not one it accepted.
+    if let Some(refusal) = promotion.stale_crate_set(&candidate.source).await {
+        return refusal.into_response();
     }
     // The acceptance's instant, taken before the unit is asked for: the `202` names when this machine took the
     // press, and the report names when the job's own pass began.
@@ -412,6 +451,41 @@ async fn resolve_candidate(config: &Config) -> Result<candidate::Candidate, ApiE
         Err(error) => Err(internal("update candidate", error)),
     }
 }
+
+/// The candidate tree's answer to `scripts/deploy.sh --check`: the sentence when it answered
+/// [`STALE_CRATE_SET_EXIT`], and `None` for every other ending.
+///
+/// One child and one code read. A script that is not there or cannot be run, and an older checkout that answers
+/// `--check` with its own misuse (`2`), are not answers about the tree, so they refuse nothing —
+/// [`update::below_floor`]'s rule for a fact nobody measured (ADR-0044). A `3` that printed nothing still carries a
+/// sentence, because a refusal with no message is not one a page can act on.
+fn check_crate_set(script: &Path) -> Option<String> {
+    let output = std::process::Command::new(script)
+        .arg("--check")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if output.status.code() != Some(STALE_CRATE_SET_EXIT) {
+        return None;
+    }
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Some(if said.is_empty() {
+        format!(
+            "{} --check answered {STALE_CRATE_SET_EXIT} and printed nothing, and that code is a lock the image the \
+             gate would run in never vendored: fetch the candidate tree's locks on a host that has a registry \
+             (`cargo fetch --locked` there), rebuild this project's image from that tree (`holosmith image build \
+             holosmith --force`), and press again",
+            script.display()
+        )
+    } else {
+        said
+    })
+}
+
+/// What `scripts/deploy.sh --check` answers for a candidate that cannot be verified on this machine: a lock the image
+/// the gate would run in never vendored. One number, read on both sides of the seam — the script's own exit status and
+/// the route's translation of it (ADR-0127, ADR-0186).
+const STALE_CRATE_SET_EXIT: i32 = 3;
 
 /// What `GET /api/update/candidate` answers: a [`candidate::Candidate`] with its checkout rendered.
 ///
@@ -700,6 +774,97 @@ mod tests {
         assert!(promotion.below_floor().await.is_none());
     }
 
+    /// A stand-in for the candidate tree's `scripts/deploy.sh`: it records its argv in `ran`, says one line on stderr
+    /// and exits `status`. One child, so the argv is what the route is asserted to have asked it with.
+    fn candidate_script(source: &Path, ran: &Path, status: i32, said: &str) -> PathBuf {
+        let script = source.join("scripts").join("deploy.sh");
+        std::fs::create_dir_all(script.parent().expect("a scripts directory"))
+            .expect("the candidate tree is writable");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n{{ printf '%s\\n' \"$@\"; }} >\"{}\"\nprintf '%s\\n' \"{said}\" >&2\nexit {status}\n",
+                ran.display()
+            ),
+        )
+        .expect("the stand-in is writable");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("the stand-in is executable");
+        source.to_path_buf()
+    }
+
+    /// The crate set is the candidate tree's own script's answer, and it is the only refusal in the family that is a
+    /// measurement (ADR-0186): asked with `--check`, `3` refuses the press in the child's own sentence, and every other
+    /// ending — including a tree whose script is not there — is a question nobody could put and refuses nothing
+    /// (ADR-0044).
+    #[tokio::test]
+    async fn only_the_candidates_own_three_refuses_the_press() {
+        use crate::http::error::STALE_CRATE_SET;
+        let (_directory, promotion) = promotion("update-crate-set");
+        let scratch = crate::sql::guard::TempDir::new("update-crate-set-tree");
+        let said =
+            "a lock the candidate tree carries is not the one the image vendored: rebuild it";
+
+        let ran = scratch.path().join("deploy.argv");
+        let source = candidate_script(&scratch.path().join("stale"), &ran, 3, said);
+        let refusal = promotion
+            .stale_crate_set(&source)
+            .await
+            .expect("a 3 is the crate set and the route must say so");
+        assert_eq!(refusal.status, StatusCode::CONFLICT);
+        assert_eq!(refusal.body.code, STALE_CRATE_SET);
+        assert_eq!(
+            refusal.body.message, said,
+            "the route worded the script's sentence itself"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&ran)
+                .expect("the stand-in recorded its argv")
+                .lines()
+                .collect::<Vec<_>>(),
+            vec!["--check"],
+            "the question is not the one `scripts/deploy.sh` answers"
+        );
+
+        // A `3` that printed nothing still carries a sentence, and it names the host act: a refusal with no message is
+        // not one a page can act on.
+        let empty = scratch.path().join("silent");
+        let source = candidate_script(&empty, &scratch.path().join("silent.argv"), 3, "");
+        let silence = promotion
+            .stale_crate_set(&source)
+            .await
+            .expect("a silent 3 is still the crate set");
+        assert!(
+            silence
+                .body
+                .message
+                .contains("holosmith image build holosmith --force")
+                && silence.body.message.contains("cargo fetch --locked"),
+            "the composed sentence does not name the host act: {}",
+            silence.body.message
+        );
+
+        // Every other ending, and no script at all: the press goes on to what the next step says about the machine.
+        for (label, status, sentence) in [
+            ("passthrough", 0, "nothing stale here"),
+            ("misuse", 2, "unknown argument: --check"),
+            ("nodocker", 127, "docker: not found"),
+        ] {
+            let tree = scratch.path().join(label);
+            let source = candidate_script(&tree, &tree.join("argv"), status, sentence);
+            assert!(
+                promotion.stale_crate_set(&source).await.is_none(),
+                "{label}: an ending that is not 3 refused the press"
+            );
+        }
+        let nowhere = scratch.path().join("no-script-at-all");
+        std::fs::create_dir_all(&nowhere).expect("a tree with no scripts directory");
+        assert!(
+            promotion.stale_crate_set(&nowhere).await.is_none(),
+            "a candidate tree with no script refused the press"
+        );
+    }
+
     /// The `GET` relays the report's own object and adds the log's lines: the report's state and `since` are what a
     /// client switches on, and the added key is the one fact the report cannot hold.
     #[test]
@@ -846,7 +1011,7 @@ mod tests {
     fn every_refusal_is_the_status_and_the_code_its_sentence_names() {
         use crate::http::error::{
             BAD_BODY, INTERNAL, NO_CANDIDATE, NOT_DEPLOYED, NOT_FOUND, STALE_CANDIDATE,
-            SYSTEMD_TOO_OLD, UPDATE_DISABLED, UPDATE_RUNNING,
+            STALE_CRATE_SET, SYSTEMD_TOO_OLD, UPDATE_DISABLED, UPDATE_RUNNING,
         };
         let cases = [
             (
@@ -873,6 +1038,11 @@ mod tests {
                 ApiError::systemd_too_old("systemd 239"),
                 StatusCode::CONFLICT,
                 SYSTEMD_TOO_OLD,
+            ),
+            (
+                ApiError::stale_crate_set("a lock the image never vendored"),
+                StatusCode::CONFLICT,
+                STALE_CRATE_SET,
             ),
             (
                 ApiError::no_candidate("no candidate"),

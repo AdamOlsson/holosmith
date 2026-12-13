@@ -1324,10 +1324,11 @@ The **press**, and not a verb: `POST /api/update` starts one **promotion** from 
 the candidate tree's own `scripts/deploy.sh --with-gate` in a transient user unit, and `GET /api/update` answers the
 **deploy report** and the log after the restart the job performs. The route's refusals run in one order — the body's
 two shapes, a hub's `403 update_disabled`, `[update] enabled` false, a machine that never deployed (`409
-not_deployed`), a manager below the systemd floor (`409 systemd_too_old`), no candidate (`404 no_candidate`) and a
-commit `master` has left (`422 stale_candidate`) — and the **candidate** is `[update] source`'s clean `master`. No
-verb is named on the command line the job runs, which is the point: a promotion is a deploy a machine can also be
-handed by hand.
+not_deployed`), a manager below the systemd floor (`409 systemd_too_old`), no candidate (`404 no_candidate`), a
+commit `master` has left (`422 stale_candidate`) and a crate set the image the gate would run in never vendored (`409
+stale_crate_set`, the candidate tree's own `scripts/deploy.sh --check` answering `3`; ADR-0186) — and the **candidate**
+is `[update] source`'s clean `master`. No verb is named on the command line the job runs, which is the point: a
+promotion is a deploy a machine can also be handed by hand.
 _Avoid_: Self-update (nothing is downloaded), `holosmith update` (there is no such command), rebuild (the gate builds)
 
 **Could not verify**:
