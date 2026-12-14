@@ -116,6 +116,13 @@ second dialog that appears iff the branch has commits its base does not (`GET �
 says the worktree's uncommitted work goes with it. What this point got right and keeps for good: the question names the
 session and says the request cannot be undone, and a button that discards work is not the thing a thumb finds first.
 
+**Amended on the second dialog's condition, by ADR-0190.** The second dialog no longer appears "iff the branch has
+commits its base does not": `GET …/commits` answers `{"ahead": n, "unmerged": n}`, and the dialog appears only when
+`unmerged > 0` — commits no existing local `main` or `master` holds — and its sentence names that count ("N commits that
+are not on main or master"). A branch whose work already landed in a target is deleted after one confirmation. What this
+point got right and keeps: the sheet asks twice, the second question is a different one, and the operator is told before
+the press.
+
 ## D5 — Two scaffolds that do nothing, and what the gate measures instead
 
 **`Add MCP` is still drawn and inert** — MCP is one machine-level key (`[linear] mcp`), so the button stands where a

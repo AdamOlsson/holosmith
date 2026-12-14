@@ -646,10 +646,12 @@ pub fn router(state: AppState) -> Routes {
                 async move { changes::respond(&state, &id).await }
             },
         )
-        // The commit count the delete sheet's second dialog reads: one number, one `rev-list --count`, and no
-        // refusal for any way the question cannot be asked. Read-only like its neighbours, and deliberately
-        // **not** `…/changes` — that route is `merge-tree`, the diff and the file list, and every one of those can
-        // fail for a reason that has nothing to do with deleting.
+        // The two commit counts the delete sheet's second dialog reads — `{"ahead":n,"unmerged":n}` — answered
+        // from one repository read: a `rev-parse --verify --quiet` for the branch, one `rev-list --count` for
+        // `ahead`, then a `rev-parse` plus a `rev-list --count` per existing `main`/`master`, and no refusal for
+        // any way the question cannot be asked. Read-only like its neighbours, and deliberately **not** `…/changes`
+        // — that route is `merge-tree`, the diff and the file list, and every one of those can fail for a reason
+        // that has nothing to do with deleting.
         .get(
             "/api/sessions/{id}/commits",
             move |id: Result<Path<String>, PathRejection>| {

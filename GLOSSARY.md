@@ -576,14 +576,16 @@ _Avoid_: Kept work, backup, snapshot, dump, recovery point
 **Delete sheet**:
 The app's two dialogs in front of that request (ADR-0182). The first names the session and says the stop, the
 container, the worktree and the uncommitted work in it all go, and that it cannot be undone. Pressing *Delete session*
-reads `GET /api/sessions/{id}/commits` with both buttons disabled, and `{"ahead": n}` > 0 opens the second: "This
-session has N commits that are ahead of its base. Deleting the session deletes them too. This can't be undone." — and
-one commit takes the singular throughout, "1 commit that is ahead of its base … deletes it too". There is
+reads `GET /api/sessions/{id}/commits` with both buttons disabled, and only `unmerged` > 0 opens the second: "This
+session has N commits that are not on main or master. Deleting the session deletes them too. This can't be undone." —
+and one commit takes the singular throughout, "1 commit that is not on main or master … deletes it too". **Unmerged** is
+the session's own commits no existing local `main` or `master` holds, so a branch whose work already landed in a target
+is **Ahead** of its base and still draws no second dialog; a repository with neither branch falls back to the ahead
+count and warns. Ancestry is strict (a squash merge or cherry-pick still warns) and nothing is fetched. There is
 no confirmation for a dirty worktree — the first sentence says it — and none at all on a path with nobody to ask (the
-**Stopped-session expiry**). Anything **Ahead** of base counts, including work landed elsewhere, and the race between
-the read and the press is accepted. Its rules are `web/src/copy.ts`'s `deleteQuestion`, `commitsQuestion`,
-`COMMITS_TITLE` and `DELETE_COMMITS_LABEL`, and its DOM is `main.ts`'s `openDeleteSheet`, `confirmDelete`,
-`openCommitsSheet` and `sendDelete`.
+**Stopped-session expiry**). The race between the read and the press is accepted. Its rules are `web/src/copy.ts`'s
+`deleteQuestion`, `commitsQuestion`, `COMMITS_TITLE` and `DELETE_COMMITS_LABEL`, and its DOM is `main.ts`'s
+`openDeleteSheet`, `confirmDelete`, `openCommitsSheet` and `sendDelete`.
 _Avoid_: Force delete, delete confirmation, purge dialog
 
 **Kept work**:
@@ -918,6 +920,16 @@ _Avoid_: Parent, origin, fork point
 **Ahead**:
 The number of commits a session branch has that its base commit does not: `git rev-list --count <base_commit>..agent/<id>`. It is computed when it is asked for, and never stored.
 _Avoid_: Distance, progress, delta
+
+**Unmerged**:
+The number of a session branch's own commits no existing local `main` or `master` holds: the minimum across the two of
+`git rev-list --count refs/heads/agent/<id> --not refs/heads/<target> <base_commit>`. It is what the **Delete sheet**'s
+second dialog counts, and it is **not** the configured `[merge] targets`: the delete's check assumes the two conventional
+mainline names, and a repository with neither falls back to **Ahead**. Ancestry is strict (a squash merge or a
+cherry-pick writes new ids and still counts) and nothing is fetched. `GET /api/sessions/{id}/commits` answers it beside
+`ahead`, which is unchanged.
+_Avoid_: Behind (that is a **Target branch**'s commits), landed (a landing with the same ids is `unmerged` 0; a rewritten
+one still counts)
 
 **Behind**:
 The number of commits a **target branch** has that a session branch does not: `git rev-list --count agent/<id>..<target>`. The other half of **Ahead**, and computed rather than stored. It is `null` (not `0`) when the repository has no target, because there is then no branch to be behind.

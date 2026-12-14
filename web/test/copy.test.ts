@@ -563,25 +563,26 @@ test("a delete's first sentence says the worktree goes, and the uncommitted work
   assert.notEqual(deleteQuestion("hs-loki"), question);
 });
 
-test("the second dialog counts commits, and one commit is a singular sentence", () => {
+test("the second dialog counts commits no main or master holds, and one commit is a singular sentence", () => {
   // The count is the whole of what the second dialog adds, so the sentence has to be true for one and for many: one
   // commit takes a singular verb and a singular pronoun, and a zero (the count that draws no dialog at all) is
-  // still a sentence rather than "0 commits that is".
+  // still a sentence rather than "0 commits that is". The claim is about where the commits are, not how far the
+  // branch is from its base: a landed branch is still ahead, and it draws no dialog.
   assert.equal(
     commitsQuestion(0),
-    "This session has 0 commits that are ahead of its base. Deleting the session deletes them too. This can't be undone.",
+    "This session has 0 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
   );
   assert.equal(
     commitsQuestion(1),
-    "This session has 1 commit that is ahead of its base. Deleting the session deletes it too. This can't be undone.",
+    "This session has 1 commit that is not on main or master. Deleting the session deletes it too. This can't be undone.",
   );
   assert.equal(
     commitsQuestion(2),
-    "This session has 2 commits that are ahead of its base. Deleting the session deletes them too. This can't be undone.",
+    "This session has 2 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
   );
   assert.equal(
     commitsQuestion(3),
-    "This session has 3 commits that are ahead of its base. Deleting the session deletes them too. This can't be undone.",
+    "This session has 3 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
   );
   // A second dialog is a different question from the first, and its title says which one.
   assert.notEqual(COMMITS_TITLE, DELETE_TITLE);

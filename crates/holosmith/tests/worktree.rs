@@ -276,6 +276,137 @@ async fn ahead_counts_the_commits_the_branch_has_that_the_base_does_not() {
     );
 }
 
+/// A worktree on a repository whose default branch is `branch`, answering the repository, the worktree and the commit
+/// the branch started from.
+fn worktree_on(dir: &TempDir, branch: &str) -> (PathBuf, Worktree, String) {
+    let (root, repo) = projects_on(dir, branch);
+    let worktree = Worktree::of(&root, "holosmith", "0123456789abcdef");
+    let base = worktree
+        .ensure(None)
+        .expect("the worktree is made from the repository's HEAD")
+        .base_commit;
+    (repo, worktree, base)
+}
+
+#[test]
+fn a_target_at_the_base_holds_none_of_the_sessions_commits() {
+    // The state the delete sheet used to warn about on every session: the target is still where the session started, so
+    // the session's own commit is unreachable from it and the second dialog counts it.
+    let dir = TempDir::new("worktree-unmerged-at-base");
+    let (_repo, worktree, base) = worktree_on(&dir, "main");
+    commit_in(&worktree.path, "work.txt");
+
+    assert!(worktree.has_branch("main").expect("main is readable"));
+    assert_eq!(worktree.ahead(&base).expect("ahead reads"), 1);
+    assert_eq!(
+        worktree.unmerged(&base, "main").expect("unmerged reads"),
+        1,
+        "a target that has not moved holds none of the session's commits"
+    );
+}
+
+#[test]
+fn a_fast_forwarded_target_holds_the_sessions_commits() {
+    // The landing that keeps the ids: `main` moved to the branch's commit, so `rev-list` finds it reachable from the
+    // target and there is nothing to warn about.
+    let dir = TempDir::new("worktree-unmerged-fast-forward");
+    let (repo, worktree, base) = worktree_on(&dir, "main");
+    commit_in(&worktree.path, "work.txt");
+    support::git(&repo, &["merge", "--ff-only", "agent/0123456789abcdef"]);
+
+    assert_eq!(worktree.ahead(&base).expect("ahead reads"), 1);
+    assert_eq!(
+        worktree.unmerged(&base, "main").expect("unmerged reads"),
+        0,
+        "a fast-forwarded target does not hold the session's commit"
+    );
+}
+
+#[test]
+fn a_merge_commit_on_the_target_holds_the_sessions_commits() {
+    // The other shape a landing takes: the target's new commit has the session's commit as an ancestor, which is what
+    // ancestry asks about — the ids did not change, so the merge commit made them reachable.
+    let dir = TempDir::new("worktree-unmerged-merge-commit");
+    let (repo, worktree, base) = worktree_on(&dir, "main");
+    commit_in(&worktree.path, "work.txt");
+    support::git(
+        &repo,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "land the session",
+            "agent/0123456789abcdef",
+        ],
+    );
+
+    assert_eq!(
+        worktree.unmerged(&base, "main").expect("unmerged reads"),
+        0,
+        "a merge commit did not make the session's commit reachable from the target"
+    );
+}
+
+#[test]
+fn a_commit_after_the_landing_is_unmerged_again() {
+    // What the count is for: work the target does not have. A branch landed yesterday and committed to today has one
+    // commit in each direction, and the second dialog names only the one a delete would destroy.
+    let dir = TempDir::new("worktree-unmerged-after-landing");
+    let (repo, worktree, base) = worktree_on(&dir, "main");
+    commit_in(&worktree.path, "work.txt");
+    support::git(&repo, &["merge", "--ff-only", "agent/0123456789abcdef"]);
+    commit_in(&worktree.path, "more.txt");
+
+    assert_eq!(worktree.ahead(&base).expect("ahead reads"), 2);
+    assert_eq!(
+        worktree.unmerged(&base, "main").expect("unmerged reads"),
+        1,
+        "the target's own history is not the session's, and the session's new commit is not the target's"
+    );
+}
+
+#[test]
+fn the_targets_own_advancement_does_not_count_as_the_sessions_work() {
+    // An independently advanced target is history the branch never had. It must move neither number: the base exclusion
+    // keeps the target's commits out of `unmerged`, which is the session's own commits and nothing else.
+    let dir = TempDir::new("worktree-unmerged-target-advances");
+    let (repo, worktree, base) = worktree_on(&dir, "main");
+    support::git(
+        &repo,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "the target's own work",
+        ],
+    );
+    commit_in(&worktree.path, "work.txt");
+
+    assert_eq!(worktree.ahead(&base).expect("ahead reads"), 1);
+    assert_eq!(
+        worktree.unmerged(&base, "main").expect("unmerged reads"),
+        1,
+        "a target's own commit was counted as the session's, or it hid the session's commit"
+    );
+}
+
+#[test]
+fn a_target_the_repository_does_not_have_is_not_a_target() {
+    // `unmerged` is only asked about a branch that exists, because counting against a missing ref is a git failure and
+    // not a zero. This is the question the route asks first, and a repository whose history is on neither name has two
+    // false answers.
+    let dir = TempDir::new("worktree-unmerged-missing-target");
+    let (_repo, worktree, _base) = worktree_on(&dir, "trunk");
+
+    for target in ["main", "master"] {
+        assert!(
+            !worktree.has_branch(target).expect("git answers"),
+            "{target} is not this repository's, and the delete's read must not count against it"
+        );
+    }
+}
+
 #[tokio::test]
 async fn undo_removes_the_worktree_the_branch_and_the_registration() {
     let dir = TempDir::new("worktree-undo");

@@ -33,7 +33,7 @@ use crate::key;
 use crate::sessions::activity;
 use crate::sessions::state::{StateError, Trigger};
 use crate::sessions::{NewSession, RepoError, Session, Status};
-use crate::worktree::{Refusal, Worktree};
+use crate::worktree::{GitError, Refusal, Worktree};
 
 /// The header a create's idempotency key travels in.
 const KEY_HEADER: &str = "idempotency-key";
@@ -948,24 +948,42 @@ pub(crate) async fn complete_deletion(
     Ok(deleting)
 }
 
-/// Answer `GET /api/sessions/{id}/commits`: `{"ahead": <n>}`, the count the delete sheet's second dialog reads.
+/// The local branches the delete's read checks the session's commits against, in the order it asks them.
 ///
-/// **One number, and not `GET …/changes`.** The sheet asks this before it enables *Delete session*, so it must be
-/// cheap and it must not refuse: `…/changes` runs `merge-tree`, the full diff and the file list, and every one of
-/// those can fail for a reason that has nothing to do with deleting (a target that moved, a checkout that is
-/// somewhere else). This route asks one question of one repository and answers it.
+/// Two names and deliberately **not** `[merge] targets`: the second dialog warns about work that is about to be
+/// destroyed, and `main`/`master` are the two mainline names a delete can assume on any repository. The configured
+/// merge targets are a merge's policy and this read does not consult them (ADR-0190).
+const MAIN_BRANCHES: [&str; 2] = ["main", "master"];
+
+/// Answer `GET /api/sessions/{id}/commits`: `{"ahead": <n>, "unmerged": <n>}`, the two counts the delete sheet's
+/// second dialog reads.
 ///
-/// `ahead` is `Worktree::ahead` — `git rev-list --count <base_commit>..agent/<id>` — so it counts every commit the
-/// branch has that its base does not, whatever a target holds: a branch whose work was landed elsewhere still counts,
-/// because "this session has N commits" is a true statement about the branch. The dialog is look-before-you-leap and
-/// not proof that work would be lost.
+/// **Two numbers, one repository read, and not `GET …/changes`.** The sheet asks this before it enables *Delete
+/// session*, so it must be cheap and it must not refuse: `…/changes` runs `merge-tree`, the full diff and the file
+/// list, and every one of those can fail for a reason that has nothing to do with deleting (a target that moved, a
+/// checkout that is somewhere else). This route asks its questions of one repository and answers them.
 ///
-/// **Every way the question cannot be asked answers `0`.** No `base_commit` (a provision that never made a worktree)
-/// and no branch are not failures — a session with no branch has no commits of its own, and the answer is the same one
-/// a branch at its base gets — so they answer `0` and say nothing. A repository git cannot read, or a task that did not
+/// `ahead` is `Worktree::ahead` — `git rev-list --count <base_commit>..agent/<id>` — which is what the Changes sheet
+/// publishes: every commit the branch has that its base does not, whatever a target holds. `unmerged` is how many of
+/// those no existing local `main` or `master` holds, and it is the number the dialog draws and warns about: a session
+/// whose work has already landed in a target is deleted after one confirmation, because the branch's commits being
+/// ahead of base is not the same fact as work that would be lost.
+///
+/// **The minimum across the existing targets is the answer, and zero short-circuits**: one mainline branch that holds
+/// the commits is enough. A repository with **neither** branch falls back to `unmerged = ahead` — there is no target
+/// the work could have landed in, so the warning stays — and every existing target is asked through
+/// [`Worktree::has_branch`], so a name the repository does not have is not a count against it.
+///
+/// **Strict ancestry, and no fetch.** A squash merge or a cherry-pick writes new commit ids, so the session's commits
+/// are not reachable from the target and still warn; the target holds the work but not these commits. Nothing here
+/// fetches, so a commit landed on a remote's `main` that this repository has not pulled counts as unmerged.
+///
+/// **Every way the question cannot be asked answers zero.** No `base_commit` (a provision that never made a worktree)
+/// and no branch are not failures — a session with no branch has no commits of its own, and the answer is the zero a
+/// branch at its base gets — so they answer `0` and say nothing. A repository git cannot read, or a task that did not
 /// finish, answers `0` with one `warn` line, because those two are failures and the line is where a reader learns the
-/// difference. Zero is what the sheet reads as "no second dialog" either way: a delete is never refused, so a repository
-/// that cannot answer must not leave the sheet's button disabled for ever.
+/// difference. Zero is what the sheet reads as "no second dialog" either way: a delete is never refused, so a
+/// repository that cannot answer must not leave the sheet's button disabled for ever.
 pub async fn commits(state: &AppState, id: &str) -> Response {
     let session = match one_locked(state, id) {
         Ok(Some(row)) => row,
@@ -973,21 +991,36 @@ pub async fn commits(state: &AppState, id: &str) -> Response {
         Err(error) => return error.into_response(),
     };
     let Some(base) = session.base_commit.clone() else {
-        return Json(Ahead { ahead: 0 }).into_response();
+        return Json(Commits::none()).into_response();
     };
     let worktree = Worktree::of(&state.config.projects_root, &session.project, &session.id);
-    let counted = tokio::task::spawn_blocking(move || {
+    let counted = tokio::task::spawn_blocking(move || -> Result<Commits, GitError> {
         // A branch that is not there has no commits of its own, and `ahead` would be a git failure rather than the
         // zero that fact is.
-        let head = worktree.branch_head()?;
-        match head {
-            Some(_) => worktree.ahead(&base),
-            None => Ok(0),
+        if worktree.branch_head()?.is_none() {
+            return Ok(Commits::none());
         }
+        let ahead = worktree.ahead(&base)?;
+        let mut unmerged: Option<u64> = None;
+        for target in MAIN_BRANCHES {
+            if !worktree.has_branch(target)? {
+                continue;
+            }
+            let count = worktree.unmerged(&base, target)?;
+            if count == 0 {
+                unmerged = Some(0);
+                break;
+            }
+            unmerged = Some(unmerged.map_or(count, |least| least.min(count)));
+        }
+        Ok(Commits {
+            ahead,
+            unmerged: unmerged.unwrap_or(ahead),
+        })
     })
     .await;
-    let ahead = match counted {
-        Ok(Ok(ahead)) => ahead,
+    match counted {
+        Ok(Ok(commits)) => Json(commits).into_response(),
         Ok(Err(error)) => {
             tracing::warn!(
                 target: "holosmith::http::sessions",
@@ -995,7 +1028,7 @@ pub async fn commits(state: &AppState, id: &str) -> Response {
                 %error,
                 "the repository could not count the session's commits, so the delete sheet is told zero"
             );
-            0
+            Json(Commits::none()).into_response()
         }
         // A task that panicked has said nothing about the repository, and the sheet still needs an answer.
         Err(error) => {
@@ -1005,16 +1038,27 @@ pub async fn commits(state: &AppState, id: &str) -> Response {
                 %error,
                 "counting the session's commits did not finish, so the delete sheet is told zero"
             );
-            0
+            Json(Commits::none()).into_response()
         }
-    };
-    Json(Ahead { ahead }).into_response()
+    }
 }
 
-/// The delete sheet's one fact: how many commits the session's branch has that its base does not.
+/// The delete sheet's two facts: how many commits the session's branch has that its base does not, and how many of
+/// them no existing local `main` or `master` holds.
 #[derive(Debug, Serialize)]
-pub(crate) struct Ahead {
+pub(crate) struct Commits {
     ahead: u64,
+    unmerged: u64,
+}
+
+impl Commits {
+    /// Both numbers zero: the answer for a row with no base or no branch, and for a question git could not answer.
+    fn none() -> Self {
+        Self {
+            ahead: 0,
+            unmerged: 0,
+        }
+    }
 }
 
 #[cfg(test)]

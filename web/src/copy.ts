@@ -446,23 +446,25 @@ export const DELETE_TITLE = "Delete this session?";
 
 export const KEEP_LABEL = "Keep session";
 
-// The second confirmation's words, drawn only when the session's branch has commits its base does not.
+// The second confirmation's words, drawn only when the session's branch has commits no existing local `main` or
+// `master` holds.
 //
-// The first sheet's *Delete session* reads `/commits` before it sends anything, and a count above zero is what earns
-// this second dialog: the count is the operator's own look before the leap, and it is **not** a claim that the work
-// is lost anywhere else — a branch whose work was landed in a target still counts, and the sentence says what it
-// counts rather than what it means. There is no dialog for a dirty worktree, which is the first sheet's sentence.
+// The first sheet's *Delete session* reads `/commits` before it sends anything, and `unmerged > 0` is what earns this
+// second dialog: the count is the operator's own look before the leap, and a branch whose work was landed in a target
+// does not count, because deleting it would destroy nothing the target does not have. The sentence says what the count
+// is rather than what it means. There is no dialog for a dirty worktree, which is the first sheet's sentence.
 export const COMMITS_TITLE = "Delete this session's commits?";
 
 /// The count as the second dialog says it: one commit is a commit, and everything else is commits — the verb and the
 /// pronoun follow the count for the same reason, because a sentence in front of a destructive press that says "1
-/// commit that are ahead" is a sentence the operator has to read twice.
+/// commit that are not" is a sentence the operator has to read twice. A repository with neither `main` nor `master`
+/// falls back to the ahead count, and the sentence still holds: no such branch holds them.
 export function commitsQuestion(commits: number): string {
   const one = commits === 1;
   const many = one ? "1 commit" : `${commits} commits`;
   const verb = one ? "is" : "are";
   const pronoun = one ? "it" : "them";
-  return `This session has ${many} that ${verb} ahead of its base. Deleting the session deletes ${pronoun} too. This can't be undone.`;
+  return `This session has ${many} that ${verb} not on main or master. Deleting the session deletes ${pronoun} too. This can't be undone.`;
 }
 
 export const DELETE_COMMITS_LABEL = "Delete commits too";

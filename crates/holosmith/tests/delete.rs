@@ -219,16 +219,26 @@ async fn a_delete_answers_the_deleting_row_and_then_removes_it() {
     );
 }
 
-/// A row with a real worktree in a real repository, and the Docker backend over it with **no daemon**: the
+/// A row with a real worktree in a real repository on `main`, and the Docker backend over it with **no daemon**: the
 /// worktree teardown is host git, and a container or a network the daemon has forgotten is a fact rather than a
 /// failure (ADR-0023). Answers the state, the repository, the row's id and its worktree.
 async fn docker_session(
     dir: &TempDir,
     key: &str,
 ) -> (AppState, std::path::PathBuf, String, std::path::PathBuf) {
+    docker_session_on(dir, key, "main").await
+}
+
+/// The same session on a repository whose default branch is `branch`: a test about which mainline target the
+/// repository has must say so rather than inherit the machine's `init.defaultBranch`.
+async fn docker_session_on(
+    dir: &TempDir,
+    key: &str,
+    branch: &str,
+) -> (AppState, std::path::PathBuf, String, std::path::PathBuf) {
     let root = dir.file("projects");
     let repo = root.join("holosmith");
-    support::repository_on(&repo, "main");
+    support::repository_on(&repo, branch);
     let config = Config {
         projects_root: root.clone(),
         data_root: dir.file("data"),
@@ -298,9 +308,15 @@ async fn a_delete_takes_every_name_the_session_had() {
     let reference = format!("refs/holosmith/wip/{id}");
     let head = support::git(&repo, &["rev-parse", &format!("agent/{id}")]);
     support::git(&repo, &["update-ref", &reference, &head]);
-    // The sheet's second dialog counts these, and the number is what the delete destroys.
+    // The sheet's second dialog counts these, and the number is what the delete destroys. `main` is still at the
+    // base, so the commit is ahead and unmerged.
     let counted = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
-    assert_eq!(counted.body.trim(), r#"{"ahead":1}"#, "{}", counted.body);
+    assert_eq!(
+        counted.body.trim(),
+        r#"{"ahead":1,"unmerged":1}"#,
+        "{}",
+        counted.body
+    );
 
     let accepted = delete(served.addr, &id).await;
     assert_deleting(&accepted, &id);
@@ -593,9 +609,10 @@ fn synthetic_row(state: &AppState) -> Session {
 }
 
 #[tokio::test]
-async fn the_commit_count_is_one_number_and_zero_when_there_is_nothing_to_count() {
+async fn the_commit_count_names_what_is_ahead_and_what_no_main_or_master_holds() {
     // The sheet's read, which is what makes it enable *Delete session*: `ahead` is the branch's commits beyond its
-    // base, and every way the question cannot be asked answers zero rather than a refusal.
+    // base, `unmerged` is how many of them no existing `main`/`master` holds, and every way the question cannot be
+    // asked answers zero rather than a refusal.
     let dir = TempDir::new("delete-commits");
     let (state, _repo, id, worktree) = docker_session(&dir, "delete-commits").await;
     let served = Served::start(http::router(state.clone()), GRACE).await;
@@ -604,21 +621,135 @@ async fn the_commit_count_is_one_number_and_zero_when_there_is_nothing_to_count(
     assert_eq!(none.status, 200, "{}", none.body);
     assert_eq!(
         none.body.trim(),
-        r#"{"ahead":0}"#,
+        r#"{"ahead":0,"unmerged":0}"#,
         "a session at its base is not zero ahead"
     );
-    // One commit of the agent's own, and the number is the one the dialog counts.
-    std::fs::write(worktree.join("work.txt"), "committed\n").expect("writable");
-    support::git(&worktree, &["add", "work.txt"]);
-    support::git(
-        &worktree,
-        &["commit", "--quiet", "-m", "the agent's commit"],
-    );
+    // One commit of the agent's own, and `main` is still at the base: both numbers are the one the dialog counts.
+    commit_in(&worktree, "work.txt");
     let one = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
-    assert_eq!(one.body.trim(), r#"{"ahead":1}"#, "{}", one.body);
+    assert_eq!(
+        one.body.trim(),
+        r#"{"ahead":1,"unmerged":1}"#,
+        "{}",
+        one.body
+    );
     // An id the table does not hold is the envelope's `not_found`, like every other session route.
     let missing = support::fetch(served.addr, "/api/sessions/0000000000000000/commits").await;
     assert_envelope(&missing, 404, NOT_FOUND);
+    served.finish().await.expect("a clean shutdown");
+}
+
+/// One commit in the session's worktree — the agent's own work, simulated.
+fn commit_in(worktree: &std::path::Path, name: &str) {
+    std::fs::write(worktree.join(name), "committed\n").expect("the worktree is writable");
+    support::git(worktree, &["add", name]);
+    support::git(worktree, &["commit", "--quiet", "-m", "the agent's commit"]);
+}
+
+#[tokio::test]
+async fn a_commit_landed_on_main_is_not_unmerged() {
+    // The fast-forward is the landing where the ids survive: `main` moved to the branch's commit, so the work is on the
+    // target and the second dialog has nothing to warn about. `ahead` stays the branch's own history, because it is a
+    // statement about the branch and the Changes sheet reads the same number.
+    let dir = TempDir::new("delete-commits-landed-main");
+    let (state, repo, id, worktree) = docker_session(&dir, "delete-commits-landed-main").await;
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    commit_in(&worktree, "work.txt");
+    let unmerged = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(unmerged.body.trim(), r#"{"ahead":1,"unmerged":1}"#);
+
+    support::git(&repo, &["merge", "--ff-only", &format!("agent/{id}")]);
+    let landed = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(
+        landed.body.trim(),
+        r#"{"ahead":1,"unmerged":0}"#,
+        "a fast-forwarded main does not hold the session's commit: {}",
+        landed.body
+    );
+
+    // A commit after the landing is new work the target does not have, and it is the one the dialog counts again.
+    commit_in(&worktree, "more.txt");
+    let extra = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(
+        extra.body.trim(),
+        r#"{"ahead":2,"unmerged":1}"#,
+        "{}",
+        extra.body
+    );
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_commit_landed_on_master_by_a_merge_commit_is_not_unmerged() {
+    // The merge commit is the other shape a landing takes, and the target is `master` rather than `main`: both names
+    // are checked, and ancestry follows the second parent as well as the first.
+    let dir = TempDir::new("delete-commits-landed-merge");
+    let (state, repo, id, worktree) =
+        docker_session_on(&dir, "delete-commits-landed-merge", "master").await;
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    commit_in(&worktree, "work.txt");
+
+    support::git(
+        &repo,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "land the session",
+            &format!("agent/{id}"),
+        ],
+    );
+    let landed = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(
+        landed.body.trim(),
+        r#"{"ahead":1,"unmerged":0}"#,
+        "a merge commit on master did not make the session's commit reachable: {}",
+        landed.body
+    );
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_commit_landed_on_main_is_not_unmerged_while_master_stays_at_base() {
+    // A repository carrying both mainline names at once: the target that holds the commits is enough, and the one
+    // left at the base commit must not drag the answer up. Both branches exist, so the no-target fallback is out
+    // of the way and the count is the minimum over the targets the route actually asked.
+    let dir = TempDir::new("delete-commits-both-targets");
+    let (state, repo, id, worktree) =
+        docker_session_on(&dir, "delete-commits-both-targets", "main").await;
+    // `main` is the checked-out default with the base commit, so `master` starts at the same commit.
+    support::git(&repo, &["branch", "master", "main"]);
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    commit_in(&worktree, "work.txt");
+
+    support::git(&repo, &["merge", "--ff-only", &format!("agent/{id}")]);
+    let landed = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(
+        landed.body.trim(),
+        r#"{"ahead":1,"unmerged":0}"#,
+        "a target that does not hold the commits dragged the answer up: {}",
+        landed.body
+    );
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn a_session_with_no_main_or_master_falls_back_to_its_ahead_count() {
+    // A repository whose mainline is some other name has no target the work could have landed in, so the warning
+    // stays: `unmerged` falls back to `ahead` rather than answering zero for a branch that is not there.
+    let dir = TempDir::new("delete-commits-no-target");
+    let (state, _repo, id, worktree) =
+        docker_session_on(&dir, "delete-commits-no-target", "trunk").await;
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+    commit_in(&worktree, "work.txt");
+
+    let answer = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
+    assert_eq!(
+        answer.body.trim(),
+        r#"{"ahead":1,"unmerged":1}"#,
+        "{}",
+        answer.body
+    );
     served.finish().await.expect("a clean shutdown");
 }
 
@@ -633,7 +764,7 @@ async fn the_commit_count_of_a_session_with_no_worktree_is_zero() {
     wait_status(&state, &id, Status::Idle).await;
     let answer = support::fetch(served.addr, &format!("/api/sessions/{id}/commits")).await;
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert_eq!(answer.body.trim(), r#"{"ahead":0}"#);
+    assert_eq!(answer.body.trim(), r#"{"ahead":0,"unmerged":0}"#);
 }
 
 #[tokio::test]

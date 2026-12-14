@@ -1110,9 +1110,9 @@ type DeleteButtons = { yes: HTMLButtonElement; keep: HTMLButtonElement };
 // *Keep session*, Escape or a tap on the backdrop leave the session exactly as it was.
 //
 // **The second dialog is a read, not a guess.** *Delete session* asks `GET …/commits` first and keeps both buttons
-// disabled until the answer lands, so a fast thumb cannot press past it; `ahead > 0` opens the second confirmation,
-// and zero sends the request. There is no second confirmation for uncommitted work: the first sentence says the
-// worktree goes and what it holds goes with it.
+// disabled until the answer lands, so a fast thumb cannot press past it; `unmerged > 0` — commits no existing local
+// `main` or `master` holds — opens the second confirmation, and zero sends the request. There is no second
+// confirmation for uncommitted work: the first sentence says the worktree goes and what it holds goes with it.
 function openDeleteSheet(row: HTMLLIElement): void {
   const id = row.dataset.session;
   const host = row.dataset.host;
@@ -1178,7 +1178,9 @@ async function confirmDelete(
   buttons.yes.disabled = true;
   buttons.keep.disabled = true;
   notice.hidden = true;
-  const counted = await getJson<{ ahead: number }>(sessionActionPath(host, id, "commits"));
+  const counted = await getJson<{ ahead: number; unmerged: number }>(
+    sessionActionPath(host, id, "commits"),
+  );
   if (!counted.ok) {
     // The read's failure is the page's to report: a delete that cannot tell how many commits there are still
     // proceeds, and the sentence says the count is unknown rather than zero.
@@ -1187,21 +1189,21 @@ async function confirmDelete(
   }
   buttons.yes.disabled = false;
   buttons.keep.disabled = false;
-  const ahead = counted.ok ? counted.value.ahead : 0;
-  if (ahead > 0) {
+  const unmerged = counted.ok ? counted.value.unmerged : 0;
+  if (unmerged > 0) {
     dialog.close();
-    openCommitsSheet(row, host, id, ahead);
+    openCommitsSheet(row, host, id, unmerged);
     return;
   }
   await sendDelete(row, host, id, buttons, notice, dialog);
 }
 
-// The second confirmation: the commits the branch holds that its base does not, and the two answers.
+// The second confirmation: the session's commits no existing local `main` or `master` holds, and the two answers.
 //
 // A dialog of its own rather than a step inside the first, because the operator is being asked a different question —
 // not "delete this session" but "delete these commits" — and two questions in one sheet is how the second one gets
 // answered by a thumb that meant the first.
-function openCommitsSheet(row: HTMLLIElement, host: string, id: string, ahead: number): void {
+function openCommitsSheet(row: HTMLLIElement, host: string, id: string, unmerged: number): void {
   const dialog = document.createElement("dialog");
   dialog.className = "sheet-dialog";
   dialog.id = "delete-commits-dialog";
@@ -1220,7 +1222,7 @@ function openCommitsSheet(row: HTMLLIElement, host: string, id: string, ahead: n
   dialog.append(
     make("div", "sheet-handle"),
     make("h2", "sheet-title", COMMITS_TITLE),
-    make("p", "sheet-sentence", commitsQuestion(ahead)),
+    make("p", "sheet-sentence", commitsQuestion(unmerged)),
     actions,
     notice,
   );

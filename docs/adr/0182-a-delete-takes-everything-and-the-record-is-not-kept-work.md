@@ -70,6 +70,15 @@ deleting (a target that moved, a checkout somewhere else), and the sheet must no
 a button disabled for ever is worse than a dialog that did not appear — and a repository git cannot read answers `0` with
 one `warn` line, because that one is a failure.
 
+**Amended by ADR-0190: the second dialog is conditional on `unmerged`, not `ahead`.** The route now answers
+`{"ahead": n, "unmerged": n}`; `unmerged` is how many of the branch's commits no existing local `main` or `master` holds
+(`git rev-list --count refs/heads/agent/<id> --not refs/heads/<target> <base_commit>`, minimum across the existing
+targets, zero short-circuiting), and the dialog appears only when it is above zero. So there **is** a target comparison,
+there **is** a "no target" case — a repository with neither branch falls back to `unmerged = ahead` and still warns —
+and the sentence's count is the commits the delete would destroy rather than the branch's distance from its base. The
+comparison is strict ancestry: a squash merge or a cherry-pick writes new ids and still warns, and nothing fetches.
+`ahead` stays in the body and is unchanged, and every "cannot ask" answer is still zero with the delete proceeding.
+
 **No confirmation exists on the expiry or on any other path with nobody to ask.** A policy that asked a question would
 have no answer to wait for; the expiry removes what it found and the log says so.
 

@@ -92,8 +92,12 @@ session directory, the key, the row and its event log. What it keeps is the sess
 in it can restore a worktree or a branch.
 
 Two dialogs in the app are the whole of the warning. The first names the worktree's uncommitted work; the second appears
-only when the branch has commits its base does not (`GET /api/sessions/<id>/commits`), and its number is everything ahead
-of base, including work that was landed somewhere else. From a machine with no app, the request is:
+only when the session's commits are not on an existing local `main` or `master` — `GET /api/sessions/<id>/commits`
+answers `{"ahead": n, "unmerged": n}`, and `unmerged` is the number that opens it and the number it draws — so a
+branch whose work already landed in a target is deleted after one confirmation. The comparison is strict ancestry and
+its limits are deliberate: a squash merge or a cherry-pick writes new commit ids and still warns, nothing is fetched
+from a remote, and a repository with neither `main` nor `master` falls back to the ahead count and warns. From a machine
+with no app, the request is:
 
 ```bash
 curl -fsS -X DELETE http://127.0.0.1:8080/api/sessions/<id> \

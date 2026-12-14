@@ -182,6 +182,11 @@ neither (ADR-0100, ADR-0157).
 | `[merge] targets` | string array | `["main", "master"]` | The branches a session's work may be merged into, written on the host. Each must be a plain branch name (no whitespace or control characters, no `..`, no `@{`, no leading `-`, none of `~^:?*[\`, no empty component, no component beginning with `.` or ending in `.lock`); duplicates refused. Naming a branch a repository does not have is not refused here — it surfaces at the merge. |
 | `[publish] remotes` | string array | `[]` | The remotes a session branch may be pushed to. Each is a remote name: letters, digits, `.`, `_`, `-`, not starting with `-`; duplicates refused. Empty **disables** publishing (ADR-0066). |
 
+**The delete sheet does not read `[merge] targets`.** Its warning asks whether a session's commits are on an existing
+local `main` or `master` — the two conventional mainline names — and falls back to the branch's ahead count when a
+repository has neither, so a project whose mainline is another name still warns (ADR-0190). The key stays a merge's
+policy: where a session's work *may* be landed.
+
 All git work happens on the host: a session gets a worktree and an `agent/<id>` branch, and the server merges,
 diffs, snapshots and publishes. No container owns the repository.
 

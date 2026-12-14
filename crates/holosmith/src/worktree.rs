@@ -166,8 +166,9 @@ impl Worktree {
     ///
     /// The story's own demonstration — "commit in it, see `ahead` increment" — is this number, and the
     /// surfaces that publish it are `GET /api/sessions/:id/changes` (spec item 12) and the delete sheet's own
-    /// `GET /api/sessions/:id/commits`, which is the cheap read of this one number: a list endpoint that ran git
-    /// per row would be a second data path over the same repository.
+    /// `GET /api/sessions/:id/commits`, which publishes it beside its `unmerged` count from one repository read
+    /// rather than `…/changes`'s merge-tree and diff: a list endpoint that ran git per row would be a second data
+    /// path over the same repository.
     pub fn ahead(&self, base_commit: &str) -> Result<u64, GitError> {
         let range = format!("{base_commit}..{}", self.branch);
         let text = self.run(&["rev-list", "--count", &range])?;
@@ -263,13 +264,28 @@ impl Worktree {
 
     /// The commit `agent/<id>` points at, or `None` when there is no such branch.
     ///
-    /// `rev-parse --verify --quiet` answers 1 for "no such ref" and prints nothing; any other failure is
-    /// a real one and is reported, because a repository that cannot be read is not a missing branch.
-    ///
     /// Public: the changes view's `head` is this commit, not the worktree's checkout, because
     /// `ahead`, `behind` and the file list are all about the branch.
     pub fn branch_head(&self) -> Result<Option<String>, GitError> {
-        let args = ["rev-parse", "--verify", "--quiet", &self.branch_ref()];
+        self.head_of(&self.branch_ref())
+    }
+
+    /// Whether the repository has a local branch called `branch`.
+    ///
+    /// The same question as [`Self::branch_head`] for a name the caller supplies, and the one the delete's read asks
+    /// about `main` and `master`: a branch that is not there is not a target, and counting against it would be a git
+    /// failure rather than the fact. The name is qualified with `refs/heads/`, so a tag of the same name cannot answer
+    /// for a branch.
+    pub fn has_branch(&self, branch: &str) -> Result<bool, GitError> {
+        Ok(self.head_of(&format!("refs/heads/{branch}"))?.is_some())
+    }
+
+    /// The commit `reference` names, or `None` when there is no such ref.
+    ///
+    /// `rev-parse --verify --quiet` answers 1 for "no such ref" and prints nothing; any other failure is a real one
+    /// and is reported, because a repository that cannot be read is not a missing ref.
+    fn head_of(&self, reference: &str) -> Result<Option<String>, GitError> {
+        let args = ["rev-parse", "--verify", "--quiet", reference];
         let output = self.output(&args)?;
         match output.status.code() {
             Some(0) => Ok(Some(
@@ -278,6 +294,38 @@ impl Worktree {
             Some(1) => Ok(None),
             _ => Err(self.error(&args, &output)),
         }
+    }
+
+    /// How many of the branch's own commits no local branch `target` holds:
+    /// `git rev-list --count refs/heads/agent/<id> --not refs/heads/<target> <base_commit>`.
+    ///
+    /// **The base commit is the exclusion that makes the number the session's.** Without it the count would include
+    /// every commit the project had before this session started, and a session that committed nothing would warn about
+    /// the project's own history. `--not` applies to both revisions after it, so what is counted is the branch's commits
+    /// reachable from neither the target nor the base.
+    ///
+    /// **`target` is a local branch and nothing here fetches.** A commit landed on a remote's `main` and not pulled onto
+    /// this machine is not on this repository's `main`, and this read does not go looking (ADR-0190). A caller asks
+    /// [`Self::has_branch`] first: a target that does not exist is a git failure, not a count of zero.
+    ///
+    /// **Ancestry is strict.** A squash merge or a cherry-pick writes new commit ids, so the session's own commits stay
+    /// unreachable from the target and still count; the target has the work but not these commits.
+    pub fn unmerged(&self, base_commit: &str, target: &str) -> Result<u64, GitError> {
+        let branch = self.branch_ref();
+        let target = format!("refs/heads/{target}");
+        let args = [
+            "rev-list",
+            "--count",
+            &branch,
+            "--not",
+            &target,
+            base_commit,
+        ];
+        let text = self.run(&args)?;
+        text.parse().map_err(|_| GitError {
+            command: self.command(&args),
+            detail: format!("git printed {text:?}, which is not a count"),
+        })
     }
 
     /// `refs/heads/agent/<id>`, the fully qualified name `rev-parse --verify` needs so that a branch name
