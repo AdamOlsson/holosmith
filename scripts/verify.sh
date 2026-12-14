@@ -17565,10 +17565,14 @@ case_root_refusal() {
 # own sentence rather than a measurement — `network: unknown` and `image: fail` — and measuring them is the real arm's.
 # The rest are this machine's files and programs, and this arm measures them.
 #
-# It stops the shared boot and leaves its own running, which is the shape `case_reconcile_orphans` established: the
-# phase's final `stop_serve` is what ends the last server. The proxies outlive it,
-# as they outlive every server (`serve` starts them; nothing stops them), so they are read here and not removed —
-# `tests/container.rs` is the one test that minds, and it skips rather than replacing a live proxy.
+# Each arm stops the shared boot, serves its own machine, and then puts the **shared boot back** before it returns.
+# That closing boot is not tidying: `case_project_create` is appended after this case and addresses the phase's own
+# boot through `$port` and `$WORK/config.toml`, so an arm that left its own machine listening failed the next case on
+# a refused connection rather than on anything it measured. The arm that runs no container has always put the shared
+# boot back; the arm over a daemon that runs containers did not, and a machine with a daemon is the one every
+# promotion's gate runs on. The proxies outlive the last server, as they outlive every server (`serve` starts them;
+# nothing stops them), so they are read here and not removed — `tests/container.rs` is the one test that minds, and it
+# skips rather than replacing a live proxy.
 #
 # `tests/doctor.rs` is where the decision is proven for the machines this one cannot be: the arms its fake `Machine`
 # produces are the ones a run cannot otherwise reach.
@@ -17770,6 +17774,11 @@ doctor_full_on_a_daemon() {
     fail "$name/network_left" "the self-test's network outlived doctor"
   fi
   assertions=$((assertions + 1))
+
+  # The machine as it was found — the same two lines this case's other arm ends with, for the same reason: the case
+  # after this one talks to the shared boot, and `$port` still names the shared boot this arm stopped at its start.
+  stop_serve
+  start_serve
 }
 
 # the app's New project press, end to end from the artifact: `POST /api/projects` makes a project on `master` holding
