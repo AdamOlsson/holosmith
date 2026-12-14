@@ -3040,9 +3040,9 @@ case_create_bad_project() {
 
 # one live session against the boot config's cap of one, so a fresh create is refused
 # with 409 `cap_reached` (nothing is evictable until).
-# those stories: a create at the cap is refused when there is nothing to evict, and it is
-# the *last* case because it owns the session whose state it depends on: a session that is still
-# provisioning is live and not evictable, and leaving one behind would break any case that came after.
+# those stories: a create at the cap is refused when there is nothing to evict. The session whose state
+# the refusal depends on is still provisioning, which is live and not evictable, so this case removes it
+# at the end: a `starting` row left behind would refuse the create of every case that came after.
 # The first create evicts the previous case's idle session (the cap is one), so the session that holds
 # the slot is the one this case just made — one round trip old, against a first provisioning step of
 # 200 ms.
@@ -3090,6 +3090,10 @@ case_create_at_cap_refused() {
       fail "$name/message" "the refusal does not say that nothing was idle: $body"
       ;;
   esac
+
+  # The slot is given back rather than held: a `starting` session is live and not evictable, so a case that
+  # came after this one would find the machine full and be refused its create.
+  remove_session "${name}_cleanup" "$holder"
 }
 
 # the `events` URL a create answers with is a server-sent event stream. No producer exists
@@ -7873,10 +7877,8 @@ case_resume_at_cap_evicts() {
 # no client is sent it.
 #
 # It makes its own victim and its own replacement and removes both, and it runs *before*
-# `case_create_at_cap_refused` on purpose: that case holds the slot with a session the slow stub leaves
-# `starting`, which is live and not evictable, so a create after it answers `409 cap_reached`. Here the
-# slot holds `case_resume_at_cap_evicts`' settled session, which a create may evict — and this case leaves
-# the cap free for the refusal's own holder.
+# `case_create_at_cap_refused` on purpose: the slot holds `case_resume_at_cap_evicts`' settled session,
+# which a create may evict, and this case leaves the cap free for the refusal's own holder.
 case_exit_classification() {
   local name=case_exit_classification response body victim fresh flag file found
   local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
@@ -20278,9 +20280,11 @@ SHIM
 }
 
 # The gate's own hygiene (`scripts/gate-cleanup.sh`): the record a run claims, the pass that kills only what a
-# *dead* run's marker names, the directory rule that is retroactive, the lock, and the refusals that keep a
-# heuristic from being a licence to kill. Every arm runs through `--worktree`, so nothing here can read or touch
-# this run's own `target/`; `GATE_CLEANUP_GRACE=1` keeps a sweep from costing a gate.
+# *dead* run's marker names, the directory rule that is retroactive, the lock and the root it is taken under, and the
+# refusals that keep a heuristic from being a licence to kill. The arms that name a root use `--worktree`; the two that
+# take the implicit one — the registered-worktree arm and the lock-root arms — run a **copy** of the script inside a
+# scratch repository, so the roots it reads from `git worktree list` are that copy's and never this checkout's: nothing
+# here can read or touch this run's own `target/`. `GATE_CLEANUP_GRACE=1` keeps a sweep from costing a gate.
 #
 # The fakes are what make this measurable without a real leak: `HOLOSMITH_GATE_RUN=<record>` is set on the child
 # explicitly, because a child of *this* case inherits verify.sh's own **live** marker and would (correctly) be
@@ -20298,6 +20302,7 @@ case_gate_cleanup() {
   local out="$root/out" err="$root/err" empty="$root/empty" absent="$root/absent" scratch="$root/elsewhere"
   local dead live live_start mark weird weird_start holder faker rc=0 pid n
   local legacy_a legacy_b legacy_c legacy_op legacy_out legacy_ng mktemp_b mktemp_c mktemp_out withheld=0
+  local lockmain lockwt locknamed
   local before=$assertions
   local -a fakes=()
 
@@ -20645,6 +20650,72 @@ case_gate_cleanup() {
   check "${name}/unseen/named_exit" 2 "$rc"
   has "$err" "not a directory: $scratch/gone" "${name}/unseen/named_sentence"
   rm -rf "$scratch"
+
+  # 18. The repository's `target/` is not writable from every shape that runs this script. A session's container runs a
+  # checkout that belongs to another uid (`root root 0755` on the machine this was found, against the session's 1000), so
+  # `mkdir -p <repository>/target` fails there and a claim that refused over it would leave every session's run unmarked:
+  # `wiring/path` above red, and the `cleanup` phase, which runs before `serve`, ending the run before a single serve case.
+  # So the **implicit** repository root falls back to the calling worktree's `target/`, which is where the record lands
+  # anyway. Both halves are measured in scratch repositories of this case's own and neither needs a container: the lock
+  # stays the repository's where that directory can be created, and moves to the worktree's own with one line saying so
+  # where it cannot (ADR-0089).
+  #
+  # "Cannot be created" is a regular file where a directory must be rather than a 0555 root, because `mkdir -p` fails on
+  # the file for euid 0 as well: this arm measures the fallback at every uid instead of withholding it as arm 14 does.
+  lockmain="$root/fallback"
+  lockwt="$root/fallback-wt"
+  locknamed="$root/fallback-named"
+  mkdir -p "$lockmain/scripts"
+  cp "$script" "$lockmain/scripts/" && chmod 0755 "$lockmain/scripts/gate-cleanup.sh" ||
+    fail "${name}/lockroot/copy" "could not copy the script into a scratch repository"
+  git -C "$lockmain" init --quiet >/dev/null 2>&1 ||
+    fail "${name}/lockroot/init" "could not make a scratch repository"
+  # The copy is committed, not left untracked: the worktree below is a checkout of this commit, and this arm runs the
+  # worktree's copy rather than the main root's. Git's own writes are quiet, and a failure here is this case's to name.
+  git -C "$lockmain" -c user.email=gate@example -c user.name=gate add -A >/dev/null 2>&1 &&
+    git -C "$lockmain" -c user.email=gate@example -c user.name=gate commit --quiet -m scratch >/dev/null 2>&1 ||
+    fail "${name}/lockroot/commit" "could not commit the scratch repository's script"
+  git -C "$lockmain" worktree add --quiet "$lockwt" >/dev/null 2>&1 ||
+    fail "${name}/lockroot/worktree" "could not add a worktree to the scratch repository"
+
+  # 18a. Where the common `target/` can be created: the lock is the repository's, the worktree's own `target/` holds
+  # none, the record is the calling worktree's, and nothing is said about a fallback that did not happen.
+  rc=0
+  "$lockwt/scripts/gate-cleanup.sh" --claim --owner "$live" >"$out" 2>"$err" || rc=$?
+  check "${name}/lockroot/shared_exit" 0 "$rc"
+  check "${name}/lockroot/record" "$lockwt/target/verify-run-$live" "$(cat "$out")"
+  check "${name}/lockroot/shared_lock" yes "$([ -e "$lockmain/target/gate-cleanup.lock" ] && echo yes || echo no)"
+  check "${name}/lockroot/worktree_lock" no "$([ -e "$lockwt/target/gate-cleanup.lock" ] && echo yes || echo no)"
+  check "${name}/lockroot/shared_silent" "" "$(cat "$err")"
+
+  # 18b. And where it cannot: the same claim succeeds, the record path is unchanged, the lock is the worktree's own, and
+  # exactly one line names what moved. The record is then read back as **live**, because a record is the address the
+  # sweep finds a killed run's children by and a claim whose record the next run cannot read bought nothing.
+  rm -rf "$lockwt/target/verify-run-$live" "$lockmain/target"
+  printf 'a file, not a directory\n' >"$lockmain/target"
+  rc=0
+  "$lockwt/scripts/gate-cleanup.sh" --claim --owner "$live" >"$out" 2>"$err" || rc=$?
+  check "${name}/lockroot/fallback_exit" 0 "$rc"
+  check "${name}/lockroot/fallback_path" "$lockwt/target/verify-run-$live" "$(cat "$out")"
+  check "${name}/lockroot/fallback_one_line" 1 "$(wc -l <"$err" | tr -d '[:space:]')"
+  has "$err" "cannot create $lockmain/target;" "${name}/lockroot/fallback_sentence"
+  has "$err" "the lock is $lockwt/target/gate-cleanup.lock instead" "${name}/lockroot/fallback_lock_line"
+  check "${name}/lockroot/fallback_lock" yes "$([ -e "$lockwt/target/gate-cleanup.lock" ] && echo yes || echo no)"
+  rc=0
+  "$lockwt/scripts/gate-cleanup.sh" --dry-run >"$out" 2>"$err" || rc=$?
+  check "${name}/lockroot/fallback_dry_exit" 0 "$rc"
+  has "$err" "live run verify-run-$live" "${name}/lockroot/fallback_live"
+
+  # 18c. A root the caller **named** gets none of this: `--worktree` on a root whose `target/` cannot be created is the
+  # refusal it always was, which is what keeps arm 7's lock where that arm put it.
+  mkdir -p "$locknamed"
+  printf 'a file, not a directory\n' >"$locknamed/target"
+  rc=0
+  "$lockwt/scripts/gate-cleanup.sh" --worktree "$locknamed" --claim --owner "$live" >"$out" 2>"$err" || rc=$?
+  check "${name}/lockroot/named_exit" 2 "$rc"
+  check "${name}/lockroot/named_stdout" "" "$(cat "$out")"
+  has "$err" "could not create $locknamed/target" "${name}/lockroot/named_sentence"
+  rm -rf "$lockmain" "$lockwt" "$locknamed"
 
   for pid in ${fakes[@]+"${fakes[@]}"}; do
     kill "$pid" 2>/dev/null || true

@@ -231,6 +231,11 @@ if git_dir="$(git -C "$repo_root" rev-parse --absolute-git-dir 2>/dev/null)" &&
   # (`not a directory: <path>`, exit 2, empty stdout) *before* the lock and before `--claim` — measured in a probe
   # container with this argv minus one root's `--volume`: `claim rc=2 stdout=[]` and a `not a directory` line — so
   # `HOLOSMITH_GATE_RUN` goes unexported and `case_gate_cleanup`'s `wiring/path` fails: a red gate, not a degraded one.
+  # **The unwritable half of that is fixed where the assumption was**: `scripts/gate-cleanup.sh` falls back to the
+  # calling worktree's `target/` for the lock when the repository's cannot be created, and claims the record under that
+  # same directory with one line on stderr (ADR-0089), so a container that can write its own tree is marked whether or
+  # not the main root is mounted. The mounts stay for what is still only here: the `target/verify-*-<pid>` removals and
+  # the sweeps of the sibling worktrees, which are writes under paths the daemon has to be able to see.
   # Read-write because everything the cleanup does under a root is a write: the lock file, the record it claims, and the
   # `target/verify-*-<pid>` directories it removes under each root.
   cleanup_roots=()

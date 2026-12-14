@@ -24,6 +24,19 @@ Ownership is inherited, not registered.
 - **The cleanup.** `scripts/gate-cleanup.sh` kills only what carries a **dead** run's marker, and removes
   `target/verify-<name>-<pid>` whose trailing pid is gone. It runs at the start of `verify.sh`, under one
   repository-wide `flock`, and it warns rather than failing the gate.
+- **The lock root is asked for rather than assumed, because it is the first directory the claim needs.** The file is
+  `<repository>/target/gate-cleanup.lock`, with `target/` created when it is absent. Assuming that directory writable
+  was this ADR's one wrong premise: a session's container runs this tree as a uid the checkout does not belong to — on
+  the machine this was found `<projects>/holosmith` is `root root 0755` and the container's uid is 1000 — so
+  `mkdir -p` answered `Permission denied`, `--claim` exited 2 with nothing on stdout, `verify.sh` printed
+  `warn gate-cleanup: no run record was claimed`, and `case_gate_cleanup/wiring/path` — an assertion about a record
+  that run had failed to claim — was red in the `cleanup` phase, which runs before `serve`, so a session's full run
+  never reached a single serve case. An **implicit** repository root that cannot host the lock now falls back to
+  `${resolved[0]}/target`, the directory the record is written under anyway, and one line on stderr names both paths.
+  **The record's path is unchanged in both shapes**: `${resolved[0]}/target/verify-run-<pid>/owner`, which for a
+  session is its own worktree, so the next run that can clean this run's children is a run in that worktree. A root the
+  caller **named** with `--worktree` keeps the refusal it always got — that caller named a root it expects to work in,
+  and the gate's own lock arm rests on it.
 - **A checkout this host cannot see is skipped.** The repository is shared with container sessions, whose paths
   (`/work`, `/home/node/...`) stay registered after their containers are gone; a root that is not a directory here is
   passed over with one line rather than refused, because nothing could clean it and a gate that stopped over one would
@@ -56,7 +69,10 @@ Ownership is inherited, not registered.
   pid, so its record path is byte-identical to the stale record being cleaned, and a pass without a shared lock would
   kill a live run's children. Worktrees share one `.git` and one lock file because they share the machine and that
   pid space. A run in another worktree has a different record path, but it cleans this root too — which is the second
-  reason the lock is repository-wide.
+  reason the lock is repository-wide. **The fallback above is not this rejection coming back:** it is still one file per
+  repository wherever that file can be written, and the worktree's own only where the repository's cannot be created at
+  all. A run in that shape has two options — lock what it can write, or leave itself unmarked — and a marked run is the
+  one the next sweep can act on.
 - **Containers, networks and sessions here.** Out of scope on purpose. A leaked serve's containers are the next
   boot's reconcile, and `s_<id>` is a real session's name; a tool that deletes by prefix would eventually delete a
   session someone is using. **One exception, named so a reader of this rule does not take it for absolute:**
@@ -74,9 +90,32 @@ Ownership is inherited, not registered.
   did, on the green path, which is how this was found), and a record removed by the run it names is a survivor with no
   address.
 - `case_gate_cleanup` is a gate case of its own: the marker, the prefix that must not match, the lock, an
-  unremovable directory, a symlinked root, a path outside every root, and the `--legacy` refusals. The two things it
-  cannot test are written down instead of implied — the pid-reuse interleaving (a pid cannot be forced to wrap, so
-  the mutex is what is asserted) and a descendant that scrubbed its environment (invisible by construction).
+  unremovable directory, a symlinked root, a path outside every root, the `--legacy` refusals, and the lock root in both
+  of its shapes — a scratch repository whose common `target/` can be created (the lock is the repository's, and nothing
+  is said) and one whose cannot (the claim succeeds, the record is the calling worktree's, one line names the move, and
+  the record reads as live on the next pass), plus the refusal a **named** root still gets. The "cannot be created"
+  stand-in there is a regular file where the directory must be, not a `0555` root, so the arms measure at euid 0 too
+  instead of withholding. The two things it cannot test are written down instead of implied — the pid-reuse
+  interleaving (a pid cannot be forced to wrap, so the mutex is what is asserted) and a descendant that scrubbed its
+  environment (invisible by construction).
+- **A session's run locks its own worktree, and pays for it in the lock it loses and the record a host sweep can
+  misread.** Two runs of *one* worktree still share a lock file, so the reused-pid race — the unrecoverable one — is
+  closed in both shapes. What the fallback gives up is the cross-worktree half: a session's run and a host's run over
+  the same directory no longer serialise against each other, so their sweeps can interleave, and a run that fell back
+  does not wait for the repository's lock. What that costs is a repeated look and, across the host/container pair, a
+  misread record — never somebody's live child: a sweep kills only processes carrying a dead record's whole marker and
+  removes only `target/verify-<name>-<pid>` under its own roots, whose trailing pid is dead. Those halves do not share a
+  pid space, though: a session's worktree is registered in the host's `git worktree list` and its live record lives at
+  `<worktree>/target/verify-run-<container pid>`, so a host run started while that session's gate is live reads the
+  container's pid against the host's `/proc`, classifies the record as stale and its directory rule removes the record
+  directory unless that number happens to be alive on the host — while still unable to kill the session's children,
+  whose marker names the container's own path for the record (`/work/target/verify-run-<pid>`) and never the host's
+  string, so the whole-marker match cannot reach them. A run that cannot create the shared file has no better option
+  than to lock what it can.
+- A session's `verify.sh` therefore reaches its phases whole: the `cleanup` phase no longer ends the run before `serve`
+  over a record it could not claim. The claim's own failure is still not fatal to the gate — a machine-hygiene problem
+  warns — and the assertion that a record *was* claimed is unchanged, because the fallback makes it true rather than
+  relaxed.
 - The gate is Linux-shaped here: the marker is read from `/proc/<pid>/environ`, and a host without `/proc` is told so
   in one sentence and cleaned by the directory rule only. That is consistent with a gate that already requires a musl
   artifact, `/dev/tcp` and a Docker daemon.

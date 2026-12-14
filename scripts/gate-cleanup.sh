@@ -121,6 +121,20 @@ done
 # byte-identical to the stale one being cleaned, and the pass would kill a live run's children by marker. A run in
 # another worktree has a different record path, but it cleans this root too, which is why the lock is per repository
 # rather than per worktree.
+#
+# **The repository's `target/` is asked for, not assumed writable.** A session's container runs a tree it does not own —
+# on the machine this was found, `<projects>/holosmith` is `root root 0755` and the session's uid is 1000 — so `mkdir
+# -p <repository>/target` fails there and a claim that refused over it would leave every session's run unmarked, with
+# `case_gate_cleanup/wiring/path` red and the `cleanup` phase, which runs before `serve`, ending the run before a single
+# serve case. So the **implicit** repository root that cannot host the lock falls back to the calling worktree's
+# `target/` — `${resolved[0]}`, the directory the record is written under anyway — and one line on stderr says the lock
+# moved. A root the caller named with `--worktree` does not: that caller named a root it expects to work in, and the
+# refusal is what the gate's own lock arm rests on.
+#
+# What the fallback gives up is the cross-worktree half of the lock and not the half it exists for: two runs of *one*
+# worktree still lock the same file, which is the reused-pid race, while a session's run and a host run cleaning the same
+# directory no longer share one lock file, so their sweeps can interleave. A run that cannot create the shared file has
+# no better option than to lock what it can write (ADR-0089).
 if [ "${#explicit_roots[@]}" -gt 0 ]; then
   lock_root="${resolved[0]}"
 else
@@ -129,6 +143,18 @@ else
     */.git) lock_root="${common%/.git}" ;;
     *) lock_root="$repo_root" ;;
   esac
+  # A probe, not the real attempt: the `mkdir` below is the one that speaks, and a failed probe's own directory error
+  # under the fallback's line would be two reasons for one fact. It runs only when the lock root is not already the
+  # worktree's own, so a checkout where the two are one directory — and every `--worktree` invocation above — prints
+  # exactly what it always printed. The two are compared **resolved**, because `lock_root` is git's spelling while
+  # `${resolved[0]}` is already a `realpath`: a checkout reached through a symlink is one directory with two names, and
+  # a textual comparison would print the fallback line about a path against itself. A `lock_root` that does not exist
+  # yet has no resolved path, so the probe runs — its own spelling cannot equal `${resolved[0]}`, which does exist.
+  lock_root_real="$(realpath -e -- "$lock_root" 2>/dev/null)" || lock_root_real="$lock_root"
+  if [ "$lock_root_real" != "${resolved[0]}" ] && ! mkdir -p "$lock_root/target" 2>/dev/null; then
+    say "cannot create $lock_root/target; the lock is ${resolved[0]}/target/gate-cleanup.lock instead, which a run in another checkout does not share"
+    lock_root="${resolved[0]}"
+  fi
 fi
 lock="$lock_root/target/gate-cleanup.lock"
 mkdir -p "$lock_root/target" || misuse "could not create $lock_root/target"
