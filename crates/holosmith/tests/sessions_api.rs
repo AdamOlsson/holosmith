@@ -260,7 +260,7 @@ async fn a_bad_project_is_422_bad_project() {
     let state = state_in(&dir, Config::default());
     let served = Served::start(http::router(state.clone()), GRACE).await;
     let too_long = "a".repeat(256);
-    for project in ["", ".", "..", "a/b", "a b", too_long.as_str()] {
+    for project in ["", ".", "..", ".worktrees", "a/b", "a b", too_long.as_str()] {
         let response = post_create(
             served.addr,
             Some("bad-project"),

@@ -376,7 +376,9 @@ fn every_project_is_one_line_saying_which_image_its_sessions_run() {
         std::fs::create_dir_all(projects.join(name).join("docker"))
             .expect("the recipe's directory is creatable");
         std::fs::write(
-            projects.join(name).join(holosmith::projectimage::RECIPE),
+            projects
+                .join(name)
+                .join(holosmith::projectimage::DEFAULT_RECIPE),
             recipe,
         )
         .expect("the recipe is writable");

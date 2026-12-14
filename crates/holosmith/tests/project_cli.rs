@@ -109,6 +109,98 @@ fn add_clones_and_prints_the_name_the_session_form_takes() {
     assert_eq!(stdout_of(&listed), "source\n");
 }
 
+/// The clone is given the project's own file, one commit holding it, and the name is still the whole of stdout.
+///
+/// The file is what a project states its image recipe in (ADR-0189): it is written into the clone and committed on the
+/// branch the clone checked out, so the clone is **one commit ahead of its origin** — which is a fact the command's own
+/// stderr line says, and the reason the assertion is on two commits rather than one.
+#[test]
+fn add_writes_and_commits_the_project_file_and_prints_the_name_alone() {
+    let directory = TempDir::new("project-file");
+    let config = config_file(&directory);
+    let source = directory.file("source");
+    repository(&source);
+
+    let added = holosmith(&["--config", text(&config), "project", "add", text(&source)]);
+    assert_eq!(added.status.code(), Some(0), "{}", stderr_of(&added));
+    // The name alone, as before: the commit is not a second line on the stream a variable captures.
+    assert_eq!(stdout_of(&added), "source\n");
+    assert!(
+        stderr_of(&added).contains("one commit ahead of the origin"),
+        "{}",
+        stderr_of(&added)
+    );
+
+    let clone = projects(&directory).join("source");
+    let file = clone.join("holosmith.toml");
+    assert_eq!(
+        fs::read_to_string(&file).expect("the clone carries the project's file"),
+        holosmith::projectfile::render("source", holosmith::projectimage::DEFAULT_RECIPE),
+        "the file the command writes is not the one the reader reads"
+    );
+    // One commit more than the origin: the source's own, and the one this command made for the file.
+    let count = |at: &Path| {
+        support::git(at, &["rev-list", "--count", "HEAD"])
+            .parse::<u32>()
+            .expect("a commit count is a number")
+    };
+    assert_eq!(
+        count(&clone),
+        count(&source) + 1,
+        "the clone's history is not its origin's plus one commit"
+    );
+    assert_eq!(
+        support::git(&clone, &["show", "--name-only", "--format=", "HEAD"]),
+        "holosmith.toml"
+    );
+    // And the file reads back as the project's own: the same resolver `doctor` and the container step use.
+    assert_eq!(
+        holosmith::projectfile::read(&clone).expect("the command wrote a file that reads"),
+        holosmith::projectfile::ProjectFile {
+            dockerfile: holosmith::projectimage::DEFAULT_RECIPE.to_string()
+        }
+    );
+}
+
+/// A clone that already carries a file is left exactly as it is, and the name is still what is printed.
+///
+/// The file is the repository's own, so this build writes one only where there is none: a project whose recipe moved
+/// under `recipes/` says so in its own file, and a clone of it must keep that rather than be given the default back.
+#[test]
+fn add_leaves_a_project_file_the_clone_already_carries_alone() {
+    let directory = TempDir::new("project-file-kept");
+    let config = config_file(&directory);
+    let source = directory.file("source");
+    repository(&source);
+    let kept = "# the repository's own\ndockerfile = \"recipes/agent.Dockerfile\"\n";
+    fs::write(source.join("holosmith.toml"), kept).expect("the file is writable");
+    support::git(&source, &["add", "holosmith.toml"]);
+    support::git(
+        &source,
+        &["commit", "--quiet", "-m", "say where the recipe is"],
+    );
+
+    let added = holosmith(&["--config", text(&config), "project", "add", text(&source)]);
+    assert_eq!(added.status.code(), Some(0), "{}", stderr_of(&added));
+    assert_eq!(stdout_of(&added), "source\n");
+    assert!(
+        stderr_of(&added).contains("already carries holosmith.toml, so it was left alone"),
+        "{}",
+        stderr_of(&added)
+    );
+    let clone = projects(&directory).join("source");
+    assert_eq!(
+        fs::read_to_string(clone.join("holosmith.toml")).expect("the file is there"),
+        kept,
+        "a file the repository carried was overwritten"
+    );
+    // No second commit: nothing was written, so there is nothing to commit.
+    assert_eq!(
+        support::git(&clone, &["rev-list", "--count", "HEAD"]),
+        support::git(&source, &["rev-list", "--count", "HEAD"])
+    );
+}
+
 /// The name comes from the address, so a `.git` suffix and a trailing `/` are the same project.
 #[test]
 fn the_name_is_the_last_segment_less_a_trailing_slash_and_dot_git() {

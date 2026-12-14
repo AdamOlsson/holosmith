@@ -74,6 +74,7 @@ import {
   preselectedTarget,
   GIT_URL_PLACEHOLDER,
   PROJECT_NAME_PLACEHOLDER,
+  CLONE_NOT_AVAILABLE,
   cloneHint,
   commitsQuestion,
   projectNameRefusal,
@@ -522,6 +523,7 @@ test("a project's refusal is its sentence alone, and every other answer keeps it
     "submodules_present",
     "worktree_config_enabled",
     "unusable_image",
+    "project_file",
   ]) {
     assert.equal(createFailure(code, sentence), sentence, `${code} is a project refusal`);
   }
@@ -530,14 +532,16 @@ test("a project's refusal is its sentence alone, and every other answer keeps it
   assert.equal(createFailure("unreachable", "Request timed out"), "unreachable: Request timed out");
 });
 
-test("the project refusals are four codes, not one code and four sentences", () => {
+test("the project refusals are five codes, not one code and five sentences", () => {
   // The story's demo asks for a distinct code per hole, so the page's list is the check that they stay
   // apart: folding them into one code would make the list below a list of one. `unusable_image` is the
-  // recipe's — its sentence names the file — and it arrives from the same create answer.
+  // recipe's and `project_file` the project's own file's — each sentence names the file to edit — and both
+  // arrive from the same create answer.
   assert.deepEqual(
     [...PROJECT_REFUSALS].sort(),
     [
       "git_not_directory",
+      "project_file",
       "submodules_present",
       "unusable_image",
       "worktree_config_enabled",
@@ -683,14 +687,26 @@ test("the new-project sheet names itself, and its title is not the create's", ()
   assert.match(GIT_URL_PLACEHOLDER, /\.git$/, GIT_URL_PLACEHOLDER);
 });
 
-// The sentence under the address is where the checkout lands, and it is `projects/<name>` until there is a name to
-// print — the design's empty frame prints the placeholder, and the filled one prints the typed name.
-test("the address's sentence follows the name that was typed", () => {
-  assert.match(cloneHint(""), /^Cloned into projects\/<name>\./);
-  assert.match(cloneHint("atlas-web"), /^Cloned into projects\/atlas-web\./);
+// The sentence under the address is where the project lands, and it is `projects/<name>` until there is a name to
+// print — the design's empty frame prints the placeholder, and the filled one prints the typed name. It says which
+// address the press can act on, because only one of the two is a request this build makes.
+test("the address's sentence follows the name that was typed, and says which address the press acts on", () => {
+  assert.match(cloneHint(""), /^Creates projects\/<name>\./);
+  assert.match(cloneHint("atlas-web"), /^Creates projects\/atlas-web\./);
   for (const name of ["", "atlas-web"]) {
-    assert.match(cloneHint(name), /Leave empty to use a checkout that is already there\.$/, name);
+    assert.match(cloneHint(name), /Leave the address empty — cloning from this page is not available yet\.$/, name);
   }
+});
+
+// What a press with an address in the field says instead of asking the machine: the command that does clone, and the
+// field to leave empty. One sentence, no code, and it names the program rather than a route this page does not have.
+test("an address is answered in the page, naming the command and the empty field", () => {
+  assert.match(CLONE_NOT_AVAILABLE, /^Cloning from this page is not available yet: /);
+  assert.match(CLONE_NOT_AVAILABLE, /holosmith project add <url>/, CLONE_NOT_AVAILABLE);
+  assert.match(CLONE_NOT_AVAILABLE, /address empty\.$/, CLONE_NOT_AVAILABLE);
+  // No backticks and no code prefix: this is painted into a `<p>` beside a field on a phone, not into a terminal.
+  assert.doesNotMatch(CLONE_NOT_AVAILABLE, /`/, CLONE_NOT_AVAILABLE);
+  assert.doesNotMatch(CLONE_NOT_AVAILABLE, /^[a-z_]+: /, CLONE_NOT_AVAILABLE);
 });
 
 // One path segment, because the checkout is `projects/<name>`: a name carrying a separator invents a directory outside
@@ -712,6 +728,16 @@ test("a project name is one path segment, and an empty one is not a refusal", ()
     assert.match(refusal as string, /one path segment/, bad);
     assert.match(refusal as string, /1 to 255 characters/, bad);
   }
+});
+
+// `.worktrees` spells like a name and is not one: it is the directory every session's worktree lives in, which
+// `worktree.rs` skips by name, so a project created there is one no list and no report would show. The name is in the
+// sentence because a field red over a name that looks legal cannot be fixed by reading it otherwise.
+test("the reserved worktree directory is not a project name", () => {
+  const refusal = projectNameRefusal(".worktrees");
+  assert.equal(typeof refusal, "string", "the reserved name is refused");
+  assert.match(refusal as string, /\.worktrees/, refusal as string);
+  assert.equal(projectNameRefusal("worktrees"), null, "only the dotted name is reserved");
 });
 
 test("a project list is the names the list knows, and one name when it knows none", () => {

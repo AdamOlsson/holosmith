@@ -56,9 +56,11 @@ session reads and writes Linear and reaches nothing else) and, when Internet acc
 the proxies above, so a compiler, a linker or a package manager is either in the image or nowhere: an image build is the
 step with internet, and what a session can build with is what that build installed and cached. An allow-list entry or the
 Internet-access toggle changes which hosts a session reaches, never what it compiles with ([egress](egress.md)). The
-image a session's container runs is **its project's**: `hs-<project>:<digest>` when the project carries a recipe at
-`<project root>/docker/Dockerfile`, and `base_image` when it does not — the generic `holosmith-base:<version>` by
-default, which carries pi, the delegation extension (`pi-subagents`), git, node and certificates and no compiler. So a project that needs a toolchain gets it in
+image a session's container runs is **its project's**: `hs-<project>:<digest>` when the project carries a recipe at the
+path its own `holosmith.toml` names (`docker/Dockerfile` by default), and `base_image` when it does not — the generic
+`holosmith-base:<version>` by default, which carries pi, the delegation extension (`pi-subagents`), git, node and
+certificates and no compiler. That file is the project's, committed with it and read from the project's checkout, so
+moving the recipe is one edit in one repository ([project-file](project-file.md), ADR-0189). So a project that needs a toolchain gets it in
 its own recipe, which its sessions' image is built from — on the first session that needs it, the base image first and
 the project's tag after, one build at a time per machine, with the whole log under `<data>/images` and
 `holosmith image build` for a machine that would rather build it before somebody's first turn

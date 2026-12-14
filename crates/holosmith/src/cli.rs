@@ -295,6 +295,10 @@ pub enum ProjectAction {
     /// The name is the URL's last path segment, less a trailing `/` and a trailing `.git`, so it is the
     /// directory's name and not something to remember. It goes to stdout alone, which is what makes
     /// `name=$(holosmith project add <url>)` work; what the clone is doing goes to stderr.
+    ///
+    /// The clone is given its own `holosmith.toml` — the file that names the project's image recipe — and that file is
+    /// committed, so the clone is **one commit ahead of its origin until you push it**. A clone that already carries
+    /// one is left exactly as it is, and the line saying so goes to stderr.
     Add {
         /// The repository to clone: any address `git clone` accepts, a path or a URL.
         url: String,

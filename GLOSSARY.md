@@ -220,12 +220,23 @@ _Avoid_: Proxy request, tunnel (this one is parsed and re-framed)
 ### Configuration
 
 **Config**:
-The single TOML file of machine settings that the binary reads at startup: role, addresses, roots, limits and allow-lists. It never holds a credential.
+The single TOML file of **machine** settings that the binary reads at startup: role, addresses, roots, limits and allow-lists. It never holds a credential. It is `~/.config/holosmith.toml`, and it is not a **Project file**: that one is a project's, committed in its repository, and names the project's recipe (ADR-0189).
 _Avoid_: Settings, preferences, env
 
 **Config source**:
 Where the running config came from: the config file, or the built-in defaults when no file exists at the path that was tried. `config show` prints it on its second line.
 _Avoid_: Config origin, mode, fallback
+
+**Project file**:
+A project's own `holosmith.toml`, committed in its repository at `<projects root>/<name>/holosmith.toml`: `name`, which
+is generated from the directory name and never read, and `dockerfile`, the recipe's path from the project root —
+relative, with no `..` — which replaces `projectimage::DEFAULT_RECIPE`. An unknown key is refused with the position that
+fixes it (`422 project_file`), and an absent file or one naming a path that is not there means the project runs the base
+image. Both writers commit it: `holosmith project add` into a clone (one commit ahead of the origin until it is pushed)
+and `POST /api/projects` into a repository it makes. It is **not** the **Config**: that file is the machine's, holds
+`projects_root` and is written by the deploy's tree phase. Its machine names are `projectfile::{read, create, install, render, FILE}` and the
+resolver `projectimage::resolve` (ADR-0189).
+_Avoid_: Project config, repo config, per-project settings, machine config (that one is `Config`)
 
 **Data root**:
 The directory holding everything the binary writes: the database, session directories, backups and the secrets file —
@@ -249,7 +260,7 @@ _Avoid_: Keys config, credentials file
 ### Sessions and turns
 
 **Project**:
-A git repository on a server that sessions are created against: a directory directly inside the **Projects root**, addressed by its own name. `holosmith project add <url>` clones one there under the name the URL's last segment gives (less a trailing `/` and `.git`), which is the string a create asks for, and `holosmith project list` prints the ones that are there. Its machine names are `projects::name_from_url`, `projects::name_is_valid` and the command `commands::project`.
+A git repository on a server that sessions are created against: a directory directly inside the **Projects root**, addressed by its own name. `holosmith project add <url>` clones one there under the name the URL's last segment gives (less a trailing `/` and `.git`), which is the string a create asks for, and `holosmith project list` prints the ones that are there. A project carries its **Project file**, and the app's New-project sheet makes one with `POST /api/projects`. Its machine names are `projects::name_from_url`, `projects::name_is_valid`, `worktree::projects` (the names both the command and `GET /api/projects` answer) and the command `commands::project`.
 _Avoid_: Repo, workspace
 
 **Session**:
@@ -283,13 +294,17 @@ _Avoid_: Dashboard, home page, console, session list page
 
 **New-project sheet**:
 The **sessions screen**'s third sheet, opened by the bar's `New project`: a name field with the focus on open, a
-`Git URL` field marked `optional` whose sentence says where the clone lands (`projects/<name>`, and the typed name
-once there is one), and the `Add project` press, at half strength until there is a name. **It is graphics with no
-route behind it** — the press requests nothing, writes no row and closes nothing — and its one refusal is the rule the
-page can answer alone: a name is one path segment (`projects.rs`'s `name_is_valid`, which the page copies), so a
-separator, a space, a name past 255 characters or `.`/`..` is drawn red beside the field with the sentence that says so
-(ADR-0162). Its words are `copy.ts`'s (`NEW_PROJECT_TITLE`, `cloneHint`, `projectNameRefusal`) and its markup is
-`main.ts`'s `openProjectSheet`.
+`Git URL` field marked `optional` whose sentence says where the project lands (`projects/<name>`, and the typed name
+once there is one), and the `Add project` press, at half strength until there is a name. **An empty address is the only
+press this page acts on**: it is `POST /api/projects {name}`, which makes the project and commits its **Project file**,
+and closes the sheet on the 201 — the name is handed back to the sessions screen, because a project with no sessions is
+in the New-session sheet's `<select>` only through `GET /api/projects` (ADR-0189). A name the page can refuse alone is
+drawn red beside the field first — a name is one path segment (`projects.rs`'s `name_is_valid`, which the page copies),
+so a separator, a space, a name past 255 characters, `.`/`..` or the reserved `.worktrees` — and a name in the
+`Git URL` field is answered in the page with `CLONE_NOT_AVAILABLE`, naming `holosmith project add <url>` and the field
+to leave empty: a clone is a job and not a request (ADR-0162, ADR-0189). Its words are `copy.ts`'s
+(`NEW_PROJECT_TITLE`, `cloneHint`, `CLONE_NOT_AVAILABLE`, `projectNameRefusal`) and its markup is `main.ts`'s
+`openProjectSheet`.
 _Avoid_: Drawer, project dialog, create-project form
 
 **Session screen**:
@@ -889,7 +904,7 @@ The four bind mounts of spec item 1 that make a session's files reachable: the w
 _Avoid_: Volumes, binds, mounts list
 
 **Refused project**:
-A project the machine will not start a session for, answered by the create (and by a resume) with one sentence and one of four codes: `git_not_directory` (a `.git` that is not a directory, or no checkout at all), `submodules_present` (`.gitmodules` or `.git/modules`), `worktree_config_enabled` (`extensions.worktreeConfig`), and `unusable_image` (a `docker/Dockerfile` that is not a regular file, is empty, cannot be read, or a project name Docker cannot spell as a repository — the sentence names the path). Its machine name is `Refusal`, answered by `worktree::refuse` and by `projectimage::resolve` for the image, asked through `Backends::refuse`; nothing is written for it, and a stub run refuses nothing because it mounts no repository. A project with **no** recipe is not refused: it runs `base_image`.
+A project the machine will not start a session for, answered by the create (and by a resume) with one sentence and one of five codes: `git_not_directory` (a `.git` that is not a directory, or no checkout at all), `submodules_present` (`.gitmodules` or `.git/modules`), `worktree_config_enabled` (`extensions.worktreeConfig`), `unusable_image` (the recipe its **Project file** names is not a regular file, is empty, cannot be read, or a project name Docker cannot spell as a repository — the sentence names the path), and `project_file` (that file cannot be read, names a key this build does not have, or names a path outside the project — the sentence is the file's own, `path:line:col: key: message`). Its machine name is `Refusal`, answered by `worktree::refuse` and by `projectimage::resolve` for the image, asked through `Backends::refuse`; nothing is written for it, and a stub run refuses nothing because it mounts no repository. A project with **no** recipe is not refused: it runs `base_image`.
 _Avoid_: Invalid project, bad repo, unsafe project
 
 **Session branch**:
@@ -1447,9 +1462,10 @@ _Avoid_: Container image, docker image, image pull, base image
 
 **Project image**:
 The image one project's sessions run, resolved from that project's own tree: `hs-<project>:<digest>` when the project
-carries a recipe at `<project root>/docker/Dockerfile`, and `base_image` when it does not. The digest is the SHA-256 of
-the recipe's bytes and the base image's tag, so the whole currency question is whether that tag exists — no
-`org.holosmith.*` label is written or read. The build context is the project root, which Docker filters by the project's
+carries a recipe at the path its **Project file** names (`docker/Dockerfile` when it names none, `projectimage::DEFAULT_RECIPE`), and `base_image` when it does not. The digest is the SHA-256 of
+the recipe's bytes and the base image's tag — the file's own bytes are not in it, so moving a recipe with identical bytes
+keeps the tag — so the whole currency question is whether that tag exists and no `org.holosmith.*` label is written or
+read. The build context is the project root, which Docker filters by the project's
 own `.dockerignore` when it has one, and the recipe is named with `-f` because Docker reads `Dockerfile` from the
 context's own root. **The container step builds it when the tag is absent** — the base image first, the
 project's tag after, one build at a time per machine — and `holosmith image build <project>` is that build on its own,

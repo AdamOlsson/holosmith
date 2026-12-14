@@ -6,11 +6,18 @@
 //! could not be asked about goes to stdout too, with a line on stderr and exit 1, because a fact that could not be
 //! read is not the same answer as a repository that was refused.
 //!
+//! **A clone that passes the refusals is given its own `holosmith.toml`** and that file is committed, so every project
+//! this command adds states its image recipe in its own repository ([`crate::projectfile`]). The commit is local: the
+//! clone is **one commit ahead of its origin** until the operator pushes, which is the price of a file that is the
+//! project's own. A clone that already carries one is left alone, and the line saying so goes to stderr — the file is
+//! the repository's and this build writes one only where there is none.
+//!
 //! The clone is `git clone` on the host, as one child process, and what it produced is put through
 //! [`crate::worktree::refuse`] before the command answers 0: a clone a create would refuse is not a project
 //! that was added, so it is removed and the refusal is printed in the API's own code and sentence. The
 //! removal is what keeps the command retryable — `add` refuses a destination that already exists, so a
-//! refused clone left in place would be a name nothing can ever be added under.
+//! refused clone left in place would be a name nothing can ever be added under. A file that could not be written or
+//! committed is the same kind of failure and takes the same road: the clone is removed, so a retry starts over.
 //!
 //! stdout is the verdict and stderr is progress (ADR-0092). The name is the only byte on stdout, because
 //! `name=$(holosmith project add <url>)` is the use the printed name exists for; `cloning …` and every
@@ -22,6 +29,7 @@ use std::process::{Command, ExitCode, Stdio};
 use crate::cli::ProjectAction;
 use crate::config::{Config, LoadError};
 use crate::http::refusal_error;
+use crate::projectfile;
 use crate::projects;
 use crate::worktree::{self, Refusal};
 
@@ -88,14 +96,14 @@ fn add(projects_root: &Path, url: &str) -> ExitCode {
         Ok(output) => output,
         Err(error) => {
             // Nothing was cloned, and git may still have made the directory before failing: the path is ours.
-            let _ = discard(&destination);
+            let _ = projectfile::discard(&destination);
             return failure("add", &format!("git could not be run: {error}"));
         }
     };
     if !output.status.success() {
         // A clone git gave up on leaves nothing or a half-written directory, and either way the path is ours:
         // the check above refused one that was already there.
-        let _ = discard(&destination);
+        let _ = projectfile::discard(&destination);
         return failure(
             "add",
             &format!(
@@ -106,7 +114,7 @@ fn add(projects_root: &Path, url: &str) -> ExitCode {
     }
     if let Err(refusal) = worktree::refuse(&destination) {
         let mut line = refusal_line(refusal);
-        match discard(&destination) {
+        match projectfile::discard(&destination) {
             Ok(()) => line.push_str(&format!(
                 " The clone at {} was removed, so a repository that fits the name `{name}` can be added.",
                 destination.display()
@@ -118,6 +126,37 @@ fn add(projects_root: &Path, url: &str) -> ExitCode {
         }
         return failure("add", &line);
     }
+    // The file the clone's repository carries from here on, committed with it. `Present` is a clone that already had
+    // one: the file is the repository's own, so it is left exactly as it is and the line says which.
+    match projectfile::install(&destination, &name) {
+        Ok(projectfile::Installed::Written) => eprintln!(
+            "holosmith: project add: wrote and committed {} (one commit ahead of the origin until it is pushed)",
+            projectfile::FILE
+        ),
+        Ok(projectfile::Installed::Present) => eprintln!(
+            "holosmith: project add: {} already carries {}, so it was left alone",
+            destination.display(),
+            projectfile::FILE
+        ),
+        Err(error) => {
+            let mut line = format!(
+                "{} could not be given its {}: {error}",
+                destination.display(),
+                projectfile::FILE
+            );
+            match projectfile::discard(&destination) {
+                Ok(()) => line.push_str(&format!(
+                    " The clone at {} was removed, so a retry starts over.",
+                    destination.display()
+                )),
+                Err(error) => line.push_str(&format!(
+                    " {} could not be removed, so it is in the way of a retry: {error}",
+                    destination.display()
+                )),
+            }
+            return failure("add", &line);
+        }
+    }
     println!("{name}");
     ExitCode::SUCCESS
 }
@@ -128,12 +167,12 @@ fn add(projects_root: &Path, url: &str) -> ExitCode {
 /// them could not be, because `git` was asked and did not answer. A name that could not be checked is still
 /// printed — it is there, and the form can be used with it — but the line on stderr says the machine could not
 /// answer for it, and a reader who takes the list for a verdict is told which project is in doubt.
+///
+/// The rule is [`worktree::projects`]', which is also what `GET /api/projects` answers: one spelling of "a name a
+/// session can be created against", printed here and answered there.
 fn list(projects_root: &Path) -> ExitCode {
-    let entries = match std::fs::read_dir(projects_root) {
-        Ok(entries) => entries,
-        // A machine that has added no project has no projects root yet, which is an empty list and not a
-        // failure: the first `project add` makes the directory.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ExitCode::SUCCESS,
+    let listing = match worktree::projects(projects_root) {
+        Ok(listing) => listing,
         Err(error) => {
             return failure(
                 "list",
@@ -141,51 +180,17 @@ fn list(projects_root: &Path) -> ExitCode {
             );
         }
     };
-    let mut names = Vec::new();
-    let mut unreadable = false;
-    for entry in entries {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        // A directory name that is not UTF-8 cannot be typed into the form either, so it is skipped rather
-        // than printed lossily — and a project that cannot be named cannot be reported by name either.
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        match worktree::refuse(&path) {
-            Ok(()) => names.push(name.to_string()),
-            // Three of the four answers are the create's refusals: the repository is there and one of the
-            // shapes it will not mount, so it is not a name the form can use and printing it would be a name
-            // that fails one step later.
-            Err(
-                Refusal::NotADirectory
-                | Refusal::SubmodulesPresent
-                | Refusal::WorktreeConfigEnabled,
-            ) => {}
-            // The fourth is not a refusal: git could not be asked, so nothing about this repository is known
-            // either way. Dropping it silently is what the three above are entitled to and this one is not.
-            Err(Refusal::Unreadable(error)) => {
-                eprintln!("holosmith: project list: {name}: could not be checked: {error}");
-                names.push(name.to_string());
-                unreadable = true;
-            }
-            // The fifth cannot come from `refuse`, which answers the repository's rules alone: the recipe's is
-            // `projectimage::resolve`'s and is read where a session is created, not where a name is listed. The
-            // arm is here because the enum is one type, and a name this command prints is one a create may still
-            // refuse for its recipe — which is `doctor`'s line to say, not this list's.
-            Err(Refusal::UnusableImage(_)) => names.push(name.to_string()),
-        }
-    }
-    names.sort();
-    for name in names {
+    for name in &listing.names {
         println!("{name}");
     }
-    if unreadable {
-        return ExitCode::FAILURE;
+    for (name, error) in &listing.unreadable {
+        eprintln!("holosmith: project list: {name}: could not be checked: {error}");
     }
-    ExitCode::SUCCESS
+    if listing.unreadable.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// One failure's one sentence, named for the subcommand that failed, on stderr; stdout stays the verdict.
@@ -212,14 +217,6 @@ fn refusal_line(refusal: Refusal) -> String {
             let answer = refusal_error(shape);
             format!("{}: {}", answer.body.code, answer.body.message)
         }
-    }
-}
-
-/// Remove what this run cloned, because nothing that was here before it can be under this path.
-fn discard(destination: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(destination) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
     }
 }
 

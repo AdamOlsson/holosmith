@@ -914,6 +914,16 @@ async fn a_refused_create_answers_422_with_its_own_code_and_writes_nothing() {
     std::fs::write(unwritten.join("docker/Dockerfile"), "  \n")
         .expect("a blank recipe is writable");
 
+    // The fifth is the project's own file: a key the resolver does not have is refused with the file's own sentence,
+    // its position, and a code of its own — the operator's edit is in that file and not in the recipe (ADR-0189).
+    let misspelt = root.join("misspelt");
+    repository(&misspelt);
+    std::fs::write(
+        misspelt.join(holosmith::projectfile::FILE),
+        "name = \"misspelt\"\nrecipe = \"docker/Dockerfile\"\n",
+    )
+    .expect("the project's file is writable");
+
     let state = docker_state(&dir, &root);
     let served = Served::start(http::router(state.clone()), GRACE).await;
 
@@ -924,6 +934,13 @@ async fn a_refused_create_answers_422_with_its_own_code_and_writes_nothing() {
         // A mount refusal says the project is refused; a recipe that cannot become an image names what the
         // operator's next step is instead, because the file is theirs to write or remove.
         ("unwritten", "unusable_image", "cannot start"),
+        // And the project's own file is a code of its own, with the position that fixes it in the sentence the page
+        // prints: one line per problem, each `path:line:col: key: message`.
+        (
+            "misspelt",
+            "project_file",
+            "holosmith.toml:2:1: recipe: unknown key",
+        ),
     ] {
         let response = post_create_for(served.addr, project, &format!("refusal-{project}")).await;
         assert_eq!(response.status, 422, "{project}: {}", response.body);

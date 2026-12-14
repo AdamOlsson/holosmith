@@ -112,8 +112,21 @@ pub const SUBMODULES_PRESENT: &str = "submodules_present";
 /// A create named a project with `extensions.worktreeConfig` enabled (spec item 1).
 pub const WORKTREE_CONFIG_ENABLED: &str = "worktree_config_enabled";
 
-/// A create named a project whose `docker/Dockerfile` cannot become the image its sessions run.
+/// A create named a project whose recipe cannot become the image its sessions run.
 pub const UNUSABLE_IMAGE: &str = "unusable_image";
+
+/// A create named a project whose own `holosmith.toml` cannot be read.
+///
+/// A code of its own rather than [`UNUSABLE_IMAGE`]'s, because the operator's next step is that file and not the
+/// recipe: an unknown key, a wrong type, an unparsable line, or a recipe path outside the project. The sentence is the
+/// file's own, one `path:line:col: key: message` per problem, so the fix is one edit at one position.
+pub const PROJECT_FILE: &str = "project_file";
+
+/// A request to create a project named a name this machine already has.
+///
+/// `409` and not a `422`: the request's shape is right and the machine could take it on any other day — what conflicts
+/// is the directory at `<projects_root>/<name>`, which may be a project, a file or a broken link.
+pub const PROJECT_EXISTS: &str = "project_exists";
 
 /// A create was refused because the machine already runs the maximum number of live sessions
 ///
@@ -533,7 +546,7 @@ impl ApiError {
             StatusCode::UNPROCESSABLE_ENTITY,
             BAD_PROJECT,
             "`project` must be one path segment of letters, digits, `.`, `_` and `-`, at most \
-             255 characters, and not `.` or `..`",
+             255 characters, not `.` or `..`, and not `.worktrees`, which is where the sessions' worktrees live",
         )
     }
 
@@ -623,6 +636,31 @@ impl ApiError {
             WORKTREE_CONFIG_ENABLED,
             "the project enables extensions.worktreeConfig, which would let the agent write a \
              per-worktree config, so it was refused",
+        )
+    }
+
+    /// What a create naming a project whose own `holosmith.toml` cannot be read answers.
+    ///
+    /// The sentence is [`crate::config::Problems`]': the file, the line and column of the key that broke it, and what
+    /// is wrong there, with the count under it. `422` and a code of its own, because the fix is an edit in that file
+    /// and `unusable_image`'s sentence would name the recipe instead.
+    pub fn project_file(sentence: String) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, PROJECT_FILE, sentence)
+    }
+
+    /// What a request to create a project answers when the name is already taken.
+    ///
+    /// `409`: the name is one path segment and the machine would make the project any other day, so what conflicts is
+    /// the state of `<projects_root>/<name>`. The sentence names the path, because "already exists" about a file or a
+    /// broken link reads like a project and the operator would look for the wrong thing.
+    pub fn project_exists(name: &str, path: &std::path::Path) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            PROJECT_EXISTS,
+            format!(
+                "the project `{name}` already exists at {}: create a session in it, or remove it and press again",
+                path.display()
+            ),
         )
     }
 
@@ -1312,6 +1350,44 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY,
             BAD_PROJECT,
         );
+        // The sentence is what the sheet draws under the field, so every name it refuses is a name it states: `.worktrees`
+        // passes the alphabet and the two dot segments, and a refusal it did not explain would be a field nobody could
+        // fix by reading it.
+        assert!(
+            ApiError::bad_project().body.message.contains(".worktrees"),
+            "{}",
+            ApiError::bad_project().body.message
+        );
+    }
+
+    #[test]
+    fn project_file_is_a_422_with_the_files_own_sentence() {
+        // The sentence is the file's, so the two assertions that matter are the pair (422, its own code) and that the
+        // sentence is not the code again: the page prints the sentence alone, and a code in front of a position would
+        // push the position off a phone's line.
+        let sentence = "projects/app/holosmith.toml:2:1: recipe: unknown key\n1 problem in \
+                        projects/app/holosmith.toml"
+            .to_string();
+        let error = ApiError::project_file(sentence.clone());
+        assert_eq!(error.body.message, sentence);
+        assert_ne!(error.body.code, UNUSABLE_IMAGE);
+        assert_answer(error, StatusCode::UNPROCESSABLE_ENTITY, PROJECT_FILE);
+    }
+
+    #[test]
+    fn project_exists_is_a_409_naming_the_path_it_found() {
+        let path = std::path::Path::new("/srv/projects/app");
+        let error = ApiError::project_exists("app", path);
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.body.code, PROJECT_EXISTS);
+        assert!(
+            error.body.message.contains("/srv/projects/app"),
+            "the sentence does not name what is in the way: {}",
+            error.body.message
+        );
+        // And it is not the request's shape: a name that is already a directory is a different answer from a name that
+        // is not one path segment, and only one of the two is worth retrying with the same body.
+        assert_ne!(error.body.code, ApiError::bad_project().body.code);
     }
 
     #[test]

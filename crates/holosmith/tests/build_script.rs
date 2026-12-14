@@ -94,7 +94,7 @@ struct Tree {
 }
 
 impl Tree {
-    // This project's own recipe, at the path `projectimage::RECIPE` names: the script reads its pinned musl.cc URL and
+    // This project's own recipe, at the path `projectimage::DEFAULT_RECIPE` names: the script reads its pinned musl.cc URL and
     // digest out of it, so it is one of the three files a run needs before it compiles anything.
     const FILES: [&str; 4] = [
         "scripts/build.sh",

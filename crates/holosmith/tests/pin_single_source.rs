@@ -129,8 +129,9 @@ fn no_other_tracked_file_contains_the_subagents_pin() {
 /// A recipe leaving or joining this list is one line, and the test that the list is complete against the tree is what
 /// stops a forgotten entry from making the rules measure nothing. This project's own recipe is the one with a rust
 /// stage now: the two embedded product recipes install no toolchain, and a project's recipe is the file a session's
-/// image is built from (ADR-0126).
-const RUST_RECIPES: &[&str] = &["docker/Dockerfile"];
+/// image is built from (ADR-0126). Its path is `projectimage::DEFAULT_RECIPE`'s — the default a project's own
+/// `holosmith.toml` may replace — so this list and the resolver name one path (ADR-0189).
+const RUST_RECIPES: &[&str] = &[holosmith::projectimage::DEFAULT_RECIPE];
 
 /// The rust base's reference, as `pins/rust.txt` holds it: the tag and the digest, one value.
 fn rust_pin() -> &'static str {
@@ -140,9 +141,10 @@ fn rust_pin() -> &'static str {
 /// The recipes this tree holds that declare a rust stage, by their path from the root.
 ///
 /// Two places hold a recipe and both are scanned: the product recipes the binary embeds, under
-/// `crates/holosmith/images/`, and a project's, at `projectimage::RECIPE` from the root — which for this repository is
-/// `docker/Dockerfile`. A recipe in either place that grew a rust stage and was not in the list above would be pinned by
-/// a literal the digest scan then has to allow.
+/// `crates/holosmith/images/`, and a project's, at the path this tree's own `holosmith.toml` names — which for this
+/// repository is `docker/Dockerfile`. The project half is read through the resolver's own reader, so a tree that moved
+/// its recipe keeps this rule over it (ADR-0189). A recipe in either place that grew a rust stage and was not in the
+/// list above would be pinned by a literal the digest scan then has to allow.
 fn recipes_with_a_rust_stage(root: &Path) -> Vec<String> {
     let directory = root.join("crates/holosmith/images");
     let mut found: Vec<String> = std::fs::read_dir(&directory)
@@ -157,9 +159,14 @@ fn recipes_with_a_rust_stage(root: &Path) -> Vec<String> {
             )
         })
         .collect();
-    let project = root.join(holosmith::projectimage::RECIPE);
+    let recipe = holosmith::projectfile::read(root)
+        .map(|file| file.dockerfile)
+        .unwrap_or_else(|problems| {
+            panic!("this tree's holosmith.toml is not readable: {problems}")
+        });
+    let project = root.join(&recipe);
     if project.is_file() && declares_a_rust_stage(&project) {
-        found.push(holosmith::projectimage::RECIPE.to_string());
+        found.push(recipe);
     }
     found.sort();
     found

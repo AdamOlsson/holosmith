@@ -8,9 +8,9 @@ directory name** into the new-session form. Three things were wrong with it, and
   only correct for the default and only for a project called `project`. A reader who moved the root, or who cloned
   their own repository, typed a path the command does not take and had nothing to run instead.
 - **The name was the reader's to invent.** The form asks for one path segment — letters, digits, `.`, `_` and `-`,
-  1 to 255 of them, not `.` or `..` — and a repository called `my project` or a clone left as `project.git` gave a
-  name the create answers `422 bad_project` for. From the page that refusal names a rule with no way to see which
-  word broke it.
+  1 to 255 of them, not `.` or `..`, and not the reserved `.worktrees` — and a repository called `my project` or a
+  clone left as `project.git` gave a name the create answers `422 bad_project` for. From the page that refusal names
+  a rule with no way to see which word broke it.
 - **Nothing checked what the clone was.** A create refuses a project whose `.git` is not a directory, that has
   submodules, or that enables `extensions.worktreeConfig` (glossary: **Refused project**). `git clone` produced
   all of those happily, so the first sign that a project could not run was a refusal in the browser, minutes

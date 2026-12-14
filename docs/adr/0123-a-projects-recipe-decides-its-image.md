@@ -21,6 +21,12 @@ something an operator configures rather than something a repository carries.
 truth for what a project needs, kept on the machine rather than beside the toolchain, and the machine would have to be
 edited whenever the recipe changed.
 
+**Amended by ADR-0189:** the path is the **project's own setting**, in a file the project carries and commits —
+`holosmith.toml`'s `dockerfile`, with `docker/Dockerfile` as the default when the file names none. It is deliberately not
+the config key rejected above: it travels with the repository, it is edited in the repository, and it names a file
+inside the project rather than an image. What stays exactly as this decision states is who reads it — the host checkout,
+never a session's worktree — and that nothing but `projectimage::resolve` answers the tag.
+
 ## D2 — the tag is a content address over the recipe and the base's tag
 
 `hs-<project>:<digest>`, where the digest is the full SHA-256 of the recipe's bytes **and** the base image's tag

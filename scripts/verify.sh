@@ -248,6 +248,7 @@ serve_cases=(
   case_image_fetch
   case_base_image_fetch
   case_server_images
+  case_project_file
   case_project_image
   case_project_image_failure
   case_base_image_lazy
@@ -286,6 +287,7 @@ serve_cases=(
   case_internet_toggle
   case_schema_newer
   case_doctor_full
+  case_project_create
 )
 
 # The serve cases a session's container cannot measure: its subject is a container, a session network, an image or a
@@ -10395,8 +10397,11 @@ case_publish() {
   socket_pid=""
 }
 
-# the proof from the artifact: three unsafe repositories, each refused with its own code before a row
-# exists. The three checks are read on the create's own path, so what this case asserts is the 422 itself
+# the proof from the artifact: four projects a create refuses, each with its own code before a row exists.
+# Three are unsafe repository shapes; the fourth is the project's own file, which is not a repository shape at
+# all — a `holosmith.toml` this build cannot read is refused with the file's own sentence and the line to edit
+# (ADR-0189), and it belongs on this boot rather than a stub one because only a backend that mounts a repository
+# reads that file. The checks are read on the create's own path, so what this case asserts is the 422 itself
 # and the absence of everything a create would have left behind.
 #
 # It boots its own Docker run over its own projects root, because the run's server was started over a
@@ -10431,6 +10436,13 @@ case_worktree_refusal() {
   git -C "$configured" init --quiet || fail "$name/git" "git init did not work in $configured"
   git -C "$configured" config extensions.worktreeConfig true ||
     fail "$name/git" "extensions.worktreeConfig is not settable"
+  # 4. The project's own file, and the one refusal whose sentence is not this build's static line: `recipe` is not
+  # a key this build has, and the second line is the position the sentence has to name.
+  local misspelt="$projects/misspelt"
+  mkdir -p "$misspelt"
+  git -C "$misspelt" init --quiet || fail "$name/git" "git init did not work in $misspelt"
+  printf 'name = "misspelt"\nrecipe = "docker/Dockerfile"\n' >"$misspelt/holosmith.toml" ||
+    fail "$name/file" "the project's own file is not writable"
 
   socket_pid="$(fake_docker_ping "$WORK/docker-refusal.sock")"
   for _ in $(seq 1 100); do
@@ -10444,7 +10456,7 @@ case_worktree_refusal() {
   start_serve "$WORK/config-refusal.toml" "$WORK/data-refusal"
 
   for pair in "linked:git_not_directory" "submodules:submodules_present" \
-    "configured:worktree_config_enabled"; do
+    "configured:worktree_config_enabled" "misspelt:project_file"; do
     project="${pair%%:*}"
     code="${pair##*:}"
     fetch_body "${name}_$project" POST /api/sessions \
@@ -10460,6 +10472,13 @@ case_worktree_refusal() {
     printf '%s\n' "$body" | grep -qF "\"code\":\"$code\"" ||
       fail "${name}_$project/code" "the answer is not $code: $body"
     assertions=$((assertions + 1))
+    # The file's own sentence, with the position that fixes it, rather than a code the operator has to look up.
+    if [ "$code" = project_file ]; then
+      printf '%s\n' "$body" | grep -qF 'holosmith.toml:2:1: recipe: unknown key' ||
+        fail "${name}_$project/sentence" \
+          "the refusal is not the file's own sentence with the position that fixes it: $body"
+      assertions=$((assertions + 1))
+    fi
   done
 
   # Nothing was written. The list is the artifact's own answer, so a refused create that had inserted a row
@@ -12375,6 +12394,96 @@ tag_held_by() {
     printf '%s' "$container"
     return 0
   done
+}
+
+# the tag follows the recipe the **project's own file** names, with no daemon and no container (ADR-0189).
+#
+# Three projects with two recipes' bytes between them, and the assertion is a comparison rather than a digest composed
+# here: `moved`'s file names `docker/Other.Dockerfile`, whose bytes are `plain`'s `docker/Dockerfile`; `unmoved` has those
+# same bytes at the default path and no file at all. So `moved`'s and `plain`'s tags must carry one digest, and
+# `unmoved`'s must differ from it — which is exactly "the file was read" and "the default beside it was not". The
+# two arms after that are the two ways a file changes the answer instead of the path: a `dockerfile` that names nothing
+# runs the base image, and a key this build does not have is refused with the file's own sentence and position.
+#
+# `doctor --quick` is the reader because it prints one line per project at **both** depths, and its project lines are
+# the resolver's: with no daemon they are `unknown` naming the tag, with one they are `info` or `pass` naming it, so the
+# tag is the fact in every shape and this case needs no daemon either way. Nothing is booted and nothing is served.
+case_project_file() {
+  local name=case_project_file root="$WORK/recipe-file" projects digest_moved digest_plain digest_unmoved
+  rm -rf "$root"
+  projects="$root/projects"
+  mkdir -p "$projects"/{moved/docker,plain/docker,unmoved/docker,absent,broken} ||
+    fail "$name/mkdir" "could not create $projects"
+  # `install -d -m 0755` for the data root, and 0644 for the config: `doctor`'s `perms` compares both against what
+  # `server deploy` writes, and this shell's umask leaves a redirect at 0664 and `mkdir -p` at 0775.
+  install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
+  # Two recipes' bytes, and the file's own bytes are not in the digest: the same bytes at another path are one tag.
+  printf 'FROM holosmith-base:0.1.0\n' >"$projects/plain/docker/Dockerfile" ||
+    fail "$name/recipe" "could not write the recipe"
+  printf 'FROM holosmith-base:0.1.0\nRUN apt-get install -y make\n' >"$projects/unmoved/docker/Dockerfile" ||
+    fail "$name/recipe" "could not write the recipe"
+  cp "$projects/plain/docker/Dockerfile" "$projects/moved/docker/Other.Dockerfile" ||
+    fail "$name/recipe" "could not write the moved recipe"
+  cp "$projects/unmoved/docker/Dockerfile" "$projects/moved/docker/Dockerfile" ||
+    fail "$name/recipe" "could not write the default recipe beside it"
+  printf 'name = "moved"\ndockerfile = "docker/Other.Dockerfile"\n' >"$projects/moved/holosmith.toml" ||
+    fail "$name/file" "could not write the project's file"
+  printf 'name = "absent"\ndockerfile = "docker/NotWritten.Dockerfile"\n' >"$projects/absent/holosmith.toml" ||
+    fail "$name/file" "could not write the project's file"
+  printf 'name = "broken"\nrecipe = "docker/Dockerfile"\n' >"$projects/broken/holosmith.toml" ||
+    fail "$name/file" "could not write the project's file"
+  printf 'role = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
+    "$root/data" "$projects" >"$WORK/config-project-file-case.toml"
+  chmod 0644 "$WORK/config-project-file-case.toml" || fail "$name/chmod" "could not set the config to 0644"
+
+  # `--root` is what makes the report read **this** fixture: `doctor` takes its two roots from the install tree it is
+  # handed and not from the config file (`Root::config`), and this case's tree is `<root>/data` and `<root>/projects` —
+  # the layout `--root` names. Without it the projects root would be the machine's own.
+  #
+  # The exit status is not asserted: with no daemon the docker check fails and the report says so, which is this
+  # machine's state and not the tree's. What is asserted is the header and the four project lines.
+  "$artifact" doctor --quick --config "$WORK/config-project-file-case.toml" --root "$root" \
+    >"$WORK/$name.out" 2>"$WORK/$name.err" || true
+  grep -qx 'doctor: quick' "$WORK/$name.out" ||
+    fail "$name/header" "the report does not name its depth: $(cat "$WORK/$name.out" "$WORK/$name.err")"
+  assertions=$((assertions + 1))
+
+  # The digest half of one project's tag, as the report prints it.
+  digest() {
+    sed -n "s/.*hs-$1:\([0-9a-f]\{64\}\).*/\1/p" "$WORK/$name.out" | sed -n '1p'
+  }
+  digest_moved="$(digest moved)"
+  digest_plain="$(digest plain)"
+  digest_unmoved="$(digest unmoved)"
+  for pair in "moved:$digest_moved" "plain:$digest_plain" "unmoved:$digest_unmoved"; do
+    [ -n "${pair#*:}" ] ||
+      fail "$name/${pair%%:*}" "the report names no tag for ${pair%%:*}: $(cat "$WORK/$name.out")"
+    assertions=$((assertions + 1))
+  done
+  # The file was read: two projects, two names, the same recipe bytes at two paths.
+  check "$name/named_recipe" "$digest_plain" "$digest_moved"
+  # And the default beside it was not: `moved`'s own `docker/Dockerfile` holds the other bytes, so a resolver that
+  # ignored the file would answer `unmoved`'s digest here.
+  if [ "$digest_moved" = "$digest_unmoved" ]; then
+    fail "$name/default_recipe" \
+      "moved's tag is the one its default docker/Dockerfile gives, so the project's file was not read"
+  fi
+  assertions=$((assertions + 1))
+
+  # A `dockerfile` that names nothing is the base image, and the sentence names the path that was looked for rather than
+  # the default: the project that states its own path is the one the report reads.
+  grep -qF "absent has no $projects/absent/docker/NotWritten.Dockerfile, so its sessions run the base image" \
+    "$WORK/$name.out" ||
+    fail "$name/absent" \
+      "a project naming a recipe that is not there is not reported as the base image, or not by its own path: $(cat "$WORK/$name.out")"
+  assertions=$((assertions + 1))
+  # A file this build will not take is the file's own sentence, with the line that has to be edited.
+  grep -q 'holosmith.toml:2:1: recipe: unknown key' "$WORK/$name.out" ||
+    fail "$name/broken" "the report does not carry the file's sentence and position: $(cat "$WORK/$name.out")"
+  assertions=$((assertions + 1))
+
+  rm -rf "$root" "$WORK/config-project-file-case.toml" "$WORK/$name.out" "$WORK/$name.err"
+  return 0
 }
 
 # The image a project's sessions run, built by the first session that needs it (ADR-0124).
@@ -17659,6 +17768,115 @@ doctor_full_on_a_daemon() {
     fail "$name/network_left" "the self-test's network outlived doctor"
   fi
   assertions=$((assertions + 1))
+}
+
+# the app's New project press, end to end from the artifact: `POST /api/projects` makes a project on `master` holding
+# its own `holosmith.toml` in one commit, a second press is refused, `GET /api/projects` names it, and a create in it is
+# accepted — a project with no recipe runs the base image (ADR-0189).
+#
+# **The create's image is `doctor`'s line and not a container's.** The shared boot is a stub backend, so nothing starts a
+# container here: what "runs the base image" means for this project is that the resolver answers the base tag, which is
+# what `doctor --quick` prints for it — a daemon-free report over the shared boot's own config, one project line naming
+# the image. Whether a container then runs that image is `case_project_image`'s subject and the daemon's.
+#
+# It is **last among the serve cases** because it leaves a project in the shared projects root and, for the length of the
+# case, a live session in a machine whose cap is one: a session left behind would make every later create evict instead
+# of finding room, which is why the case deletes it before it returns.
+case_project_create() {
+  local name=case_project_create response body id projects_root project tree
+  local create_body='{"project":"gate-created","model":"claude-sonnet-4.5","thinking":"high"}'
+  # The shared boot's projects root, read from the file that named it rather than composed here: `ensure_projects_root`
+  # puts it beside the data dir, and a case that spelled that rule again would be a second spelling of it.
+  projects_root="$(sed -n 's/^projects_root = "\(.*\)"$/\1/p' "$WORK/config.toml" | sed -n '1p')"
+  [ -n "$projects_root" ] ||
+    fail "$name/config" "the shared boot's config names no projects_root: $(cat "$WORK/config.toml")"
+  project="$projects_root/gate-created"
+
+  fetch_body "$name" POST /api/projects '{"name":"gate-created"}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "$name/no_answer" "POST /api/projects did not answer"
+  response="$(answer "$name")"
+  expect_status "$name" "$response" 201
+  body="$(cat "$WORK/responses/$name.body")"
+  case "$body" in
+    *'"name":"gate-created"'*)
+      assertions=$((assertions + 1))
+      ;;
+    *)
+      fail "$name/name" "the 201 does not answer with the project's name: $body"
+      ;;
+  esac
+
+  # `master` explicitly, one commit, and one file: nothing else is written into a new project.
+  check "$name/branch" master "$(git -C "$project" symbolic-ref --short HEAD)"
+  check "$name/commits" 1 "$(git -C "$project" rev-list --count HEAD)"
+  check "$name/tree" holosmith.toml "$(git -C "$project" ls-tree -r --name-only HEAD)"
+  check "$name/message" "Add holosmith.toml" "$(git -C "$project" log -1 --format=%s)"
+  grep -qx 'dockerfile = "docker/Dockerfile"' "$project/holosmith.toml" ||
+    fail "$name/file" "the project's file does not name the default recipe: $(cat "$project/holosmith.toml")"
+  assertions=$((assertions + 1))
+  grep -q '^name = "gate-created"' "$project/holosmith.toml" ||
+    fail "$name/file_name" "the project's file does not carry its generated name: $(cat "$project/holosmith.toml")"
+  assertions=$((assertions + 1))
+
+  # A second press names the same project, which is a `409` and not a second tree.
+  fetch_body "${name}_again" POST /api/projects '{"name":"gate-created"}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_again/no_answer" "POST /api/projects did not answer"
+  response="$(answer "${name}_again")"
+  expect_status "${name}_again" "$response" 409
+  expect_code "${name}_again" "$response" project_exists
+
+  # And the list the new-session sheet offers: the name is in it, which is the whole reason the read exists — a project
+  # with no sessions is in no row.
+  fetch "${name}_list" GET /api/projects "Host: 127.0.0.1" ||
+    fail "${name}_list/no_answer" "GET /api/projects did not answer"
+  response="$(answer "${name}_list")"
+  expect_status "${name}_list" "$response" 200
+  body="$(cat "$WORK/responses/${name}_list.body")"
+  case "$body" in
+    *'"projects":['*'"gate-created"'*)
+      assertions=$((assertions + 1))
+      ;;
+    *)
+      fail "${name}_list/names" "the project list does not name the project that was just made: $body"
+      ;;
+  esac
+
+  # A create in it: accepted, and the resolver's image for a project with no recipe is the base image — printed by
+  # `doctor` over the shared boot's config rather than asserted of a container that a stub backend never starts.
+  fetch_body "${name}_session" POST /api/sessions "$create_body" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-project-create-1" ||
+    fail "${name}_session/no_answer" "POST /api/sessions did not answer"
+  response="$(answer "${name}_session")"
+  expect_status "${name}_session" "$response" 202
+  body="$(cat "$WORK/responses/${name}_session.body")"
+  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$id" ] || fail "${name}_session/id" "the create names no id: $body"
+  assertions=$((assertions + 1))
+  # The report's two roots are the install tree's rather than the config's (`Root::config`), so the tree it is handed is
+  # **this boot's**, by two links: `<tree>/data` and `<tree>/projects` are the shared boot's data root and projects root,
+  # and the project this case just made is in the second. Nothing is copied and nothing is written into the machine's
+  # own root.
+  tree="$WORK/project-create-tree"
+  mkdir -p "$tree" || fail "$name/tree" "could not create $tree"
+  ln -sfn "$WORK/data" "$tree/data" || fail "$name/tree" "could not link $tree/data"
+  ln -sfn "$projects_root" "$tree/projects" || fail "$name/tree" "could not link $tree/projects"
+  "$artifact" doctor --quick --config "$WORK/config.toml" --root "$tree" >"$WORK/$name.doctor" 2>&1 || true
+  grep -qF "gate-created has no $tree/projects/gate-created/docker/Dockerfile, so its sessions run the base image" \
+    "$WORK/$name.doctor" ||
+    fail "$name/base_image" \
+      "the new project does not resolve to the base image: $(cat "$WORK/$name.doctor")"
+  assertions=$((assertions + 1))
+
+  # The machine as the next case would want it: no live session of this case's, and the project left where it was made
+  # (this is the last case; the run's scratch is `$WORK`).
+  remove_session "${name}_cleanup" "$id"
+  rm -f "$WORK/$name.doctor"
+  return 0
 }
 
 # Box 4, over every answer the cases above saved: none of them carries a CORS header, and none

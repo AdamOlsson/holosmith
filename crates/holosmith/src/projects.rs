@@ -5,8 +5,9 @@
 //! create path and the command line cannot spell them twice:
 //!
 //! - **A name is one path segment** ([`name_is_valid`]): 1 to [`MAX_NAME_CHARS`] characters of letters,
-//!   digits, `.`, `_` and `-`, and neither `.` nor `..`. That is what keeps `<projects_root>/<name>` inside
-//!   the projects root, so it is the same rule whether the name arrived in a create's body or beside a URL.
+//!   digits, `.`, `_` and `-`, neither `.` nor `..`, and not the reserved `.worktrees`. That is what keeps
+//!   `<projects_root>/<name>` inside the projects root and out of the directory the worktrees live in, so it is the
+//!   same rule whether the name arrived in a create's body or beside a URL.
 //! - **A name can be derived from the address it was cloned from** ([`name_from_url`]): the URL's last path
 //!   segment, less a trailing `/` and a trailing `.git`. `holosmith project add` derives rather than asks,
 //!   because the name is what the new-session form takes and a reader who has to invent it can invent one the
@@ -19,7 +20,7 @@
 pub const MAX_NAME_CHARS: usize = 255;
 
 /// Whether `name` may address a project: one path segment of letters, digits, `.`, `_` and `-`, 1 to
-/// [`MAX_NAME_CHARS`] characters, and not `.` or `..`.
+/// [`MAX_NAME_CHARS`] characters, not `.` or `..`, and not [`crate::worktree::WORKTREES`].
 ///
 /// One spelling of the rule. The create validates a request's `project` with this
 /// (`validate_project` in `http/sessions.rs`, which answers `bad_project`), and `project add` validates the
@@ -29,6 +30,10 @@ pub fn name_is_valid(name: &str) -> bool {
         && name.chars().count() <= MAX_NAME_CHARS
         && name != "."
         && name != ".."
+        // The reserved name is where every session's worktree lives, so a project there is one nothing lists:
+        // `worktree::projects` skips that directory and `doctor` skips it with them, and a create into it would put a
+        // repository where the machine keeps its checkouts.
+        && name != crate::worktree::WORKTREES
         && name.bytes().all(is_name_byte)
 }
 
@@ -54,8 +59,9 @@ pub fn name_from_url(url: &str) -> Result<String, String> {
     }
     Err(format!(
         "`{url}` names no project: its last path segment, less a trailing `/` and `.git`, is {segment:?}, \
-         and a project name is 1 to {MAX_NAME_CHARS} characters of letters, digits, `.`, `_` and `-`, and \
-         not `.` or `..`"
+         and a project name is 1 to {MAX_NAME_CHARS} characters of letters, digits, `.`, `_` and `-`, not `.` or \
+         `..`, and not `{}`, which is where the sessions' worktrees live",
+        crate::worktree::WORKTREES
     ))
 }
 
@@ -93,8 +99,8 @@ mod tests {
         }
     }
 
-    /// The rule itself, at its two edges: the longest name is one character from refused, and the two
-    /// segments that would leave the projects root are refused at any length.
+    /// The rule itself, at its two edges: the longest name is one character from refused, and the three
+    /// segments that would leave the projects root — or land in its worktree directory — are refused.
     #[test]
     fn a_name_is_one_path_segment() {
         let longest = "a".repeat(MAX_NAME_CHARS);
@@ -104,5 +110,13 @@ mod tests {
             assert!(!name_is_valid(name), "{name:?}");
         }
         assert!(!name_is_valid(&format!("{longest}a")));
+    }
+
+    /// The reserved directory is not a name, though it spells like one: it is where the session worktrees live, so
+    /// a project there is one no list and no report would ever show.
+    #[test]
+    fn the_worktree_directory_is_not_a_project_name() {
+        assert!(!name_is_valid(crate::worktree::WORKTREES));
+        assert!(name_is_valid("worktrees"));
     }
 }

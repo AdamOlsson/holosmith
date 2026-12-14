@@ -61,11 +61,21 @@ The tag's coverage is stated for the same reason: it is a content address over t
 not over the files a `COPY` names, so a lock-file change belongs in the same commit as the recipe touch (ADR-0123 D2),
 or the same tag names an image built from the old lock.
 
+## D3a — The section names the project's file, because the recipe's path is the project's
+
+**Amended by ADR-0189.** The recipe's path is no longer one this build spells for every project: the project's own
+`holosmith.toml` states it in `dockerfile`, and `docker/Dockerfile` is only the default. So the section names
+`/work/holosmith.toml` beside the recipe and says that **moving the recipe means editing that line in the same commit** —
+an agent that moved a recipe and left the file alone would have written a file nothing builds, and the failure would
+arrive in the next session as a build of the old path. The rest of the section is unchanged: the snippet, the `ARG`, and
+the rule that a merged recipe takes effect in a new session.
+
 ## What is not measured
 
 - **The wording.** `the_agents_file_is_the_products_instructions_and_a_second_start_rewrites_it` asserts that the
-  embedded text names `docker/Dockerfile`, `HOLOSMITH_BASE_IMAGE` and `new session`, beside the four container facts it
-  already asserts — presence, not phrasing, so a count of rules or a rewritten bullet is invisible to the gate.
+  embedded text names `docker/Dockerfile`, `holosmith.toml`, `HOLOSMITH_BASE_IMAGE` and `new session`, beside the four
+  container facts it already asserts — presence, not phrasing, so a count of rules or a rewritten bullet is invisible to
+  the gate.
 - **A session reading the file.** That is a fact about pi in a container: a gate case for it would boot one session to
   read one file, which `case_agent_launch` already does for the container facts and does not do for this. What a
   session's agent does with the section — including whether it follows it — is the model's, and no gate measures a model.
