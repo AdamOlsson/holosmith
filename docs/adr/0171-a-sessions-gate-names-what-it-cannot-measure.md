@@ -144,6 +144,16 @@ The phases above the serve phase are daemon-free and unchanged in a session — 
 `migrations`, `quick`, `summary`, `cleanup` — and so are the two artifact phases, `build` and `embed`, which need the
 toolchain the image carries rather than a daemon.
 
+**That sentence was true of each of those phases and false of a whole session run until the cleanup's lock root was
+fixed.** A session's full `verify.sh` stopped at `case_gate_cleanup/wiring/path`, before `serve`: the preamble's claim
+asks `scripts/gate-cleanup.sh` for `<repository>/target/`, the container's uid does not own that checkout, the claim
+exited 2 with nothing on stdout, and that arm — an assertion about the record the run had just failed to claim — is red
+in the `cleanup` phase. It was the container's permissions and not the tree, and it cost the whole daemon-free half.
+ADR-0089's fallback to the calling worktree's `target/` is what makes the paragraph above true of a whole run;
+`case_gate_cleanup` measures the fallback in a scratch repository, in both shapes, with no container. What is left
+unmeasured here is a **real** session's run reaching `serve` and printing the line in the table, which a case cannot
+be the subject of — that run is the parent's.
+
 **What a session's green therefore does not cover:** every fact whose subject is a container, a session network, an
 image or a machine deployed in one — the launch line, the pty and the terminal's recorded bytes, the resume, the
 isolation probe, the internet toggle, the three product images and a project's own, the session's

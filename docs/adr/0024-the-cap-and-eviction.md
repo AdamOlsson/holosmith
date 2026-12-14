@@ -100,7 +100,8 @@ stops them all.
   pass — both hold, and the tests above depend on the first and run on the second.
 - `web/test/transcript.test.ts` grows three cases for `stoppedNotice`/`stoppedDetail`, and
   `npm test` is 21.
-- `scripts/verify.sh` grows `case_create_at_cap_evicts` (a self-contained pair, run last, asserting the
+- `scripts/verify.sh` grows `case_create_at_cap_evicts` (a self-contained pair, asserting the
   victim's row, its replayed transcript and the eviction's own event) and `case_create_at_cap_refused`,
-  the last case, which owns the session whose state its refusal depends on: the old early case leaned on
-  a session two cases older having not yet finished provisioning, which is a bet on the host's speed.
+  which owns the session whose state its refusal depends on and removes it when it is done — a `starting`
+  row left behind is live and not evictable and would refuse a later case's create: the old early case
+  leaned on a session two cases older having not yet finished provisioning, which is a bet on the host's speed.

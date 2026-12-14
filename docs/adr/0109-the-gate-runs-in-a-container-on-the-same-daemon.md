@@ -175,6 +175,13 @@ second line was `warn gate-cleanup: no run record was claimed; a killed run of t
 marker ADR-0089 finds a killed run's children by, lost on every run of this shape. With the root mounted at its own path,
 `mkdir -p <main>/target` exits 0 and `--claim` writes `<repo_root>/target/verify-run-<pid>/owner`.
 
+**Amended: the unwritable half of that measurement no longer costs the record.** `scripts/gate-cleanup.sh` falls back to
+the calling worktree's `target/` for the lock when the repository's cannot be created, and `--claim` writes the record
+under that same directory with one line on stderr naming the move (ADR-0089), so a container that can write its own tree
+claims a marker whether or not the main root is mounted. The mounts below are still what the `target/verify-*-<pid>`
+removals and the sweeps of sibling worktrees need — and what a session's container, which mounts none of them, does
+without.
+
 The mount list is therefore **the cleanup's own source**, not the common dir alone: `git -C "$repo_root" worktree list
 --porcelain`, one `worktree ` line at a time, each mounted read-write at its own path, skipped when it already resolves
 under the tree (a normal checkout's roots all do, so nothing is added there) and de-duplicated. The common dir's parent
