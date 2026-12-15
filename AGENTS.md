@@ -1,3 +1,7 @@
+## User guidelines
+
+- When reporting information to me, be extremely precise. Sacrifice grammar for the sake of concision
+
 # Holosmith
 
 Holosmith runs coding agents in containers on machines you own, and lets you drive them from a browser or phone. One static `holosmith` binary is the server, the hub and the proxies, and `scripts/deploy.sh` is the machine's lifecycle; `web/` is the app the binary embeds.
