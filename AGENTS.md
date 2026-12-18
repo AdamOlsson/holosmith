@@ -62,7 +62,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `docs/keys.md` | The tool-key runbook: rotating a stored key, why no restart is needed, and the `tool-key` and `linear` lines `doctor --full` prints |
 | `docs/gate.md` | What a full verification measures, phase by phase and case by case, and indicative costs |
 | `docs/adr/` | Architecture decisions, one decision per file |
-| `prompts/` | The texts Holosmith gives pi: `session.md`, written to a session's `<pi-home>/AGENTS.md` on every start — the container's environment facts and the one way to extend the image (ADR-0183) — and `orchestrate.md`, this repository's `/orchestrate` ticket flow |
+| `prompts/` | The texts Holosmith gives pi: `session.md`, written to a session's `<pi-home>/AGENTS.md` on every start — the container's environment facts and the one way to extend the image (ADR-0183) — `APPEND_SYSTEM.md`, written to `<pi-home>/APPEND_SYSTEM.md`, `skills/`, copied to `<pi-home>/skills/`, and `orchestrate.md`, this repository's `/orchestrate` ticket flow (ADR-0204) |
 | `pins/pinned-hosts.txt` | The fixed hosts the pinned-source proxy allows an inner Docker daemon to reach — the only file under `pins/` |
 | `GLOSSARY.md` | The project vocabulary — read it before naming anything |
 

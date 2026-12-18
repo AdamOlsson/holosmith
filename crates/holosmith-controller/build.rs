@@ -14,6 +14,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../compose.yaml");
     // Without this line an edited schema is silently left out of the binary (ADR-0202).
     println!("cargo:rerun-if-changed=schema.sql");
+    println!("cargo:rerun-if-changed=../../prompts/APPEND_SYSTEM.md");
+    println!("cargo:rerun-if-changed=../../prompts/skills");
     println!("cargo:rerun-if-env-changed=HOLOSMITH_GIT_TAG");
     println!("cargo:rerun-if-env-changed=HOLOSMITH_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=HOLOSMITH_WEB_DIST");

@@ -12,9 +12,7 @@ A Sysbox session (`runtime = "sysbox"` in the project's `holosmith.toml`, mapped
 `/var/run/docker.sock`, its data is under `<data_root>/sessions/<id>/docker`, and the `docker` command talks to that
 inner daemon. `docker info` is the check: when it answers, you can build and run containers here and run the project's
 full `scripts/verify.sh` in this session, including the daemon, network and image cases; when it does not answer, the
-container has no daemon and only the checks that need none can run here. The host/checkout spelling of that gate is
-the Compose workspace service, `docker compose --profile workspace run --rm workspace scripts/verify.sh`; it is not
-the spelling for a session.
+container has no daemon and only the checks that need none can run here.
 
 The writable paths are `/work`, `/tmp` and the agent directory `PI_CODING_AGENT_DIR` names; everything else belongs to
 the image.

@@ -399,7 +399,6 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
         "no `ssh`",
         "docker info",
         "scripts/verify.sh",
-        "docker compose --profile workspace",
         "Docker Engine",
         "ENTRYPOINT",
         "pinned-source proxy",
@@ -417,10 +416,20 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
         "prompts/session.md still tells a session it has no Docker daemon: {instructions}"
     );
     assert!(
+        !instructions.contains("host/checkout spelling")
+            && !instructions.contains("docker compose --profile workspace"),
+        "prompts/session.md still says full verification belongs to the host checkout: {instructions}"
+    );
+    assert!(
         !instructions.contains(
             "The image build has the sources it pins through the machine's pinned-source proxy"
         ),
         "prompts/session.md still says the host image build reaches pinned sources through a pin file proxy: {instructions}"
+    );
+    let append = holosmith_controller::agent::APPEND_SYSTEM;
+    assert!(
+        append.contains("User Guidelines"),
+        "prompts/APPEND_SYSTEM.md does not carry the global guidelines: {append}"
     );
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

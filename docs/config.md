@@ -204,6 +204,11 @@ What the agent directory holds instead is a rendering: these two values are writ
 written even on an image that carries no extension, where it is inert: it is this machine's two values and not a
 statement about the image, and the file's presence is what keeps the rendering out of a per-session question.
 
+The same start writes the product's pi resources into the agent directory: `AGENTS.md` from `prompts/session.md`,
+`APPEND_SYSTEM.md` from `prompts/APPEND_SYSTEM.md`, and the skill tree from `prompts/skills/` into `skills/`
+(ADR-0204). The append and the skills sit beside the container environment description, so a session's agent gets
+the host's global instructions and skills in addition to the environment facts.
+
 The extension validates the file when it loads, and neither value is a switch: `checkpointBeforeDeadlineMs` must be a
 positive integer no larger than 2147483647, and one that breaks a key it refuses fails the **extension's** load rather
 than the session — pi prints the sentence and starts anyway, so what a bad value costs is the delegation tool for that

@@ -1245,6 +1245,18 @@ case_agent_launch() {
     fail "${name}/instructions_stale" "AGENTS.md still says the container has no Docker daemon"
   fi
   assertions=$((assertions + 1))
+  [ -f "$home/APPEND_SYSTEM.md" ] ||
+    fail "${name}/append" "the agent directory carries no APPEND_SYSTEM.md at $home"
+  grep -qF 'User Guidelines' "$home/APPEND_SYSTEM.md" ||
+    fail "${name}/append_content" "APPEND_SYSTEM.md does not carry the global guidelines: $(cat "$home/APPEND_SYSTEM.md")"
+  assertions=$((assertions + 1))
+  [ -f "$home/skills/principles/SKILL.md" ] ||
+    fail "${name}/skills" "the agent directory carries no skills/principles/SKILL.md at $home"
+  grep -qF '$PI_CODING_AGENT_DIR/skills/principles/SKILL.md' "$home/skills/principles/SKILL.md" ||
+    fail "${name}/skill_path" "the principles skill does not name the session's skills path: $(cat "$home/skills/principles/SKILL.md")"
+  [ -f "$home/skills/codebase-design/DESIGN-IT-TWICE.md" ] ||
+    fail "${name}/skill_support" "the skill tree is missing codebase-design/DESIGN-IT-TWICE.md"
+  assertions=$((assertions + 1))
   golden="$repo_root/crates/holosmith-cli/tests/golden/config-default.toml"
   subagent_timeout="$(sed -n 's/^subagent_timeout_ms = //p' "$golden")"
   subagent_checkpoint="$(sed -n 's/^subagent_checkpoint_ms = //p' "$golden")"

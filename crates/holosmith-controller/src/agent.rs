@@ -83,6 +83,20 @@ pub const SUBAGENT_CONFIG: &str = "extensions/subagent/config.json";
 /// `ssh`) whose `docker info` decides whether the full `scripts/verify.sh` can run there.
 pub const INSTRUCTIONS: &str = include_str!("../../../prompts/session.md");
 
+/// The global system-prompt append written to `<pi-home>/APPEND_SYSTEM.md` on every start.
+///
+pub const APPEND_SYSTEM: &str = include_str!("../../../prompts/APPEND_SYSTEM.md");
+
+/// The file [`APPEND_SYSTEM`] is written to, beside [`INSTRUCTIONS_FILE`] in the agent directory.
+pub const APPEND_SYSTEM_FILE: &str = "APPEND_SYSTEM.md";
+
+/// The subdirectory of the agent directory holding the skills every session receives.
+pub const SKILLS_DIR: &str = "skills";
+
+/// The skill files written into [`SKILLS_DIR`] on every start.
+static SKILLS: include_dir::Dir<'static> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../prompts/skills");
+
 /// The file [`INSTRUCTIONS`] is written to, inside the agent directory.
 ///
 /// pi's own name for user-level instructions: `<agent dir>/AGENTS.md` is applied across working directories
@@ -191,6 +205,33 @@ pub fn ensure_home(home: &Path, session: &Session) -> io::Result<Created> {
     }
     std::fs::write(&settings, seed(session))?;
     Ok(Created::Seeded)
+}
+
+/// Write the product-owned pi resources into `home`: the container instructions, the system-prompt append and the
+/// skills tree. Every start rewrites them, so a new release's text and skills reach the next start.
+pub fn write_environment(home: &Path) -> io::Result<()> {
+    std::fs::write(home.join(INSTRUCTIONS_FILE), INSTRUCTIONS)?;
+    std::fs::write(home.join(APPEND_SYSTEM_FILE), APPEND_SYSTEM)?;
+    write_skills(&home.join(SKILLS_DIR), &SKILLS)
+}
+
+fn write_skills(base: &Path, directory: &include_dir::Dir<'_>) -> io::Result<()> {
+    for entry in directory.entries() {
+        match entry {
+            include_dir::DirEntry::Dir(child) => {
+                std::fs::create_dir_all(base.join(child.path()))?;
+                write_skills(base, child)?;
+            }
+            include_dir::DirEntry::File(file) => {
+                let path = base.join(file.path());
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(path, file.contents())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What [`ensure_home`] found.
@@ -1273,6 +1314,40 @@ mod tests {
             );
             assert_eq!(document["defaultModel"], model);
         }
+    }
+
+    #[test]
+    fn the_environment_writes_the_append_and_skills_beside_the_instructions() {
+        let dir = scratch("environment");
+        let home = dir.join(HOME);
+        std::fs::create_dir_all(&home).expect("the agent directory is creatable");
+        write_environment(&home).expect("the environment writes");
+        assert_eq!(
+            std::fs::read_to_string(home.join(INSTRUCTIONS_FILE)).expect("AGENTS.md"),
+            INSTRUCTIONS
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join(APPEND_SYSTEM_FILE)).expect("APPEND_SYSTEM.md"),
+            APPEND_SYSTEM
+        );
+        let principles = std::fs::read_to_string(home.join(SKILLS_DIR).join("principles/SKILL.md"))
+            .expect("the principles skill is written");
+        assert!(
+            principles.contains("$PI_CODING_AGENT_DIR/skills/principles/SKILL.md"),
+            "the copied skill does not name the session's own skills path: {principles}"
+        );
+        for path in [
+            "architect/SKILL.md",
+            "codebase-design/DESIGN-IT-TWICE.md",
+            "codebase-design/agents/openai.yaml",
+            "tdd/tests.md",
+        ] {
+            assert!(
+                home.join(SKILLS_DIR).join(path).is_file(),
+                "the skills tree is missing {path}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

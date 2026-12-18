@@ -478,11 +478,10 @@ impl BrokerBackend {
                 subagent_config.display()
             ))
         })?;
-        let instructions = home.join(agent::INSTRUCTIONS_FILE);
-        write_instructions(&instructions).map_err(|error| {
+        agent::write_environment(&home).map_err(|error| {
             BackendError::failed(format!(
-                "the container step: the agent's instructions {} could not be written ({error})",
-                instructions.display()
+                "the container step: the agent's instructions and skills in {} could not be written ({error})",
+                home.display()
             ))
         })?;
         crate::container::mounts_for(
@@ -1043,10 +1042,6 @@ fn write_subagent_config(path: &Path, agent: &crate::config::Agent) -> std::io::
         std::fs::create_dir_all(directory)?;
     }
     std::fs::write(path, crate::agent::subagent_config(agent))
-}
-
-fn write_instructions(path: &Path) -> std::io::Result<()> {
-    std::fs::write(path, crate::agent::INSTRUCTIONS)
 }
 
 #[cfg(test)]
