@@ -4,16 +4,20 @@
 //! `--user` would run as root and write host worktree files owned by root. The session's `docker` command is this
 //! shim around the image's real `/usr/bin/docker`; it injects `--user <session uid>` for `run`, `create` and `exec`
 //! only when the caller did not name a user, and then `exec`s the real CLI so its stdin/stdout, exit status and
-//! signals are unchanged.
+//! signals are unchanged. Every invocation overrides the six session proxy variables on the CLI child with the
+//! session's resolved pinned-proxy environment, because BuildKit resolves registry metadata through the proxy
+//! environment inherited by the CLI child; the agent's own shell environment is untouched.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use holosmith_core::container::WORKDIR;
+use holosmith_core::container::{WORKDIR, dockerd_proxy_environment_for};
 
-use crate::docker::{DEFAULT_DOCKER_BIN, DOCKER_BIN_ENV, SessionIdentity, WORKDIR_ENV};
+use crate::docker::{
+    DEFAULT_DOCKER_BIN, DOCKER_BIN_ENV, SessionIdentity, WORKDIR_ENV, session_pinned_proxy_url,
+};
 
 /// The subcommand name the session helper accepts for the shim.
 pub const SHIM_SUBCOMMAND: &str = "docker-shim";
@@ -234,6 +238,15 @@ pub fn workdir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(WORKDIR))
 }
 
+/// The real Docker CLI invocation: the rewritten arguments with the six session proxy variables overridden on
+/// the child environment with the pinned-proxy environment at `proxy_url`.
+fn docker_command(docker: &Path, rewritten: &[OsString], proxy_url: &str) -> Command {
+    let mut command = Command::new(docker);
+    command.args(rewritten);
+    command.envs(dockerd_proxy_environment_for(proxy_url));
+    command
+}
+
 /// Run the Docker CLI under the shim and replace this process with it, so the status and signals are the CLI's.
 pub fn run(arguments: &[OsString]) -> ExitCode {
     let identity = match SessionIdentity::for_shim(&workdir()) {
@@ -245,8 +258,7 @@ pub fn run(arguments: &[OsString]) -> ExitCode {
     };
     let docker = docker_binary();
     let rewritten = rewrite_arguments(arguments, &identity.user_value());
-    let mut command = Command::new(&docker);
-    command.args(&rewritten);
+    let mut command = docker_command(&docker, &rewritten, &session_pinned_proxy_url());
     let error = command.exec();
     eprintln!(
         "holosmith-session docker-shim: could not run {}: {error}",
@@ -263,6 +275,7 @@ pub fn is_docker_argv0(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use holosmith_core::container::DOCKER_PROXY_ENV_KEYS;
 
     fn words(items: &[&str]) -> Vec<OsString> {
         items.iter().map(OsString::from).collect()
@@ -272,6 +285,28 @@ mod tests {
         rewrite_arguments(arguments, user)
             .into_iter()
             .map(|word| word.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn rendered_args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn overridden_environment(command: &Command) -> Vec<(String, String)> {
+        command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value
+                        .expect("the shim must set the proxy variable, not remove it")
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            })
             .collect()
     }
 
@@ -385,6 +420,42 @@ mod tests {
         );
         let existing = words(&["run", "--net", "bridge", "-u", "2000", "alpine"]);
         assert_eq!(rewrite_arguments(&existing, "1000:1000"), existing);
+    }
+
+    #[test]
+    fn every_docker_invocation_overrides_the_proxy_environment() {
+        let proxy_url = "http://172.20.0.5:3129";
+        let expected: Vec<(String, String)> = dockerd_proxy_environment_for(proxy_url)
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect();
+        let cases = [
+            (words(&["info"]), vec!["info"]),
+            (
+                words(&["run", "alpine"]),
+                vec!["run", "--user", "1000:1000", "alpine"],
+            ),
+        ];
+        for (arguments, expected_arguments) in cases {
+            let rewritten = rewrite_arguments(&arguments, "1000:1000");
+            let command = docker_command(Path::new("/usr/bin/docker"), &rewritten, proxy_url);
+            assert_eq!(rendered_args(&command), expected_arguments);
+            let mut overridden = overridden_environment(&command);
+            overridden.sort();
+            let mut expected = expected.clone();
+            expected.sort();
+            assert_eq!(overridden, expected);
+        }
+    }
+
+    #[test]
+    fn the_overridden_proxy_variables_are_the_daemons_own() {
+        let daemon: Vec<&str> =
+            holosmith_core::container::dockerd_proxy_environment_for("http://pinned-proxy:3129")
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+        assert_eq!(daemon, DOCKER_PROXY_ENV_KEYS);
     }
 
     #[test]

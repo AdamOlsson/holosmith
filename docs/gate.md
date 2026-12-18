@@ -269,7 +269,7 @@ the costs above are indicative, and this page records no measured timing table.
 A Sysbox session's full gate is measured by running `scripts/verify.sh` in `/work` with the session's inner daemon
 answering `docker info`; the output stays in the session's log and the last line is the full-gate shape. The session's
 three limits are the config's defaults (`container_cpus = 2`, `container_memory_mb = 4096`, `container_pids = 512`),
-its disk cap is `session_disk_soft_gb = 20` over the worktree's `target/` plus the inner Docker storage
+its disk cap is `session_disk_soft_gb = 40` over the worktree's `target/` plus the inner Docker storage
 (`<data>/sessions/<id>/docker`, mounted at `/var/lib/docker`), and the host floor is `min_free_gb = 20`. The device
 case is `case_runtime_device_catalogues` with the broker's logical catalogue test: it measures `--device`/`--group-add`,
 the `device_absent` refusal naming the logical device, and a stop/remove/recreate whose absent-device attempt is refused
@@ -281,6 +281,20 @@ inner Docker storage directory mounted at `/var/lib/docker`. The session's inner
 the whole gate inside the session, ending `verify: <n> assertions, ok`; and a host-side run in a short-path checkout ran
 the full gate on the host daemon. The session reaches pinned package and toolchain sources only through the fixed
 `pinned-proxy` Compose service; the workspace service runs the same gate with the workspace image's toolchain.
+
+The BuildKit Sysbox full-gate run of 2026-12-18 on this tree ended `verify: 1940 assertions, ok`, exit 0, in
+2658.362435 s (about 44m18s). The worktree measured 9,843,156 KiB (9.39 GiB) and the inner Docker storage 16,674,260
+KiB (15.90 GiB), 26,517,416 KiB (25.29 GiB) together, by the controller's `du -sk` and the broker's trusted read-only
+helper argv (ADR-0205); the monitor's high-water minimum available was 18,104,360,960 bytes. Two `SKIP` lines: the
+`web` phase had no `web/dist/index.html` in the fresh worktree, and `case_sysbox_session` skipped because the inner
+daemon does not offer `sysbox-runc`; the summary counted 1 of 88 cases measuring nothing. The run seeded an unlabeled
+stand-in image into the fresh inner daemon (`sh`, `git`, `node`, a non-root default user and a stub `pi` answering the
+pinned version) because the host's `pi-agent:local` carried an older `pi`; that unlabeled stand-in, and the fact that a
+real Sysbox session with no stand-in image seeded into its inner daemon `SKIP`s the cases needing
+`$HOLOSMITH_TEST_IMAGE`, are validation limitations (ADR-0206). Built inner Docker storage is kept until the session
+is deleted through the broker helper (ADR-0195, ADR-0197, ADR-0205); no gate cleanup script runs. The measured wall exceeds the
+default `idle_stop_min = 30`, so a detached full gate whose output goes to a log needs `idle_stop_min = 0` or a larger
+bound, or the gate printing to the session's terminal.
 
 Remaining unmeasured items are those deliberately outside this verification: physical device pass-through/hotplug (the
 logical-device catalogue and refusal paths are covered), and live external publishing.

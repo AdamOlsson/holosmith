@@ -125,8 +125,9 @@ pub trait Docker: Send + Sync {
         arguments: &[String],
         timeout: Duration,
     ) -> Result<(), DockerError>;
-    /// Run one trusted ephemeral helper container to completion under a bound, discarding its output.
-    fn run_ephemeral(&self, arguments: &[String], timeout: Duration) -> Result<(), DockerError>;
+    /// Run one trusted ephemeral helper container to completion under a bound, answering its trimmed stdout.
+    fn run_ephemeral(&self, arguments: &[String], timeout: Duration)
+    -> Result<String, DockerError>;
     /// The host runtimes the daemon offers (`docker info`'s `.Runtimes` keys).
     fn runtimes(&self) -> Result<Vec<String>, DockerError>;
     /// Whether a device path is present on this host, where the daemon can see it.

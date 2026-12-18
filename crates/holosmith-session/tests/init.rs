@@ -34,15 +34,17 @@ fn session_init_starts_the_daemon_waits_for_the_socket_and_execs_the_command() {
     let daemon = scratch.write_executable("dockerd", &daemon_script);
     let command_log = scratch.path().join("command.env");
     let command_script = format!(
-        "#!/bin/sh\nprintf 'uid=%s\\n' \"$(id -u)\" > '{0}'\nprintf 'gid=%s\\n' \"$(id -g)\" >> '{0}'\nprintf 'helper=%s\\n' \"$HOLOSMITH_SESSION_HELPER\" >> '{0}'\nprintf 'docker_host=%s\\n' \"$DOCKER_HOST\" >> '{0}'\nprintf 'docker_config=%s\\n' \"$DOCKER_CONFIG\" >> '{0}'\nprintf 'socket_mode=%s\\n' \"$(stat -c '%a' '{1}')\" >> '{0}'\nexit 23\n",
+        "#!/bin/sh\nprintf 'uid=%s\\n' \"$(id -u)\" > '{0}'\nprintf 'gid=%s\\n' \"$(id -g)\" >> '{0}'\nprintf 'home=%s\\n' \"$HOME\" >> '{0}'\nprintf 'helper=%s\\n' \"$HOLOSMITH_SESSION_HELPER\" >> '{0}'\nprintf 'docker_host=%s\\n' \"$DOCKER_HOST\" >> '{0}'\nprintf 'docker_config=%s\\n' \"$DOCKER_CONFIG\" >> '{0}'\nprintf 'socket_mode=%s\\n' \"$(stat -c '%a' '{1}')\" >> '{0}'\nprintf 'buildkit=%s\\n' \"$DOCKER_BUILDKIT\" >> '{0}'\nexit 23\n",
         command_log.display(),
         socket_literal,
     );
     let command = scratch.write_executable("command", &command_script);
+    let decoy_home = scratch.path().join("decoy-home");
     let output = Command::new(env!("CARGO_BIN_EXE_holosmith-session"))
         .args(["session-init", "--"])
         .arg(&command)
         .arg("arg-one")
+        .env("HOME", &decoy_home)
         .env("HOLOSMITH_SESSION_DOCKERD", &daemon)
         .env("HOLOSMITH_SESSION_DOCKER_SOCKET", &socket)
         .env("HOLOSMITH_SESSION_WORKDIR", scratch.path())
@@ -90,6 +92,18 @@ fn session_init_starts_the_daemon_waits_for_the_socket_and_execs_the_command() {
     let recorded = std::fs::read_to_string(&command_log).expect("command ran");
     let uid = holosmith_core::identity::euid().expect("euid");
     assert!(recorded.contains(&format!("uid={uid}\n")), "{recorded}");
+    let home = recorded
+        .lines()
+        .find_map(|line| line.strip_prefix("home="))
+        .expect("the command recorded its HOME");
+    let expected_home = holosmith_session::docker::home_directory_for(uid);
+    assert_eq!(
+        std::path::Path::new(home),
+        expected_home.as_path(),
+        "session-init gave the command HOME {home:?} instead of uid {uid}'s password-entry home {} (decoy was {}): {recorded}",
+        expected_home.display(),
+        decoy_home.display()
+    );
     assert!(
         recorded.contains(&format!("docker_host=unix://{}\n", socket.display())),
         "{recorded}"
@@ -134,6 +148,10 @@ fn session_init_starts_the_daemon_waits_for_the_socket_and_execs_the_command() {
     assert!(
         recorded.contains(&format!("docker_config={}\n", docker_config.display())),
         "{recorded}"
+    );
+    assert!(
+        recorded.contains("buildkit=1\n"),
+        "a session did not default the Docker CLI to BuildKit: {recorded}"
     );
 }
 

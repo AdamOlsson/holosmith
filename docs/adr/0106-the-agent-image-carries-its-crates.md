@@ -227,7 +227,9 @@ image carries, not how much a session may write.
 project that builds is 9.2 GB of `target/` after the build, clippy and `cargo test --no-run`, and 9.6 GB after both
 musl release builds, and what a larger cap means for `min_free_gb` (still 20) and for several sessions on one disk
 (`max_live_sessions`' 3 × 20 = 60 GB of worktrees) is that ADR's D3. Exempting a build directory from the `du` was
-refused there too, so ADR-0069's everything-counts rule stands as it was written.
+refused there too, so ADR-0069's everything-counts rule stands as it was written. **Amended by ADR-0206:** the
+default is now **40** after a BuildKit Sysbox full-gate session measured 25.29 GiB over the worktree and inner Docker
+storage together; the 20 and `3 × 20 = 60 GB` are history.
 
 ## Consequences
 
@@ -255,7 +257,8 @@ refused there too, so ADR-0069's everything-counts rule stands as it was written
 - The first image build on a machine fetches ~120 MB more, and a session's `target/` is unchanged — still the 8.9 GB
   ADR-0105 measured against `session_disk_soft_gb`'s default of 10, which D8 leaves where it is. **Amended by
   ADR-0107:** the default is 20, so the tree that measured 9.2 GB after the build, clippy and `cargo test --no-run`,
-  and 9.6 GB after both musl release builds, now fits the shipped cap.
+  and 9.6 GB after both musl release builds, now fits the shipped cap. **Amended by ADR-0206:** the default is 40
+  after the BuildKit Sysbox full-gate measurement.
 - `scripts/check-crate-set.sh` is D7's mechanism and has its own three arms in the gate: absent, stale and matching,
   each run through the real script with `HOLOSMITH_CRATE_SET` pointing at a written marker, plus one more in which
   `scripts/gate-quick.sh` itself refuses with **3**. The matching arm is the one worth pinning — it is what every

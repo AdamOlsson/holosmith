@@ -21,13 +21,17 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use holosmith_controller::backend::Call;
+use holosmith_controller::backend::{Backends, BrokerBackend, Call};
+use holosmith_controller::broker_client::FakeBroker;
 use holosmith_controller::config::Config;
+use holosmith_controller::container::ContainerSettings;
 use holosmith_controller::http::{self, AppState};
 use holosmith_controller::session_host::quota::{self, DISK_QUOTA, Quota};
 use holosmith_controller::state::sessions::Session;
 use holosmith_controller::state::sessions::Status;
+use holosmith_core::broker_protocol::{Operation, Outcome};
 use serde_json::Value;
 
 mod support;
@@ -541,24 +545,14 @@ async fn a_measurement_that_cannot_run_stops_nothing_and_asks_for_nothing_extra(
     );
 }
 
-/// The quota measure sums the session's worktree and its inner Docker storage, and stops a session whose
-/// *total* crosses the cap even when neither directory alone does.
+/// The quota measure sums the locally measured worktree and the broker-measured inner Docker storage, and
+/// stops a session whose *total* crosses the cap even when neither part alone does.
 #[tokio::test]
 async fn a_session_over_the_cap_because_of_its_inner_docker_storage_is_stopped() {
     let _one = one_at_a_time().await;
     let dir = TempDir::new("quota-docker-storage");
     let log = dir.file("du.log");
-    let shim = dir.file("du");
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'/docker') printf '5242880\\t{0}\\n' ;;\n  *) printf '6291456\\t{0}\\n' ;;\nesac\n",
-            log.display(),
-        ),
-    )
-    .expect("the shim is writable");
-    std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .expect("the shim is executable");
+    let shim = du_shim(&dir, 6 * 1024 * 1024, &log);
     let (state, stub) = harness(&dir, 10, shim);
     let served = Served::start(http::router(state.clone()), GRACE).await;
 
@@ -567,11 +561,17 @@ async fn a_session_over_the_cap_because_of_its_inner_docker_storage_is_stopped()
     let worktree = dir.path().join("worktrees").join(&id);
     std::fs::create_dir_all(&worktree).expect("a worktree path");
     record_worktree(&state, &id, &worktree);
-    let docker =
-        holosmith_controller::exit::session_dir(&state.config.data_root, &id).join("docker");
-    std::fs::create_dir_all(&docker).expect("the inner Docker storage path");
+    let fake = Arc::new(FakeBroker::new());
+    fake.respond(
+        Operation::MeasureSessionStorage {
+            session_id: id.clone(),
+        },
+        Outcome::StorageSize {
+            kib: 5 * 1024 * 1024,
+        },
+    );
 
-    quota(&state).sweep().await;
+    quota(&state).with_client(fake.clone()).sweep().await;
 
     let stopped = row(&state, &id);
     assert_eq!(
@@ -587,14 +587,18 @@ async fn a_session_over_the_cap_because_of_its_inner_docker_storage_is_stopped()
     let frames = reported(&state, &id);
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0]["size_kib"], 11 * 1024 * 1024);
-    let asked = std::fs::read_to_string(&log).expect("the shim logged its arguments");
     assert!(
-        asked.contains(&format!("-- {}", worktree.display())),
-        "{asked}"
+        fake.operations()
+            .contains(&Operation::MeasureSessionStorage {
+                session_id: id.clone(),
+            }),
+        "the broker was not asked for the inner Docker storage"
     );
-    assert!(
-        asked.contains(&format!("-- {}", docker.display())),
-        "{asked}"
+    let asked = std::fs::read_to_string(&log).expect("the shim logged its arguments");
+    assert_eq!(
+        asked.trim(),
+        format!("-sk -- {}", worktree.display()),
+        "the local du measured something besides the worktree: {asked:?}"
     );
     wait_until("the stop reached the backend", || {
         lifecycle(&stub, &id).contains(&Call::Stop)
@@ -608,17 +612,7 @@ async fn a_session_under_the_cap_across_both_directories_is_left_alone() {
     let _one = one_at_a_time().await;
     let dir = TempDir::new("quota-docker-under");
     let log = dir.file("du.log");
-    let shim = dir.file("du");
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '4194304\\t{0}\\n'\n",
-            log.display(),
-        ),
-    )
-    .expect("the shim is writable");
-    std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .expect("the shim is executable");
+    let shim = du_shim(&dir, 4 * 1024 * 1024, &log);
     let (state, stub) = harness(&dir, 10, shim);
     let served = Served::start(http::router(state.clone()), GRACE).await;
 
@@ -627,13 +621,142 @@ async fn a_session_under_the_cap_across_both_directories_is_left_alone() {
     let worktree = dir.path().join("worktrees").join(&id);
     std::fs::create_dir_all(&worktree).expect("a worktree path");
     record_worktree(&state, &id, &worktree);
-    let docker =
-        holosmith_controller::exit::session_dir(&state.config.data_root, &id).join("docker");
-    std::fs::create_dir_all(&docker).expect("the inner Docker storage path");
+    let fake = Arc::new(FakeBroker::new());
+    fake.respond(
+        Operation::MeasureSessionStorage {
+            session_id: id.clone(),
+        },
+        Outcome::StorageSize {
+            kib: 4 * 1024 * 1024,
+        },
+    );
 
-    quota(&state).sweep().await;
+    quota(&state).with_client(fake).sweep().await;
 
     assert_eq!(row(&state, &id).status, Status::Idle);
     assert_eq!(row(&state, &id).status_reason, None);
     assert!(!lifecycle(&stub, &id).contains(&Call::Stop));
+    assert!(reported(&state, &id).is_empty());
+}
+
+/// A broker measurement that cannot run stops nothing, even when the worktree alone is over the cap.
+#[tokio::test]
+async fn a_broker_measurement_failure_stops_nothing() {
+    let _one = one_at_a_time().await;
+    let dir = TempDir::new("quota-broker-failure");
+    let log = dir.file("du.log");
+    let shim = du_shim(&dir, 15 * 1024 * 1024, &log);
+    let (state, stub) = harness(&dir, 10, shim);
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let id = created_id(&post_create(served.addr, "quota-broker-failure-1").await);
+    wait_status(&state, &id, Status::Idle).await;
+    let worktree = dir.path().join("worktrees").join(&id);
+    std::fs::create_dir_all(&worktree).expect("a worktree path");
+    record_worktree(&state, &id, &worktree);
+    let fake = Arc::new(FakeBroker::new());
+    fake.fail_next("broker_unavailable", "the broker is away");
+
+    quota(&state).with_client(fake.clone()).sweep().await;
+
+    assert_eq!(row(&state, &id).status, Status::Idle);
+    assert_eq!(row(&state, &id).status_reason, None);
+    assert!(!lifecycle(&stub, &id).contains(&Call::Stop));
+    assert!(reported(&state, &id).is_empty());
+    assert!(
+        fake.operations()
+            .contains(&Operation::MeasureSessionStorage {
+                session_id: id.clone(),
+            }),
+        "the broker measurement was not attempted"
+    );
+}
+
+/// A broker answer that is not a storage size stops nothing, even when the worktree alone is over the cap.
+#[tokio::test]
+async fn a_non_size_broker_outcome_stops_nothing() {
+    let _one = one_at_a_time().await;
+    let dir = TempDir::new("quota-broker-non-size");
+    let log = dir.file("du.log");
+    let shim = du_shim(&dir, 15 * 1024 * 1024, &log);
+    let (state, stub) = harness(&dir, 10, shim);
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let id = created_id(&post_create(served.addr, "quota-broker-non-size-1").await);
+    wait_status(&state, &id, Status::Idle).await;
+    let worktree = dir.path().join("worktrees").join(&id);
+    std::fs::create_dir_all(&worktree).expect("a worktree path");
+    record_worktree(&state, &id, &worktree);
+    let fake = Arc::new(FakeBroker::new());
+    fake.respond(
+        Operation::MeasureSessionStorage {
+            session_id: id.clone(),
+        },
+        Outcome::Ok,
+    );
+
+    quota(&state).with_client(fake.clone()).sweep().await;
+
+    assert_eq!(row(&state, &id).status, Status::Idle);
+    assert_eq!(row(&state, &id).status_reason, None);
+    assert!(!lifecycle(&stub, &id).contains(&Call::Stop));
+    assert!(reported(&state, &id).is_empty());
+    assert!(
+        fake.operations()
+            .contains(&Operation::MeasureSessionStorage {
+                session_id: id.clone(),
+            }),
+        "the broker measurement was not attempted"
+    );
+}
+
+/// `AppState::quota` wires the broker-backed state's client into the watchdog, so both the measurement and
+/// the stop reach that backend.
+#[tokio::test]
+async fn the_state_wires_the_broker_client_into_the_watchdog() {
+    let _one = one_at_a_time().await;
+    let dir = TempDir::new("quota-broker-wiring");
+    let log = dir.file("du.log");
+    let shim = du_shim(&dir, 6 * 1024 * 1024, &log);
+    let (mut state, _stub) = harness(&dir, 10, shim);
+    let served = Served::start(http::router(state.clone()), GRACE).await;
+
+    let id = created_id(&post_create(served.addr, "quota-broker-wiring-1").await);
+    wait_status(&state, &id, Status::Idle).await;
+    let worktree = dir.path().join("worktrees").join(&id);
+    std::fs::create_dir_all(&worktree).expect("a worktree path");
+    record_worktree(&state, &id, &worktree);
+    let fake = Arc::new(FakeBroker::new());
+    fake.respond(
+        Operation::MeasureSessionStorage {
+            session_id: id.clone(),
+        },
+        Outcome::StorageSize {
+            kib: 5 * 1024 * 1024,
+        },
+    );
+    state.backend = Backends::broker(BrokerBackend::for_test(
+        ContainerSettings::at(
+            state.config.projects_root.clone(),
+            state.config.data_root.clone(),
+        ),
+        fake.clone(),
+    ));
+
+    quota(&state).sweep().await;
+
+    assert_eq!(row(&state, &id).status, Status::Stopped);
+    assert!(
+        fake.operations()
+            .contains(&Operation::MeasureSessionStorage {
+                session_id: id.clone(),
+            }),
+        "the state's quota did not ask its backend for the storage size"
+    );
+    wait_until("the stop reached the broker backend", || {
+        fake.operations().iter().any(|operation| {
+            matches!(operation, Operation::StopSession { session_id } if session_id == &id)
+        })
+    })
+    .await;
 }

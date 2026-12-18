@@ -127,8 +127,11 @@ Sysbox's user namespace so its `session-init` can start an inner `dockerd`. The 
 container at `/var/run/docker.sock`; `session-init` waits for the socket, hands it to the host worktree uid, clears the
 root process's supplementary groups and `exec`s the terminal helper as that uid. The session helper's `docker` wrapper on
 `PATH` (`/usr/local/bin/docker`, the `docker-shim` subcommand) injects `--user <worktree uid>:<gid>` for `run`, `create`
-and `exec` when the caller named neither `--user` nor `-u`, then execs `/usr/bin/docker` unchanged. Session delete and the
-startup reconcile remove this Docker storage through a trusted broker-owned helper container, because the inner daemon
+and `exec` when the caller named neither `--user` nor `-u`, then execs `/usr/bin/docker` with the six session proxy
+variables (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`) overridden on the CLI
+child with the session's resolved pinned-proxy URL and no-proxy list, while the agent's own shell keeps its proxy
+environment. Session delete and the startup reconcile remove this Docker storage through a trusted
+broker-owned helper container, because the inner daemon
 can leave host-root-owned files there that the host user cannot delete. Stop, merge and delete also return a worktree
 whose entries the inner daemon left host-root-owned to the host worktree owner through a broker-owned `chown` helper
 mounted only on that worktree.
@@ -244,7 +247,7 @@ with neither (ADR-0100, ADR-0157).
 | `idle_stop_min` | integer | `30` | Minutes a session's terminal may be quiet before the sweeper stops it. **`0` is the off switch** (no sweeper). Minutes are whole, and the sweeper ticks every five seconds. Quiet is the **recorded terminal output**, not the row's age alone: a session whose terminal has produced a chunk inside the bound is left alone, and so is one with a terminal pane attached, because a session somebody is reading is never swept (ADR-0141). |
 | `stopped_ttl_days` | integer | `7` | Days a `stopped` session is kept before the expiry sweep deletes it and its worktree. At least 1 (ADR-0070). |
 | `min_free_gb` | integer | `20` | Free space, in whole GB, this machine must have on the data root. It is a **preflight** floor — the controller refuses to boot below it and `doctor` reports it — and the create and the resume answer `507 disk_floor`. `0` disables the floor. |
-| `session_disk_soft_gb` | integer | `20` | A per-session soft cap on the worktree and inner Docker storage (`<data>/sessions/<id>/docker`) together. Past it the session is stopped with reason `disk_quota`. **`0` is the off switch** (no watchdog). The worktree's size includes `target/` and `node_modules/`, so a large project should raise this rather than rebuild on every resume (ADR-0069); the Docker directory is counted only when it exists (ADR-0196). The default is 20 because offline builds made a session's full command set normal: one Rust session's `target/` measured **9.2 GB** after `cargo build --locked`, `cargo clippy --all-targets` and `cargo test --no-run`, and **9.6 GB** after both musl release builds. Against the 10 this key used to default to, that is 0.4 GB of headroom — less than the checkout the same worktree holds outside `target/` — so the next configuration or the next build crosses it (ADR-0107). |
+| `session_disk_soft_gb` | integer | `40` | A per-session soft cap on the worktree and inner Docker storage (`<data>/sessions/<id>/docker`) together. Past it the session is stopped with reason `disk_quota`. **`0` is the off switch** (no watchdog). The worktree's size includes `target/` and `node_modules/`, so a large project should raise this rather than rebuild on every resume (ADR-0069); the Docker directory is counted only when it exists (ADR-0197, ADR-0205), and its built storage is kept until the session is deleted (ADR-0195, ADR-0197, ADR-0205, ADR-0206). The default is 40 because offline builds made a session's full command set normal and a Sysbox session's inner Docker storage is counted beside its worktree: a BuildKit Sysbox full-gate session measured **9.39 GiB** of worktree plus **15.90 GiB** of inner Docker storage, **25.29 GiB** together (ADR-0206). ADR-0107 raised the default from 10 to 20 when one Rust session's `target/` alone measured **9.2 GB** after `cargo build --locked`, `cargo clippy --all-targets` and `cargo test --no-run`, and **9.6 GB** after both musl release builds; against the together total of 25.29 GiB, 20 would stop the session mid-gate, while 40 leaves 14.71 GiB of headroom for the next configuration or a second full gate. |
 | `project_backup` | boolean | `false` | Take one verified backup bundle of the project per day (ADR-0034). |
 
 ## Git: what a merge and a publish touch
@@ -288,8 +291,8 @@ allowed_hosts = ["holosmith.example.net"]
 owner = "adamolsson"
 data_root = "/var/lib/holosmith/data"
 projects_root = "/var/lib/holosmith/projects"
-min_free_gb = 60
-session_disk_soft_gb = 20
+min_free_gb = 120
+session_disk_soft_gb = 40
 
 [egress]
 allow = ["github.com"]
@@ -299,12 +302,14 @@ mcp = "readonly"
 ```
 
 The two disk numbers are different guards, and the arithmetic between them is the reason both are written out.
-`session_disk_soft_gb` is one session's own ceiling — 20 is the default, and it is what a Rust session's build
-needs, because a full test run followed by both musl release builds measured 9.6 GB of `target/` (ADR-0107) — while
-`min_free_gb` is a whole-disk floor that refuses a create or a resume below it. The cap is per session and
-`max_live_sessions` defaults to 3, so three Rust projects building at once hold up to 60 GB of worktrees, `target/`
-and `node_modules/` between them: a host that lets them is the host that sets the floor near that sum, as this one
-does, and a host whose disk is smaller is a host that lowers `max_live_sessions` rather than either number here. The
+`session_disk_soft_gb` is one session's own ceiling — 40 is the default, and it is what a session's normal command
+set needs, because a BuildKit Sysbox full-gate session measured 25.29 GiB over the worktree and its inner Docker
+storage together (ADR-0206), and the worktree's `target/` alone measured 9.6 GB after a full test run followed by
+both musl release builds (ADR-0107) — while `min_free_gb` is a whole-disk floor that refuses a create or a resume
+below it. The cap is per session and `max_live_sessions` defaults to 3, so three sessions building at once hold up
+to `3 × 40 = 120 GB` of worktrees, `target/`, `node_modules/` and inner Docker storage between them: a host that
+lets them is the host that sets the floor near that sum, as this one does, and a host whose disk is smaller is a
+host that lowers `max_live_sessions` rather than either number here. The
 allow-list carries no registry host because the crates and the web app's packages are in a project's image and an
 image build needs no general network (ADR-0106); a Sysbox session's inner daemon still reaches its fixed pinned sources
 through the fixed `pinned-proxy` service, and a project that adds an unpinned dependency adds `crates.io`,

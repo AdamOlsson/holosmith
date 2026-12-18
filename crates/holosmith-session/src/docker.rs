@@ -61,6 +61,96 @@ pub const APT_PROXY_FILE: &str = "etc/apt/apt.conf.d/99holosmith-pinned-proxy";
 /// rather than `/etc/npmrc`; writing the path npm actually reads is what makes the setting take effect.
 pub const NPM_CONFIG_FILE: &str = "usr/local/etc/npmrc";
 
+/// The home directory Docker gives a container started as `uid`: the password entry's home, or `/` when the
+/// image's `/etc/passwd` has no entry for that uid.
+///
+/// A standard session is started with `docker run --user <uid>:<gid>`, and Docker adds `HOME` from the image's
+/// password database (falling back to `/` when there is no entry). A Sysbox session starts as root and drops to
+/// that uid with `setpriv`, which leaves the root process's `HOME=/root` behind; this lookup gives the agent the
+/// same `HOME` its standard launch would have, rather than another account's unreadable directory.
+pub fn home_directory_for(uid: u32) -> PathBuf {
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    home_from_passwd(&passwd, uid)
+}
+
+/// [`home_directory_for`] over the text of a passwd file, so the lookup is testable without the host's accounts.
+pub fn home_from_passwd(passwd: &str, uid: u32) -> PathBuf {
+    for line in passwd.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() >= 6 && fields[2].parse::<u32>().ok() == Some(uid) {
+            return if fields[5].is_empty() {
+                PathBuf::from("/")
+            } else {
+                PathBuf::from(fields[5])
+            };
+        }
+    }
+    PathBuf::from("/")
+}
+
+/// Resolve a proxy URL whose host is a session-network alias to an address. A nested build container has no
+/// resolver for the session's own Docker DNS, so the proxy is reached by address while the proxy itself resolves
+/// the allow-listed upstream names. An address literal, an unparseable URL or a lookup miss keeps the value.
+fn resolved_proxy_url(url: &str) -> String {
+    use std::net::ToSocketAddrs;
+
+    resolved_proxy_url_with(url, |host, port| {
+        (host, port)
+            .to_socket_addrs()
+            .map(|found| found.collect())
+            .unwrap_or_default()
+    })
+}
+
+fn resolved_proxy_url_with(
+    url: &str,
+    lookup: impl FnOnce(&str, u16) -> Vec<std::net::SocketAddr>,
+) -> String {
+    use std::net::IpAddr;
+
+    let Some(rest) = url.strip_prefix("http://") else {
+        return url.to_string();
+    };
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, tail)) => (authority, format!("/{tail}")),
+        None => (rest, String::new()),
+    };
+    if authority.starts_with('[') {
+        return url.to_string();
+    }
+    let Some((host, port_text)) = authority.rsplit_once(':') else {
+        return url.to_string();
+    };
+    let Ok(port) = port_text.parse::<u16>() else {
+        return url.to_string();
+    };
+    if host.parse::<IpAddr>().is_ok() {
+        return url.to_string();
+    }
+    let addresses = lookup(host, port);
+    let Some(address) = addresses
+        .iter()
+        .find(|address| address.is_ipv4())
+        .or_else(|| addresses.first())
+    else {
+        return url.to_string();
+    };
+    match address.ip() {
+        IpAddr::V4(ip) => format!("http://{ip}:{port}{path}"),
+        IpAddr::V6(ip) => format!("http://[{ip}]:{port}{path}"),
+    }
+}
+
+/// The session's pinned-source proxy URL: `HOLOSMITH_SESSION_PINNED_PROXY` when set and non-empty, otherwise
+/// [`pinned_proxy_url`], with a hostname resolved to an address by [`resolved_proxy_url`].
+pub(crate) fn session_pinned_proxy_url() -> String {
+    let url = std::env::var(PINNED_PROXY_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(pinned_proxy_url);
+    resolved_proxy_url(&url)
+}
+
 /// The uid and gid an agent process runs as inside a Sysbox session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionIdentity {
@@ -167,10 +257,7 @@ impl DockerdSpec {
             .unwrap_or_else(|| PathBuf::from(DEFAULT_DOCKER_EXEC_ROOT));
         let pid_file = exec_root.join("docker.pid");
         let log = data_root.join("dockerd.log");
-        let proxy_url = std::env::var(PINNED_PROXY_ENV)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(pinned_proxy_url);
+        let proxy_url = session_pinned_proxy_url();
         let config_root = std::env::var_os(CONFIG_ROOT_ENV)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/"));
@@ -437,6 +524,39 @@ mod tests {
             gid: None,
         };
         assert_eq!(uid_only.user_value(), "1000");
+    }
+
+    #[test]
+    fn a_named_proxy_resolves_to_an_ip_address_and_literals_are_unchanged() {
+        assert_eq!(
+            resolved_proxy_url("http://127.0.0.1:3129"),
+            "http://127.0.0.1:3129"
+        );
+        assert_eq!(resolved_proxy_url("http://[::1]:3129"), "http://[::1]:3129");
+        let resolved = resolved_proxy_url("http://localhost:3129");
+        assert!(
+            resolved.starts_with("http://127.0.0.1:3129")
+                || resolved.starts_with("http://[::1]:3129"),
+            "{resolved}"
+        );
+    }
+
+    #[test]
+    fn an_ipv6_only_resolution_is_bracketed() {
+        let resolved = resolved_proxy_url_with("http://proxy.test:3129/prefix", |host, port| {
+            assert_eq!(host, "proxy.test");
+            assert_eq!(port, 3129);
+            vec!["[::1]:3129".parse().expect("IPv6 socket address")]
+        });
+        assert_eq!(resolved, "http://[::1]:3129/prefix");
+    }
+
+    #[test]
+    fn a_sessions_home_comes_from_the_target_uids_password_entry_or_root() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\nnode:x:1000:1000::/home/node:/bin/bash\nempty:x:1001:1001:::/bin/sh\n";
+        assert_eq!(home_from_passwd(passwd, 1000), PathBuf::from("/home/node"));
+        assert_eq!(home_from_passwd(passwd, 1001), PathBuf::from("/"));
+        assert_eq!(home_from_passwd(passwd, 60123), PathBuf::from("/"));
     }
 
     #[test]

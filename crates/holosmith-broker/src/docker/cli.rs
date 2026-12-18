@@ -1018,7 +1018,7 @@ impl DockerPort for Docker {
         &self,
         arguments: &[String],
         timeout: std::time::Duration,
-    ) -> Result<(), PortError> {
+    ) -> Result<String, PortError> {
         let borrowed = borrowed(arguments);
         let Some(output) = self
             .bounded(&borrowed, timeout)
@@ -1041,7 +1041,7 @@ impl DockerPort for Docker {
                 ),
             ));
         }
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
     fn runtimes(&self) -> Result<Vec<String>, PortError> {

@@ -141,6 +141,7 @@ why the tree has none.
   with no flag at all, and the crates and the npm packages are the image's own. **Amended by ADR-0107:** the default is
   **20**, not 10 — the same tree's `target/` measured 9.2 GB after the build, clippy and `cargo test --no-run`, and
   9.6 GB after both musl release builds — so the shipped cap covers a build tree rather than one compile of it.
+  **Amended by ADR-0206:** the shipped default is **40**.
 - `src/egress.rs`'s loopback assertion accepts either `127.0.0.1` or `::1`: the refusal names the address the
   resolver returned, and inside a container `localhost` resolves `::1` first. The test was host-shaped and failed two
   runs out of two in the image; the other three assertions in it are unchanged.

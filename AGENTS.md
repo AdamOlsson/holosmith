@@ -336,9 +336,12 @@ invoking uid, a session's `--cpus 2 --memory 4096m`): `cargo build --locked`, `c
 `cargo test --no-run` write **9.2 GB** of `target/`, and the release builds took that to **9.6 GB** when the tree
 built two architectures (ADR-0107). Almost all of it is debug info — a linked test binary here is 111 MB and 18 MB once
 stripped, because each of the integration binaries links the whole crate and carries its own copy of its DWARF.
-`session_disk_soft_gb` measures the **whole worktree**, 20 by default, so a session that cleans up and builds again
-deletes `target/` between the two rather than meeting the watchdog mid-turn; a tree left behind is what a later session
-pays for.
+`session_disk_soft_gb` measures the **whole worktree** plus a Sysbox session's inner Docker storage
+(`<data>/sessions/<id>/docker`, measured through the broker's trusted helper — ADR-0205), **40 by default**: a
+BuildKit Sysbox full-gate session measured 9.39 GiB of worktree plus 15.90 GiB of inner Docker storage, 25.29 GiB
+together (ADR-0206), so a session that cleans up and builds again deletes `target/` between the two rather than
+meeting the watchdog mid-turn; the built inner Docker storage is kept until the session is deleted, and a tree left
+behind is what a later session pays for.
 
 **`bash -c`, never `bash -lc`.** Measured in this repository's image: `bash -c 'command -v cargo'` answers
 `/usr/local/cargo/bin/cargo`, and `bash -lc` answers nothing, as this host's uid and as a uid the image has no passwd

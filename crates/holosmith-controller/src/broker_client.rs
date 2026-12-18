@@ -394,6 +394,7 @@ fn operation_label(operation: &Operation) -> &'static str {
         Operation::StopSession { .. } => "stop session",
         Operation::RemoveSession { .. } => "remove session",
         Operation::RemoveSessionStorage { .. } => "remove session storage",
+        Operation::MeasureSessionStorage { .. } => "measure session storage",
         Operation::AdoptWorktree { .. } => "adopt worktree",
         Operation::AttachProxy { .. } => "attach proxy",
         Operation::DetachProxy { .. } => "detach proxy",
@@ -678,6 +679,7 @@ impl FakeBroker {
                 }
                 _ => Outcome::Exists { exists: false },
             },
+            Operation::MeasureSessionStorage { .. } => Outcome::StorageSize { kib: 0 },
             Operation::SessionImage { .. } => Outcome::SessionImage {
                 image: "holosmith-base:test".to_string(),
                 pi_version: holosmith_core::pins::pi_version().to_string(),

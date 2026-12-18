@@ -4,6 +4,9 @@
 all stand, but the "ends a turn with the ladder's second rung" half does not — nothing produces `running` any more, so
 the candidate set is `idle` rows and the ladder is deleted with the turn it cancelled.
 
+> **Amended by ADR-0107 and ADR-0206.** The shipped default is 40 (worktree plus a Sysbox session's inner Docker
+> storage); the spec quote's 10 and ADR-0107's 20 are history.
+
 This is spec item 14's second sentence: "`session_disk_soft_gb` (default 10): a watchdog runs `du` on each
 live session's worktree every 5 minutes. Over the limit it emits an `error` event with code `disk_quota`,
 aborts the turn and stops the session (resumable after cleanup)." The key has existed and nothing

@@ -42,7 +42,15 @@ repository, pinned to exact package versions, rather than the distribution's old
 `/usr/local/bin/docker`, a small shell shim that delegates to the mounted session helper when
 `HOLOSMITH_SESSION_HELPER` is present. `holosmith-session docker-shim` (or a `docker` argv0 symlink) rewrites only
 `run`, `create` and `exec`, inserting `--user <uid>:<gid>` when the caller named no `--user`/`-u`, then `exec`s the real
-`/usr/bin/docker` so its argv, exit status and signals are the real CLI's. Other commands pass through untouched.
+`/usr/bin/docker` so its argv, exit status and signals are the real CLI's. Other commands' arguments pass through
+untouched; every invocation overrides the six session proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`,
+`https_proxy`, `NO_PROXY`, `no_proxy`) on the CLI child's environment with the session's resolved pinned-proxy URL
+and no-proxy list, while the agent's shell keeps its own egress environment. The override is on the CLI child because
+BuildKit resolves registry metadata and tokens through the proxy environment that child inherits, not through
+`DOCKER_CONFIG/config.json` or the daemon's own environment.
 
 The recipe keeps no `ENTRYPOINT` and leaves its final `USER node`; the broker's launch line is still the pty/helper
 command, wrapped by `session-init` only for Sysbox sessions. A plain `runc` session keeps its previous launch command.
+Sessions default the Docker CLI to BuildKit (`session-init` sets `DOCKER_BUILDKIT=1`) because BuildKit uses the
+pinned proxy in the CLI child's overridden environment; `DOCKER_BUILDKIT=0` remains the explicit classic-builder
+fallback.

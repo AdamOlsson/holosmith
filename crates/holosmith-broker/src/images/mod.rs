@@ -784,15 +784,18 @@ pub fn build_head(tag: &str) -> Vec<String> {
 
 /// Whether the Docker CLI in this process is the classic builder rather than BuildKit.
 ///
-/// A session starts its inner daemon and runs every step that uses it with `DOCKER_BUILDKIT=0`: BuildKit's own
-/// resolver bypasses the session's pinned proxy inside the user namespace, where the classic builder uses the
-/// daemon's proxy. The classic builder keeps a failed `RUN`'s intermediate container unless `--force-rm` is given,
-/// and that container holds the base image its tag names, so a later build cannot make that base absent.
+/// Sessions default to BuildKit (`session-init` sets `DOCKER_BUILDKIT=1`), and the Docker CLI shim overrides the
+/// agent's proxy variables on the CLI child with the session's resolved pinned-proxy environment. `DOCKER_BUILDKIT=0`
+/// remains an explicit classic-builder fallback. The classic builder keeps a failed `RUN`'s intermediate container
+/// unless `--force-rm` is given, and that container holds the base image its tag names, so a later build cannot
+/// make that base absent.
 pub fn classic_builder() -> bool {
     std::env::var_os("DOCKER_BUILDKIT").is_some_and(|value| value == "0")
 }
 
 /// The flag that makes the classic builder remove an intermediate container even when its `RUN` failed.
+///
+/// Only the explicit `DOCKER_BUILDKIT=0` mode adds it; BuildKit removes failed intermediates without it.
 pub const FORCE_RM: &str = "--force-rm";
 
 /// `build_head` with the builder's flag mode explicit, so the classic-builder rule is testable without mutating

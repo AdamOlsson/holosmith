@@ -138,6 +138,9 @@ impl Broker {
             Operation::RemoveSessionStorage { session_id } => {
                 self.remove_session_storage(session_id)
             }
+            Operation::MeasureSessionStorage { session_id } => {
+                self.measure_session_storage(session_id)
+            }
             Operation::AdoptWorktree {
                 session_id,
                 project,
@@ -400,10 +403,35 @@ impl Broker {
             &self.settings.config.base_image,
             &storage.session_dir,
         );
-        self.docker
+        let _ = self
+            .docker
             .run_ephemeral(&arguments, CLEANUP_TIMEOUT)
             .map_err(docker_refusal)?;
         Ok(Outcome::Ok)
+    }
+
+    fn measure_session_storage(&self, session_id: &str) -> Result<Outcome, Refusal> {
+        const MEASURE_TIMEOUT: Duration = Duration::from_secs(30);
+        let storage = policy::storage::SessionStorage::of(&self.settings, session_id)?;
+        if !storage.docker_dir.exists() {
+            return Ok(Outcome::StorageSize { kib: 0 });
+        }
+        let arguments = crate::containers::storage::measure_run_args(
+            &self.settings.config.base_image,
+            &storage.docker_dir,
+        );
+        let output = self
+            .docker
+            .run_ephemeral(&arguments, MEASURE_TIMEOUT)
+            .map_err(docker_refusal)?;
+        holosmith_core::storage::du_kib(&output)
+            .map(|kib| Outcome::StorageSize { kib })
+            .ok_or_else(|| {
+                Refusal::new(
+                    "storage_measure_failed",
+                    "the storage measurement helper did not answer a du -sk count".to_string(),
+                )
+            })
     }
 
     fn adopt_worktree(

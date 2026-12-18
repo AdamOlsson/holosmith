@@ -16,7 +16,7 @@ max_live_sessions = 3
 project_backup = false
 idle_stop_min = 30
 min_free_gb = 20
-session_disk_soft_gb = 20
+session_disk_soft_gb = 40
 stopped_ttl_days = 7
 
 [merge]

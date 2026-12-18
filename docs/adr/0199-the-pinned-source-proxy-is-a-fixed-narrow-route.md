@@ -43,7 +43,9 @@ node base image's npm looks, `npm config get globalconfig`), and starts `dockerd
 `HTTP_PROXY`/`HTTPS_PROXY`/`http_proxy`/`https_proxy` pointing at the pinned proxy and `NO_PROXY`/`no_proxy` covering
 loopback and the existing proxy aliases. Builds therefore pull and run commands only through `hs_pinned`; the
 session's own `HTTPS_PROXY` remains the egress proxy for the agent, so the checkbox still governs the agent's general
-egress while the inner daemon stays on the fixed pinned route.
+egress while the inner daemon stays on the fixed pinned route. The Docker CLI shim overrides those six session proxy
+variables on every invocation's CLI child with the session's resolved pinned-proxy URL and no-proxy list, so nested
+builds and their registry metadata fetches use `hs_pinned` while the agent's shell keeps its egress proxy.
 
 ## D5 — A gate case and a unit seam prove both halves
 

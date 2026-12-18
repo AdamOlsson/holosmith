@@ -14,7 +14,7 @@ use holosmith_core::container::WORKDIR;
 
 use crate::docker::{
     DockerdSpec, GID_ENV, HELPER_ENV, Host, InitHost, SessionIdentity, UID_ENV, WORKDIR_ENV,
-    exit_status_sentence, log_tail,
+    exit_status_sentence, home_directory_for, log_tail,
 };
 
 /// How long the inner daemon has to create and answer its socket.
@@ -43,8 +43,7 @@ impl InitOptions {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(WORKDIR));
         let identity = SessionIdentity::for_init(&workdir)?;
-        let mut dockerd = DockerdSpec::from_environment();
-        dockerd.proxy_url = resolved_proxy_url(&dockerd.proxy_url);
+        let dockerd = DockerdSpec::from_environment();
         let helper = std::env::current_exe()
             .ok()
             .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
@@ -62,6 +61,10 @@ impl InitOptions {
     pub fn child_environment(&self) -> Vec<(OsString, OsString)> {
         let mut environment = vec![
             (
+                OsString::from("HOME"),
+                home_directory_for(self.identity.uid).into_os_string(),
+            ),
+            (
                 OsString::from(HELPER_ENV),
                 self.helper.clone().into_os_string(),
             ),
@@ -77,9 +80,10 @@ impl InitOptions {
                 OsString::from("DOCKER_CONFIG"),
                 self.dockerd.docker_config_dir.clone().into_os_string(),
             ),
-            // The classic builder uses the daemon's pinned proxy for registry auth as well as pulls; BuildKit's
-            // token fetch does not carry this daemon's proxy environment through the session's user namespace.
-            (OsString::from("DOCKER_BUILDKIT"), OsString::from("0")),
+            // Sessions default to BuildKit; the Docker CLI shim overrides the six proxy variables on the CLI
+            // child with the resolved pinned-proxy environment. `DOCKER_BUILDKIT=0` remains the explicit
+            // classic-builder fallback.
+            (OsString::from("DOCKER_BUILDKIT"), OsString::from("1")),
         ];
         if let Some(gid) = self.identity.gid {
             environment.push((OsString::from(GID_ENV), OsString::from(gid.to_string())));
@@ -98,45 +102,6 @@ pub fn run(command: &[OsString]) -> ExitCode {
         }
     };
     run_with(&options, &Host)
-}
-
-/// Resolve a proxy URL whose host is a session-network alias to an address. A nested build container has no
-/// resolver for the session's own Docker DNS, so the proxy is reached by address while the proxy itself resolves
-/// the allow-listed upstream names. An address literal, an unparseable URL or a lookup miss keeps the value.
-fn resolved_proxy_url(url: &str) -> String {
-    use std::net::{IpAddr, ToSocketAddrs};
-
-    let Some(rest) = url.strip_prefix("http://") else {
-        return url.to_string();
-    };
-    let (authority, path) = match rest.split_once('/') {
-        Some((authority, tail)) => (authority, format!("/{tail}")),
-        None => (rest, String::new()),
-    };
-    if authority.starts_with('[') {
-        return url.to_string();
-    }
-    let Some((host, port_text)) = authority.rsplit_once(':') else {
-        return url.to_string();
-    };
-    let Ok(port) = port_text.parse::<u16>() else {
-        return url.to_string();
-    };
-    if host.parse::<IpAddr>().is_ok() {
-        return url.to_string();
-    }
-    let addresses: Vec<std::net::SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map(|found| found.collect())
-        .unwrap_or_default();
-    let Some(address) = addresses
-        .iter()
-        .find(|address| address.is_ipv4())
-        .or_else(|| addresses.first())
-    else {
-        return url.to_string();
-    };
-    format!("http://{}:{port}{path}", address.ip())
 }
 
 /// Write the apt, npm and Docker CLI config files the inner daemon's builds read.
@@ -382,16 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn a_named_proxy_resolves_to_an_ip_address_and_literals_are_unchanged() {
-        assert_eq!(
-            resolved_proxy_url("http://127.0.0.1:3129"),
-            "http://127.0.0.1:3129"
-        );
-        let resolved = resolved_proxy_url("http://localhost:3129");
+    fn a_session_enables_buildkit() {
+        let environment = options().child_environment();
         assert!(
-            resolved.starts_with("http://127.0.0.1:3129")
-                || resolved.starts_with("http://[::1]:3129"),
-            "{resolved}"
+            environment.contains(&(OsString::from("DOCKER_BUILDKIT"), OsString::from("1"))),
+            "a session did not default to BuildKit: {environment:?}"
+        );
+        assert!(
+            !environment.contains(&(OsString::from("DOCKER_BUILDKIT"), OsString::from("0"))),
+            "a session selected the classic builder: {environment:?}"
         );
     }
 
@@ -427,6 +391,10 @@ mod tests {
         let env = &executed[0].2;
         assert!(env.contains(&(OsString::from(UID_ENV), OsString::from("1000"))));
         assert!(env.contains(&(OsString::from(GID_ENV), OsString::from("1001"))));
+        assert!(env.contains(&(
+            OsString::from("HOME"),
+            home_directory_for(1000).into_os_string()
+        )));
         assert!(env.contains(&(
             OsString::from(HELPER_ENV),
             OsString::from("/usr/local/bin/holosmith")

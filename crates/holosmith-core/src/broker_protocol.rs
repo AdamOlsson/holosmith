@@ -52,6 +52,9 @@ pub enum Operation {
     RemoveSession { session_id: String },
     /// Remove a session's host Docker storage, including content the inner daemon wrote as root-in-userns.
     RemoveSessionStorage { session_id: String },
+    /// Measure a session's host Docker storage in kibibytes, including content the inner daemon wrote as
+    /// root-in-userns.
+    MeasureSessionStorage { session_id: String },
     /// Adopt a session's worktree ownership to the host worktree owner, including root-in-userns-created content.
     AdoptWorktree {
         session_id: String,
@@ -239,6 +242,9 @@ pub enum Outcome {
     },
     Stopped {
         stopped: bool,
+    },
+    StorageSize {
+        kib: u64,
     },
     ContainerState {
         exists: bool,
@@ -624,6 +630,9 @@ mod tests {
             Operation::RemoveSessionStorage {
                 session_id: "0123456789abcdef".to_string(),
             },
+            Operation::MeasureSessionStorage {
+                session_id: "0123456789abcdef".to_string(),
+            },
             Operation::AdoptWorktree {
                 session_id: "0123456789abcdef".to_string(),
                 project: "holosmith".to_string(),
@@ -713,6 +722,7 @@ mod tests {
                 }],
             },
             Outcome::Stopped { stopped: true },
+            Outcome::StorageSize { kib: 12345 },
             Outcome::ContainerState {
                 exists: true,
                 running: true,
@@ -749,5 +759,27 @@ mod tests {
             }
             other => panic!("not a refusal: {other:?}"),
         }
+    }
+
+    #[test]
+    fn storage_measurement_uses_its_own_wire_tags() {
+        let request = Request {
+            id: 1,
+            operation: Operation::MeasureSessionStorage {
+                session_id: "0123456789abcdef".to_string(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&request).expect("serialises"),
+            r#"{"id":1,"operation":{"kind":"measure_session_storage","session_id":"0123456789abcdef"}}"#
+        );
+        let reply = Reply {
+            id: 2,
+            outcome: Outcome::StorageSize { kib: 12345 },
+        };
+        assert_eq!(
+            serde_json::to_string(&reply).expect("serialises"),
+            r#"{"id":2,"outcome":{"outcome":"storage_size","kib":12345}}"#
+        );
     }
 }

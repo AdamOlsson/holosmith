@@ -436,19 +436,19 @@ pub struct Config {
     pub project_backup: bool,
     pub idle_stop_min: u64,
     pub min_free_gb: u64,
-    /// The per-session disk soft cap, in whole GB (spec item 14): a session whose worktree grows past
-    /// this is stopped with reason `disk_quota`, and `0` is the off switch (no watchdog, no `du`). A worktree's
-    /// size includes everything under it — `target/` and `node_modules/` as much as `src/` — so a large Rust
-    /// project should raise it rather than rebuild from scratch on every resume; caches are per session by
-    /// design (D2), which is why one session's build tree is its own to answer for.
+    /// The per-session disk soft cap, in whole GB (spec item 14): a session whose worktree plus its inner Docker
+    /// storage (`<data>/sessions/<id>/docker`, counted only when present) grows past this is stopped with reason
+    /// `disk_quota`, and `0` is the off switch (no watchdog, no `du`). A worktree's size includes everything under
+    /// it — `target/` and `node_modules/` as much as `src/` — so a large Rust project should raise it rather than
+    /// rebuild from scratch on every resume; caches are per session by design (D2), which is why one session's build
+    /// tree and its inner Docker storage are its own to answer for (ADR-0197, ADR-0205).
     ///
-    /// The default is 20 rather than the spec's 10 because the offline image made a build tree the normal case
-    /// (ADR-0105, ADR-0106): one Rust session's `target/` measured 9.2 GB after `cargo build --locked`,
-    /// `cargo clippy --all-targets` and `cargo test --no-run`, and 9.6 GB after both musl release builds. Ten
-    /// would leave 0.4 GB of headroom over that — less than the checkout the same worktree holds outside
-    /// `target/` — so a cap at the measurement leaves no room for a second configuration, and the next build
-    /// crosses it. Stopping the sessions that build rather than the one that hoards is not the watchdog this key
-    /// exists to be (ADR-0107).
+    /// The default is 40 rather than the spec's 10: ADR-0107 raised it to 20 when one Rust session's `target/`
+    /// measured 9.2 GB after `cargo build --locked`, `cargo clippy --all-targets` and `cargo test --no-run`, and
+    /// 9.6 GB after both musl release builds (ADR-0105, ADR-0106), and ADR-0206 raised it to 40 after a BuildKit
+    /// Sysbox full-gate session measured 9.39 GiB of worktree plus 15.90 GiB of inner Docker storage, 25.29 GiB
+    /// together — so 40 leaves 14.71 GiB of headroom over the ordinary command set through the next configuration.
+    /// Stopping the sessions that build rather than the one that hoards is not the watchdog this key exists to be.
     pub session_disk_soft_gb: u64,
     pub stopped_ttl_days: u64,
     pub merge: Merge,
@@ -486,7 +486,7 @@ impl Default for Config {
             project_backup: false,
             idle_stop_min: 30,
             min_free_gb: 20,
-            session_disk_soft_gb: 20,
+            session_disk_soft_gb: 40,
             stopped_ttl_days: 7,
             merge: Merge::default(),
             publish: Publish::default(),

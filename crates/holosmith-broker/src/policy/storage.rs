@@ -2,8 +2,8 @@
 //!
 //! The path rule lives here once so create, delete, reconcile and the storage lifecycle work that builds on this
 //! seam agree about where a session's Docker data is. The inner daemon may write host-root-owned files into
-//! `<data>/sessions/<id>/docker`; its cleanup is a broker-owned operation rather than the controller's host-user
-//! `remove_dir_all`.
+//! `<data>/sessions/<id>/docker`; its cleanup and measurement are broker-owned operations rather than the
+//! controller's host-user `remove_dir_all` and `du`.
 
 use std::path::{Path, PathBuf};
 

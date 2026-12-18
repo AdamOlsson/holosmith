@@ -113,3 +113,8 @@ move without that file moving in the same commit.
   left alone for the reason the module doc's is.
 - A machine that upgrades keeps whatever its file says: this is a default, so a config that wrote `10` still stops at
   10, and an operator whose Rust sessions were being stopped should raise the key rather than wait for a release.
+
+**Amended by ADR-0206:** the shipped default is now **40**, not 20, because the cap also counts a Sysbox session's
+inner Docker storage (ADR-0197, ADR-0205) and a BuildKit Sysbox full-gate session measured 9.39 GiB of worktree plus
+15.90 GiB of inner Docker storage, 25.29 GiB together. The 20 and the 9.6 GB worktree measurement above remain the
+historical worktree-only decision; the current worked example is `3 × 40 = 120 GB` and `min_free_gb = 120`.

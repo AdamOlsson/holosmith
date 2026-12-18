@@ -33,3 +33,8 @@ remove it.
 total with `session_disk_soft_gb` and applies the existing stop policy and event. A measurement that cannot run still
 stops nothing. The inner Docker directory persists across stop and resume and is removed with the rest of the session
 on delete (through the broker's storage-cleanup helper) and by startup reconcile for orphan session directories.
+
+> **Amended by ADR-0205:** the controller no longer measures the Docker directory with its own `du`. The worktree is
+> still measured locally, and `<data>/sessions/<id>/docker` is measured through the broker's trusted read-only helper
+> behind `Operation::MeasureSessionStorage`, because root-in-userns content is unreadable to the controller. A broker
+> measurement failure stops nothing, like a local `du` failure.

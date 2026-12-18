@@ -1,5 +1,11 @@
 # A session with a working daemon runs the full gate
 
+> **Amended by ADR-0206.** The BuildKit Sysbox full-gate run of 2026-12-18 supersedes the classic-builder
+> acceptance figures below: `verify: 1940 assertions, ok`, 2658.362435 s wall, worktree 9.39 GiB plus inner Docker
+> storage 15.90 GiB (25.29 GiB together), with the `web` phase and `case_sysbox_session` `SKIP` lines and an
+> unlabeled stand-in image seeded into the fresh inner daemon. The default `session_disk_soft_gb` is now 40 and
+> built inner Docker storage is kept until session deletion; the classic-builder 35 GiB / 1975 s run is history.
+
 A Sysbox session's `session-init` starts an inner Docker daemon local to the container (ADR-0195), and this
 repository's project recipe installs Docker Engine, CLI, containerd, buildx and compose so that daemon can run nested
 containers and image builds. The gate and the text an agent reads still described every session as a container with no
@@ -51,26 +57,40 @@ agent test hold the prompt to those facts.
 ## Acceptance evidence and limitations
 
 Sysbox CE was installed and active on the development host (`sysbox-runc`, `sysbox-mgr` and `sysbox-fs`), and a
-project-image container run with `--runtime=sysbox-runc`, `--cpus 2`, `--memory 4096m`, `--pids-limit 512`,
+project-image container run with `--runtime=sysbox-runc`, `--cpus 2`, `--memory 4096m`,
 `--cap-drop ALL`, `--security-opt no-new-privileges`, a short-path clone at `/work` and inner Docker storage at
-`/var/lib/docker` ran the full `scripts/verify.sh` inside the session: `verify: 3338 assertions, ok`. Every phase
-including all 106 serve cases ran; the one serve `SKIP` was `case_sysbox_session: this Docker daemon does not offer
-sysbox-runc`, because a session's inner daemon is not itself configured with a nested Sysbox runtime. The pinned
-proxy allowed its policy hosts; `deb.debian.org` returned 502 in that run, so that one host's policy allowance was
-observed without an allowed fetch (`case_server_images/pinned/listed` printed its note).
+`/var/lib/docker` ran the full `scripts/verify.sh` inside the session. The current BuildKit run of 2026-12-18 on the
+integrated tree ended `verify: 1940 assertions, ok`, exit 0, in 2658.362435 s (about 44m18s). Two `SKIP` lines: the
+`web` phase because the fresh worktree had no `web/dist/index.html` (a tree without one serves a placeholder on
+purpose), and `case_sysbox_session: this Docker daemon does not offer sysbox-runc`, because a session's inner daemon
+is not itself configured with a nested Sysbox runtime; the summary counted 1 of 88 cases measuring nothing (the `web`
+phase is not a case). The run seeded an **unlabeled stand-in image** into the fresh inner daemon — `sh`, `git`,
+`node`, a non-root default user and a stub `pi` answering the pinned version — because the host's `pi-agent:local`
+carried an older `pi` release. That unlabeled stand-in, and the fact that a real Sysbox session with no stand-in image
+seeded into its inner daemon `SKIP`s the cases that need `$HOLOSMITH_TEST_IMAGE`, are validation limitations of this
+evidence. The pinned proxy allowed its policy hosts through the fixed service.
 
-Sampling `docker stats` over the 1975 s run measured a 213.87% CPU peak (average 79.3%; a sampling overshoot over
-the 2 CPU bound) against 2 CPUs, 3.899 GiB memory against 4 GiB, and 177 pids against 512. After the run the worktree
-was 13 GiB and the inner Docker storage 22 GiB (layer cache and tags accumulated by the acceptance builds), 35 GiB
-together against the 20 GiB default `session_disk_soft_gb`. The measurement container was not server-managed, so
-the quota watchdog was not enforcing the key; `case_disk_quota` tests it over fixtures. A server-managed session
-running this full gate must raise `session_disk_soft_gb` above the measured total or clean the inner Docker storage
-to avoid a `disk_quota` stop at the default.
+After the run the worktree measured 9,843,156 KiB (9.39 GiB) and the inner Docker storage 16,674,260 KiB (15.90 GiB),
+26,517,416 KiB (25.29 GiB) together, by the controller's `du -sk` and the broker's trusted read-only helper argv
+(ADR-0205). The monitor's high-water minimum available on the data-root filesystem was 18,104,360,960 bytes. The
+measurement container was not server-managed, so the quota watchdog was not enforcing the key; `case_disk_quota`
+tests it over fixtures. **Amended by ADR-0206:** the default `session_disk_soft_gb` is 40, which covers the measured
+total with 14.71 GiB of headroom, and the built inner Docker storage is kept until the session is deleted through the
+broker helper (ADR-0195, ADR-0197, ADR-0205) rather than cleaned by the gate.
 
-The short-path host run (`/tmp/hs`) also passed `scripts/verify.sh` with `verify: 3346 assertions, ok`, with two
-`SKIP`s: `case_server_images/absent` because a host proxy container (`hs_pinned`) held `holosmith-proxy:0.1.2`, and
-`case_uninstall/forced` because the host's proxies held the `egress` network; `case_sysbox_session` ran on the host
-daemon there. Physical ESP32 passthrough/hotplug, live GitHub Actions/GHCR publishing, and a live GitHub
+The earlier classic-builder run is kept as superseded history: `verify: 3338 assertions, ok`, every phase including
+all 106 serve cases ran, and the one serve `SKIP` was `case_sysbox_session: this Docker daemon does not offer
+sysbox-runc`. `deb.debian.org` returned 502 in that run, so that one host's policy allowance was observed without an
+allowed fetch (`case_server_images/pinned/listed` printed its note). Sampling `docker stats` over its 1975 s run
+measured a 213.87% CPU peak (average 79.3%; a sampling overshoot over the 2 CPU bound) against 2 CPUs, 3.899 GiB
+memory against 4 GiB, and 177 pids against 512. After that run the worktree was 13 GiB and the inner Docker storage
+22 GiB (layer cache and tags accumulated by the acceptance builds), 35 GiB together against the 20 GiB default of the
+time; ADR-0206 supersedes these figures.
+
+An earlier short-path host run (`/tmp/hs`) also passed `scripts/verify.sh` with `verify: 3346 assertions, ok`, with
+two `SKIP`s: `case_server_images/absent` because a host proxy container (`hs_pinned`) held `holosmith-proxy:0.1.2`,
+and `case_uninstall/forced` because the host's proxies held the `egress` network; `case_sysbox_session` ran on the
+host daemon there. Physical ESP32 passthrough/hotplug, live GitHub Actions/GHCR publishing, and a live GitHub
 release applied by the updater remain unmeasured by request; the logical device catalogue/refusal case
 (`case_runtime_device_catalogues`) and the updater's stand-in paths passed. Earlier host measurements of the
 daemon/network/image/device/pinned/session-build selection and the summary/selection cases are recorded in

@@ -210,16 +210,33 @@ pub fn docker_proxy_config() -> String {
     docker_proxy_config_for(&pinned_proxy_url())
 }
 
+/// The proxy environment variables a session's inner daemon carries and the Docker CLI shim overrides on the real
+/// CLI's child environment.
+///
+/// One list for both owners: `session-init` sets these on `dockerd`, and the shim sets them to the session's
+/// resolved pinned proxy before exec'ing the Docker CLI so BuildKit's registry metadata fetch uses the pinned proxy
+/// instead of the agent's egress proxy.
+pub const DOCKER_PROXY_ENV_KEYS: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
 /// The environment a session's inner `dockerd` carries, for the pinned proxy at `url`.
 pub fn dockerd_proxy_environment_for(url: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("HTTP_PROXY", url.to_string()),
-        ("HTTPS_PROXY", url.to_string()),
-        ("http_proxy", url.to_string()),
-        ("https_proxy", url.to_string()),
-        ("NO_PROXY", PINNED_NO_PROXY.to_string()),
-        ("no_proxy", PINNED_NO_PROXY.to_string()),
-    ]
+    DOCKER_PROXY_ENV_KEYS
+        .into_iter()
+        .map(|key| {
+            let value = match key {
+                "NO_PROXY" | "no_proxy" => PINNED_NO_PROXY,
+                _ => url,
+            };
+            (key, value.to_string())
+        })
+        .collect()
 }
 
 /// The environment a session's inner `dockerd` carries so its pulls and builds use the pinned-source proxy.

@@ -181,7 +181,8 @@ impl AppState {
     }
 
     /// The per-session disk soft cap's watchdog, wired to this state's stopper, rows, writer, the `du` this run
-    /// measures with and the cap itself (spec item 14).
+    /// measures worktrees with, the broker client for inner Docker storage and the cap itself (spec item 14,
+    /// ADR-0205).
     ///
     /// `None` when `session_disk_soft_gb` is 0, which is the key's off switch: an operator who wants no cap
     /// should not pay for a task that measures nothing (the sweeper's rule, ADR-0025). The decision lives here
@@ -194,14 +195,12 @@ impl AppState {
         if limit_gb == 0 {
             return None;
         }
-        Some(crate::session_host::quota::Quota::with_usage(
+        Some(crate::session_host::quota::Quota::new(
             self.stopper(),
             Arc::clone(&self.database),
             self.events.clone(),
-            crate::session_host::quota::SessionUsage::new(
-                self.tools.du.clone(),
-                self.config.data_root.clone(),
-            ),
+            crate::session_host::quota::WorktreeUsage::new(self.tools.du.clone()),
+            self.backend.broker_client(),
             limit_gb,
         ))
     }

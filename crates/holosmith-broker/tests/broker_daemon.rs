@@ -1116,3 +1116,88 @@ fn session_storage_cleanup_removes_root_owned_inner_docker_storage_on_a_real_dae
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn session_storage_measurement_counts_root_owned_inner_docker_storage_on_a_real_daemon() {
+    let docker = HostDocker::new(None);
+    if docker.image_arch().is_err() {
+        eprintln!("SKIP broker_daemon: no Docker daemon answers on this machine");
+        return;
+    }
+    let Some(test_image) = pick_image(&docker) else {
+        eprintln!("SKIP broker_daemon: no test image is present on the daemon");
+        return;
+    };
+    let has_du = Command::new("docker")
+        .args(["run", "--rm", "--network", "none", "--entrypoint", "sh"])
+        .arg(&test_image)
+        .args(["-c", "command -v du"])
+        .output()
+        .expect("the du probe runs");
+    if !has_du.status.success() {
+        eprintln!("SKIP broker_daemon: the test image does not carry du");
+        return;
+    }
+    let scratch = scratch("storage-measure");
+    let root = scratch.0.clone();
+    let data = root.join("data");
+    let projects = root.join("projects");
+    let session_id = "0123456789abcdef";
+    let session_dir = data.join("sessions").join(session_id);
+    std::fs::create_dir_all(session_dir.join("docker")).expect("session storage");
+    std::fs::create_dir_all(&projects).expect("projects root");
+    // Larger than the Docker tree, so counting it would cross the assertion's upper bound.
+    std::fs::write(session_dir.join("session.log"), vec![0u8; 2 * 1024 * 1024])
+        .expect("sibling file");
+    let status = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "sh",
+            "-v",
+        ])
+        .arg(format!("{}:/cleanup", session_dir.display()))
+        .arg(&test_image)
+        .args([
+            "-c",
+            "mkdir -p /cleanup/docker/overlay && dd if=/dev/zero of=/cleanup/docker/overlay/root-file bs=1024 count=64 2>/dev/null",
+        ])
+        .status()
+        .expect("root helper runs");
+    assert!(
+        status.success(),
+        "the root-owned storage fixture could not be made"
+    );
+
+    let config = Config {
+        data_root: data,
+        projects_root: projects,
+        base_image: test_image,
+        ..Config::default()
+    };
+    let settings = Settings::new(config, root.join("helper"));
+    let broker = Broker::new(settings, Arc::new(docker));
+    let reply = broker.handle(Request {
+        id: 1,
+        operation: Operation::MeasureSessionStorage {
+            session_id: session_id.to_string(),
+        },
+    });
+    let Outcome::StorageSize { kib } = reply.outcome else {
+        panic!("the measurement did not answer a storage size: {reply:?}");
+    };
+    assert!(
+        kib >= 64,
+        "the measurement left the 64 KiB root-owned Docker file out: {kib} KiB"
+    );
+    assert!(
+        kib < 1024,
+        "the measurement counted the 2 MiB sibling outside docker/: {kib} KiB"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

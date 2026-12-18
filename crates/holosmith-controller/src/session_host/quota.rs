@@ -4,10 +4,12 @@
 //! Item 14's second sentence is a policy, not an endpoint: "`session_disk_soft_gb` (default 10): a watchdog
 //! runs `du` on each live session's worktree every 5 minutes. Over the limit it emits an `error` event with
 //! code `disk_quota`, aborts the turn and stops the session (resumable after cleanup)." The default this build
-//! **ships** is 20, not the quote's 10 — the quote is item 14's sentence, kept as it was written, and
-//! `Config::session_disk_soft_gb` is the number the code reads; it was raised because one Rust session's `target/`
-//! measured 9.6 GB once offline builds made a full test run and both release builds the normal command set
-//! (ADR-0105, ADR-0106, ADR-0107). This module is the
+//! **ships** is 40, not the quote's 10 — the quote is item 14's sentence, kept as it was written, and
+//! `Config::session_disk_soft_gb` is the number the code reads. It was raised to 20 because one Rust session's
+//! `target/` measured 9.6 GB once offline builds made a full test run and both release builds the normal command
+//! set (ADR-0105, ADR-0106, ADR-0107), and to 40 because the cap also counts a Sysbox session's inner Docker
+//! storage (ADR-0197, ADR-0205) and a BuildKit Sysbox full-gate session measured 9.39 GiB of worktree plus 15.90
+//! GiB of inner Docker storage, 25.29 GiB together (ADR-0206). This module is the
 //! watchdog, and it is the second of the build's periodic policies — after the idle stop — and the one that
 //! writes an `error` frame beside the row, because a stop this policy makes is news an operator must be told.
 //!
@@ -26,11 +28,13 @@
 //!   (ADR-0038), and a stop that fails is a log line rather than a retry — the operator can delete a session
 //!   whose container outlived it.
 //! - **The measurement is not under the lock.** `du` of a multi-gigabyte tree is hundreds of milliseconds, so
-//!   the rows are read, the guard is dropped, and each measurement runs on `spawn_blocking` — the rule every
-//!   subprocess follows here.
+//!   the rows are read, the guard is dropped, and each worktree is measured on `spawn_blocking` — the rule every
+//!   subprocess follows here. A Sysbox session's inner Docker storage lives under `<data>/sessions/<id>/docker`
+//!   and may hold root-in-userns entries the controller's host user cannot read, so that half is measured by the
+//!   broker's trusted helper (ADR-0205); the watchdog sums the two.
 //! - **A measurement that cannot run is not a pass.** A `du` that is missing, refuses, or prints something
-//!   that is not a `du -sk` answer stops nothing and is a `warn` line: item 14's own rule, the one that story's
-//!   `df` reads the same way.
+//!   that is not a `du -sk` answer — and a broker whose storage measurement fails — stops nothing and is a `warn`
+//!   line: item 14's own rule, the one that story's `df` reads the same way.
 //! - **It is not a state machine.** Every state change goes through
 //!   [`Transitioner::apply`](crate::state::sessions::state::Transitioner::apply); a refused application means the
 //!   session left the candidate set between the read and the move — an ordinary race with a prompt, a delete
@@ -49,6 +53,9 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use holosmith_core::broker_protocol::{Operation, Outcome};
+
+use crate::broker_client::BrokerPort;
 use crate::clock;
 use crate::session_host::stop::Stopper;
 use crate::state::db::Database;
@@ -141,87 +148,37 @@ pub fn measure(program: &Path, path: &Path) -> Result<u64, DuError> {
         return Err(DuError::Refused(said));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    kibibytes(&text).ok_or(DuError::Unprintable(text.trim().to_string()))
+    holosmith_core::storage::du_kib(&text).ok_or(DuError::Unprintable(text.trim().to_string()))
 }
 
-/// The two host directories one session's disk usage covers, in kibibytes.
+/// The controller's adapter that measures one session's worktree on the host filesystem.
 ///
-/// A Sysbox session's inner Docker daemon stores its layers, images and volumes under
-/// `<data>/sessions/<id>/docker`, beside the worktree the agent edits. The cap is the session's whole disk, so the
-/// two are measured and summed: a build that runs in a nested container spends disk the worktree alone cannot see.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Usage {
-    /// `du -sk` of the session's worktree.
-    pub worktree_kib: u64,
-    /// `du -sk` of `<data>/sessions/<id>/docker`, or `0` when that directory does not exist.
-    pub docker_kib: u64,
-}
-
-impl Usage {
-    /// The total the cap compares: both directories, saturating rather than wrapping on a tree larger than 64 bits.
-    pub fn total_kib(self) -> u64 {
-        self.worktree_kib.saturating_add(self.docker_kib)
-    }
-}
-
-/// The controller's adapter that measures one session's worktree and inner Docker storage on the host filesystem.
-///
-/// `program` is the `du` the run uses, so production takes the machine's and a test points at a shim. `data_root`
-/// is the directory `<data>/sessions/<id>/docker` hangs off. The adapter is the only place that knows a session's
-/// usage is two paths; [`Quota`] compares the one total it answers.
+/// `program` is the `du` the run uses, so production takes the machine's and a test points at a shim. A Sysbox
+/// session's inner Docker storage is measured through the broker beside this (ADR-0205); [`Quota`] compares the
+/// one total.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionUsage {
+pub struct WorktreeUsage {
     program: PathBuf,
-    data_root: PathBuf,
 }
 
-impl SessionUsage {
-    /// The host-filesystem adapter for `data_root`, measuring with `program`.
-    pub fn new(program: impl Into<PathBuf>, data_root: impl Into<PathBuf>) -> Self {
+impl WorktreeUsage {
+    /// The host-filesystem adapter measuring with `program`.
+    pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
-            data_root: data_root.into(),
         }
     }
 
-    /// Measure `session`'s worktree and inner Docker storage, summing both in kibibytes.
+    /// Measure `session`'s worktree in kibibytes.
     ///
-    /// The Docker directory is optional: a session that never ran a Sysbox inner daemon has none, and its absence
-    /// is zero, not a measurement failure. A worktree that the row names but `du` cannot measure is the error arm,
-    /// because the policy's rule is that a check which cannot run is never a pass.
-    pub fn measure(&self, session: &Session) -> Result<Usage, DuError> {
-        let worktree = Path::new(&session.worktree);
-        let worktree_kib = if session.worktree.is_empty() {
-            0
-        } else {
-            measure(&self.program, worktree)?
-        };
-        let docker_kib = if self.data_root.as_os_str().is_empty() {
-            0
-        } else {
-            let docker =
-                holosmith_core::container::session_docker_dir(&self.data_root, &session.id);
-            if docker.is_dir() {
-                measure(&self.program, &docker)?
-            } else {
-                0
-            }
-        };
-        Ok(Usage {
-            worktree_kib,
-            docker_kib,
-        })
+    /// A row with no recorded worktree measures zero; a worktree the row names but `du` cannot measure is the error
+    /// arm, because the policy's rule is that a check which cannot run is never a pass.
+    pub fn measure(&self, session: &Session) -> Result<u64, DuError> {
+        if session.worktree.is_empty() {
+            return Ok(0);
+        }
+        measure(&self.program, Path::new(&session.worktree))
     }
-}
-
-/// The number `du -sk` printed: the first field of the first line.
-///
-/// `du -sk` answers `<kib>\t<path>`, so the count is everything before the first whitespace. A `du` that
-/// printed nothing, a word, or a negative number is not an answer — and neither is one whose figure does not
-/// fit in 64 bits, which is not a worktree this machine can hold.
-pub fn kibibytes(output: &str) -> Option<u64> {
-    let first = output.lines().next()?.split_whitespace().next()?;
-    first.parse::<u64>().ok()
 }
 
 /// Whether `size_kib` is over `limit_gb`, the comparison spec item 14 asks ("over the limit").
@@ -251,7 +208,7 @@ pub fn watchable(rows: &[Session]) -> Vec<Session> {
 }
 
 /// The per-session disk cap's watchdog: the stopper a session's container goes through, the rows, the writer,
-/// the program and the limit.
+/// the worktree measurement, the broker storage port and the limit.
 ///
 /// `Clone` for the same reason [`crate::session_host::sweeper::Sweeper`] is: `serve` builds one at startup and hands it to a
 /// task, and the fields are handles and numbers rather than state.
@@ -260,7 +217,8 @@ pub struct Quota {
     stopper: Stopper,
     database: Arc<Mutex<Database>>,
     events: EventWriter,
-    usage: SessionUsage,
+    usage: WorktreeUsage,
+    storage: Option<Arc<dyn BrokerPort>>,
     limit_gb: u64,
 }
 
@@ -269,25 +227,8 @@ impl Quota {
         stopper: Stopper,
         database: Arc<Mutex<Database>>,
         events: EventWriter,
-        program: PathBuf,
-        limit_gb: u64,
-    ) -> Self {
-        Self::with_usage(
-            stopper,
-            database,
-            events,
-            SessionUsage::new(program, PathBuf::new()),
-            limit_gb,
-        )
-    }
-
-    /// A watchdog with an explicit [`SessionUsage`] adapter, so the machine's data root is measured beside each
-    /// session's worktree.
-    pub fn with_usage(
-        stopper: Stopper,
-        database: Arc<Mutex<Database>>,
-        events: EventWriter,
-        usage: SessionUsage,
+        usage: WorktreeUsage,
+        storage: Option<Arc<dyn BrokerPort>>,
         limit_gb: u64,
     ) -> Self {
         Self {
@@ -295,8 +236,15 @@ impl Quota {
             database,
             events,
             usage,
+            storage,
             limit_gb,
         }
+    }
+
+    /// A watchdog with an explicit broker storage port, so a test can swap the client this state would use.
+    pub fn with_client(mut self, client: Arc<dyn BrokerPort>) -> Self {
+        self.storage = Some(client);
+        self
     }
 
     /// Hand the tick loop to a background task and return its handle.
@@ -401,25 +349,27 @@ impl Quota {
         Ok(watchable(&rows))
     }
 
-    /// Measure one candidate's worktree and inner Docker storage off the runtime's own threads, or answer
-    /// `None` — with the reason in the log — when `du` could not tell.
+    /// Measure one candidate's worktree off the runtime's own threads and its inner Docker storage through the
+    /// broker, or answer `None` — with the reason in the log — when either measurement could not tell.
     ///
     /// A failure to measure stops nothing: a check that cannot run is not a pass (spec item 14, and that story's
-    /// four arms read the same way). The row is left exactly as it was, and the next tick asks again.
+    /// four arms read the same way). The row is left exactly as it was, and the next tick asks again. A stub
+    /// backend holds no broker client and has no inner Docker daemon, so its storage half is zero; a broker that
+    /// refuses or answers anything but a size is a measurement failure, never zero.
     async fn size_of(&self, session: &Session) -> Option<u64> {
         let usage = self.usage.clone();
         let row = session.clone();
-        match tokio::task::spawn_blocking(move || usage.measure(&row)).await {
-            Ok(Ok(measured)) => Some(measured.total_kib()),
+        let worktree_kib = match tokio::task::spawn_blocking(move || usage.measure(&row)).await {
+            Ok(Ok(measured)) => measured,
             Ok(Err(error)) => {
                 tracing::warn!(
                     target: "holosmith::quota",
                     session = %session.id,
                     worktree = %session.worktree,
                     %error,
-                    "the session's worktree or inner Docker storage could not be measured"
+                    "the session's worktree could not be measured"
                 );
-                None
+                return None;
             }
             // The blocking task panicked: nothing about this session can be concluded from that.
             Err(error) => {
@@ -429,9 +379,42 @@ impl Quota {
                     %error,
                     "the measurement task did not finish"
                 );
-                None
+                return None;
             }
-        }
+        };
+        let docker_kib = match &self.storage {
+            None => 0,
+            Some(client) => {
+                let outcome = client
+                    .request(Operation::MeasureSessionStorage {
+                        session_id: session.id.clone(),
+                    })
+                    .await;
+                match outcome {
+                    Ok(Outcome::StorageSize { kib }) => kib,
+                    Ok(other) => {
+                        tracing::warn!(
+                            target: "holosmith::quota",
+                            session = %session.id,
+                            outcome = ?other,
+                            "the broker answered the inner Docker storage measurement with another outcome"
+                        );
+                        return None;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "holosmith::quota",
+                            session = %session.id,
+                            code = %error.code(),
+                            %error,
+                            "the session's inner Docker storage could not be measured"
+                        );
+                        return None;
+                    }
+                }
+            }
+        };
+        Some(worktree_kib.saturating_add(docker_kib))
     }
 
     /// Stop one session that is over the cap, and report it once.
@@ -613,20 +596,6 @@ mod tests {
         let absurd = u64::MAX;
         assert!(!over(u64::MAX, absurd));
         assert!(!over(1, absurd));
-    }
-
-    #[test]
-    fn the_measurement_reads_the_first_field_of_the_first_line() {
-        assert_eq!(
-            kibibytes("15728640\t/srv/worktrees/abc\n"),
-            Some(15_728_640)
-        );
-        // GNU `du` separates with a space when the path is short enough that it does not align columns.
-        assert_eq!(kibibytes("12 /tmp/x\n"), Some(12));
-        assert_eq!(kibibytes("  4096   /tmp/x\n"), Some(4096));
-        assert_eq!(kibibytes(""), None);
-        assert_eq!(kibibytes("du: cannot access\n"), None);
-        assert_eq!(kibibytes("-5\t/path\n"), None);
     }
 
     #[test]

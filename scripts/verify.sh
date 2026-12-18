@@ -1188,20 +1188,9 @@ case_agent_launch() {
   # The row is the wait: four steps against a real daemon, the last of them a container start plus the
   # **first bytes off the helper**, which is what "ready" means now. `idle` is the story's demo — pi drew, so the
   # session is up.
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_row" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_row/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_row.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
+  wait_for_idle_docker "${name}_row" "$id"
+  body="$(cat "$WORK/responses/${name}_row.body")"
   expect_status "${name}_row" "$(answer "${name}_row")" 200
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_row/status" "the session did not become idle: $body"
-  assertions=$((assertions + 1))
   printf '%s\n' "$body" | grep -qF "\"worktree\":\"$projects/.worktrees/$id\"" ||
     fail "${name}_row/worktree" "the row does not record the worktree path: $body"
   assertions=$((assertions + 1))
@@ -2042,20 +2031,7 @@ case_docker_resume() {
   id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
   [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
   docker_session_id="$id"
-
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_row1" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_row1/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_row1.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_row1/status" "the first attempt did not reach idle: $body"
-  assertions=$((assertions + 1))
+  wait_for_idle_docker "${name}_row1" "$id"
 
   # The container dies from under the server: the attached process ends, and the classifier records an
   # `error` (spec item 6's third row) — which is what makes the resume below a real one.
@@ -2082,19 +2058,7 @@ case_docker_resume() {
 
   # The resume's container step re-creates the network and the container and launches the helper with pi on its
   # terminal again; the row is `idle` only once the terminal has drawn (ADR-0137).
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_row3" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_row3/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_row3.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_row3/status" "the resumed attempt did not reach idle: $body"
-  assertions=$((assertions + 1))
+  wait_for_idle_docker "${name}_row3" "$id"
   docker inspect --format '{{.State.Running}}' "$(session_container_name "$id")" 2>/dev/null | grep -qx true ||
     fail "${name}/container" "the resume left no running container"
   assertions=$((assertions + 1))
@@ -2358,20 +2322,7 @@ delete_takes_everything_on_a_daemon() {
   worktree="$projects/.worktrees/$id"
   branch="agent/$id"
   ref="refs/holosmith/wip/$id"
-
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_row" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_row/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_row.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_row/status" "the session did not become idle: $body"
-  assertions=$((assertions + 1))
+  wait_for_idle_docker "${name}_row" "$id"
 
   # The agent's work, simulated — this case is about what a delete takes, not about what an agent writes:
   # one commit on the branch, one uncommitted change, and the WIP ref a previous release's snapshot would have left.
@@ -3260,19 +3211,7 @@ reconcile_orphans_on_a_daemon() {
   id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
   [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
   docker_session_id="$id"
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_idle" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_idle/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_idle.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_idle/status" "the session did not reach idle: $body"
-  assertions=$((assertions + 1))
+  wait_for_idle_docker "${name}_idle" "$id"
   before="$(docker inspect --format '{{.Id}}' "$(session_container_name "$id")" 2>/dev/null)" ||
     fail "$name/container" "the running session has no container"
 
@@ -3341,19 +3280,7 @@ reconcile_orphans_on_a_daemon() {
 
   # The session that was live came back: same name, a **new** container, and the daemon accepted the name —
   # which is what "no name conflict" means.
-  body=""
-  for _ in $(seq 1 900); do
-    fetch "${name}_back" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-      fail "${name}_back/no_answer" "GET /api/sessions/$id did not answer"
-    body="$(cat "$WORK/responses/${name}_back.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
-    fail "${name}_back/status" "the restarted session did not reach idle: $body"
-  assertions=$((assertions + 1))
+  wait_for_idle_docker "${name}_back" "$id"
   after="$(docker inspect --format '{{.Id}}' "$(session_container_name "$id")" 2>/dev/null)" ||
     fail "$name/back/container" "the restarted session has no container"
   [ "$after" != "$before" ] ||
@@ -5415,14 +5342,26 @@ wait_for_idle() {
   wait_for_idle_id "$1" "$created_id"
 }
 
+# DOCKER_CREATE_WAIT: how long a polling wait for a Docker create gets, in whole seconds of wall time.
+#
+# The broker bounds the base build at 2400s and a project build at 3600s. Its machine lock wait is
+# `LOCK_WAIT = 2400 + 3600 + 60 = 6060s`, and after taking that lock the same call can still run both builds (a
+# further 6000s), so the broker's worst-case create is 12060s; the controller's create request timeout is
+# `BUILD_TIMEOUT = 3600s`, which ends the create well before that. 6300s is the gate's polling bound: longer than
+# both the controller's 3600s timeout and the broker's 6060s lock wait, and not the broker's 12060s worst case. A
+# count of 900 fetches was about 108 seconds on a quiet machine and less than one cold base rebuild in a Sysbox
+# session through the pinned proxy, so a create that finished was reported as a hang. The clock is `SECONDS` for
+# `BANNER_WAIT`'s reason: a count of fetches is the machine's own latency times the count.
+DOCKER_CREATE_WAIT=6300
+
 # wait_for_idle_docker <label> <id>: the same question with a Docker create's patience.
 #
-# Ninety seconds and not `wait_for_idle_id`'s ten: a Docker create runs four steps and ends with the terminal's first
-# bytes. A slow *first* create on a machine that has to unpack the image is not a failure of the story that asked. Top-level rather than nested inside its one caller,
-# so the name exists on a machine where that case SKIPs at its guard.
+# Longer than `wait_for_idle_id`'s ten seconds because a Docker create runs four steps, may build images, and ends
+# with the terminal's first bytes. Top-level rather than nested inside its one caller, so the name exists on a
+# machine where that case SKIPs at its guard.
 wait_for_idle_docker() {
-  local label="$1" id="$2" body="" _
-  for _ in $(seq 1 900); do
+  local label="$1" id="$2" body="" deadline=$((SECONDS + DOCKER_CREATE_WAIT))
+  while [ "$SECONDS" -lt "$deadline" ]; do
     fetch "$label" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
       fail "$label/no_answer" "GET /api/sessions/$id did not answer"
     body="$(cat "$WORK/responses/$label.body")"
@@ -5442,8 +5381,8 @@ wait_for_idle_docker() {
 # A create is answered before its steps run, so a build's outcome is a row and never a status: the body it lands on,
 # left in `$WORK/responses/<label>.body` by `fetch` like every other wait's, is the one the caller reads next.
 wait_for_create_settled() {
-  local label="$1" id="$2" body="" _
-  for _ in $(seq 1 900); do
+  local label="$1" id="$2" body="" deadline=$((SECONDS + DOCKER_CREATE_WAIT))
+  while [ "$SECONDS" -lt "$deadline" ]; do
     fetch "$label" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
       fail "$label/no_answer" "GET /api/sessions/$id did not answer"
     body="$(cat "$WORK/responses/$label.body")"
@@ -5463,8 +5402,8 @@ wait_for_create_settled() {
 # build leaves. Its own function because the assertion is different: a create that settled `idle` under a build the
 # stand-in refused is a stand-in that measured nothing.
 wait_for_failed_id() {
-  local label="$1" id="$2" body="" _
-  for _ in $(seq 1 900); do
+  local label="$1" id="$2" body="" deadline=$((SECONDS + DOCKER_CREATE_WAIT))
+  while [ "$SECONDS" -lt "$deadline" ]; do
     fetch "$label" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
       fail "$label/no_answer" "GET /api/sessions/$id did not answer"
     body="$(cat "$WORK/responses/$label.body")"
@@ -10178,9 +10117,9 @@ case_disk_quota() {
 
   # `backend = "stub"`: no daemon, no container and no image, because the policy reads rows and the worktree column is
   # the one fact a launch would have put there. `session_disk_soft_gb` at the spec's own number (10, ADR-0069), and one
-  # the shim's 15 GiB is over, rather than a case-specific one. It is deliberately *below* the shipped default of 20,
-  # because a cap above the stand-in's answer would name a session that never crossed it (ADR-0107). `min_free_gb = 1`
-  # because the gate's `/tmp` is small and this case is not about the floor.
+  # the shim's 15 GiB is over, rather than a case-specific one. It is deliberately *below* the shipped default of 40,
+  # because a cap above the stand-in's answer would name a session that never crossed it (ADR-0107, ADR-0206).
+  # `min_free_gb = 1` because the gate's `/tmp` is small and this case is not about the floor.
   printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nprojects_root = "%s"\ndata_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\nsession_disk_soft_gb = 10\n' \
     "$owner" "$root/projects" "$data" >"$WORK/config-disk-quota.toml"
 
@@ -10342,8 +10281,8 @@ disk_quota_on_a_daemon() {
   chmod 0755 "$root/bin/du"
 
   # `session_disk_soft_gb` at the spec's own number (10, ADR-0069), and one the shim's 15 GiB is over, rather than a
-  # case-specific one. It is deliberately *below* the shipped default of 20, because a cap above the stand-in's
-  # answer would name a session that never crossed it (ADR-0107). `min_free_gb = 1` because
+  # case-specific one. It is deliberately *below* the shipped default of 40, because a cap above the stand-in's
+  # answer would name a session that never crossed it (ADR-0107, ADR-0206). `min_free_gb = 1` because
   # the gate's `/tmp` is small and this case is not about the floor.
   printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\nsession_disk_soft_gb = 10\n' \
     "$owner" "$root/projects" "$data" "$image" >"$WORK/config-disk-quota.toml"
@@ -10617,9 +10556,16 @@ case_base_image_fetch() {
 
 # The base and project images, built from the Dockerfiles this tree owns: the generic session base
 # (`holosmith-base:<version>`) and this repository's own project recipe (`docker/Dockerfile`) through the real CLI
-# path. The base arm removes the tag first and rebuilds it with `image build --base --force`; the project arm resolves
+# path. The base arm removes the tag first and rebuilds it with `image build --base`; the project arm resolves
 # this checkout as the project `holosmith` and runs `image build holosmith --force`. Both leave their images behind
 # for the cases after this one.
+#
+# **The base arm deliberately omits `--force`.** `--force` passes `--no-cache`, and a classic-builder `--no-cache`
+# build leaves no cache for the next one: the absent-base rebuilds in `case_project_image`,
+# `case_project_image_failure` and `case_base_image_lazy` then rerun the apt and pi installs, which is minutes on a
+# cold machine and was longer than a create wait in a Sysbox session. `--base --force` is measured by
+# `case_base_image_lazy` and `case_base_image_fetch`; this arm only needs the tag absent, the labels current and the
+# contents right, and a normal build supplies all three while leaving layers the later cases reuse.
 case_images() {
   # daemon-only: real docker build layers and a container from each image
   local name=case_images root="$repo_root/target/verify-images-$$"
@@ -10655,10 +10601,10 @@ case_images() {
       fail "$name/base/absent" "$base survived its removal"
     assertions=$((assertions + 1))
     status=0
-    run_build "$name" "$root/base.log" "$artifact" --config "$config" image build --base --force || status=$?
+    run_build "$name" "$root/base.log" "$artifact" --config "$config" image build --base || status=$?
     check "$name/base/exit" 0 "$status"
     docker image inspect "$base" >/dev/null 2>&1 ||
-      fail "$name/base/present" "image build --base --force left no $base: $(tail -10 "$root/base.log")"
+      fail "$name/base/present" "image build --base left no $base: $(tail -10 "$root/base.log")"
     assertions=$((assertions + 1))
     out="$(cat "$root/base.log")"
     case "$out" in
@@ -11023,7 +10969,7 @@ case_project_image() {
   local name=case_project_image root="$repo_root/target/verify-project-image-$$"
   local projects="$root/projects" repo="$root/projects/recipe" data="$root/data"
   local version base first second third fourth fifth created again forced body status image image_id
-  local plain which id real saved_path builds base_holder
+  local plain which id real saved_path builds base_holder got container
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
     return 0
@@ -11038,6 +10984,12 @@ case_project_image() {
   fi
   stop_controller
   rm -rf "$root"
+  # A prior failed gate run leaves the fixture project tag behind; the next create would treat that tag as current
+  # and never rebuild the absent base. Remove the fixture tags by repository name and no others.
+  for image in $(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null |
+    grep -E '^hs-(recipe|broken):'); do
+    timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
+  done
   # The absent base is this case's first half: the container step asks about it before it asks about the project's own
   # tag, and a project's recipe is `FROM` it. The layer cache stays, so the rebuild answers every RUN `CACHED`.
   #
@@ -11068,6 +11020,13 @@ case_project_image() {
     -m "the project's recipe" || fail "$name/git" "git commit did not work in $repo"
   printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$data" "$base" >"$WORK/config-project-image.toml"
+  # The fixture machine holds the default provider's key. With an empty store `models.json` names no provider,
+  # and the pinned pi exits on a model it cannot resolve; `--rm` then removes the container right after `idle`.
+  # The pinned pi resolves the bare `claude-sonnet-4.5` on no provider this fixture holds a key for, so the
+  # creates name `opencode-go/deepseek-v4.1-flash`.
+  printf 'sk-opencode-go-verify\n' |
+    "$artifact" --config "$WORK/config-project-image.toml" key set opencode-go >/dev/null ||
+    fail "$name/key" "could not seed the fixture's opencode-go provider key"
 
   # The stand-in `docker` below counts builds and reads the lock, so it has to be on the boot's `PATH` and not only on
   # this case's: it `exec`s the machine's own docker with the same argv, which is what makes everything else here real.
@@ -11093,7 +11052,7 @@ SHIM
   start_controller "$WORK/config-project-image.toml" "$data"
 
   fetch_body "${name}_create1" POST /api/sessions \
-    '{"project":"recipe","model":"claude-sonnet-4.5","thinking":"high"}' \
+    '{"project":"recipe","model":"opencode-go/deepseek-v4.1-flash","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-project-image-1" ||
     fail "${name}_create1/no_answer" "POST /api/sessions did not answer"
@@ -11140,7 +11099,7 @@ SHIM
   # build tagged. This is the free half of "a second create asks the tag and finds it".
   for which in 2 3; do
     fetch_body "${name}_create$which" POST /api/sessions \
-      '{"project":"recipe","model":"claude-sonnet-4.5","thinking":"high"}' \
+      '{"project":"recipe","model":"opencode-go/deepseek-v4.1-flash","thinking":"high"}' \
       "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
       "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-project-image-$which" ||
       fail "${name}_create$which/no_answer" "POST /api/sessions did not answer"
@@ -11160,8 +11119,12 @@ SHIM
     fail "$name/rebuild" "the tag was rebuilt by a later create: $created then $again"
   assertions=$((assertions + 1))
   for id in "$first" "$second"; do
-    [ "$(docker inspect --format '{{.Image}}' "$(session_container_name "$id")" 2>/dev/null)" = "$image_id" ] ||
-      fail "$name/same_image" "session $id is not running the image the build tagged"
+    container="$(session_container_name "$id")"
+    got="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null)" || got=""
+    [ -n "$got" ] ||
+      fail "$name/same_image" "session $id has no container $container to inspect; its log is $data/sessions/$id/session.log"
+    [ "$got" = "$image_id" ] ||
+      fail "$name/same_image" "session $id runs image $got, not the build's $image_id"
     assertions=$((assertions + 1))
   done
 
@@ -11180,7 +11143,7 @@ SHIM
   assertions=$((assertions + 1))
   for which in 4 5; do
     fetch_body "${name}_create$which" POST /api/sessions \
-      '{"project":"recipe","model":"claude-sonnet-4.5","thinking":"high"}' \
+      '{"project":"recipe","model":"opencode-go/deepseek-v4.1-flash","thinking":"high"}' \
       "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
       "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-project-image-$which" ||
       fail "${name}_create$which/no_answer" "POST /api/sessions did not answer"
@@ -11212,8 +11175,12 @@ SHIM
   image_id="$(docker image inspect --format '{{.Id}}' "$(project_image_tag)" 2>/dev/null)"
   [ -n "$image_id" ] || fail "$name/lock/inspect" "the rebuild left no $image to inspect"
   for id in "$fourth" "$fifth"; do
-    [ "$(docker inspect --format '{{.Image}}' "$(session_container_name "$id")" 2>/dev/null)" = "$image_id" ] ||
-      fail "$name/lock/same_image" "session $id is not running the image the one build tagged"
+    container="$(session_container_name "$id")"
+    got="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null)" || got=""
+    [ -n "$got" ] ||
+      fail "$name/lock/same_image" "session $id has no container $container to inspect; its log is $data/sessions/$id/session.log"
+    [ "$got" = "$image_id" ] ||
+      fail "$name/lock/same_image" "session $id runs image $got, not the one build's image $image_id"
     assertions=$((assertions + 1))
   done
   # The tag was rebuilt above, so the `Created` the verb's idempotency is compared against is that build's.
@@ -11281,7 +11248,7 @@ case_project_image_failure() {
   # daemon-only: a recipe that does not build leaves its tail on the row and its log on disk
   local name=case_project_image_failure root="$repo_root/target/verify-image-failure-$$"
   local projects="$root/projects" repo="$root/projects/broken" data="$root/data"
-  local version base id body log saw base_holder
+  local version base id body log saw base_holder deadline
   local plain
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers\n' "$name"
@@ -11338,13 +11305,14 @@ case_project_image_failure() {
   id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
   [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
   docker_session_id="$id"
-  # The failure is the row's, and the wait is the same 90 s a successful create gets: a build that has to fail still
-  # has to reach the daemon. The same loop is where the progress line is caught — `building hs-broken:…` on a row that
-  # is still `starting` is the sentence the app's badge reads while a build runs, and it is the thing this case exists
-  # to prove is not silence.
+  # The failure is the row's, and the wait is the same create patience a successful create gets: a build that has to
+  # fail still has to reach the daemon, and this one may first rebuild the absent base. The same loop is where the
+  # progress line is caught — `building hs-broken:…` on a row that is still `starting` is the sentence the app's badge
+  # reads while a build runs, and it is the thing this case exists to prove is not silence.
   body=""
   saw=""
-  for _ in $(seq 1 900); do
+  deadline=$((SECONDS + DOCKER_CREATE_WAIT))
+  while [ "$SECONDS" -lt "$deadline" ]; do
     fetch "${name}_row" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
       fail "${name}_row/no_answer" "GET /api/sessions/$id did not answer"
     body="$(cat "$WORK/responses/${name}_row.body")"
@@ -11516,10 +11484,17 @@ case_base_image_lazy() {
   fi
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$data" "$base" >"$WORK/config-base-lazy.toml"
+  # The fixture machine holds the default provider's key: an empty store leaves `models.json` without a provider, the
+  # pinned pi exits on the bare model, and `--rm` removes the container right after `idle`. The pinned pi resolves the
+  # bare `claude-sonnet-4.5` on no provider this fixture holds a key for, so the create names
+  # `opencode-go/deepseek-v4.1-flash`.
+  printf 'sk-opencode-go-verify\n' |
+    "$artifact" --config "$WORK/config-base-lazy.toml" key set opencode-go >/dev/null ||
+    fail "$name/key" "could not seed the fixture's opencode-go provider key"
   start_controller "$WORK/config-base-lazy.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"plain","model":"claude-sonnet-4.5","thinking":"high"}' \
+    '{"project":"plain","model":"opencode-go/deepseek-v4.1-flash","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-base-lazy-1" ||
     fail "${name}_create/no_answer" "POST /api/sessions did not answer"
@@ -11550,7 +11525,9 @@ case_base_image_lazy() {
   fi
   # And the session ran **in** it: a container whose image is the base tag is the fact that the rebuild was for this
   # session rather than for something else on the machine.
-  container_image="$(docker inspect --format '{{.Config.Image}}' "$(session_container_name "$id")" 2>/dev/null)"
+  container_image="$(docker inspect --format '{{.Config.Image}}' "$(session_container_name "$id")" 2>/dev/null)" || container_image=""
+  [ -n "$container_image" ] ||
+    fail "$name/image" "session $id has no container $(session_container_name "$id") to inspect; its log is $data/sessions/$id/session.log"
   [ "$container_image" = "$base" ] ||
     fail "$name/image" "the session's container runs $container_image, not $base"
   assertions=$((assertions + 1))

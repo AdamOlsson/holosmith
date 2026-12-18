@@ -17,4 +17,5 @@ pub mod pins;
 pub mod project;
 pub mod pty_protocol;
 pub mod runtime;
+pub mod storage;
 pub mod version;

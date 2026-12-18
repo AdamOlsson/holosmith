@@ -172,7 +172,8 @@ impl WorktreeOwnership for DockerWorktreeOwnership<'_> {
             return Ok(Vec::new());
         }
         let arguments = ownership_run_args(&self.image, worktree, owner_uid, owner_gid);
-        self.docker
+        let _ = self
+            .docker
             .run_ephemeral(&arguments, OWNERSHIP_TIMEOUT)
             .map_err(OwnershipError::Docker)?;
         Ok(changed)

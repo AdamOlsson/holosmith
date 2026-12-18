@@ -83,6 +83,7 @@ struct FakeState {
     image_subagents: BTreeMap<String, bool>,
     image_probe_calls: usize,
     attach_code: i32,
+    ephemeral_output: String,
     runtimes: BTreeSet<String>,
     device_overrides: BTreeMap<PathBuf, bool>,
 }
@@ -103,6 +104,7 @@ impl Default for FakeState {
             image_subagents: BTreeMap::new(),
             image_probe_calls: 0,
             attach_code: 0,
+            ephemeral_output: String::new(),
             runtimes: BTreeSet::from(["runc".to_string()]),
             device_overrides: BTreeMap::new(),
         }
@@ -258,6 +260,11 @@ impl FakeDocker {
     /// Configure the exit code an attached container reports.
     pub fn set_attach_exit(&self, code: i32) {
         self.lock().attach_code = code;
+    }
+
+    /// Configure the stdout one `run_ephemeral` helper reports.
+    pub fn set_ephemeral_output(&self, text: &str) {
+        self.lock().ephemeral_output = text.to_string();
     }
 
     fn take_error(
@@ -537,7 +544,11 @@ impl Docker for FakeDocker {
         Ok(())
     }
 
-    fn run_ephemeral(&self, arguments: &[String], _timeout: Duration) -> Result<(), DockerError> {
+    fn run_ephemeral(
+        &self,
+        arguments: &[String],
+        _timeout: Duration,
+    ) -> Result<String, DockerError> {
         let mut state = self.lock();
         if let Some(sentence) = state.next_error.take() {
             return Err(DockerError::new("run helper container", sentence));
@@ -545,7 +556,7 @@ impl Docker for FakeDocker {
         state.calls.push(DockerCall::RunEphemeral {
             arguments: arguments.to_vec(),
         });
-        Ok(())
+        Ok(state.ephemeral_output.clone())
     }
 
     fn start_attached(&self, name: &str) -> Result<super::AttachedProcess, DockerError> {

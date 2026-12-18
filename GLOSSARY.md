@@ -380,21 +380,26 @@ _Avoid_: Disk quota, storage limit, free-space check (a **disk floor** is the ma
 is one session's)
 
 **Session disk cap**:
-`session_disk_soft_gb` (default 20, and `0` means **off**): how large one session's disk may grow before the
+`session_disk_soft_gb` (default 40, and `0` means **off**): how large one session's disk may grow before the
 machine stops it, so one bad build cannot starve the others. The cap counts the session's worktree plus its inner
 Docker storage (`<data>/sessions/<id>/docker`, counted only when that directory exists). A **watchdog**
-(`quota::Quota`, spawned by the controller beside the **sweeper**) measures each idle session's two directories
-with `du -sk` and sums them on a five-minute tick — the interval is a constant, because it *is* the policy — and
+(`quota::Quota`, spawned by the controller beside the **sweeper**) measures each idle session's worktree locally
+with `du -sk` and its inner Docker storage through the **broker**'s trusted read-only helper (ADR-0205), sums the
+two measurements on a five-minute tick — the interval is a constant, because it *is* the policy — and
 when the size is over the cap it moves the row to `stopped` (never `error`), stops the container through the
 **expected stop**, and writes one `error` event with `code: "disk_quota"`, the measured size and the cap. The stop
 is **resumable after cleanup**: nothing is deleted, and the operator raises the cap for a large Rust project rather
 than fighting it, because `target/` and `node_modules/` are inside the worktree and therefore counted, and a Sysbox
-session's layers, images and volumes are inside its Docker directory. Caches are per session (decision D2, spec
-item 14): nothing a session mounts is shared except the project's `.git`, so a first build is slow and nothing
-else pays. **Amended by ADR-0107:** one Rust session's full test run and both musl release builds measured 9.6 GB
-of `target/`, so the shipped default is 20 — and a cap that exempted a build tree would not be the watchdog it
-exists to be.
-Its machine names are `quota::{Quota, Usage, DISK_QUOTA, watchable, measure, over}`, the trigger
+session's layers, images and volumes are inside its Docker directory. A session's built inner Docker storage is
+kept until the session is deleted, when the broker's trusted helper removes it (ADR-0195, ADR-0197, ADR-0205, ADR-0206); no
+gate or watchdog deletes it. Caches are per session (decision D2, spec item 14): nothing a session mounts is shared
+except the project's `.git`, so a first build is slow and nothing else pays. **Amended by ADR-0107:** one Rust
+session's full test run and both musl release builds measured 9.6 GB of `target/`, so the shipped default became
+20 — and a cap that exempted a build tree would not be the watchdog it exists to be. **Amended by ADR-0206:** the
+shipped default is 40, because the cap also counts a Sysbox session's inner Docker storage and a BuildKit Sysbox
+full-gate session measured 9.39 GiB of worktree plus 15.90 GiB of inner Docker storage, 25.29 GiB together.
+Its machine names are `quota::{Quota, WorktreeUsage, DISK_QUOTA, watchable, measure, over}`, the broker's
+`Operation::MeasureSessionStorage`, `Outcome::StorageSize` and `measure_run_args`, the trigger
 `Trigger::DiskQuota`, the event kind `events::ERROR` and the reason `DISK_QUOTA`.
 _Avoid_: Disk quota (the code's word, not the concept), storage limit, per-session filesystem, hard cap
 

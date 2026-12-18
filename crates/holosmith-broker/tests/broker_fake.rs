@@ -2092,6 +2092,128 @@ fn session_storage_cleanup_uses_a_trusted_helper_and_policy_refuses_unsafe_paths
 }
 
 #[test]
+fn session_storage_measurement_uses_a_trusted_read_only_helper_and_refuses_unsafe_paths() {
+    let machine = Machine::new("sysbox-measure");
+    let data_root = machine.settings.config.data_root.clone();
+    let id = "0123456789abcdef";
+    let session_dir = data_root.join("sessions").join(id);
+    let docker = session_dir.join("docker");
+    std::fs::create_dir_all(&docker).expect("docker dir");
+    machine.fake.set_ephemeral_output("12345\t/measure\n");
+
+    assert_eq!(
+        machine
+            .request(
+                1,
+                Operation::MeasureSessionStorage {
+                    session_id: id.to_string(),
+                }
+            )
+            .outcome,
+        Outcome::StorageSize { kib: 12345 }
+    );
+    let measurement = machine
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            DockerCall::RunEphemeral { arguments } => Some(arguments),
+            _ => None,
+        })
+        .expect("measurement ran a trusted helper container");
+    let joined = measurement.join(" ");
+    assert!(joined.contains("--network none"), "{joined}");
+    assert!(joined.contains("--user 0:0"), "{joined}");
+    assert!(joined.contains("--cap-drop ALL"), "{joined}");
+    assert!(joined.contains("--cap-add DAC_OVERRIDE"), "{joined}");
+    assert!(
+        joined.contains("--security-opt no-new-privileges"),
+        "{joined}"
+    );
+    assert!(joined.contains("--entrypoint du"), "{joined}");
+    assert!(
+        joined.contains(&format!("-v {}:/measure:ro", docker.display())),
+        "{joined}"
+    );
+    assert!(
+        joined.ends_with("holosmith-base:test -sk /measure"),
+        "{joined}"
+    );
+    assert!(!joined.contains("--privileged"), "{joined}");
+    assert!(!joined.contains("docker.sock"), "{joined}");
+
+    machine.fake.clear_calls();
+    assert_eq!(
+        machine
+            .request(
+                2,
+                Operation::MeasureSessionStorage {
+                    session_id: "1111111111111111".to_string(),
+                }
+            )
+            .outcome,
+        Outcome::StorageSize { kib: 0 }
+    );
+    assert!(
+        machine.fake.calls().is_empty(),
+        "an absent Docker directory started a helper: {:?}",
+        machine.fake.calls()
+    );
+
+    machine.fake.clear_calls();
+    let (code, sentence) = machine.refused(Operation::MeasureSessionStorage {
+        session_id: "../escape".to_string(),
+    });
+    assert_eq!(code, "invalid_session");
+    assert!(sentence.contains("safe session id"), "{sentence}");
+    assert!(
+        machine.fake.calls().is_empty(),
+        "an invalid session id ran a helper: {:?}",
+        machine.fake.calls()
+    );
+
+    let outside = machine.root.join("outside-docker");
+    std::fs::create_dir_all(&outside).expect("outside dir");
+    let escaped_id = "fedcba9876543210";
+    let escaped_session = data_root.join("sessions").join(escaped_id);
+    std::fs::create_dir_all(&escaped_session).expect("session dir");
+    std::os::unix::fs::symlink(&outside, escaped_session.join("docker")).expect("symlink");
+    machine.fake.clear_calls();
+    let (code, sentence) = machine.refused(Operation::MeasureSessionStorage {
+        session_id: escaped_id.to_string(),
+    });
+    assert_eq!(code, "storage_not_allowed");
+    assert!(sentence.contains("symlink"), "{sentence}");
+    assert!(
+        machine.fake.calls().is_empty(),
+        "a symlinked storage path ran a helper: {:?}",
+        machine.fake.calls()
+    );
+
+    machine.fake.clear_calls();
+    machine.fake.fail_next("daemon said a secret");
+    let (code, sentence) = machine.refused(Operation::MeasureSessionStorage {
+        session_id: id.to_string(),
+    });
+    assert_eq!(code, "docker_failed");
+    assert!(
+        !sentence.contains("secret"),
+        "Docker's words leaked into the refusal: {sentence}"
+    );
+
+    machine.fake.clear_calls();
+    machine.fake.set_ephemeral_output("not a count\n");
+    let (code, sentence) = machine.refused(Operation::MeasureSessionStorage {
+        session_id: id.to_string(),
+    });
+    assert_eq!(code, "storage_measure_failed");
+    assert!(
+        sentence.contains("du -sk"),
+        "the refusal does not name the expected count: {sentence}"
+    );
+}
+
+#[test]
 fn worktree_ownership_adoption_uses_a_fixed_minimal_helper_and_refuses_unsafe_paths() {
     let machine = Machine::new("worktree-owner");
     let projects = machine.settings.config.projects_root.clone();
