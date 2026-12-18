@@ -11,6 +11,16 @@ pub const SESSIONS: &str = "sessions";
 /// The subdirectory of a session directory that holds the inner Docker daemon's data.
 pub const DOCKER_STORAGE: &str = "docker";
 
+/// `<data_root>/bin/holosmith`: the session helper at the one path a controller and the host Docker daemon can both
+/// name.
+///
+/// A session's container runs the helper mounted read-only, and the daemon resolves a bind source in the host's
+/// namespace. The path therefore lives under the shared data root rather than beside either role's binary: the broker
+/// stages its embedded helper there on boot, and the controller names the same path in every session request.
+pub fn session_helper_path(data_root: &Path) -> PathBuf {
+    data_root.join("bin").join("holosmith")
+}
+
 /// `<data_root>/sessions/<id>`: where a session's private files live.
 ///
 /// `session_id` is a row's id and must already be one safe path segment; the callers that derive a path from a
@@ -419,8 +429,8 @@ impl Mounts {
     /// the binary at `binary`.
     ///
     /// The paths are the worktree's own ([`WorktreePaths`]), so the naming rule lives in one place: this
-    /// function derives nothing and decides nothing — the binary's path is `pty::binary_path`'s, taken as a
-    /// parameter so a test can name its own file.
+    /// function derives nothing and decides nothing — the binary's path is [`session_helper_path`]'s (or a test's),
+    /// taken as a parameter.
     pub fn of(worktree: &WorktreePaths<'_>, home: PathBuf, binary: &Path) -> Self {
         let git_dir = worktree.repository.join(".git");
         Self {

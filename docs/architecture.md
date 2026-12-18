@@ -29,7 +29,9 @@ profile-gated services: cli (operator CLI) · workspace (tests and full gate)
 requests (session image, network, session container, companions, attach stream, container lifecycle) and never holds
 the Docker socket or runs `docker`; the broker validates policy, composes containers and owns the host Docker adapter.
 The controller still owns rows, events, git worktrees and recorded terminal chunks, and attaches each session's stdio
-through the broker's stream (ADR-0191, ADR-0194).
+through the broker's stream (ADR-0191, ADR-0194). The broker stages its embedded `holosmith` helper at
+`<data_root>/bin/holosmith`, the host-visible path a session mounts read-only and the controller names in its requests
+(ADR-0203).
 
 **One Compose stack.** `compose.yaml` describes one single-machine stack: `controller`, `broker`, the four proxy
 services, and the profile-gated `cli` and `workspace` services. Service names, container names, the proxies' fixed

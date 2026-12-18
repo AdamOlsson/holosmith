@@ -1,6 +1,7 @@
 //! The machine settings the broker validates against and composes containers from.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use holosmith_core::config::Config;
 
@@ -43,11 +44,12 @@ impl Default for ProductInfo {
     }
 }
 
-/// One broker machine: the config, the running binary a session mounts, the logical catalogs and the fixed paths.
+/// One broker machine: the config, the host-visible file a session mounts as its helper, the source artifact the
+/// product-image builds archive, the logical catalogs and the fixed paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub config: Config,
-    /// The session-helper artifact a session's container mounts read-only and runs as `pty`.
+    /// The host-visible session-helper file a session's container mounts read-only and runs as `pty`.
     pub helper: PathBuf,
     /// The `holosmith` artifact the product-image builds archive as `/usr/local/bin/holosmith`.
     pub product_binary: PathBuf,
@@ -93,6 +95,64 @@ impl Settings {
     pub fn product_artifact(&self) -> Result<crate::images::imagebuild::Artifact, String> {
         self.product.artifact(&self.product_binary)
     }
+}
+
+/// Copy `source` to the one host-visible helper path under `data_root` and answer that path.
+///
+/// The paragraph on [`holosmith_core::container::session_helper_path`] says why the helper lives under the shared data
+/// root. The copy lands under a temporary name in the same directory and is renamed over the destination, so a reader
+/// sees either the previous helper or the complete new one and a session never mounts a partial executable. The file
+/// is executable for the data root's owner, which is the account sessions run as.
+pub fn stage_session_helper(data_root: &Path, source: &Path) -> Result<PathBuf, String> {
+    if !source.is_file() {
+        return Err(format!(
+            "the session helper {} is not a file",
+            source.display()
+        ));
+    }
+    let destination = holosmith_core::container::session_helper_path(data_root);
+    if source == destination {
+        return Ok(destination);
+    }
+    let parent = destination.parent().ok_or_else(|| {
+        format!(
+            "the session helper path {} has no parent directory",
+            destination.display()
+        )
+    })?;
+    std::fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "the session helper directory {} could not be created ({error})",
+            parent.display()
+        )
+    })?;
+    static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+    let partial = parent.join(format!(
+        ".holosmith-helper-{}-{}.tmp",
+        std::process::id(),
+        ATTEMPT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let staged = (|| -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut input = std::fs::File::open(source)?;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)?;
+        output.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        std::io::copy(&mut input, &mut output)?;
+        drop(output);
+        std::fs::rename(&partial, &destination)
+    })();
+    if let Err(error) = staged {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!(
+            "the session helper {} could not be staged at {} ({error})",
+            source.display(),
+            destination.display()
+        ));
+    }
+    Ok(destination)
 }
 
 /// Resolve an explicit artifact path, refusing the broker binary itself, or fall back to the sibling release binary.
@@ -149,5 +209,76 @@ pub fn sibling_artifact(broker_exe: &std::path::Path, name: &str) -> Result<Path
             candidate.display(),
             broker_exe.display()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn scratch(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "holosmith-broker-settings-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("scratch dir");
+        path
+    }
+
+    #[test]
+    fn staging_places_the_helper_on_the_shared_data_root_path() {
+        let root = scratch("stage");
+        let source = root.join("holosmith-source");
+        std::fs::write(&source, b"first helper bytes").expect("source helper");
+        let data = root.join("data");
+        let destination = stage_session_helper(&data, &source).expect("the helper is staged");
+        assert_eq!(
+            destination,
+            holosmith_core::container::session_helper_path(&data)
+        );
+        assert_eq!(
+            std::fs::read(&destination).expect("staged helper"),
+            b"first helper bytes"
+        );
+        assert_eq!(
+            std::fs::metadata(&destination)
+                .expect("staged metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+
+        std::fs::write(&source, b"second helper bytes").expect("updated source helper");
+        let restaged = stage_session_helper(&data, &source).expect("the helper is replaced");
+        assert_eq!(restaged, destination);
+        assert_eq!(
+            std::fs::read(&destination).expect("replacement helper"),
+            b"second helper bytes"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(destination.parent().expect("helper dir"))
+            .expect("helper dir reads")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "staging left temporary files: {leftovers:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staging_refuses_a_missing_source_without_creating_the_destination() {
+        let root = scratch("missing");
+        let data = root.join("data");
+        let missing = root.join("absent");
+        let error = stage_session_helper(&data, &missing).expect_err("a missing source is refused");
+        assert!(error.contains("absent"), "{error}");
+        assert!(!holosmith_core::container::session_helper_path(&data).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

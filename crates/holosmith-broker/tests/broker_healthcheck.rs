@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use holosmith_core::broker_protocol::{
@@ -161,6 +161,54 @@ fn healthcheck_fails_on_a_missing_socket_or_a_wrong_reply() {
         assert_eq!(output.status.code(), Some(1), "reply accepted");
         assert!(!output.stderr.is_empty());
     }
+}
+
+#[test]
+fn starting_the_broker_stages_the_helper_under_the_data_root() {
+    let dir = TempDir::new("stage-helper");
+    let config = config_in(&dir);
+    let source = dir.path().join("holosmith-source");
+    std::fs::write(&source, b"staged helper bytes").expect("helper source");
+    let data = dir.path().join("data");
+    let socket = data.join("run/broker.sock");
+    let expected = holosmith_core::container::session_helper_path(&data);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_holosmith-broker"))
+        .args([
+            "--config",
+            config.to_str().expect("UTF-8 temp path"),
+            "--data-dir",
+            data.to_str().expect("UTF-8 temp path"),
+            "--helper",
+            source.to_str().expect("UTF-8 temp path"),
+            "--product-binary",
+            source.to_str().expect("UTF-8 temp path"),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the broker binary starts");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if expected.is_file() && socket.exists() {
+            ready = true;
+            break;
+        }
+        if let Some(status) = child.try_wait().expect("the broker child is readable") {
+            panic!("the broker exited before serving ({status})");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        ready,
+        "the broker did not stage the helper and bind its socket"
+    );
+    assert_eq!(
+        std::fs::read(&expected).expect("staged helper is readable"),
+        b"staged helper bytes"
+    );
 }
 
 #[test]

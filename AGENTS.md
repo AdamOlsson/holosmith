@@ -534,7 +534,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
 - The root `Dockerfile` targets are `controller`, `broker`, `proxy`, `cli` and `workspace`, and each service image
   contains only the binary and runtime tools it needs. The `controller` image has git, openssl and certificates and no
   Docker socket; the `broker` image holds the main `holosmith` helper/product binary, `holosmith-broker` and Docker CLI
-  and has the healthcheck; the `proxy` image holds `holosmith-proxy` on Alpine with openssl and certificates; the `cli`
+  and has the healthcheck, staging the helper at `<data_root>/bin/holosmith` for sessions to mount; the `proxy` image
+  holds `holosmith-proxy` on Alpine with openssl and certificates; the `cli`
   image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
   musl toolchain plus the operator tools. No service build calls `scripts/build.sh`.
 - `controller` and `broker` expose `--healthcheck`: the controller probes `/api/health` through its loaded config and

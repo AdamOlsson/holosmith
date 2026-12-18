@@ -46,7 +46,8 @@ pub struct BrokerBackend {
     recording: Recording,
     /// The project companions every session starts, stops and removes with it.
     companions: Companions,
-    /// The helper artifact a session's container mounts; tests override this, production resolves the sibling.
+    /// The helper artifact a session's container mounts; tests override this, production takes the path the broker
+    /// stages under the shared data root.
     helper: Option<PathBuf>,
 }
 
@@ -115,7 +116,7 @@ impl BrokerBackend {
     fn helper(&self) -> PathBuf {
         match &self.helper {
             Some(helper) => helper.clone(),
-            None => default_helper(),
+            None => holosmith_core::container::session_helper_path(&self.settings.data_root),
         }
     }
 
@@ -830,17 +831,6 @@ impl BrokerBackend {
     }
 }
 
-fn default_helper() -> PathBuf {
-    let exe = crate::pty::binary_path();
-    if let Some(parent) = exe.parent() {
-        let sibling = parent.join("holosmith");
-        if sibling.is_file() {
-            return sibling;
-        }
-    }
-    exe
-}
-
 fn backend_error(step: Step, error: BrokerError) -> BackendError {
     let fetch = error.fetch().and_then(crate::images::Fetch::parse);
     BackendError::failed_by_fetch(format!("the {step} step: {error}"), fetch)
@@ -1072,6 +1062,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("scratch");
         path
+    }
+
+    #[test]
+    fn the_default_session_helper_is_the_shared_data_root_path() {
+        let dir = scratch("default-helper");
+        let data = dir.join("data");
+        let backend = BrokerBackend::for_test(
+            ContainerSettings::at(dir.join("projects"), &data),
+            Arc::new(broker_client::FakeBroker::new()),
+        );
+        assert_eq!(
+            backend.helper(),
+            holosmith_core::container::session_helper_path(&data)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

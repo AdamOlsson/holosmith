@@ -43,7 +43,8 @@ The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whos
 - `broker` owns the Docker socket, runs as `HOLOSMITH_UID:HOLOSMITH_GID`, has a healthcheck that connects to its Unix
   socket (`<data_root>/run/broker.sock`) and expects a broker Ping/Pong answer, and mounts `/var/lib/holosmith`, the
   read-only config file and `/var/run/docker.sock`. Its image carries the main `holosmith` helper binary,
-  `holosmith-broker` and the Docker CLI, and no git.
+  `holosmith-broker` and the Docker CLI, and no git. It stages the helper at `<data_root>/bin/holosmith` before serving,
+  so the host Docker daemon can mount it into a session and the controller names the same path.
 - `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` are long-lived Compose services on the fixed `egress`
   network with fixed container names. They mount only `config.toml` read-only and read it themselves; `key-proxy` and
   `mcp-proxy` also mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches existing proxies

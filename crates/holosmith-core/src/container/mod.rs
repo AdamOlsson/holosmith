@@ -114,6 +114,14 @@ mod tests {
     }
 
     #[test]
+    fn the_session_helper_lives_under_the_shared_data_root() {
+        assert_eq!(
+            session_helper_path(Path::new("/var/lib/holosmith/data")),
+            PathBuf::from("/var/lib/holosmith/data/bin/holosmith")
+        );
+    }
+
+    #[test]
     fn names_are_fixed_across_every_session_and_proxy_address() {
         assert_eq!(container_name("abc"), "s_abc");
         assert_eq!(network_name("abc"), "agents_abc");

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use holosmith_broker::docker::HostDocker;
 use holosmith_broker::healthcheck::{self, HEALTHCHECK_TIMEOUT};
 use holosmith_broker::server;
-use holosmith_broker::settings::sibling_artifact;
+use holosmith_broker::settings::{sibling_artifact, stage_session_helper};
 use holosmith_broker::{Broker, Settings};
 use holosmith_core::config::{self, Config};
 
@@ -127,6 +127,13 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let staged_helper = match stage_session_helper(&config.data_root, &helper) {
+        Ok(path) => path,
+        Err(sentence) => {
+            eprintln!("holosmith-broker: the session helper could not be staged: {sentence}");
+            return ExitCode::from(1);
+        }
+    };
     let product = match resolve(product_binary, "--product-binary") {
         Ok(path) => path,
         Err(sentence) => {
@@ -137,7 +144,7 @@ fn main() -> ExitCode {
         }
     };
     let docker_host = config.docker_host.clone();
-    let settings = Settings::new(config, helper).with_product_binary(product);
+    let settings = Settings::new(config, staged_helper).with_product_binary(product);
     let broker = Arc::new(Broker::new(
         settings,
         Arc::new(HostDocker::new(docker_host)),
