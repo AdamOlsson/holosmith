@@ -41,6 +41,7 @@ import {
   THINKING_OPTIONS,
   autoResumeOnEnter,
   apiPath,
+  canStartSession,
   ciWarning,
   cloneHint,
   conflictLine,
@@ -510,23 +511,25 @@ function patchRowState(row: HTMLLIElement, status: SessionState): void {
 // ---- the sessions screen -----------------------------------------------------------------------
 
 // What a screen hangs on to: the list it appends a created row to and the one place a sentence about the machine's own
-// answer can be drawn (`say`).
+// answer can be drawn (`say`), plus the refresh that re-evaluates its primary button.
 type SessionsScreen = {
   element: HTMLElement;
   list: HTMLUListElement;
   addRow: (session: Session) => void;
   say: (text: string) => void;
+  refresh: () => void;
 };
 
 // The screen: the app bar, the eyebrow, the list, and the bar pinned to the bottom.
 //
-// `$projects` is read at the moment the sheet opens rather than when the screen is drawn: a create's own answer adds a
-// row, and the next sheet should offer the project that row named. `left` is the screen's own latch, asked here rather
-// than passed as a value because it changes once, after this screen was drawn.
+// `$projects` is read when the button state is re-evaluated — at the known refresh points, and when the sheet opens:
+// a create's own answer adds a row, and the next sheet should offer the project that row named. `left` is the
+// screen's own latch, asked here rather than passed as a value because it changes once, after this screen was drawn.
 //
 // `$projectAdded` is the New project sheet's answer reaching that same list: a project created here has no sessions yet,
 // so nothing on screen names it and the read `$projects` makes was taken before it existed — the name has to be handed
-// back, or the create that made it cannot be used until the page is reloaded.
+// back, or the create that made it cannot be used until the page is reloaded. The screen re-evaluates its `New session`
+// button after handing the name back.
 function sessionsScreen(
   health: Health,
   own: SessionList,
@@ -557,7 +560,10 @@ function sessionsScreen(
   newProject.type = "button";
   newProject.append(glyphOf(FOLDER_PLUS, 16, 14), make("span", "", "New project"));
   newProject.addEventListener("click", () => {
-    openProjectSheet($projectAdded);
+    openProjectSheet((name) => {
+      $projectAdded(name);
+      refresh();
+    });
   });
   const addMcp = make("button", "button button-quiet");
   addMcp.type = "button";
@@ -567,11 +573,19 @@ function sessionsScreen(
   const start = make("button", "button button-primary");
   start.type = "button";
   start.append(glyphOf(PLAY, 14, 16), make("span", "", "New session"));
+  const refresh = (): void => {
+    start.disabled = !canStartSession($projects());
+  };
   start.addEventListener("click", () => {
-    openCreateSheet(own, $projects(), (session) => {
+    const projects = $projects();
+    if (!canStartSession(projects)) {
+      return;
+    }
+    openCreateSheet(own, projects, (session) => {
       addRow(session);
     });
   });
+  refresh();
   bar.append(actions, start);
   screen.append(bar);
 
@@ -591,7 +605,7 @@ function sessionsScreen(
     list.prepend(sessionRow(session, health.machine_name));
   };
 
-  return { element: screen, list, addRow, say };
+  return { element: screen, list, addRow, say, refresh };
 }
 
 // The machine bar's other action, MCP, is scaffolding this build has no route behind: MCP is one machine-level key and
@@ -681,6 +695,11 @@ function openCreateSheet(
   button.type = "submit";
   button.append(glyphOf(PLAY, 14, 16), make("span", "", "Start session"));
 
+  // The sheet's startability is the same `canStartSession` rule the sessions screen's button obeys, plus a selected
+  // project: with no project options nothing can be posted.
+  const startable = (): boolean => canStartSession(projects) && project.value !== "";
+  button.disabled = !startable();
+
   form.append(
     make("h2", "sheet-title", NEW_SESSION_TITLE),
     field("Project", project),
@@ -704,6 +723,9 @@ function openCreateSheet(
   };
 
   const submit = async (key: string): Promise<void> => {
+    if (!startable()) {
+      return;
+    }
     button.disabled = true;
     error.hidden = true;
     const chosen = form.querySelector<HTMLInputElement>('input[name="thinking"]:checked');
@@ -735,13 +757,13 @@ function openCreateSheet(
     } catch (failure) {
       fail("unreachable", String(failure));
     } finally {
-      button.disabled = false;
+      button.disabled = !startable();
     }
   };
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (button.disabled) {
+    if (button.disabled || !startable()) {
       return;
     }
     if (pendingKey === null) {
@@ -2539,10 +2561,12 @@ async function home(health: Health, own: Answer<SessionList>): Promise<void> {
   for (const session of own.value.sessions) {
     screen.list.append(sessionRow(session, health.machine_name));
   }
+  screen.refresh();
 
   // The projects this machine has, as its own route names them: the sheet's `<select>` is drawn from this list, and a
   // project with no session — the one an operator has just added — is only in front of them because of it. A machine
-  // that cannot answer still offers the projects its rows name, and the notice says why the rest are missing.
+  // that cannot answer still offers the projects its rows name, and the notice says why the rest are missing. The
+  // `New session` button is re-evaluated once this read settles.
   const listing = await getJson<ProjectList>(apiPath("projects"));
   if (left) {
     return;
@@ -2554,6 +2578,7 @@ async function home(health: Health, own: Answer<SessionList>): Promise<void> {
       `the project list could not be read, so the sheet offers only the projects the sessions name: ${listing.message}`,
     );
   }
+  screen.refresh();
 }
 
 // ---- the address, and the one press that changes it --------------------------------------------

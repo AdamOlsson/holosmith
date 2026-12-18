@@ -884,13 +884,15 @@ export function projectNameRefusal(name: string): string | null {
 // for that pair, so a catalog and a route to fetch one are not in this build.
 export const MODELS: readonly string[] = ["deepseek-v4.1-flash"];
 
-// The projects the form offers: the ones the machine's project list names, in the order it answered them, then the
-// projects the list's rows name, and `holosmith` alone on a machine with no projects and no sessions yet.
+// The projects the form offers: the unique non-empty names the input names, in the order it answered them.
 //
 // Two sources and one list, because the machine's own answer is what makes a project with no sessions selectable at
 // all — `GET /api/projects` — while the rows are what a machine that could not be asked still shows. A name in both is
 // one option, in the order the project list put it. A select of names in front of the operator is a list with no way to
 // be wrong, and a name the create refuses is one the operator has not got in front of them anyway.
+//
+// An empty input is empty (`[]`): no project exists unless the machine lists it or a session row names it, so there is
+// no synthetic option.
 export function projectOptions(projects: readonly string[]): string[] {
   const unique: string[] = [];
   for (const project of projects) {
@@ -898,7 +900,14 @@ export function projectOptions(projects: readonly string[]): string[] {
       unique.push(project);
     }
   }
-  return unique.length === 0 ? ["holosmith"] : unique;
+  return unique;
+}
+
+// Whether a session can be started from the projects a screen knows. One rule for both presses — the sessions
+// screen's `New session` and the new-session sheet's `Start session` — because a create with no project option would
+// post an empty project. `projectOptions` is the rule: no options, no start.
+export function canStartSession(projects: readonly string[]): boolean {
+  return projectOptions(projects).length > 0;
 }
 
 // A session page whose machine went away **while the page was open**. The read that drew the screen

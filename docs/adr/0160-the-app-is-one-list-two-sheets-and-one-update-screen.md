@@ -94,6 +94,14 @@ access` is a checkbox and the sentence that says what no tick means. **The machi
 drawn only when there is more than one machine**: a create names its machine in the path (ADR-0074), so a form with no
 picker could only ever create here, and a hub that reaches one peer would have nowhere to create at all.
 
+**Amended: there is no synthetic project and no fallback.** `Project` offers only the real project names the list
+knows (`projectOptions`); the `holosmith` option above is gone, and no placeholder takes its place. On a machine with
+no projects the bottom bar's `New session` button is disabled, so the sheet cannot be opened; the sheet's `Start
+session` is disabled and its submit guarded as a defence, because a disabled button is the gate and the guard is the
+second lock. No explanatory text is added: the disabled button is the whole of it. What this point got right and
+keeps: a project list of its own is a route this build does not have, and a name the create refuses is one the
+operator has not got in front of them anyway.
+
 **The delete sheet is the design's two buttons and one sentence, and the force path is gone from the app.** A delete
 refused with `409 unsaved_work` keeps the session and its own sentence is drawn in the sheet; `UNSAVED_WORK_NOTICE`,
 `FORCED_DELETE_LABEL` and the second request left with them. The API's `?force=true` is unchanged — the CLI still has

@@ -186,7 +186,7 @@ _Avoid_: Keys config, credentials file
 ### Sessions and turns
 
 **Project**:
-A git repository on a server that sessions are created against: a directory directly inside the **Projects root**, addressed by its own name. `holosmith project add <url>` clones one there under the name the URL's last segment gives (less a trailing `/` and `.git`), which is the string a create asks for, and `holosmith project list` prints the ones that are there. A project carries its **Project file**, and the app's New-project sheet makes one with `POST /api/projects`. Its machine names are `projects::name_from_url`, `projects::name_is_valid`, `worktree::projects` (the names both the command and `GET /api/projects` answer) and the command `commands::project`.
+A git repository on a server that sessions are created against: a directory directly inside the **Projects root**, addressed by its own name. A project exists only as a directory under the **Projects root**, never as a synthetic picker default. `holosmith project add <url>` clones one there under the name the URL's last segment gives (less a trailing `/` and `.git`), which is the string a create asks for, and `holosmith project list` prints the ones that are there. A project carries its **Project file**, and the app's New-project sheet makes one with `POST /api/projects`. Its machine names are `projects::name_from_url`, `projects::name_is_valid`, `worktree::projects` (the names both the command and `GET /api/projects` answer) and the command `commands::project`.
 _Avoid_: Repo, workspace
 
 **Session**:

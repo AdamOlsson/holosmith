@@ -44,6 +44,7 @@ import {
   THINKING_OPTIONS,
   apiPath,
   autoResumeOnEnter,
+  canStartSession,
   ciWarning,
   conflictLine,
   countsLine,
@@ -717,12 +718,32 @@ test("the reserved worktree directory is not a project name", () => {
   assert.equal(projectNameRefusal("worktrees"), null, "only the dotted name is reserved");
 });
 
-test("a project list is the names the list knows, and one name when it knows none", () => {
-  assert.deepEqual(projectOptions([]), ["holosmith"]);
+test("a project list is the unique non-empty names it knows, and none when it knows none", () => {
+  // An empty input is empty: no synthetic `holosmith` option.
+  assert.deepEqual(projectOptions([]), []);
+  assert.deepEqual(projectOptions(["", ""]), []);
   assert.deepEqual(projectOptions(["hs-b", "hs-a"]), ["hs-b", "hs-a"]);
   // One name per project, in the order the machine answered them: two sessions in one project are one option.
   assert.deepEqual(projectOptions(["hs-a", "hs-b", "hs-a"]), ["hs-a", "hs-b"]);
-  assert.deepEqual(projectOptions(["", "hs-a"]), ["hs-a"]);
+  assert.deepEqual(projectOptions(["", "hs-a", "", "hs-a"]), ["hs-a"]);
+});
+
+// The pure rule both buttons in `main.ts` call — the sessions screen's `New session` and the new-session sheet's
+// `Start session` — so a create with no project option never posts an empty project. This is the rule's own cases; no
+// browser or DOM measurement is claimed.
+test("a session can start only when at least one project option exists", () => {
+  assert.equal(canStartSession([]), false);
+  assert.equal(canStartSession(["", ""]), false);
+  assert.equal(canStartSession(["hs-a"]), true);
+  assert.equal(canStartSession(["", "hs-a"]), true);
+  assert.equal(canStartSession(["hs-a", "hs-a"]), true);
+  for (const input of [[], [""], ["", ""], ["hs-a"], ["", "hs-a"], ["hs-a", "hs-a"]]) {
+    assert.equal(
+      canStartSession(input),
+      projectOptions(input).length > 0,
+      JSON.stringify(input),
+    );
+  }
 });
 
 test("the sheet offers three thinking levels and the one model this build knows", () => {
