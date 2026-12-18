@@ -1,5 +1,9 @@
 # The agent image carries the Rust toolchain, unconditionally
 
+> **Amended by ADR-0200.** The generic base image still carries no Docker daemon, but a Sysbox session's
+> project recipe installs Docker Engine and `session-init` starts an inner daemon local to the container; the session
+> still has no host Docker socket or `ssh`. The gate detects an answering inner daemon and runs the full gate.
+
 A session's container is Debian bookworm with node, git, openssl, CA certificates and whatever
 `agent_toolchains` names — `python3` and `ripgrep` on a fresh machine. It had **no Rust toolchain and no C
 compiler**, and Debian's own `rustc` is 1.63 against this tree's `edition = "2024"` and

@@ -1,0 +1,28 @@
+# The fixed hosts an inner Docker daemon may fetch pinned inputs from through `holosmith-proxy pinned`.
+# These are the machine's own allow-list: a project file cannot add to it, and the proxy refuses a destination
+# outside it. Every entry is a bare lowercase DNS name, one per line; comments and blank lines are ignored.
+#
+# Debian and Docker apt mirrors used by the base and project recipes.
+deb.debian.org
+security.debian.org
+download.docker.com
+# Alpine's package mirror, used by Alpine-based recipes.
+cdn.alpinelinux.org
+dl-cdn.alpinelinux.org
+# npm's registry, where the pinned pi and delegation packages are installed.
+registry.npmjs.org
+# musl.cc's pinned cross-toolchain tarballs.
+musl.cc
+# Rust's pinned toolchain components.
+static.rust-lang.org
+# The crates.io index and crate tarballs, pinned by Cargo.lock.
+index.crates.io
+static.crates.io
+# Docker Hub and its auth/layer hosts, for digest-pinned OCI base images.
+registry-1.docker.io
+auth.docker.io
+production.cloudflare.docker.com
+production.cloudfront.docker.com
+# The GitHub Container Registry and its layer host.
+ghcr.io
+pkg-containers.githubusercontent.com

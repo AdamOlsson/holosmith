@@ -1,4 +1,9 @@
+> Amended by ADR-0199: a boot now also starts and prefixes `hs_pinned`, so the gate's proxy set is four.
+
 # A gate boot is another machine, and its names carry the gate's prefix
+
+> **Amended by ADR-0200.** A Sysbox session whose inner daemon answers runs the full gate rather than the daemon-free
+> half; the daemon-free wording remains only for a session with no answering daemon.
 
 Measured on a machine that was serving: after a green `scripts/verify.sh`, `docker ps -a` showed nothing of the run and
 the machine's `serve` was still up and healthy — and its `hs_egress`, `hs_key` and `hs_mcp` were **gone**. `doctor

@@ -1,5 +1,9 @@
 # A session is told how its image is extended
 
+> **Amended by ADR-0200.** The one prompt section now also says a Sysbox session has an inner Docker daemon (no host
+> socket or `ssh`), that `docker info` decides whether full verification runs in the session, and that the recipe
+> installs Docker Engine with no `ENTRYPOINT` and the base's final `USER node`.
+
 A session's agent is told what its container is — `HS_SESSION_ID`, the worktree, the missing daemon, the writable paths
 (ADR-0155 D4) — and nothing about how to change it. So an agent that needs a tool it does not have reaches for
 `apt-get` inside a container with no network, no daemon and no persistence, and the operator never learns that the answer

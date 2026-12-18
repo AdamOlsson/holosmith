@@ -1,97 +1,143 @@
 # Requirements
 
-What a machine needs before it runs sessions, and what a deploy writes. Read this if you are preparing a machine,
-or wondering why one dependency is there. [Back to README](../README.md).
+What a machine needs before it runs sessions, and what the Compose stack writes. Read this if you are preparing a
+machine, or wondering why one dependency is there. [Back to README](../README.md).
 
-What a **server** needs. A hub runs no sessions: it needs systemd and space for its own database, and
-`scripts/deploy.sh` on a machine whose config says `role = "hub"` asks neither Docker nor git question. The file comes
-first: `--role hub` is the half a run installs, the role a machine ends with is that half's union with the config's own,
-and a fresh machine's default is `both` — so `--role hub` on one builds no images and still asks both questions.
+Holosmith's host lifecycle is a Docker Compose deployment of `controller`, `broker` and the four proxy services under
+an operator-installed Sysbox runtime when a project requests it. There is no Holosmith systemd unit.
 
 | Dependency | Why |
 | --- | --- |
-| Linux with systemd (a promotion's job needs **240 or newer**) | `scripts/deploy.sh` enables `holosmith.service` in your user manager, and linger is what starts it at boot; a promotion's job asks for `StandardOutput=truncate:` and `StandardError=truncate:`, which is systemd 240's spelling — a 239 does everything else, sessions included, and a press on one is refused with the version it reports (ADR-0125) |
-| Docker Engine | every session is a container on its own `--internal` network, with three proxies beside it: `hs_egress`, `hs_key` and `hs_mcp` |
-| git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree` |
+| Linux with Docker Engine and the Docker Compose plugin (`docker compose`) | every session is a container on its own `--internal` network, with four fixed proxy Compose services beside it: `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` on the fixed `egress` network. The root `Dockerfile` builds the `controller`, `broker`, `proxy`, `cli` and `workspace` service images; `controller` runs on the host network and binds `127.0.0.1:8080` (or `control_listen`) with no Docker socket, and `broker` is the only service that holds `/var/run/docker.sock` |
+| Sysbox CE installed by the operator (`sysbox-runc`, `sysbox-fs`, `sysbox-mgr`) and registered as Docker runtime `sysbox-runc` | sessions whose project requests `runtime = "sysbox"` run in Sysbox containers with an inner Docker daemon local to the container (no host socket or `ssh`); plain `runc` sessions run in ordinary containers. Holosmith never installs or escalates Sysbox, and `doctor --quick` reports a configured mapping that is missing or unavailable as information while `--full` reports it as a failure |
+| git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree`. The `controller`, `cli` and `workspace` images carry git; a host checkout uses its own git for cloning and credentials |
 | a provider key | `opencode-go` (the default), `anthropic`, `openai` and nine more — a name it does not know is refused with the full list |
 | free space | `min_free_gb` (default **20** GB) on the data root: checked before a boot and before a create |
-| openssl | `holosmith proxy key` reads a provider's certificate through it, because the artifact is static and has no TLS stack |
+| openssl | the key and MCP proxies read a provider's or tool's certificate through it, because the artifact is static and has no TLS stack; the proxy, `cli` and `workspace` images carry it |
+
+A project requesting `runtime = "sysbox"` needs the logical mapping `sysbox = "sysbox-runc"` under `[runtimes]` in
+`/var/lib/holosmith/config.toml`; the built-in default writes only the `runc` row, so add `sysbox = "sysbox-runc"`
+after Sysbox is installed (this repository's own `holosmith.toml` requests `sysbox`). A plain `runc` session needs no
+such mapping. The project's recipe must install Docker Engine for the inner daemon (this repository's
+`docker/Dockerfile` does), keep no `ENTRYPOINT`, and leave the base's final `USER node` because the launch passes
+`--user`.
 
 Optional, for reaching the machine from other devices:
 
 | Dependency | Why |
 | --- | --- |
-| Tailscale | the tailnet path: an HTTPS name, phone access from anywhere, machine-to-machine forwarding |
+| Tailscale | the tailnet path: an HTTPS name and phone access from anywhere |
 
-Nothing else is required: no Python or Node runtime, no database server, no reverse proxy for the local path.
+Nothing else is required: no host Rust, Node, musl toolchain, Python or database server, and no reverse proxy for the
+local path. The `workspace` Compose service carries the pinned Rust, Node and musl toolchain plus the operator tools
+for tests and the full gate.
 
-## What a deploy does
+## The Compose stack
 
-`scripts/deploy.sh` is the whole lifecycle, and it is the command to know. It is a **repository script** — run from a
-checkout of this tree, which is what carries it — and it decides one of four **modes** from the machine's bytes rather
-than from a flag: nothing at `current` **installs**, exactly these bytes **repair**, anything else **upgrades**, and
-`--rollback` goes back one release. An install is the first run:
+The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whose targets are `controller`, `broker`,
+`proxy`, `cli` and `workspace`. Compose builds and starts the stack:
 
-- **probes before writing anything**: `doctor --quick --deploy` answers whether this machine could run an install,
-  and a held port or a wrong mode in the tree is a remark rather than a refusal because the run is about to fix it;
-- writes the tree under `~/.local/share/holosmith`, the config at `~/.config/holosmith.toml` and the user unit
-  beside it, and builds the two product images from the embedded recipes — minutes on a fresh machine, a read on any
-  later one;
-- enables `~/.config/systemd/user/holosmith.service` through **your own** systemd manager and starts it;
-- sets `loginctl enable-linger`, so the daemon starts at boot rather than only while you are logged in. On a machine
-  whose polkit refuses that, the run says so, prints `sudo loginctl enable-linger $USER`, and carries on — the
-  machine serves either way;
-- waits for `/api/health`, then prints the control URL and the one next step.
+- `controller` runs the control listener, state, HTTP API and embedded app. It mounts `/var/lib/holosmith`, the
+  read-only config file and the host git credentials, has no Docker socket, and has a healthcheck that probes
+  `/api/health` through its loaded config.
+- `broker` owns the Docker socket, runs as `HOLOSMITH_UID:HOLOSMITH_GID`, has a healthcheck that connects to its Unix
+  socket (`<data_root>/run/broker.sock`) and expects a broker Ping/Pong answer, and mounts `/var/lib/holosmith`, the
+  read-only config file and `/var/run/docker.sock`. Its image carries the main `holosmith` helper binary,
+  `holosmith-broker` and the Docker CLI, and no git.
+- `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` are long-lived Compose services on the fixed `egress`
+  network with fixed container names. They mount only `config.toml` read-only and read it themselves; `key-proxy` and
+  `mcp-proxy` also mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches existing proxies
+  to a session network and never starts or replaces them.
+- `cli` is a profile-gated operator service: it mounts the full `/var/lib/holosmith`, config read-only, git
+  credentials read-only and the Docker socket, and runs on the host network.
+- `workspace` is a profile-gated test/developer service from the same toolchain target, mounting the checkout at its
+  absolute path and the Docker socket on the host network (not `/var/lib/holosmith`); it carries the pinned toolchain
+  and runs tests or the full gate without a host installation.
 
-Re-running changes nothing: a second run of the same tree is a **repair**, three phases that measure the machine and
-write nothing. `--dry-run` prints each phase's plan and writes nothing at all, and the phase lists are in
-`scripts/deploy.sh`'s header. The unit executes `<root>/current/holosmith`, so where the artifact was built or
-downloaded to stops mattering.
+`.env` carries only the operator's numeric ids:
 
-The state is one directory, `~/.local/share/holosmith`, and the config is one file,
-`~/.config/holosmith.toml`. `holosmith config show` prints the resolved config with every default,
-`config validate` checks an edit and `config edit` opens it; `docs/config.md` documents every key. `holosmith key
-list` prints which providers and tools have a key, never the values.
+```bash
+cp .env.example .env
+# fill HOLOSMITH_UID=$(id -u) and HOLOSMITH_GID with the Docker socket's group id
+# (stat -c %g /var/run/docker.sock); broker, cli and workspace open the mounted socket as that user
+```
 
-`min_free_gb` (default 20 GB) is the one value to fit to the machine — `doctor` refuses below it, and a refusing
-`serve` is a unit that restart-loops.
+The fixed layout is `/var/lib/holosmith`: `config.toml` (0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`), `data/` and
+`data/secrets/` (0700), and `projects/`. Compose mounts the root at the same absolute path into `controller`, `broker`
+and `cli` because the broker passes session paths to the host daemon; the four proxies mount only `config.toml`
+read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker
+socket. `config.toml`, `${HOME}/.gitconfig` and the secrets directory are bind mounts whose missing host path fails the
+mount (`create_host_path: false`). Create the directories and config file first, ensure `~/.gitconfig` exists, and
+store the provider key with `docker compose --profile cli build cli` and
+`docker compose --profile cli run --rm cli holosmith key set <provider>` before (or around) `docker compose up -d
+--build`.
+
+The stack starts with:
+
+```bash
+docker compose up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:8080/api/health
+```
+
+`docker compose ps` shows the services, `docker compose logs -f [service...]` follows logs, and `docker compose down`
+removes the stack. Data stays under `/var/lib/holosmith` unless the operator deletes it. Updating is running
+`docker compose up -d --build` from an updated checkout: running sessions are dropped and no drain is performed.
+
+The database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`). A
+missing or empty database creates the schema and records the version in one transaction; a database recording any
+other version refuses before writes with the sentence naming the database path, the recorded version, the schema this
+build uses and the data directory to delete and recreate. Holosmith never automatically deletes mismatched data; the
+operator deletes and recreates `/var/lib/holosmith/data` explicitly and then recreates `data/secrets` and stores the
+keys again.
 
 ## The provider key
 
-`holosmith key set <provider>` reads the key from stdin only, never argv, and writes it to
-`<data>/secrets/keys.toml` with mode 0600. On a terminal it asks for the key and hides it as you type, so Enter
-is what finishes it; `printf '…' | holosmith key set <provider>` reads the same value to EOF, for a script. Run it
-as yourself: the file's owner must be the data root's owner, or
-`doctor`'s `perms` finding fails and the next boot's `ExecStartPre` refuses to start the unit. No restart is needed —
-the key proxy reads the store per request, and the container only ever holds a per-session dummy.
+`docker compose --profile cli run --rm cli holosmith key set <provider>` reads the key from stdin only, never argv, and
+writes it to `/var/lib/holosmith/data/secrets/keys.toml` with mode 0600. On a terminal it asks for the key and hides it
+as you type, so Enter finishes it; for a pipe or a script use:
+
+```bash
+printf '%s' '<key>' | docker compose --profile cli run --rm -T cli holosmith key set <provider>
+```
+
+Run it as the account named by `HOLOSMITH_UID:HOLOSMITH_GID`: the file's owner must be the data root's owner, because
+the services run as that uid:gid and the key and MCP proxies mount the secrets directory read-only as its owner. No
+restart is needed after storing or rotating a key — the proxies read the store per request, and the container only ever
+holds a per-session dummy.
 
 A tool's credential lives in the same file: `holosmith key set <tool-id>` stores one — `linear` is the tool this build
-knows — and `holosmith key revoke <tool-id>` forgets it. The MCP proxy (`hs_mcp`, reached by a session at
-`http://mcp-proxy:8090/<tool>/<endpoint>` with the session's dummy key) spends it, and it is joined to a session's
-network while `[linear] mcp` configures that session — so a session with Internet access off still reads and writes
-Linear, through the one proxy, and reaches no Internet (ADR-0098, ADR-0099, ADR-0157). [Rotating a tool key](keys.md)
+knows — and `holosmith key revoke <tool-id>` forgets it. The MCP proxy (`mcp-proxy`, attached to a session's network
+under the alias `mcp-proxy` when `[linear] mcp` configures it) spends it, so a session with Internet access off still
+reads and writes Linear through that one proxy and reaches no general Internet; a Sysbox inner daemon reaches only its
+fixed pinned sources through `pinned-proxy` (ADR-0098, ADR-0099, ADR-0157, ADR-0199). [Rotating a tool key](keys.md)
 is the runbook for that credential, including the `tool-key` and `linear` lines that say whether the host accepts the
 stored one and whether there is one at all.
 
-## Deploy, and what is not a verb
+## Building and testing
 
-There is no `holosmith install`, `holosmith deploy` or `holosmith upgrade`: the lifecycle is the script, and the
-artifact is the server (ADR-0134). Read the script's own header for the modes, the phase lists, what a run writes and
-its four exit codes; the three flags that matter from a shell are `--dry-run` (a plan, writing nothing), `--root DIR`
-(an install tree you own, which is how the gate and a demo drive the whole thing) and `--ssh user@host` (the same run
-on another machine, carrying the script, its two templates, the smoke script and the artifact).
+The root `Dockerfile` builds the five Compose service images directly from the checkout with the pinned builder images
+and versions in `compose.yaml`'s `x-build-args`, the one tracked pin source; no host Rust or Node installation is
+needed for the stack. The images build the web app and the Rust workspace inside the build, label nothing for role
+images, and do not call `scripts/build.sh`.
 
-A machine whose account can already open the Docker socket and which has no config file needs nothing else. The one
-action that is still yours is `sudo usermod -aG docker $USER`: the preflight fails on a socket it cannot open, so the
-run refuses before it writes anything rather than installing half a machine.
+Tests and the full gate run in the `workspace` service. As for every Compose service, `.env` must carry `HOLOSMITH_UID`
+and `HOLOSMITH_GID` (or both must be exported) because the service runs as that user:
 
-## Building from source
+```bash
+docker compose --profile workspace build workspace
+docker compose --profile workspace run --rm workspace scripts/verify.sh
+```
 
-Rust 1.100+ (edition 2024) on `PATH` — `pins/rust.txt` holds the version, and `scripts/build.sh` refuses a compiler that
-is not it — and Node.js and npm for `web/`. The one musl cross compiler the shipped target needs,
-`x86_64-linux-musl-gcc`, is the tree's rather than the machine's: the script takes it from `PATH` when it is there,
-then from this tree's `toolchains/`, and fetches the tarball `docker/Dockerfile` pins — checked against the recipe's
-SHA-256 before anything is extracted — into `toolchains/` when neither has one (ADR-0120). SQLite is compiled from
-source, so the C toolchain crosses too. `scripts/build.sh` builds the web app first and then the static artifact, which
-lands in `dist/<triple>/holosmith` with its digest beside it; `scripts/verify.sh` is the gate. Put the artifact in a
-directory on your `PATH`; the README's quick start uses `~/.local/bin`. `AGENTS.md` has the repository rules.
+The workspace image carries the pinned Rust, Node and musl toolchain and the operator tools, on the host network with
+the Docker socket. A worker uses `scripts/gate-quick.sh <binary>...` (or `--lib-only` / `--list`) inside the same
+service. The workspace image is the pinned checkout/CI image, not an offline session image; a session's project
+image (`docker/Dockerfile`) is the offline one that vendors the crate set and npm cache. Inside a Sysbox session whose
+inner daemon answers `docker info`, `scripts/verify.sh` runs the full gate in that session; a plain `runc` session has
+no daemon and runs only the daemon-free half. `scripts/build.sh` survives only as a test helper for the workspace image
+and the artifact tests; it is never part of deployment.
+
+The base session image (`holosmith-base:<version>`) and a project image (`hs-<project>:<digest>`) remain lazily built
+by the broker: `holosmith image build --base` pre-warms the base, `holosmith image build <project>` builds a project's
+image, and `holosmith image run <project> -- <cmd>` checks it in the session shape. Each runs in the cli service
+(`docker compose --profile cli run --rm cli holosmith ...`). [AGENTS.md](../AGENTS.md) has the repository rules.

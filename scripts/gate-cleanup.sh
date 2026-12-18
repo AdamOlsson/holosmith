@@ -318,6 +318,7 @@ is_ancestor() {
 allowed_executable() {
   local name="$1"
   [ "$name" = "holosmith" ] && return 0
+  [ "$name" = "holosmith-controller" ] && return 0
   [ "$name" = "node" ] && return 0
   [ "$name" = "python3" ] && return 0
   [ "$name" = "python" ] && return 0
@@ -331,9 +332,9 @@ allowed_executable() {
 # ---- legacy shapes -------------------------------------------------------------
 # Opt-in, printed before anything is signalled, and confirmed. Three shapes, all of them things only this gate
 # makes: (a) an argv naming this repository's `target/verify-<name>-<dead pid>`, which covers every case that puts
-# its scratch under `target/`; (b) a `holosmith serve` booted from a temporary config with a worktree cwd; (c) a
-# push receiver in /tmp with a worktree cwd. (b) is the shape most likely to be somebody's own demo server, so it
-# is reported under its own heading.
+# its scratch under `target/`; (b) a `holosmith-controller` (or historical `holosmith serve`) booted from a temporary
+# config with a worktree cwd; (c) a historical push receiver in /tmp with a worktree cwd. (b) is the shape most likely
+# to be somebody's own demo server, so it is reported under its own heading.
 legacy_shape() {
   local pid="$1" exe arg owner_pid cwd under_root root has_serve i rest previous component
   read_argv "$pid"
@@ -389,6 +390,27 @@ legacy_shape() {
   [ "$under_root" -eq 1 ] || return 0
 
   case "$exe" in
+    holosmith-controller)
+      i=0
+      while [ "$i" -lt "${#ARGV[@]}" ]; do
+        arg="${ARGV[$i]}"
+        case "$arg" in
+          --config=*|--data-dir=*)
+            case "$arg" in
+              *"=/tmp/tmp."*) printf 'b'; return 0 ;;
+            esac
+            ;;
+          --config|--data-dir)
+            i=$((i + 1))
+            arg="${ARGV[$i]:-}"
+            case "$arg" in
+              /tmp/tmp.*) printf 'b'; return 0 ;;
+            esac
+            ;;
+        esac
+        i=$((i + 1))
+      done
+      ;;
     holosmith)
       has_serve=0
       for arg in "${ARGV[@]}"; do
@@ -416,6 +438,8 @@ legacy_shape() {
       done
       ;;
     node)
+      # Historical gate shape (c): a browser push receiver the retired notifications feature used to spawn under
+      # /tmp; kept so a killed run left over from that shape is still found.
       for arg in "${ARGV[@]}"; do
         case "$arg" in
           /tmp/*/push-receiver.mjs) printf 'c'; return 0 ;;
@@ -522,7 +546,7 @@ done
 
 if [ "${#legacy_pids[@]}" -gt 0 ]; then
   if [ "${#legacy_serves[@]}" -gt 0 ]; then
-    say "legacy (b) — a holosmith serve booted from a temporary config:"
+    say "legacy (b) — a holosmith-controller booted from a temporary config:"
     for entry in "${legacy_serves[@]}"; do
       say "  pid ${entry%%|*} cwd $(printf '%s' "${entry#*|}" | cut -d'|' -f1): $(printf '%s' "${entry#*|*|}")"
     done
@@ -534,7 +558,7 @@ if [ "${#legacy_pids[@]}" -gt 0 ]; then
     case "$shape" in
       a) say "legacy (a) — a path under target/ named by a dead pid: $pid ($(proc_label "$pid"))" ;;
       c) say "legacy (c) — a push receiver in a temporary directory: $pid ($(proc_label "$pid"))" ;;
-      b) [ "${#legacy_serves[@]}" -gt 0 ] || say "legacy (b) — a serve from a temporary config: $pid ($(proc_label "$pid"))" ;;
+      b) [ "${#legacy_serves[@]}" -gt 0 ] || say "legacy (b) — a controller from a temporary config: $pid ($(proc_label "$pid"))" ;;
     esac
   done
   if [ "$dry_run" -eq 0 ]; then

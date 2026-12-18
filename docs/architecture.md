@@ -1,34 +1,52 @@
 # Architecture
 
-Read this before trusting the machine with a repository: the roles, the state machine, and where isolation actually
-comes from. [Back to README](../README.md).
+Read this before trusting the machine with a repository: the Compose stack, the state machine, and where isolation
+actually comes from. [Back to README](../README.md).
 
 ```text
                     phone / browser
                           │  HTTPS (Tailscale) or plain HTTP on the LAN
                           ▼
-                 ┌──────────────────┐
-                 │  control listener │  API + embedded PWA
-                 └────────┬─────────┘
-                          │
-        ┌─────────────────┴──────────────────┐
-        │                                    │
-   hub role                             server role
-   registry +                           sessions,
-   forwarding                           events, SQLite
-                          │
-                    provisioner ──► Docker container (pi) on an internal network
-                          │              │
-                    git worktree         ├─ key proxy  (provider key never enters)
-                    agent/<id>           ├─ MCP proxy  (tool key never enters, joined while [linear] mcp configures one)
-                                         └─ egress proxy (allow-listed HTTPS)
+                 ┌────────────────────────────┐
+                 │ controller (control listener) │  API + embedded PWA
+                 └──────────────┬─────────────┘
+                                │ Unix socket <data_root>/run/broker.sock
+                          ┌─────▼─────┐
+                          │  broker   │── Docker socket ──► session container s_<id>
+                          └───────────┘                         │
+                                                            agents_<id> (--internal)
+                                                            ├─ key-proxy      (alias key-proxy)
+                                                            ├─ mcp-proxy      (alias mcp-proxy, while [linear] mcp configures)
+                                                            ├─ pinned-proxy   (alias pinned-proxy, always)
+                                                            └─ egress-proxy   (alias egress-proxy, when Internet access is on)
+
+fixed Compose proxy services on the non-internal egress network:
+  egress-proxy · key-proxy · mcp-proxy · pinned-proxy
+profile-gated services: cli (operator CLI) · workspace (tests and full gate)
 ```
 
-**One binary, three roles.** Holosmith is one static binary, and the same binary is a server (runs sessions), a hub
-(forwards to several servers, so one page drives several machines), or both. SQLite is bundled and the web app is
-built in. `serve` reads `role` from the config: `hub`, `server`, or `both`. A hub has no Docker and no sessions; it
-serves the app, the host registry, and forwards the session API. A server runs sessions and owns the session API.
-Every role answers the same paths.
+**The broker is the only Docker seam.** The controller talks to `holosmith-broker` over a Unix socket with semantic
+requests (session image, network, session container, companions, attach stream, container lifecycle) and never holds
+the Docker socket or runs `docker`; the broker validates policy, composes containers and owns the host Docker adapter.
+The controller still owns rows, events, git worktrees and recorded terminal chunks, and attaches each session's stdio
+through the broker's stream (ADR-0191, ADR-0194).
+
+**One Compose stack.** `compose.yaml` describes one single-machine stack: `controller`, `broker`, the four proxy
+services, and the profile-gated `cli` and `workspace` services. Service names, container names, the proxies' fixed
+names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) and the `egress` network name are fixed by the
+deployment rather than composed from config prefixes. The root `Dockerfile` builds each service image in its own
+target (`controller`, `broker`, `proxy`, `cli`, `workspace`), and local images use fixed `:local` tags. The pinned
+builder images and build inputs live in `compose.yaml`'s top-level `x-build-args`; the Dockerfiles declare `ARG`
+names and repeat no pinned value. The controller and broker expose `--healthcheck` modes used by Compose
+healthchecks; the four proxies rely on `restart: unless-stopped`.
+
+**The repository root is fixed layout.** `/var/lib/holosmith` holds `config.toml`, `data/` and `projects/`; Compose
+mounts that same absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the
+host Docker daemon, while the four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and
+`mcp-proxy`) and `workspace` mounts the checkout and the Docker socket. `.env` carries only `HOLOSMITH_UID` and
+`HOLOSMITH_GID`. The operator runs the CLI through the profile-gated `cli` service (`docker compose --profile cli run
+--rm cli holosmith ...`); stack state, logs and teardown are Compose commands (`ps`, `logs`, `down`). There is no
+hub, multi-machine forwarding, host registry, `role` key, deploy script, release tree or browser updater (ADR-0201).
 
 **Sessions are a state machine.** A create answers `202` and the provisioner walks `starting → idle` (or `error`),
 creating the network, worktree, container and agent. Resume, delete, idle-stop, drain, disk cap and expiry all apply
@@ -41,45 +59,63 @@ stream, recorded per session (`terminal_chunks`) and replayed into a pane; the e
 `session.status` per transition and an `error` per policy — written by one writer that batches into SQLite (`WAL`,
 `synchronous=FULL`) and broadcasts after commit, and read by clients as a replayable SSE stream (ADR-0140, ADR-0147).
 
-**Work happens on the host.** Each session has a git worktree and an `agent/<id>` branch. The server reads changes,
-computes diffs, merges into a target branch, and optionally pushes; the container only edits files. The `.git` mount
-is hardened read-only for hooks and config. Merges and pushes run on the host as you, with your own git credentials,
-so a project must be one you can push from.
+**The database is created from one schema.** `crates/holosmith-controller/schema.sql` holds the current tables only:
+`schema_version`, `sessions`, `events` and `terminal_chunks`. `SCHEMA_VERSION = 11` is reported by `version` and
+recorded on creation. Opening a missing or empty database creates the schema and records the version in one
+transaction; opening a database recording another version refuses before writes with the sentence naming the database
+path, the recorded version, the schema this build uses and the data directory to delete and recreate. Holosmith never
+automatically deletes a mismatched database. There is no migration framework and there are no migration files
+(ADR-0202).
 
-**Isolation is topology.** A session gets an `--internal` network. The only routes out are the key proxy (provider
-calls, with a per-session dummy key — always joined, because a model call works either way), the MCP proxy (a tool's
-stored key, for the hosts `key::TOOLS` names — joined while `[linear] mcp` configures the session, so a network-off
-session reads and writes Linear and reaches nothing else) and, when Internet access is enabled, the egress proxy
-(CONNECT/443, allow-list). The checkbox is the egress proxy's alone (ADR-0046, ADR-0157).
+**Work happens on the host.** Each session has a git worktree and an `agent/<id>` branch. The controller reads
+changes, computes diffs, merges into a target branch, and optionally pushes; the container only edits files. The
+`.git` mount is hardened read-only for hooks and config. Merges and pushes run on the host as the operator, with the
+operator's git credentials, so a project must be one you can push from.
 
-**A session's image is where its toolchain comes from.** A session's network is an `--internal` one whose only routes are
-the proxies above, so a compiler, a linker or a package manager is either in the image or nowhere: an image build is the
-step with internet, and what a session can build with is what that build installed and cached. An allow-list entry or the
-Internet-access toggle changes which hosts a session reaches, never what it compiles with ([egress](egress.md)). The
-image a session's container runs is **its project's**: `hs-<project>:<digest>` when the project carries a recipe at the
-path its own `holosmith.toml` names (`docker/Dockerfile` by default), and `base_image` when it does not — the generic
-`holosmith-base:<version>` by default, which carries pi, the delegation extension (`pi-subagents`), git, node and
-certificates and no compiler. That file is the project's, committed with it and read from the project's checkout, so
-moving the recipe is one edit in one repository ([project-file](project-file.md), ADR-0189). So a project that needs a toolchain gets it in
-its own recipe, which its sessions' image is built from — on the first session that needs it, the base image first and
-the project's tag after, one build at a time per machine, with the whole log under `<data>/images` and
-`holosmith image build` for a machine that would rather build it before somebody's first turn
-([configuration](config.md), ADR-0123, ADR-0124).
+**Isolation is topology.** A session gets an `--internal` network (`agents_<id>`). The only routes out are the fixed
+proxy services attached by the broker: the key proxy (provider calls, with a per-session dummy key — always attached,
+because a model call works either way), the pinned-source proxy (the fixed pinned hosts an inner Docker daemon may
+reach — always attached), the MCP proxy (a tool's stored key, for the hosts `key::TOOLS` names — attached while
+`[linear] mcp` configures the session, so a network-off session reads and writes Linear and reaches nothing else),
+and, when Internet access is enabled, the egress proxy (CONNECT/443, allow-list). The checkbox is the egress proxy's
+alone (ADR-0046, ADR-0157, ADR-0199). The key and MCP proxies mount the secrets directory read-only as its owner;
+provider and tool keys never enter a session's environment or mount.
 
-**Release and self-development.** The binary embeds the web app, migrations and the Docker build recipes. A release
-artifact is built by the tree's own `scripts/build.sh`, which leaves `dist/<triple>/holosmith` and its digest beside it;
-`scripts/smoke.sh` proves a candidate against the real daemon — a session whose container runs the helper with a
-fake pi on its terminal — and the machine's lifecycle is
-**`scripts/deploy.sh`**, a repository script rather than a verb — the binary is the server (ADR-0134). One run decides
-its mode from bytes and walks that mode's phases: an **upgrade** is the candidate's gate (`--with-gate`), smoke, the
-image builds, a drain, the release directory, the switch, a restart and a twenty-second poll, then the prune; a
-**rollback** walks the release tree one step back. Migrations are expand/contract, so switching back is safe. A
-promotion can also be pressed from the app: `POST /api/update` starts the candidate tree's own script in a transient
-unit, and the tailnet is the authority that presses — [ADR-0110](adr/0110-a-promotion-is-a-pass-of-the-gate-in-a-transient-unit.md).
+**A Sysbox session has its own inner Docker daemon, and still no host socket or `ssh`.** A project whose file requests
+`runtime = "sysbox"` runs in a Sysbox system container on a host whose daemon offers `sysbox-runc`; its recipe installs
+Docker Engine (this repository's `docker/Dockerfile` does) and the session's `session-init` starts an inner `dockerd`
+local to the container's `/var/run/docker.sock`, with its storage under `<data>/sessions/<id>/docker`. The outer
+container keeps `--cap-drop ALL`, `no-new-privileges`, the three limits and no host Docker socket or SSH material; the
+agent still runs as the host worktree uid through the `docker` shim. The inner daemon reaches pinned package and
+toolchain sources only through the fixed `pinned-proxy` Compose service. When `docker info` answers there, the session
+runs the full `scripts/verify.sh` — daemon, network and image cases included; a plain `runc` session has no daemon and
+only the daemon-free half. The `workspace` Compose service, `docker compose --profile workspace run --rm workspace
+scripts/verify.sh`, is the checkout/CI spelling with the pinned toolchain ([config](config.md), [gate](gate.md),
+ADR-0195, ADR-0199, ADR-0200).
+
+**A session's image is where its toolchain comes from.** A session's network is an `--internal` one whose only routes
+are the proxies above, so a compiler, a linker or a package manager is either in the image or nowhere: an image build
+is the step with internet, and what a session can build with is what that build installed and cached. An allow-list
+entry or the Internet-access toggle changes which hosts a session reaches, never what it compiles with
+([egress](egress.md)). The image a session's container runs is **its project's**: `hs-<project>:<digest>` when the
+project carries a recipe at the path its own `holosmith.toml` names (`docker/Dockerfile` by default), and `base_image`
+when it does not — the generic `holosmith-base:<version>` by default, which carries pi, the delegation extension
+(`pi-subagents`), git, node and certificates and no compiler. The base image and project images remain lazily built by
+the broker: the base first, the project's tag after, one build at a time per machine, with the whole log under
+`<data>/images` and the failure's tail on the row; `holosmith image build` prewarms them from the cli service
+([project-file](project-file.md), ADR-0123, ADR-0124, ADR-0189).
+
+**The Compose lifecycle is the machine's lifecycle.** Updating is `docker compose up -d --build` from an updated
+checkout: Compose rebuilds and replaces the services, running sessions are dropped and no drain is performed. Data
+stays under `/var/lib/holosmith` until the operator deletes it; a schema mismatch is refused and requires the operator
+to delete and recreate the data directory explicitly. There is no release tree, `current` symlink, promotion,
+rollback or remote deploy path.
 
 **A project is a repository directly inside `projects_root`** with a real `.git` directory; submodules and
 `extensions.worktreeConfig` are refused with `422 git_not_directory`, because those are the shapes that cannot be
 mounted safely. Worktrees are made under `<projects_root>/.worktrees/<id>`. The new-session form asks for the
 project's directory name, the model and thinking level, and whether the session gets Internet access. Holosmith
 publishes no route to a port a session's own process listens on: the control listener is the whole of its surface
-(ADR-0151), and an agent's dev server is reachable only the way it would be without Holosmith.
+(ADR-0151), and an agent's dev server is reachable only the way it would be without Holosmith. The web app has two
+screens — the sessions list at `/` and one session's terminal at `/sessions/<id>` — with no update screen and no
+machines view.

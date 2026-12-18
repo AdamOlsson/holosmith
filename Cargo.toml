@@ -1,12 +1,20 @@
 [workspace]
-members = ["crates/holosmith"]
+members = [
+    "crates/holosmith-core",
+    "crates/holosmith-controller",
+    "crates/holosmith-broker",
+    "crates/holosmith-proxy",
+    "crates/holosmith-session",
+    "crates/holosmith-cli",
+]
 resolver = "3"
 
 [workspace.package]
 # A placeholder, and deliberately not the version. `VERSION` at the repository root is the one copy of that, and
-# `build.rs` reads it into `holosmith::VERSION`. Cargo's manifest needs a version of its own; a real one here would
-# be a second answer to the same question, and because it lands in `Cargo.lock` it would move the lock's digest on
-# every bump — which is what `scripts/check-crate-set.sh` compares against the crate set this project's image vendors.
+# `crates/holosmith-core/build.rs` reads it into `holosmith_core::VERSION`.
+# Cargo's manifest needs a version of its own; a real one here would be a second answer to the same question, and
+# because it lands in `Cargo.lock` it would move the lock's digest on every bump — which is what
+# `scripts/check-crate-set.sh` compares against the crate set this project's image vendors.
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.100"

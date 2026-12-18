@@ -1,5 +1,8 @@
 # A selected run is a smaller run, and its line says so
 
+> **Amended by ADR-0200.** A Sysbox session with an answering inner daemon takes the full-gate selected shape
+> (`verify: <n> assertions over <k> of <m> cases, ok`); only a daemon-free session keeps the sentence without `ok`.
+
 `scripts/verify.sh` was every phase and every case or nothing: it took `--keep` and `--no-build` and nothing that
 selects. So the cheapest way to learn whether a repair worked was the whole gate — 1149 s on this host, about nineteen
 minutes — and a refused promotion cost that twice: once to learn the name of one assertion from a log of fourteen

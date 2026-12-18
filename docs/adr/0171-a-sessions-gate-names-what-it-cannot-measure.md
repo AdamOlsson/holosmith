@@ -1,5 +1,9 @@
 # A session's gate names what it cannot measure
 
+> **Amended by ADR-0200.** The mode is `HS_SESSION_ID` plus whether a Docker daemon answers: a Sysbox session's inner
+> daemon answers, so it runs the 20 daemon-tier cases and ends with the full-gate line; only a daemon-free session
+> withholds `ok` and prints the sentence below. A host's line is unchanged.
+
 > **Amended by ADR-0188**, which moved six of the cases D3 collects from `daemon` to `sandbox`: the counts here were
 > 26 when this ADR was written and are 20 in the tree. D3's table is where the rows lost them; ADR-0188 D2 says what
 > each sandbox arm measures instead.

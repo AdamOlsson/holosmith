@@ -12,11 +12,10 @@
 #
 # **The base arrives as a build argument, and the rust stage beside it.** A `FROM` cannot read a file, so a recipe that
 # wanted the base's tag or the rust base's digest from one would be a recipe holding a second copy of a value this
-# binary already knows — which is the drift `pins/rust.txt` exists to prevent (ADR-0118, ADR-0126). The two arguments
+# binary already knows — which is the drift compose.yaml's x-build-args pin removes (ADR-0118, ADR-0126). The two arguments
 # are declared in the one scope a `FROM` can read, above the first `FROM`, and `projectimage::Build` is what fills
 # them: `HOLOSMITH_BASE_IMAGE` from the base tag the project was resolved against, and `HOLOSMITH_RUST_IMAGE` from the
-# pin. The default below exists only so a bare `docker build .` fails at a resolvable `FROM` rather than at BuildKit's
-# invalid-default warning; every build Holosmith runs passes the value.
+# pin. Both are supplied by `projectimage::declared_arguments`; every build Holosmith runs passes the values.
 #
 # **`HOLOSMITH_RUST_IMAGE` is the instruction immediately before the first `FROM`.** Docker resolves an argument's
 # global scope from the lines above the first `FROM`, and Rust is the stage whose base the argument is: it is a **stage**
@@ -57,11 +56,11 @@
 # session cannot finish a release build without it. `build-essential` is the `cc` the `cc` crate needs for bundled
 # SQLite, and `readelf` arrives with it. `curl` is what fetches the pinned musl.cc tarball below, at image-build time.
 #
-# **`python3` and `ripgrep` are here because `scripts/verify.sh` asks for them.** `scripts/verify-in-container.sh` runs
-# this image as the gate's own machine, and the gate asks `command -v python3` before every case that speaks a socket or
-# reads a database by hand — each of those guards turns its measurement into a `SKIP` when the program is missing, and
-# a `SKIP` measures nothing. So the package is part of this recipe, and a gate run in an image without it is a gate
-# that quietly ran fewer cases. `ripgrep` has no reader here and moves with it rather than being separated.
+# **`python3` and `ripgrep` are here because the workspace and gate ask for them.** The gate asks `command -v python3`
+# before every case that speaks a socket or reads a database by hand — each of those guards turns its measurement into
+# a `SKIP` when the program is missing, and a `SKIP` measures nothing. So the package is part of this recipe, and a
+# gate run in an image without it is a gate that quietly ran fewer cases. `ripgrep` has no reader here and moves with
+# it rather than being separated.
 #
 # The image's own user is the base's `node` (ADR-0035). A session's container is started with `--user` over it, so this
 # is the spelling a plain `docker run` of this image gets, and the invariant it belongs to is that a session's files
@@ -111,8 +110,48 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # The programs the header names, and each one a fact some code already relies on.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates curl file git openssl procps \
-      python3 ripgrep \
+      python3 ripgrep util-linux \
  && rm -rf /var/lib/apt/lists/*
+
+# Docker Engine, CLI, containerd, buildx and compose from Docker's own Debian apt repository, pinned to exact
+# versions supplied from compose.yaml's x-build-args: the distribution's older package has no compose plugin and a
+# different API surface. The engine is the inner daemon a Sysbox session starts; the CLI is what the agent runs
+# through the shim below.
+ARG HOLOSMITH_DOCKER_CE_VERSION
+ARG HOLOSMITH_DOCKER_CLI_VERSION
+ARG HOLOSMITH_CONTAINERD_VERSION
+ARG HOLOSMITH_DOCKER_BUILDX_VERSION
+ARG HOLOSMITH_DOCKER_COMPOSE_VERSION
+RUN install -m 0755 -d /etc/apt/keyrings \
+ && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+ && chmod a+r /etc/apt/keyrings/docker.asc \
+ && printf '%s\n' \
+      'Types: deb' \
+      'URIs: https://download.docker.com/linux/debian' \
+      'Suites: bookworm' \
+      'Components: stable' \
+      'Signed-By: /etc/apt/keyrings/docker.asc' \
+      > /etc/apt/sources.list.d/docker.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends iptables iproute2 \
+      "docker-ce=${HOLOSMITH_DOCKER_CE_VERSION}" \
+      "docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}" \
+      "containerd.io=${HOLOSMITH_CONTAINERD_VERSION}" \
+      "docker-buildx-plugin=${HOLOSMITH_DOCKER_BUILDX_VERSION}" \
+      "docker-compose-plugin=${HOLOSMITH_DOCKER_COMPOSE_VERSION}" \
+ && rm -rf /var/lib/apt/lists/*
+
+# The Docker CLI shim installed on PATH ahead of `/usr/bin/docker`. It hands every invocation to the mounted session
+# helper, which defaults nested `run`/`create`/`exec` to the host worktree uid; without a session helper (running the
+# image on its own) it is the stock CLI.
+RUN printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ -n "${HOLOSMITH_SESSION_HELPER:-}" ]; then' \
+      '  exec "$HOLOSMITH_SESSION_HELPER" docker-shim "$@"' \
+      'fi' \
+      'exec /usr/bin/docker "$@"' \
+      > /usr/local/bin/docker \
+ && chmod 0755 /usr/local/bin/docker
 
 # **Load-bearing**: the pinned rust base ships rustup's minimal profile, which is rustc, cargo and the standard
 # library only. Without these two components `cargo fmt` and `cargo clippy` answer `'cargo-fmt' is not installed for
@@ -123,19 +162,20 @@ RUN rustup component add rustfmt clippy
 # the standard library for it here, which is what keeps a later `cargo build --target …` offline apart from its crates.
 RUN rustup target add x86_64-unknown-linux-musl
 
-# The cross toolchain, pinned by the digest of the tarball: musl.cc's downloads are not content-addressed, so the
-# checksum is the pin. `x86_64-linux-musl-gcc` is the linker `.cargo/config.toml` names and the `cc` crate finds for
-# the bundled SQLite — the same URL and the same digest `scripts/build.sh` reads out of this recipe to fetch the same
-# tarball on a host whose `toolchains/` is empty (ADR-0120), because a session and a release build compile the same
-# tree.
+# The cross toolchain, pinned by the digest of the tarball from compose.yaml's x-build-args: musl.cc's downloads are
+# not content-addressed, so the checksum is the pin. `x86_64-linux-musl-gcc` is the linker `.cargo/config.toml` names
+# and the `cc` crate finds for the bundled SQLite — the same URL and digest `scripts/build.sh` reads from compose.yaml
+# to fetch the same tarball on a host whose `toolchains/` is empty (ADR-0120), because a session and a release build
+# compile the same tree.
 #
 # **The tarball is fetched here, at build time, and the artifact cannot carry it.** A recipe of this tree's is built by
 # the daemon and by `scripts/build.sh`, on a machine that reaches musl.cc; the pin is what makes the fetch safe and the
 # flags are what make it survive an outage. `--retry-all-errors` is not a second spelling of `--retry`: `--retry`
 # retries a timeout and an HTTP 5xx and not the refused connection or the name that did not resolve, which is what
 # musl.cc being away looks like from in here. A host that stays away is still a failed build, and the sentence
-# `images::failure` writes for it says the fetch did not answer rather than that the recipe is wrong: `server deploy`
-# exits 4 for it and the gate prints a line that measured nothing (ADR-0111).
+# `images::failure` writes for it says the fetch did not answer rather than that the recipe is wrong (ADR-0111).
+ARG HOLOSMITH_MUSL_TOOLCHAIN_URL
+ARG HOLOSMITH_MUSL_TOOLCHAIN_SHA256
 #
 # **The pin covers what arrives; the certificate covers only who served it.** The digest below is the integrity
 # guarantee — the bytes that land in `/opt` are the bytes that were vetted, whoever answered — and transport
@@ -147,26 +187,35 @@ RUN rustup target add x86_64-unknown-linux-musl
 # swallowing: a silent fallback is the one shape this repository does not do. `/bin/sh` is dash, so the fallback is a
 # `case` on the child's status and nothing bash-shaped.
 RUN if curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o /tmp/musl.tgz \
-      https://musl.cc/x86_64-linux-musl-cross.tgz; then :; else \
+      "${HOLOSMITH_MUSL_TOOLCHAIN_URL}"; then :; else \
       status=$?; \
       case $status in 51|60|77|83) \
         echo "warning: musl.cc's certificate did not verify (curl exit $status): retrying that URL without certificate verification, and the pinned digest decides" >&2 ;; \
       *) exit $status ;; esac; \
       curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --insecure -o /tmp/musl.tgz \
-        https://musl.cc/x86_64-linux-musl-cross.tgz; \
+        "${HOLOSMITH_MUSL_TOOLCHAIN_URL}"; \
     fi \
- && echo "c5d410d9f82a4f24c549fe5d24f988f85b2679b452413a9f7e5f7b956f2fe7ea  /tmp/musl.tgz" | sha256sum -c - \
+ && echo "${HOLOSMITH_MUSL_TOOLCHAIN_SHA256}  /tmp/musl.tgz" | sha256sum -c - \
  && tar -C /opt -xzf /tmp/musl.tgz \
  && rm /tmp/musl.tgz
 
-# The crate set and the web pair, in the context at their real paths. **The two `Cargo.toml` files share a basename**,
-# and `COPY` keeps a source's name when the destination is a directory, so they cannot travel in one instruction: the
-# workspace's becomes the scratch root's `Cargo.toml` and the member's goes to `crates/holosmith/Cargo.toml`, which is
-# the layout `cargo vendor` resolves a workspace from. The `RUN` below reads the scratch root and removes it, so the
-# image keeps the two directories that are the point and nothing else.
+# The crate set and the web pair, in the context at their real paths. The workspace's `Cargo.toml` becomes the scratch
+# root's, and every role crate's source travels under `crates/` in the same layout `cargo vendor` resolves the
+# workspace from. The `RUN` below reads the scratch root and removes it, so the image keeps the two directories that
+# are the point and nothing else.
 COPY Cargo.toml Cargo.lock /tmp/vendor-src/
-COPY crates/holosmith/Cargo.toml /tmp/vendor-src/crates/holosmith/Cargo.toml
-COPY crates/holosmith/src/lib.rs /tmp/vendor-src/crates/holosmith/src/lib.rs
+COPY crates/holosmith-core/Cargo.toml /tmp/vendor-src/crates/holosmith-core/
+COPY crates/holosmith-core/src/lib.rs /tmp/vendor-src/crates/holosmith-core/src/
+COPY crates/holosmith-controller/Cargo.toml /tmp/vendor-src/crates/holosmith-controller/
+COPY crates/holosmith-controller/src/lib.rs crates/holosmith-controller/src/main.rs /tmp/vendor-src/crates/holosmith-controller/src/
+COPY crates/holosmith-proxy/Cargo.toml /tmp/vendor-src/crates/holosmith-proxy/
+COPY crates/holosmith-proxy/src/lib.rs crates/holosmith-proxy/src/main.rs /tmp/vendor-src/crates/holosmith-proxy/src/
+COPY crates/holosmith-session/Cargo.toml /tmp/vendor-src/crates/holosmith-session/
+COPY crates/holosmith-session/src/lib.rs crates/holosmith-session/src/main.rs /tmp/vendor-src/crates/holosmith-session/src/
+COPY crates/holosmith-cli/Cargo.toml /tmp/vendor-src/crates/holosmith-cli/
+COPY crates/holosmith-cli/src/lib.rs crates/holosmith-cli/src/main.rs /tmp/vendor-src/crates/holosmith-cli/src/
+COPY crates/holosmith-broker/Cargo.toml /tmp/vendor-src/crates/holosmith-broker/
+COPY crates/holosmith-broker/src/main.rs /tmp/vendor-src/crates/holosmith-broker/src/
 COPY web/package.json web/package-lock.json /tmp/web/
 
 # `cargo vendor --locked`: the lock's crates and only those, because a vendored crate set that is not the lock's is a

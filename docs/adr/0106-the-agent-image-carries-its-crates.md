@@ -1,5 +1,9 @@
 # The agent image carries its crates, vendored from the lock
 
+> **Amended by ADR-0200.** A plain `runc` session's container still has no Docker daemon; a Sysbox session starts
+> its own inner daemon from the project recipe's Docker Engine, local to the container and with no host socket or
+> `ssh`. Its inner daemon reaches pinned sources through `hs_pinned`.
+
 ADR-0105 gave a session the compiler. It gave it no crates, and a session's container has no network — the only thing
 it can reach is the egress proxy — so the first two commands a session runs in this tree fail. Measured in
 `agent-image:0.1.0`, `--network none`, nothing mounted over `CARGO_HOME`:

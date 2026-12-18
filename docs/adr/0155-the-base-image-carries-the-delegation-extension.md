@@ -1,5 +1,9 @@
 # The base image carries the delegation extension, and its two deadlines are config keys
 
+> **Amended by ADR-0200.** `prompts/session.md` now tells an agent that a Sysbox session has an inner Docker daemon
+> (no host socket or `ssh`), that `docker info` decides whether the full `scripts/verify.sh` can run there, and that
+> the recipe installs Docker Engine with no `ENTRYPOINT` and the base's final `USER node`.
+
 A session could not run this repository's ticket flow. The flow hands the implementation to a child agent, and a
 session's pi had no delegation tool: `pi-subagents` is a package a host installs into its own agent directory
 (`~/.pi/agent/extensions/subagent`), and a session's container has that directory empty. A session also has **no

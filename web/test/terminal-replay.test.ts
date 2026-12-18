@@ -3,7 +3,7 @@
 // It is a dev dependency because the browser half already runs xterm.js, and this is the same VT in node; there is no
 // VT emulator in Rust, and adding one would be a crate-set change and a project-image rebuild.
 //
-// The byte script is written here rather than shared with `crates/holosmith/tests/terminal_replay.rs`: that test's
+// The byte script is written here rather than shared with `crates/holosmith-controller/tests/terminal_replay.rs`: that test's
 // subject is that the server hands a pane the terminal's bytes unchanged and in order, and this one's is what an
 // emulator makes of them. It is deliberately small and legible — a clear, a line, a cursor-home that overwrites the
 // line's start in a colour, and a pen reset — so a failure is about the replay and not about the emulator's breadth.

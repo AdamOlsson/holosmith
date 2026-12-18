@@ -1,6 +1,9 @@
 # Rust build output
 /target/
 
+# Compose operator ids (copy from .env.example)
+/.env
+
 # The cross toolchain scripts/build.sh fetches into the tree when neither PATH nor this directory has one
 /toolchains/
 

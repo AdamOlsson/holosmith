@@ -1,5 +1,9 @@
 # A repair names the tier its command belongs to
 
+> **Amended by ADR-0200.** The wrapper remains the host/CI replay spelling, while a Sysbox session with an answering
+> inner daemon can run `scripts/verify.sh --case <case>` itself. The tier still names what a case needs (a daemon, not
+> a location).
+
 ADR-0175 D1 classifies a refusal by who repairs it, and a **tree fact** is "a session, with the case line and a replay".
 The replay it named is one command, composed by `scripts/deploy.sh`'s `gate_replay`:
 

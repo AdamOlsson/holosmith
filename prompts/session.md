@@ -1,12 +1,23 @@
 # The container this session runs in
 
-<!-- Written to <pi-home>/AGENTS.md on every start by crates/holosmith/src/backend/docker.rs; a session reads that copy, not this file. -->
+<!-- Written to <pi-home>/AGENTS.md on every start by crates/holosmith-controller/src/agent.rs; a session reads that copy, not this file. -->
 
 You are in a Holosmith session's own container. `HS_SESSION_ID` names the session, and everything this session owns is
 named from it: `/work` is this session's own git worktree, checked out on branch `agent/<id>`, and it is the tree you
-edit. There is **no Docker daemon** here and no `ssh`, so nothing in this container can start a container or reach
-another machine, and what you can run is what the image installed when it was built. The writable paths are `/work`,
-`/tmp` and the agent directory `PI_CODING_AGENT_DIR` names; everything else belongs to the image.
+edit. There is **no host Docker socket** here and no `ssh`, so nothing in this container can control the host's daemon
+or reach another machine.
+
+A Sysbox session (`runtime = "sysbox"` in the project's `holosmith.toml`, mapped by the machine's `[runtimes]` as
+`sysbox = "sysbox-runc"`) starts its **own inner Docker daemon**: the socket is local to this container at
+`/var/run/docker.sock`, its data is under `<data_root>/sessions/<id>/docker`, and the `docker` command talks to that
+inner daemon. `docker info` is the check: when it answers, you can build and run containers here and run the project's
+full `scripts/verify.sh` in this session, including the daemon, network and image cases; when it does not answer, the
+container has no daemon and only the checks that need none can run here. The host/checkout spelling of that gate is
+the Compose workspace service, `docker compose --profile workspace run --rm workspace scripts/verify.sh`; it is not
+the spelling for a session.
+
+The writable paths are `/work`, `/tmp` and the agent directory `PI_CODING_AGENT_DIR` names; everything else belongs to
+the image.
 
 ## Adding a tool this image does not have
 
@@ -21,13 +32,21 @@ not name is a file nothing builds. The base image's tag is not yours to know, so
 
     RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
 
-- The build has Internet and the session it produces does not, so installs belong in the recipe.
-- Keep `pi` — a start asserts the pinned version — and set no `USER` or `ENTRYPOINT`: the launch passes `--user`, and the
-  helper is the image's command, so either one in the recipe breaks the start.
+- The image build has Internet — Holosmith builds it on the host's Docker daemon — while the session it produces has
+  **no general Internet access**; a Sysbox session's inner daemon, and the nested builds it runs, reaches only the
+  fixed pinned sources through the machine's pinned-source proxy (the fixed `pinned-proxy` Compose service). Installs
+  therefore belong in the
+  recipe.
+- This repository's own Holosmith recipe (`docker/Dockerfile`) installs Docker Engine, the Docker CLI, containerd,
+  buildx and compose from Docker's pinned Debian repository with the `docker` wrapper; a project whose sessions need
+  nested containers installs Docker Engine in its own recipe the same way.
+- Keep `pi` — a start asserts the pinned version — and set no `USER` or `ENTRYPOINT`: the launch passes `--user`, and
+  the helper is the image's command, so either one in the recipe breaks the start.
 - `COPY` paths are project paths, and a `.dockerignore` at the project root filters that context.
 - The tag covers this file's bytes and the base's tag, not the files it copies: touch the recipe in the same commit as a
   lock-file change.
-- You cannot build or run it here; a recipe that does not build fails the next session, with the build's tail on it.
+- A recipe that does not build fails the next session, with the build's tail on it; the running session keeps the
+  tools it has until a new session starts from the rebuilt image.
 
 Commit it on your branch, and tell the user that it takes effect only after the merge **and only in a new session** —
 this container keeps the tools it has, so the task continues there, not here.

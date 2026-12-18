@@ -4,7 +4,7 @@
 # it belongs to the parent, because relinking every test binary costs about a minute and running them about two and a
 # half: a worker that re-runs `cargo test` two or three times spends its turn in the linker instead of on the change.
 #
-#   scripts/gate-quick.sh --list                 the names it accepts, one per crates/holosmith/tests/*.rs
+#   scripts/gate-quick.sh --list                 the names it accepts, one per crates/*/tests/*.rs
 #   scripts/gate-quick.sh <name> [<name>...]      fmt, clippy, web, lib, then each named binary
 #   scripts/gate-quick.sh --lib-only              fmt, clippy, web and lib only, no integration binary
 #
@@ -15,7 +15,7 @@
 #
 # The toolchain is the gate's own: fmt and clippy under a different rustfmt answer a different question, so a
 # cargo that is not the pinned major.minor line is refused with the sentence that fixes it (AGENTS.md). The line is
-# `pins/rust.txt`'s, derived below, so a rust bump edits the pin and this script not at all.
+# compose.yaml's HOLOSMITH_RUST_IMAGE pin, derived below, so a rust bump edits that pin and this script not at all.
 # GATE_QUICK_ALLOW_TOOLCHAIN=1 runs anyway, and repeats the mismatch in the footer so it cannot be missed.
 #
 # The image's two vendored sets are the image's, not this tree's: under the image's source replacement a crate the
@@ -26,8 +26,8 @@
 # another `web/package-lock.json` with its own sentence — the tree is fine and the image is stale.
 #
 # Exit 0 green, 1 a phase failed (its last line names the phase, and the binary when it was one), 2 misuse: no
-# name, an unknown name, cargo absent or the wrong version, `pins/rust.txt` unreadable or naming no version to
-# compare against, `--lib-only` or `--list` combined with names, 3 the image's crate set or npm cache is a different
+# name, an unknown name, cargo absent or the wrong version, compose.yaml naming no rust pin, `--lib-only` or
+# `--list` combined with names, 3 the image's crate set or npm cache is a different
 # lock's than this tree's: a stale project image, which an image rebuild fixes and no code change does.
 # There is no `--all` and no `--full` on purpose: `cargo test` is that, and a second spelling of the whole suite
 # is the thing this script exists to stop a worker from reaching for.
@@ -70,14 +70,29 @@ while [ $# -gt 0 ]; do
 done
 
 # The names, from the same listing `cargo test` builds from: one `tests/*.rs` is one binary, and a directory
-# under `tests/` (support, fixtures, golden) is not one. `--list`, the unknown-name error and the footer's
-# total all read this one function, so the three can never disagree about how many binaries there are.
+# under `tests/` (support, fixtures, golden) is not one. Every role crate's tests are listed, and a name runs with
+# its own package selected because a virtual workspace has no default package at the root. `--list`, the
+# unknown-name error and the footer's total all read this one function, so the three can never disagree about how
+# many binaries there are.
 test_binaries() {
   local file
-  for file in crates/holosmith/tests/*.rs; do
+  for file in crates/*/tests/*.rs; do
+    [ -f "$file" ] || continue
     file="${file##*/}"
     printf '%s\n' "${file%.rs}"
   done | sort
+}
+
+# The workspace member that owns one test binary: the crate directory the file sits under.
+test_package() {
+  local name="$1" file
+  for file in crates/*/tests/"$name".rs; do
+    [ -f "$file" ] || continue
+    file="${file#crates/}"
+    printf '%s\n' "${file%%/*}"
+    return 0
+  done
+  return 1
 }
 
 known="$(test_binaries)"
@@ -121,23 +136,19 @@ if ! command -v cargo >/dev/null 2>&1; then
   printf '            rather than a missing setup step: rebuild this project image and retry.\n' >&2
   exit 2
 fi
-# The pinned major.minor, from `pins/rust.txt` the way `scripts/build.sh` reads it: the file holds the base's whole
+# The pinned major.minor, from compose.yaml's x-build-args through the shared reader: the pin holds the base's whole
 # reference — tag and digest — so the version is the part before the first `-`, and the major.minor line is that
 # version's first two fields. A literal here would be a second copy of the compiler's minor, and a second copy is what
-# a bump leaves behind: the gate would then refuse the toolchain the pin names, or accept one it does not. Two lines
-# rather than a shared reader because `scripts/gates.sh` is the commands, the predicate and the gate's last line, so a
-# pin reader there would widen that file's charter; the other copy of the derivation is `scripts/verify.sh`'s
-# `case_gate_quick`, a case that exists to agree with this script rather than a script of its own.
-[ -r "$repo_root/pins/rust.txt" ] || {
-  printf 'gate-quick: pins/rust.txt is unreadable, so there is no pinned toolchain to compare against.\n' >&2
+# a bump leaves behind: the gate would then refuse the toolchain the pin names, or accept one it does not.
+rust_reference="$(compose_build_arg "$repo_root" HOLOSMITH_RUST_IMAGE)" || {
+  printf 'gate-quick: compose.yaml x-build-args names no HOLOSMITH_RUST_IMAGE, so there is no pinned toolchain to compare against.\n' >&2
   exit 2
 }
-rust_reference="$(tr -d '[:space:]' <"$repo_root/pins/rust.txt")"
 pinned_rust="${rust_reference%%-*}"
 pinned_minor="${pinned_rust%.*}"
 case "$pinned_minor" in
   '' | *[!0-9.]*)
-    printf 'gate-quick: pins/rust.txt names no rust version to compare the toolchain against: %s\n' \
+    printf 'gate-quick: compose.yaml x-build-args names no rust version to compare the toolchain against: %s\n' \
       "${pinned_minor:-unknown}" >&2
     exit 2
     ;;
@@ -221,8 +232,11 @@ fi
 timeout_s="${GATE_QUICK_TIMEOUT:-600}"
 for name in "${names[@]}"; do
   printf '== %s ==\n' "$name"
+  package="$(test_package "$name")"
+  test_argv=(-p "$package" --test "$name")
+  test_display="cargo test -p $package --test $name"
   rc=0
-  timeout "$timeout_s" cargo test --test "$name" || rc=$?
+  timeout "$timeout_s" cargo test "${test_argv[@]}" || rc=$?
   case "$rc" in
     0) ;;
     124)
@@ -232,17 +246,17 @@ for name in "${names[@]}"; do
       exit 1
       ;;
     *)
-      printf 'gate-quick: %s failed (cargo test --test %s exited %d) - the tree is not proven\n' \
-        "$name" "$name" "$rc" >&2
+      printf 'gate-quick: %s failed (%s exited %d) - the tree is not proven\n' \
+        "$name" "$test_display" "$rc" >&2
       exit 1
       ;;
   esac
   ran=$((ran + 1))
-  printf 'ok %s: cargo test --test %s\n' "$name" "$name"
+  printf 'ok %s: %s\n' "$name" "$test_display"
 done
 
 # The footer is the contract with a worker, and its count is what makes under-naming visible: a change that
-# touched two modules and named one binary reports `1 of 57`, in the worker's own output, where its report and
+# touched two modules and named one binary reports `1 of 62`, in the worker's own output, where its report and
 # the parent's review can both see it. The not-proven sentence is only on the green path — a run that failed says
 # nothing about what it proved, and its last line is that failure.
 if [ "$lib_only" -eq 1 ]; then

@@ -1,5 +1,8 @@
 # The gate's third column is three tiers, and a daemon case names its fact
 
+> **Amended by ADR-0200.** A `daemon` or `network` tier says the case needs an answering Docker daemon; a host or a
+> Sysbox session's inner daemon can measure it, while a daemon-free session skips it.
+
 ADR-0177 gave `scripts/verify.sh --list` a third column and gave it two words: `host` for a case whose subject is a
 container, a session network, an image or a machine deployed in one, and `session` for every other case. The words
 answer **who can measure a case**, and that was the fact a refusal's reader needed. Two things were missing from them.

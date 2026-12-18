@@ -1,0 +1,23 @@
+[package]
+name = "holosmith-broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Broker role: the semantic Docker seam, policy and host adapter."
+
+[lib]
+name = "holosmith_broker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "holosmith-broker"
+path = "src/main.rs"
+
+[dependencies]
+holosmith-core = { path = "../holosmith-core" }
+holosmith-proxy = { path = "../holosmith-proxy" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

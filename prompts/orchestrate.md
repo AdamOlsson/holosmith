@@ -23,14 +23,17 @@ one writer per worktree at a time.
 
 **Step 0 — which machine this run holds.** Read `HS_SESSION_ID`. Holosmith sets it in a session's container and
 nothing sets it on a host, and it is the whole of what tells the two apart: there is no second signal and none is
-added. Where it is set, this run is inside a session — `/work` is that session's own worktree on `agent/<id>`,
-there is no Docker daemon here and no `ssh`, and the writable paths are `/work`, `/tmp` and the agent directory.
-**`<worktree>` and `<branch>` below mean that tree there** — `/work` on `agent/<id>` — so the steps that name them
-run against it and step 2 has nothing to cut: its `git fetch` and `git worktree add` are not attempted. On a host
-the two placeholders mean the worktree step 2 cuts. `<pi-home>/AGENTS.md` says so on every turn and is the
-product's file, so it is not edited here. Everything below is one flow and none of the eight steps branches on this;
-what the value decides is **where the flow stops**, and the gate step and the two closing steps say that in their own
-words.
+added. Where it is set, this run is inside a session — `/work` is that session's own worktree on `agent/<id>`, there
+is no host Docker socket and no `ssh`, and the writable paths are `/work`, `/tmp` and the agent directory. A Sysbox
+session's container (`runtime = "sysbox"`, mapped to `sysbox-runc`, with Docker Engine in the project's recipe) starts
+an **inner** Docker daemon local to `/var/run/docker.sock`; `docker info` answers when that daemon is up, so the
+daemon, network and image cases and the full `scripts/verify.sh` run here. A plain session's container has no daemon,
+so only the daemon-free half runs there. **`<worktree>` and `<branch>` below mean that tree there** — `/work` on
+`agent/<id>` — so the steps that name them run against it and step 2 has nothing to cut: its `git fetch` and `git
+worktree add` are not attempted. On a host the two placeholders mean the worktree step 2 cuts.
+`<pi-home>/AGENTS.md` says so on every turn and is the product's file, so it is not edited here. Everything below is
+one flow and none of the eight steps branches on this; what the value and an answering `docker info` decide is **where
+the flow stops and which gate is the proof**, and the gate step and the two closing steps say that in their own words.
 
 Then, in this order:
 
@@ -65,29 +68,31 @@ Then, in this order:
    - Escalate an unapproved decision instead of deciding it.
    - **`cargo fmt` first, then one `gate-quick`**: a quick gate that stops on formatting is a cycle spent on
      nothing, and the formatter is the cheapest thing to run before it rather than after.
-   - If the ticket changes an image recipe, a throwaway build to de-risk it is worth the wait — but the parent's
-     gate rebuilds the product image anyway, so ask the worker to separate what it measured by hand from what
-     only `scripts/verify.sh` can measure.
+   - If the ticket changes an image recipe or the Compose file, a throwaway build to de-risk it is worth the wait —
+     but the parent's gate rebuilds the Compose service images anyway, so ask the worker to separate what it measured
+     by hand from what only `scripts/verify.sh` can measure.
    Run it async (the run wakes this session when it finishes) and return control; do not hold the turn open
    waiting or poll it.
 
 4. **Run the full verification yourself**, in the worktree, detached with the output going to `target/verify.log`
-   and poll that file for the sentinel (`verify: <n> assertions, ok` on the last line is a host's, where that host holds
-   the daemon; a session's run ends by naming what it could not measure and says the tree is not proven. A
-   `FAIL case/assertion` line names the failure, and the `work dir kept:` line under it names the tree holding that
-   case's evidence). Check the log's mtime against the run you started before trusting the sentinel.
+   and poll that file for the sentinel (`verify: <n> assertions, ok` on the last line is a full run — a host's, or a
+   Sysbox session's whose inner daemon answers `docker info`; a session without an answering daemon ends by naming
+   what it could not measure and says the tree is not proven. A `FAIL case/assertion` line names the failure, and the
+   `work dir kept:` line under it names the tree holding that case's evidence). Check the log's mtime against the run
+   you started before trusting the sentinel.
 
-   The proof is `scripts/verify.sh` where a daemon answers and this run is the one that holds it; in a session it
-   is `scripts/gate-quick.sh` over every binary the change touched — `--lib-only`, and said out loud, when it
-   touched none — and its own last line says the tree is not proven, because the container cases, the image builds
-   and the artifact boot are the parent's run and stay outstanding.
+   The proof is `scripts/verify.sh` where a daemon answers (`docker info`) and this run is the one that holds it —
+   on a host, or in a Sysbox session with its inner daemon. A session with no answering daemon has only
+   `scripts/gate-quick.sh` over every binary the change touched — `--lib-only`, and said out loud, when it touched
+   none — and its own last line says the tree is not proven, because the container cases, the image builds and the
+   artifact boot are the parent's run and stay outstanding. The workspace service,
+   `docker compose --profile workspace run --rm workspace scripts/verify.sh`, is the checkout/CI spelling of that
+   gate and not the session's command.
 
    **Spend ten seconds on the
    preconditions first** — the ones AGENTS.md's prerequisite list names, and each cheaper than the run it saves:
-   a daemon that answers, and free disk (a run is about ten gigabytes of `target/`, and the product images'
-   build cache is what keeps the rebuild near six minutes). An existing `holosmith-base:<version>` saves nothing:
-   `case_server_images` untags both product images and this project's own image, and asserts they are gone before it
-   rebuilds them. If the diff
+   a daemon that answers, and free disk (a run is about ten gigabytes of `target/`, and the Compose build layer cache
+   is what keeps the image cases near minutes rather than a rebuild). If the diff
    touches `web/`, also run its own gate:
    `cd web && npm ci && npm test && npm run build`. A red gate goes back to the worker with the failing case or
    assertion named — not to the reviewer.
@@ -115,13 +120,13 @@ Then, in this order:
 
    Where this run holds the machine, close it: one squashed commit, `git merge --no-ff` into `master`, the
    worktree removed, the ticket to Done; in a session, stop at a Linear comment naming the branch, the worktree,
-   what the quick gate covered and what is still unrun — the ticket stays In Progress, and the merge and the Done
-   are the host's.
+   what the gate covered and what is still unrun — the ticket stays In Progress, and the merge and the Done are the
+   host's because the host's checkout owns the refs.
 
    In the worktree: `git add -A`, then `git reset --soft master`
    (this folds whatever the workers committed into one — and is a no-op when they committed nothing, which is the
    usual case, so a staged tree that is already one commit's worth is the expected shape), then commit one subject
-   line in the log's voice (`A refused tool key does not refuse a deploy, and a probe cannot hang one`) and a body
+   line in the log's voice (`A refused tool key does not refuse a session, and a probe cannot hang one`) and a body
    saying why. **No ticket id and no issue citation in the message**, as in the rest of the log. Then in the main
    repository: `git merge --no-ff <branch> -m "Merge: <the same subject>"` — the shape every merge in this history
    has. Check `git log --graph -3` shows one branch commit under its `Merge:` commit and `git status` is clean.

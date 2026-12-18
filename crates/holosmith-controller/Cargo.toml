@@ -1,0 +1,34 @@
+[package]
+name = "holosmith-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Controller role: serve, API, PWA, SQLite and host git operations."
+
+[lib]
+name = "holosmith_controller"
+path = "src/lib.rs"
+
+[[bin]]
+name = "holosmith-controller"
+path = "src/main.rs"
+
+[dependencies]
+holosmith-core = { path = "../holosmith-core" }
+holosmith-broker = { path = "../holosmith-broker" }
+holosmith-proxy = { path = "../holosmith-proxy" }
+holosmith-session = { path = "../holosmith-session" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+axum.workspace = true
+futures-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+include_dir.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

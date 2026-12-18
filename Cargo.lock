@@ -379,12 +379,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "holosmith"
+name = "holosmith-broker"
+version = "0.0.0"
+dependencies = [
+ "holosmith-core",
+ "holosmith-proxy",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "holosmith-cli"
 version = "0.0.0"
 dependencies = [
  "axum",
  "clap",
  "futures-core",
+ "holosmith-broker",
+ "holosmith-controller",
+ "holosmith-core",
+ "holosmith-proxy",
+ "holosmith-session",
  "include_dir",
  "libc",
  "rusqlite",
@@ -395,6 +410,59 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "holosmith-controller"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "clap",
+ "futures-core",
+ "holosmith-broker",
+ "holosmith-core",
+ "holosmith-proxy",
+ "holosmith-session",
+ "include_dir",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "holosmith-core"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
+name = "holosmith-proxy"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "holosmith-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "holosmith-session"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "holosmith-core",
+ "libc",
 ]
 
 [[package]]

@@ -3,10 +3,13 @@
 Read this to drive the machine from a phone or another computer: the LAN path, the tailnet path, and where TLS comes
 from. [Back to README](../README.md).
 
+Edit `/var/lib/holosmith/config.toml` on the host or through the cli service, then restart the controller so it reads
+the new values: `docker compose restart controller` (run from this repository's checkout). `docker compose --profile cli
+run --rm cli holosmith config validate` checks an edit before you restart.
+
 ## From your phone, on the same wifi
 
-Listen beyond loopback and answer the address the phone types (`ip -4 -o addr show scope global`), in
-`holosmith config edit`, then `systemctl --user restart holosmith`:
+Listen beyond loopback and answer the address the phone types (`ip -4 -o addr show scope global`):
 
 ```toml
 control_listen = "0.0.0.0:8080"
@@ -17,8 +20,8 @@ allowed_hosts  = ["192.168.1.42"]
 Open `http://192.168.1.42:8080` on the phone, and open 8080 on the firewall if there is one.
 
 - **Only `control_origin` may change anything, and it holds one address**, port included; `allowed_hosts` is a list and
-  `localhost` always loads. A new LAN address is therefore an edit plus a restart — give the machine a DHCP reservation,
-  or use the name it answers on, rather than chasing the address.
+  `localhost` always loads. A new LAN address is therefore an edit plus a controller restart — give the machine a DHCP
+  reservation, or use the name it answers on, rather than chasing the address.
 - **Plain HTTP on the wifi is not a secure context**: no installable app, and narrower rules for
   browser storage and the clipboard. The tailnet section is how to get HTTPS.
 - **Anyone on the wifi who types the address can drive every session.** The host and origin checks stop another web
@@ -31,17 +34,16 @@ on **443** on the node's name, so the origin is that name.
 
 1. `tailscale up` if this node is not logged in; `tailscale status --json | jq -r .Self.DNSName` gives the name
    (`laptop.tailnet.ts.net.`, trailing dot dropped).
-2. Put it in the config first (`holosmith config edit`) — without it the tailnet page loads and every action is
-   refused. The listener stays on loopback, because that is where `tailscale serve` connects from:
+2. Put it in `/var/lib/holosmith/config.toml` first — without it the tailnet page loads and every action is refused.
+   The listener stays on loopback, because that is where `tailscale serve` connects from:
 
    ```toml
    control_origin = "https://laptop.tailnet.ts.net"
    allowed_hosts  = ["laptop.tailnet.ts.net"]
    ```
 
-3. `systemctl --user restart holosmith.service` — the new origins are read at boot, and a deploy does not restart a
-   unit: a second run of the same tree is a **repair**, which writes nothing and restarts nothing. Then forward the
-   port; the entry survives a reboot:
+3. Restart the controller (`docker compose restart controller`) and then forward the port; the entry survives a
+   reboot:
 
    ```bash
    sudo tailscale serve --bg --yes --https=443 http://127.0.0.1:8080

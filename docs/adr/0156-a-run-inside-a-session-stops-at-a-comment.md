@@ -1,5 +1,10 @@
 # A run inside a session proves what it can and stops at a comment
 
+> **Amended by ADR-0200.** A Sysbox session whose inner Docker daemon answers runs the full `scripts/verify.sh` and
+> ends `verify: <n> assertions, ok`; a plain session with no answering daemon still runs only the quick gate and leaves
+> the full gate to the host. The session still has no host socket or `ssh`, and the merge still stops at a comment
+> because the host checkout owns the refs.
+
 The ticket flow (`prompts/orchestrate.md`, registered as `/orchestrate`) was written for a host. It reads the ticket,
 cuts a worktree, delegates the implementation and the review, runs `scripts/verify.sh` in full, squashes, merges to
 `master`, removes the worktree and moves the ticket to Done. A session can do some of that and not the rest, and until

@@ -10,7 +10,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  AWAY_DETAIL,
   CI_WARNING,
   CLOSE_LABEL,
   DEFAULT_THINKING,
@@ -26,7 +25,6 @@ import {
   INTERRUPTED_NOTICE,
   KEEP_LABEL,
   LIVE_STATES,
-  LOCAL_HOST,
   MODELS,
   NETWORK_HINT,
   NEW_PROJECT_TITLE,
@@ -44,17 +42,13 @@ import {
   STOPPED_NOTICE,
   STRATEGIES as STRATEGY_WORDS,
   THINKING_OPTIONS,
-  UPSTREAM_CODES,
   apiPath,
   autoResumeOnEnter,
-  awaySentence,
   ciWarning,
   conflictLine,
   countsLine,
   countsText,
   createFailure,
-  createOffered,
-  createTargets,
   deleteQuestion,
   deleteSessionLabel,
   diffPath,
@@ -62,14 +56,10 @@ import {
   drainText,
   FETCH_UNANSWERED_NOTICE,
   fileLine,
-  forwards,
-  hostLabel,
-  isAwayCode,
-  isLocalRow,
   keepsScreen,
+  machineLabel,
   mergeBlocked,
   mergedNotice,
-  ownLabel,
   paneText,
   preselectedTarget,
   GIT_URL_PLACEHOLDER,
@@ -87,7 +77,6 @@ import {
   resumeOffered,
   resumeRetry,
   resumeSessionLabel,
-  rowHostLabel,
   rowMeta,
   sessionActionPath,
   sessionHref,
@@ -100,7 +89,6 @@ import {
   stoppedNotice,
   streamPath,
   targetOptions,
-  uptimeText,
   type Changes,
   type SessionState,
 } from "../src/copy.ts";
@@ -127,9 +115,9 @@ test("a row's Resume button is named per row, and the trash's rule is its preced
 });
 
 test("the stream is the ADR-0014 path and no resume parameter is invented", () => {
-  assert.equal(streamPath(LOCAL_HOST, "0123456789abcdef"), "/api/sessions/0123456789abcdef/events");
+  assert.equal(streamPath("0123456789abcdef"), "/api/sessions/0123456789abcdef/events");
   assert.ok(
-    !streamPath(LOCAL_HOST, "abc").includes("since="),
+    !streamPath("abc").includes("since="),
     "the browser sends Last-Event-ID, not the page",
   );
 });
@@ -283,15 +271,14 @@ test("a failure the machine classified as a pinned download is not read as a bro
   assert.equal(paneText({ status: "idle", reason: null, fetch: "pi", draining: false }).sentence, null);
 });
 
-test("a row that does not carry the class key is a machine with no class, not a download that did not answer", () => {
-  // `status_fetch` is this release's key, and a hub forwards a peer's rows byte for byte: a machine still on the
-  // previous release answers an `error` row with no such key, so the screen reads `undefined` where it reads `null`
-  // from its own. Both are "no class" — read as a class, every one of that machine's failures would say a download did
-  // not answer, which is the one wrong sentence this rule can produce.
+test("a row that does not carry the class key has no class, not a download that did not answer", () => {
+  // `status_fetch` is this release's key, and a row from an earlier release carries no such key: the screen reads
+  // `undefined` where it reads `null` from this release's answer. Both are "no class" — read as a class, every one of
+  // those failures would say a download did not answer, which is the one wrong sentence this rule can produce.
   const absent = paneText({ status: "error", reason: "the host did not answer", draining: false });
   assert.equal(absent.sentence, ERROR_NOTICE, "a row with no class key drew the fetch sentence");
   assert.equal(absent.detail, "the host did not answer", "the machine's own sentence left the box");
-  // The two spellings of "no class" are one sentence, so a peer's absent key and this machine's `null` cannot drift.
+  // The two spellings of "no class" are one sentence, so an absent key and a `null` one cannot drift.
   assert.equal(
     paneText({ status: "error", reason: "the host did not answer", fetch: null, draining: false }).sentence,
     absent.sentence,
@@ -355,9 +342,8 @@ test("the box's Resume is the row's rule, in all six states", () => {
 
 test("a draining machine says so on a session's screen, in the app's one drain sentence", () => {
   // The drain is the machine's fact and not the session's, so it is drawn above the box whatever the state is — a
-  // session that is still `idle` on a draining machine is about to stop under the operator. The update screen stopped
-  // drawing the line and says the fact in its why-the-button-is-off sentence (ADR-0158); a session's screen still
-  // draws `drainText`'s, and this is the same function's answer.
+  // session that is still `idle` on a draining machine is about to stop under the operator. A session's screen draws
+  // `drainText`'s sentence, and this is the same function's answer.
   const draining = paneText({ status: "running", reason: null, fetch: null, draining: true });
   assert.equal(draining.drain, drainText(true));
   assert.ok((draining.drain as string).includes("draining"), "the drain line does not say the machine is draining");
@@ -373,18 +359,16 @@ test("a draining machine says so on a session's screen, in the app's one drain s
 // says why in a dialog when it cannot come back. The gate has no browser, so these are the cases the entry gets: the
 // rule that decides whether to attempt, the ladder and what is worth spending it on, and the dialog's two halves.
 
-test("entering a stopped or failed session's screen resumes it, on this machine only", () => {
+test("entering a stopped or failed session's screen resumes it", () => {
   // The two states the transition table resumes from, and the entry is the same request the box offers as a press.
   for (const status of ["stopped", "error"] as SessionState[]) {
-    assert.equal(autoResumeOnEnter({ status, local: true, draining: false }), true, status);
+    assert.equal(autoResumeOnEnter({ status, draining: false }), true, status);
   }
   for (const status of ["starting", "idle", "running", "deleting"] as SessionState[]) {
-    assert.equal(autoResumeOnEnter({ status, local: true, draining: false }), false, status);
+    assert.equal(autoResumeOnEnter({ status, draining: false }), false, status);
   }
-  // A hub forwards a request and not a terminal, so a peer's resume would start a container this screen cannot show.
-  assert.equal(autoResumeOnEnter({ status: "stopped", local: false, draining: false }), false);
   // A draining machine refuses every POST with `draining`, and it is about to restart; the next entry resumes it.
-  assert.equal(autoResumeOnEnter({ status: "stopped", local: true, draining: true }), false);
+  assert.equal(autoResumeOnEnter({ status: "stopped", draining: true }), false);
 });
 
 test("a retry is worth the machine falling over, an answer that was lost, and a POST that settled", () => {
@@ -399,11 +383,11 @@ test("a retry is worth the machine falling over, an answer that was lost, and a 
   assert.equal(resumeRetry({ attempt: 1, accepted: true, code: null, status: null }), 1000, "a settled attempt");
   assert.equal(resumeRetry({ attempt: 2, accepted: true, code: null, status: null }), 2000);
   assert.equal(resumeRetry({ attempt: 3, accepted: true, code: null, status: null }), null);
-  // The machine's own failure, and the two a hub answers for a peer it could not reach.
+  // The machine's own failure, and any other 5xx the machine did not name a wait with.
   const transient: [string, number][] = [
     ["internal", 500],
-    ["upstream_unreachable", 502],
-    ["upstream_timeout", 504],
+    ["bad_gateway", 502],
+    ["gateway_timeout", 504],
   ];
   for (const [code, status] of transient) {
     assert.equal(resumeRetry({ attempt: 1, accepted: false, code, status }), 1000, code);
@@ -485,16 +469,10 @@ test("a refusal is one code-and-message pair, or the transport's own sentence", 
   assert.equal(sheetFailure(null, "unreachable: Error: failed to fetch"), "unreachable: Error: failed to fetch");
 });
 
-test("the screen reads which machine's session it is from the address", () => {
-  assert.deepEqual(sessionIdFromPath("/sessions/0123456789abcdef"), {
-    host: LOCAL_HOST,
-    id: "0123456789abcdef",
-  });
-  // The hub's own shape for another machine's session, which is the API's prefix one level out.
-  assert.deepEqual(sessionIdFromPath("/hosts/workshop/sessions/0123456789abcdef"), {
-    host: "workshop",
-    id: "0123456789abcdef",
-  });
+test("the address names one session by id", () => {
+  assert.equal(sessionIdFromPath("/sessions/0123456789abcdef"), "0123456789abcdef");
+  // The retired machine-qualified shape is not a session address any more.
+  assert.equal(sessionIdFromPath("/hosts/workshop/sessions/0123456789abcdef"), null);
   for (const path of [
     "/",
     "/sessions",
@@ -664,15 +642,13 @@ test("a row's state word is the wire's, except the one the design spells differe
   assert.equal(stateWord("error"), "failed");
 });
 
-test("a row's line is the machine, the state and the age, and a local row names this machine", () => {
+test("a row's line is the machine, the state and the age, and an unnamed machine is local", () => {
   const now = 1_700_000_000;
   assert.equal(rowMeta("hs-thor", "running", now - 12 * 60, now), "hs-thor · running · 12m");
-  assert.equal(rowMeta(LOCAL_HOST, "error", now - 30 * 3_600, now), "local · failed · yesterday");
-  // A machine with a name of its own prints it; one with none is `local`, and the "· this machine" half of a
-  // multi-machine picker's label has no place in a one-line row.
-  assert.equal(rowHostLabel(LOCAL_HOST, "workshop"), "workshop");
-  assert.equal(rowHostLabel(LOCAL_HOST, ""), LOCAL_HOST);
-  assert.equal(rowHostLabel("hs-loki", "workshop"), "hs-loki");
+  assert.equal(rowMeta("local", "error", now - 30 * 3_600, now), "local · failed · yesterday");
+  // A machine with a name of its own prints it; one with none is `local`.
+  assert.equal(machineLabel("workshop"), "workshop");
+  assert.equal(machineLabel(""), "local");
 });
 
 // The new-project sheet's words: its title, the two placeholders the design draws, the sentence under the address and
@@ -714,7 +690,7 @@ test("an address is answered in the page, naming the command and the empty field
 // the projects root, `.` and `..` are the two names spelled like one that leave it, and past 255 characters the
 // directory name no longer fits what a filesystem takes for one. An empty name is not a refusal — the press is off
 // until a character is typed — so `""` answers `null` here like a good name does. The rule is
-// `crates/holosmith/src/projects.rs`'s `name_is_valid`, copied, so these are its cases.
+// `crates/holosmith-controller/src/projects/projects.rs`'s `name_is_valid`, copied, so these are its cases.
 test("a project name is one path segment, and an empty one is not a refusal", () => {
   for (const good of ["holosmith", "atlas-web", "v0.2.1", "a_b", "9", "A".repeat(255)]) {
     assert.equal(projectNameRefusal(good), null, good);
@@ -959,17 +935,14 @@ test("a publish names the branch, the remote and the commit", () => {
 
 test("a file path is encoded once, so a name with a space or a query character survives", () => {
   assert.equal(
-    diffPath(LOCAL_HOST, "0123456789abcdef", "src/a.txt"),
+    diffPath("0123456789abcdef", "src/a.txt"),
     "/api/sessions/0123456789abcdef/changes/diff?path=src%2Fa.txt",
   );
   // A `#` that reached the server unencoded would end the path at the fragment; a `?` would start a query.
-  const odd = diffPath(LOCAL_HOST, "0123456789abcdef", "a b?c#d&e.txt");
+  const odd = diffPath("0123456789abcdef", "a b?c#d&e.txt");
   assert.ok(odd.endsWith("path=a%20b%3Fc%23d%26e.txt"), odd);
   // The id is encoded too, because a route segment is not a place to trust the alphabet.
-  assert.ok(
-    diffPath(LOCAL_HOST, "a/b", "x").startsWith("/api/sessions/a%2Fb/"),
-    diffPath(LOCAL_HOST, "a/b", "x"),
-  );
+  assert.ok(diffPath("a/b", "x").startsWith("/api/sessions/a%2Fb/"), diffPath("a/b", "x"));
 });
 
 test("a sheet's failure is the envelope's code and message, even for a project refusal", () => {
@@ -982,154 +955,43 @@ test("a sheet's failure is the envelope's code and message, even for a project r
   assert.notEqual(sheetFailure("git_not_directory", "x"), createFailure("git_not_directory", "x"));
 });
 
-// ---- the machine a request is for (ADR-0076) -----------------------------------------
+// ---- the single machine's paths -------------------------------------------------------
 //
-// A hub serves one page and every machine's data, so every path the page spells takes the host it is for. These
-// are the rules `main.ts` cannot get wrong silently: a path with the wrong prefix is a 404 on a machine that never
-// had the session, and an un-re-rooted `output_ref` is the same 404 one click deeper.
+// One machine, one API: every path the page spells goes straight to `/api/<rest>`. These are the rules `main.ts`
+// cannot get wrong silently: a path with the wrong prefix is a 404.
 
-test("an API path is this machine's, or the hub's forwarding prefix", () => {
-  assert.equal(apiPath(LOCAL_HOST, "sessions/abc"), "/api/sessions/abc");
-  assert.equal(apiPath("workshop", "sessions/abc"), "/api/hosts/workshop/sessions/abc");
+test("an API path is the single machine's", () => {
+  assert.equal(apiPath("sessions/abc"), "/api/sessions/abc");
   // A leading slash is the same path: one rule, so a caller cannot make a doubled separator.
-  assert.equal(apiPath("workshop", "/sessions/abc"), "/api/hosts/workshop/sessions/abc");
-  // The registry is **each machine's own** and is never forwarded (ADR-0074), so this is the only route the page
-  // spells for the machine that serves it.
-  assert.equal(apiPath(LOCAL_HOST, "hosts"), "/api/hosts");
-  assert.equal(apiPath(LOCAL_HOST, "health"), "/api/health");
+  assert.equal(apiPath("/sessions/abc"), "/api/sessions/abc");
+  assert.equal(apiPath("projects"), "/api/projects");
+  assert.equal(apiPath("health"), "/api/health");
 });
 
-test("one session's routes are spelled once, for the machine that owns it", () => {
+test("one session's routes are spelled once", () => {
   const id = "0123456789abcdef";
-  assert.equal(sessionPath(LOCAL_HOST, id), `/api/sessions/${id}`);
-  assert.equal(sessionPath("workshop", id), `/api/hosts/workshop/sessions/${id}`);
-  assert.equal(streamPath("workshop", id), `/api/hosts/workshop/sessions/${id}/events`);
+  assert.equal(sessionPath(id), `/api/sessions/${id}`);
+  assert.equal(streamPath(id), `/api/sessions/${id}/events`);
 });
 
-test("a session's page names its machine, and the address reads back", () => {
+test("a session's page names its id, and the address reads back", () => {
   const id = "0123456789abcdef";
-  assert.equal(sessionHref(LOCAL_HOST, id), `/sessions/${id}`);
-  assert.equal(sessionHref("workshop", id), `/hosts/workshop/sessions/${id}`);
-  // The pair round-trips, which is what makes a reload land on the same machine's transcript.
-  for (const host of [LOCAL_HOST, "workshop"]) {
-    assert.deepEqual(sessionIdFromPath(sessionHref(host, id)), { host, id });
+  assert.equal(sessionHref(id), `/sessions/${id}`);
+  // The pair round-trips, which is what makes a reload land on the same session's terminal.
+  assert.equal(sessionIdFromPath(sessionHref(id)), id);
+});
+
+test("a session's action is spelled once", () => {
+  const id = "0123456789abcdef";
+  assert.equal(sessionActionPath(id, "resume"), `/api/sessions/${id}/resume`);
+  // Every action is one shape, so the callers cannot disagree about the separator.
+  for (const action of ["resume", "changes", "merge", "publish", "terminal"]) {
+    assert.equal(sessionActionPath(id, action), `${sessionPath(id)}/${action}`, action);
   }
 });
 
-test("uptime reads as hours and minutes", () => {
-  assert.equal(uptimeText(0), "up 0m");
-  assert.equal(uptimeText(90), "up 1m");
-  assert.equal(uptimeText(3600), "up 1h 0m");
-  assert.equal(uptimeText(3660), "up 1h 1m");
-});
+// ---- a lost stream -----------------------------------------------------------------------------
 
-test("which roles forward another machine's requests", () => {
-  // A `server` forwards nothing, so the page shows it its own data only (ADR-0074). The other two are front doors.
-  assert.equal(forwards("hub"), true);
-  assert.equal(forwards("both"), true);
-  assert.equal(forwards("server"), false);
-});
-
-test("a hub-only machine offers no new-session affordance for itself", () => {
-  assert.equal(createOffered("hub"), false);
-  assert.equal(createOffered("server"), true);
-  assert.equal(createOffered("both"), true);
-});
-
-test("a registry row naming this machine is this machine", () => {
-  assert.equal(isLocalRow("http://localhost:8080", "http://localhost:8080"), true);
-  // One trailing slash is a spelling, not a machine.
-  assert.equal(isLocalRow("http://localhost:8080/", "http://localhost:8080"), true);
-  assert.equal(isLocalRow("http://localhost:8080", "http://127.0.0.1:8080"), false);
-  assert.equal(isLocalRow("https://workshop.tail1a2b.ts.net", "http://localhost:8080"), false);
-});
-
-test("this machine's host name is labelled as the page's own", () => {
-  assert.notEqual(hostLabel(LOCAL_HOST), hostLabel("workshop"));
-  assert.ok(hostLabel(LOCAL_HOST).includes(LOCAL_HOST));
-  assert.ok(hostLabel(LOCAL_HOST).includes("this machine"));
-  assert.equal(hostLabel("workshop"), "workshop");
-});
-
-test("a session's action is spelled on the machine that owns it", () => {
-  const id = "0123456789abcdef";
-  assert.equal(sessionActionPath(LOCAL_HOST, id, "prompt"), `/api/sessions/${id}/prompt`);
-  assert.equal(
-    sessionActionPath("workshop", id, "merge"),
-    `/api/hosts/workshop/sessions/${id}/merge`,
-  );
-  // Every action is one shape, so the six callers cannot disagree about the separator.
-  for (const action of ["prompt", "abort", "steer", "resume", "changes", "merge", "publish"]) {
-    assert.equal(
-      sessionActionPath("workshop", id, action),
-      `${sessionPath("workshop", id)}/${action}`,
-      action,
-    );
-  }
-});
-
-// ---- the machine a create names -----------------------------------------------------------
-
-test("a create may name this machine or a reachable peer, and nothing else", () => {
-  const origin = "https://hub.tail.ts.net";
-  const rows = [
-    { name: "workshop", reach: "reachable", url: "https://workshop.tail.ts.net" },
-    { name: "attic", reach: "unreachable", url: "https://attic.tail.ts.net" },
-    { name: "build-box", reach: "reachable", url: "https://build.tail.ts.net" },
-  ];
-  // This machine first on a `both` machine — it is the one a single-machine deployment uses — then the registry's own
-  // order.
-  assert.deepEqual(createTargets("both", rows, origin), [LOCAL_HOST, "workshop", "build-box"]);
-  // A hub runs no sessions of its own, so its own path is not offered (it answers `403 sessions_disabled`).
-  assert.deepEqual(createTargets("hub", rows, origin), ["workshop", "build-box"]);
-  // An unreachable machine is not offered at all: the create would be the hop's own refusal, and a choice whose
-  // only answer is a sentence is the control `createOffered` exists to withhold.
-  assert.ok(!createTargets("both", rows, origin).includes("attic"));
-  // A `server` forwards nothing — its own `/api/hosts/<name>/…` is its `404 not_found` (`forwardingNote`'s rule) — so
-  // it offers no peer at all, only this machine.
-  assert.deepEqual(createTargets("server", rows, origin), [LOCAL_HOST]);
-  assert.deepEqual(createTargets("both", [], origin), [LOCAL_HOST]);
-  assert.deepEqual(createTargets("hub", [], origin), []);
-  // A registry row that said `reachable` in some other spelling is not a machine this page will post to.
-  assert.deepEqual(createTargets("hub", [{ name: "odd", reach: "Reachable", url: "" }], origin), []);
-  // And a row that *is* this machine is not a peer: a hub whose seed names itself would otherwise be offered twice.
-  assert.deepEqual(
-    createTargets("hub", [{ name: "hubrow", reach: "reachable", url: origin }], origin),
-    [],
-  );
-});
-
-// ---- the model a create starts from -------------------------------------------------------
-
-// ---- the machine the form's facts belong to ------------------------------------------------------------
-
-test("an away machine's sentences name what the page cannot do", () => {
-  // Both are rules rather than prose in `main.ts`: a sentence the operator reads when a machine goes away, and one
-  // they read when it was already away when the page loaded.
-  assert.match(AWAY_DETAIL, /request to the machine that owns it/);
+test("a stream lost to the machine says it stopped answering", () => {
   assert.match(STREAM_LOST, /stopped answering/);
-  assert.notEqual(AWAY_DETAIL, STREAM_LOST);
-});
-
-test("an away machine's own words, and the two codes that earn them", () => {
-  // The two codes the hub answers for a forwarded call it could not deliver — the rule that keeps
-  // `upstream_unreachable: workshop could not be reached` off a screen.
-  assert.equal(isAwayCode("upstream_unreachable"), true);
-  assert.equal(isAwayCode("upstream_timeout"), true);
-  assert.equal(isAwayCode("not_found"), false, "a machine that answered is not away");
-  assert.equal(awaySentence("upstream_unreachable", "workshop could not be reached at http://x"), "workshop could not be reached at http://x");
-  assert.equal(awaySentence("upstream_timeout", "workshop did not answer in time"), "workshop did not answer in time");
-  // Anything else keeps the envelope's own shape: the code in front of the machine's sentence.
-  assert.equal(awaySentence("not_found", "no such host"), "not_found: no such host");
-});
-
-test("this machine's own name is what its own screens call it", () => {
-  // `local` is the URL space's word for this machine; a machine given a name of its own says that instead, because it
-  // is the string its notifications carry and the operator has to be able to see it.
-  assert.equal(ownLabel("local"), "local · this machine");
-  assert.equal(ownLabel(""), "local · this machine");
-  assert.equal(ownLabel("workshop"), "workshop · this machine");
-  // The `· this machine` half is not the name's: two machines may be called the same thing by mistake, and which page
-  // you are on is the one thing the row can still say.
-  assert.notEqual(ownLabel("workshop"), hostLabel("workshop"));
 });

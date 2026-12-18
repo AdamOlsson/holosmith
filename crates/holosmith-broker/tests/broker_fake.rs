@@ -1,0 +1,2366 @@
+//! Broker semantics and policy through the in-memory fake Docker adapter.
+//!
+//! Every request variant is driven at the broker seam, and every refusal the policy owns is asserted by its stable
+//! code: a refusal is a sentence for an operator and never Docker's stderr or a raw argv.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use holosmith_broker::docker::{BuildSource, DockerCall, FakeDocker};
+use holosmith_broker::policy::devices::{DeviceBinding, DeviceCatalog};
+use holosmith_broker::policy::runtimes::RuntimeCatalog;
+use holosmith_broker::{Broker, Settings};
+use holosmith_core::broker_protocol::{
+    CompanionRequest, ExistsSubject, InspectSubject, MountSource, MountSpec, NetworkKind,
+    Operation, Outcome, ProxyKind, Reply, Request, SessionRequest,
+};
+use holosmith_core::config::{Config, Egress, Linear, LinearMcp};
+
+struct Machine {
+    root: PathBuf,
+    settings: Settings,
+    fake: FakeDocker,
+    broker: Broker,
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Machine {
+    fn new(label: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "holosmith-broker-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let projects = root.join("projects");
+        std::fs::create_dir_all(&data).expect("data root");
+        std::fs::create_dir_all(&projects).expect("projects root");
+        std::fs::create_dir_all(data.join("secrets")).expect("secrets dir");
+        std::fs::write(data.join("secrets/keys.toml"), "").expect("keys file");
+        let helper = root.join("holosmith");
+        std::fs::write(&helper, b"#!/bin/sh\nexit 0\n").expect("helper file");
+        std::fs::write(root.join("config.toml"), "").expect("config file");
+        let config = Config {
+            data_root: data,
+            projects_root: projects,
+            base_image: "holosmith-base:test".to_string(),
+            egress: Egress {
+                allow: vec!["crates.io".to_string()],
+            },
+            linear: Linear {
+                mcp: LinearMcp::ReadOnly,
+            },
+            ..Config::default()
+        };
+        let settings = Settings::new(config, helper);
+        let fake = FakeDocker::new();
+        let broker = Broker::new(settings.clone(), Arc::new(fake.clone()));
+        Self {
+            root,
+            settings,
+            fake,
+            broker,
+        }
+    }
+
+    fn request(&self, id: u64, operation: Operation) -> Reply {
+        self.broker.handle(Request { id, operation })
+    }
+
+    fn reconfigure(&mut self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        self.broker = Broker::new(self.settings.clone(), Arc::new(self.fake.clone()));
+    }
+
+    fn refused(&self, operation: Operation) -> (String, String) {
+        match self.request(1, operation).outcome {
+            Outcome::Refused { code, sentence, .. } => (code, sentence),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    fn project_with_recipe(&self, project: &str, recipe: &str) {
+        let root = self.settings.config.projects_root.join(project);
+        std::fs::create_dir_all(root.join("docker")).expect("recipe dir");
+        std::fs::write(root.join("docker/Dockerfile"), recipe).expect("recipe file");
+    }
+
+    fn project_with_companion(
+        &self,
+        project: &str,
+        companion: &str,
+        recipe: &str,
+    ) -> CompanionRequest {
+        let root = self.settings.config.projects_root.join(project);
+        std::fs::create_dir_all(root.join("docker")).expect("companion dir");
+        std::fs::write(root.join(format!("docker/{companion}.Dockerfile")), recipe)
+            .expect("companion recipe");
+        CompanionRequest {
+            name: companion.to_string(),
+            dockerfile: format!("docker/{companion}.Dockerfile"),
+            runtime: None,
+            devices: Vec::new(),
+            mounts: Vec::new(),
+        }
+    }
+
+    fn prepare_session_mounts(&self, project: &str, id: &str) {
+        let repository = self.settings.config.projects_root.join(project);
+        std::fs::create_dir_all(repository.join(".git/hooks")).expect("git hooks");
+        std::fs::write(repository.join(".git/config"), "").expect("git config");
+        let worktree = self
+            .settings
+            .config
+            .projects_root
+            .join(".worktrees")
+            .join(id);
+        std::fs::create_dir_all(worktree).expect("worktree");
+        let home = self
+            .settings
+            .config
+            .data_root
+            .join("sessions")
+            .join(id)
+            .join("pi-home");
+        std::fs::create_dir_all(home).expect("pi-home");
+    }
+
+    fn session_request(&self, project: &str, id: &str) -> SessionRequest {
+        self.prepare_session_mounts(project, id);
+        SessionRequest {
+            session_id: id.to_string(),
+            project: project.to_string(),
+            model: "claude-sonnet-4.5".to_string(),
+            thinking: "high".to_string(),
+            helper: self.settings.helper.clone(),
+            runtime: None,
+            devices: Vec::new(),
+            subagents: true,
+            mounts: Vec::new(),
+        }
+    }
+}
+
+fn run_args(fake: &FakeDocker, name: &str) -> Vec<String> {
+    fake.calls()
+        .into_iter()
+        .find_map(|call| match call {
+            DockerCall::CreateContainer {
+                name: recorded,
+                arguments,
+            } if recorded == name => Some(arguments),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no container {name} was created: {:?}", fake.calls()))
+}
+
+fn flag_value(arguments: &[String], flag: &str) -> Option<String> {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
+}
+
+fn all_flag_values(arguments: &[String], flag: &str) -> Vec<String> {
+    arguments
+        .windows(2)
+        .filter(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
+#[test]
+fn ping_answers_pong() {
+    let machine = Machine::new("ping");
+    assert_eq!(machine.request(7, Operation::Ping), Reply::pong(7));
+}
+
+#[test]
+fn ping_refuses_when_the_docker_daemon_is_down() {
+    let machine = Machine::new("ping-down");
+    machine.fake.fail_next("connection refused");
+    match machine.request(8, Operation::Ping).outcome {
+        Outcome::Refused { code, sentence, .. } => {
+            assert_eq!(code, "docker_unavailable");
+            assert!(sentence.contains("Docker daemon"), "{sentence}");
+            assert!(!sentence.contains("connection refused"), "{sentence}");
+        }
+        other => panic!("expected a daemon refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn session_lifecycle_creates_starts_stops_and_removes_through_the_fake() {
+    let machine = Machine::new("session");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let request = machine.session_request("demo", "0123456789abcdef");
+
+    let reply = machine.request(1, Operation::CreateSession { session: request });
+    match &reply.outcome {
+        Outcome::Created { name } => assert_eq!(name, "s_0123456789abcdef"),
+        other => panic!("expected Created, got {other:?}"),
+    }
+    let arguments = run_args(&machine.fake, "s_0123456789abcdef");
+    assert_eq!(arguments[0], "run");
+    assert_eq!(
+        flag_value(&arguments, "--name").as_deref(),
+        Some("s_0123456789abcdef")
+    );
+    assert_eq!(
+        flag_value(&arguments, "--network").as_deref(),
+        Some("agents_0123456789abcdef")
+    );
+    assert_eq!(flag_value(&arguments, "--cap-drop").as_deref(), Some("ALL"));
+    assert_eq!(
+        flag_value(&arguments, "--security-opt").as_deref(),
+        Some("no-new-privileges")
+    );
+    for forbidden in ["--privileged", "--cap-add", "--pid", "--ipc"] {
+        assert!(
+            !arguments.iter().any(|word| word == forbidden),
+            "a forbidden flag reached the run args: {forbidden} in {arguments:?}"
+        );
+    }
+    assert!(
+        !arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--network" && pair[1] == "host"),
+        "host networking reached the run args: {arguments:?}"
+    );
+    let env = all_flag_values(&arguments, "--env");
+    assert!(env.contains(&"HS_SESSION_ID=0123456789abcdef".to_string()));
+    assert!(env.contains(&"HTTPS_PROXY=http://0123456789abcdef@egress-proxy:3128".to_string()));
+    assert!(env.contains(&"HOLOSMITH_SESSION_PINNED_PROXY=http://pinned-proxy:3129".to_string()));
+    assert!(env.contains(&"TERM=xterm-256color".to_string()));
+    let home = machine
+        .settings
+        .config
+        .data_root
+        .join("sessions/0123456789abcdef/pi-home");
+    let mut names: Vec<&str> = env
+        .iter()
+        .map(|entry| entry.split_once('=').expect("an env entry").0)
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "GIT_CONFIG_GLOBAL",
+            "HOLOSMITH_SESSION_PINNED_PROXY",
+            "HS_SESSION_ID",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "PI_CODING_AGENT_DIR",
+            "PI_OFFLINE",
+            "PI_SKIP_VERSION_CHECK",
+            "PI_TELEMETRY",
+            "TERM",
+        ],
+        "the session environment is not the named allow-list: {env:?}"
+    );
+    assert!(
+        env.contains(&format!(
+            "GIT_CONFIG_GLOBAL={}",
+            home.join("gitconfig").display()
+        )),
+        "the commit-author file is not named by GIT_CONFIG_GLOBAL: {env:?}"
+    );
+    assert!(env.contains(&format!("PI_CODING_AGENT_DIR={}", home.display())));
+    for forbidden in [
+        "SSH_AUTH_SOCK",
+        "GIT_ASKPASS",
+        "GIT_SSH_COMMAND",
+        "GIT_CONFIG",
+        "GIT_CREDENTIAL_HELPER",
+        "ASKPASS",
+    ] {
+        assert!(
+            !env.iter()
+                .any(|entry| entry.starts_with(&format!("{forbidden}="))),
+            "a credential variable reached the session: {forbidden} in {env:?}"
+        );
+    }
+    let mounts = all_flag_values(&arguments, "-v");
+    assert_eq!(mounts.len(), 6, "the six session mounts: {mounts:?}");
+    assert!(mounts.iter().any(|mount| mount.ends_with(":/work")));
+    assert!(mounts.iter().any(|mount| mount.ends_with(":ro")));
+    assert!(
+        arguments
+            .iter()
+            .any(|word| word == "hs-demo:" || word.starts_with("hs-demo:")),
+        "the project's recipe image is missing: {arguments:?}"
+    );
+
+    match machine
+        .request(
+            2,
+            Operation::StartSession {
+                session_id: "0123456789abcdef".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Started { name } => assert_eq!(name, "s_0123456789abcdef"),
+        other => panic!("expected Started, got {other:?}"),
+    }
+    assert!(machine.fake.container_running("s_0123456789abcdef"));
+    match machine
+        .request(
+            3,
+            Operation::StopSession {
+                session_id: "0123456789abcdef".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Stopped { stopped } => assert!(stopped),
+        other => panic!("expected Stopped, got {other:?}"),
+    }
+    assert!(!machine.fake.container_running("s_0123456789abcdef"));
+    match machine
+        .request(
+            4,
+            Operation::RemoveSession {
+                session_id: "0123456789abcdef".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Ok => {}
+        other => panic!("expected Ok, got {other:?}"),
+    }
+    assert!(!machine.fake.container_exists("s_0123456789abcdef"));
+}
+
+#[test]
+fn networks_proxies_and_attachments_are_semantic() {
+    let machine = Machine::new("proxies");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+
+    // Ensure a session network twice: the second call reuses it and does not create twice.
+    let network = NetworkKind::Session {
+        session_id: "0123456789abcdef".to_string(),
+    };
+    assert!(matches!(
+        machine
+            .request(
+                1,
+                Operation::EnsureNetwork {
+                    network: network.clone()
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+    assert!(matches!(
+        machine
+            .request(
+                2,
+                Operation::EnsureNetwork {
+                    network: network.clone()
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+    let create_calls = machine
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, DockerCall::CreateNetwork { .. }))
+        .count();
+    assert_eq!(
+        create_calls, 1,
+        "the second ensure created the network again"
+    );
+    assert!(machine.fake.network_exists("agents_0123456789abcdef"));
+    assert_eq!(
+        machine.fake.network_internal("agents_0123456789abcdef"),
+        Some(true)
+    );
+    assert!(
+        machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::CreateNetwork { name, internal: true } if name == "agents_0123456789abcdef"))
+    );
+    // The proxies are Compose-owned containers the broker attaches, never starts or replaces.
+    machine.fake.insert_container("egress-proxy", true);
+    machine.fake.insert_container("pinned-proxy", true);
+    machine.fake.insert_container("key-proxy", false);
+
+    // Attach and detach keep the fixed names and aliases.
+    for (kind, name, alias) in [
+        (ProxyKind::Egress, "egress-proxy", "egress-proxy"),
+        (ProxyKind::Pinned, "pinned-proxy", "pinned-proxy"),
+    ] {
+        match machine
+            .request(
+                5,
+                Operation::AttachProxy {
+                    session_id: "0123456789abcdef".to_string(),
+                    proxy: kind,
+                },
+            )
+            .outcome
+        {
+            Outcome::Joined { joined } => assert!(joined),
+            other => panic!("expected Joined, got {other:?}"),
+        }
+        assert_eq!(
+            machine
+                .fake
+                .attachments("agents_0123456789abcdef")
+                .get(name),
+            Some(&alias.to_string())
+        );
+        match machine
+            .request(
+                6,
+                Operation::DetachProxy {
+                    session_id: "0123456789abcdef".to_string(),
+                    proxy: kind,
+                },
+            )
+            .outcome
+        {
+            Outcome::Joined { joined } => assert!(!joined),
+            other => panic!("expected Joined false, got {other:?}"),
+        }
+        assert!(
+            !machine
+                .fake
+                .attachments("agents_0123456789abcdef")
+                .contains_key(name)
+        );
+    }
+
+    // A proxy whose container is stopped or absent is a `proxy_unavailable` refusal, not a start.
+    let (code, sentence) = machine.refused(Operation::AttachProxy {
+        session_id: "0123456789abcdef".to_string(),
+        proxy: ProxyKind::Key,
+    });
+    assert_eq!(code, "proxy_unavailable");
+    assert!(
+        sentence.contains("key-proxy") && sentence.contains("running"),
+        "{sentence}"
+    );
+
+    assert!(matches!(
+        machine
+            .request(8, Operation::RemoveNetwork { network })
+            .outcome,
+        Outcome::Ok
+    ));
+    assert!(!machine.fake.network_exists("agents_0123456789abcdef"));
+}
+
+#[test]
+fn project_and_companion_images_build_with_one_log_under_the_data_root() {
+    let machine = Machine::new("images");
+    machine.project_with_recipe(
+        "demo",
+        "ARG HOLOSMITH_BASE_IMAGE\nFROM ${HOLOSMITH_BASE_IMAGE}\n",
+    );
+    let companion = machine.project_with_companion(
+        "demo",
+        "firecracker",
+        "ARG HOLOSMITH_BASE_IMAGE\nFROM ${HOLOSMITH_BASE_IMAGE}\n",
+    );
+
+    match machine
+        .request(
+            1,
+            Operation::BuildProjectImage {
+                project: "demo".to_string(),
+                force: false,
+            },
+        )
+        .outcome
+    {
+        Outcome::Built { sentence, images } => {
+            assert!(sentence.contains("built"), "{sentence}");
+            assert_eq!(images.len(), 1);
+            assert!(images[0].starts_with("hs-demo:"), "{images:?}");
+        }
+        other => panic!("expected Built, got {other:?}"),
+    }
+    let builds = machine.fake.build_requests();
+    let project_build = builds.last().expect("project build");
+    assert_eq!(
+        project_build.log.as_deref(),
+        Some(
+            machine
+                .settings
+                .config
+                .data_root
+                .join("images/hs-demo.log")
+                .as_path()
+        )
+    );
+    assert!(
+        project_build
+            .build_args
+            .iter()
+            .any(|(k, v)| k == "HOLOSMITH_BASE_IMAGE" && v == "holosmith-base:test"),
+        "the project build did not pass the base argument: {:?}",
+        project_build.build_args
+    );
+    assert!(project_build.log.as_ref().is_some_and(|log| log.exists()));
+
+    let companion_build = match machine
+        .request(
+            2,
+            Operation::BuildCompanionImage {
+                project: "demo".to_string(),
+                companion: companion.clone(),
+                force: true,
+            },
+        )
+        .outcome
+    {
+        Outcome::Built { images, .. } => images[0].clone(),
+        other => panic!("expected Built, got {other:?}"),
+    };
+    assert!(
+        companion_build.starts_with("hs-demo-firecracker:"),
+        "{companion_build}"
+    );
+    let request = machine
+        .fake
+        .build_requests()
+        .last()
+        .cloned()
+        .expect("companion build");
+    assert!(request.no_cache, "--force did not pass --no-cache");
+    assert_eq!(
+        request.log.as_deref(),
+        Some(
+            machine
+                .settings
+                .config
+                .data_root
+                .join("images/hs-demo-firecracker.log")
+                .as_path()
+        )
+    );
+    assert!(request.log.as_ref().is_some_and(|log| log.exists()));
+
+    // Creating a companion joins the session network under its own name.
+    machine.prepare_session_mounts("demo", "0123456789abcdef");
+    machine.fake.insert_image(&companion_build);
+    match machine
+        .request(
+            3,
+            Operation::CreateCompanion {
+                session_id: "0123456789abcdef".to_string(),
+                project: "demo".to_string(),
+                companion,
+            },
+        )
+        .outcome
+    {
+        Outcome::Created { name } => assert!(name.contains("firecracker")),
+        other => panic!("expected Created, got {other:?}"),
+    }
+    let companion_args = machine
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            DockerCall::RunDetached { arguments, .. } if arguments.contains(&companion_build) => {
+                Some(arguments)
+            }
+            _ => None,
+        })
+        .expect("companion run");
+    assert_eq!(
+        flag_value(&companion_args, "--network").as_deref(),
+        Some("agents_0123456789abcdef")
+    );
+    assert_eq!(
+        flag_value(&companion_args, "--network-alias").as_deref(),
+        Some("firecracker")
+    );
+    assert!(
+        all_flag_values(&companion_args, "--cap-drop") == ["ALL"],
+        "a companion did not drop every capability: {companion_args:?}"
+    );
+    assert!(
+        companion_args
+            .windows(2)
+            .any(|pair| pair == ["--security-opt", "no-new-privileges"]),
+        "a companion did not carry no-new-privileges: {companion_args:?}"
+    );
+    assert!(
+        !companion_args
+            .iter()
+            .any(|word| word == "--privileged" || word == "--pid=host" || word == "host"),
+        "a companion carried a host/privileged switch: {companion_args:?}"
+    );
+    assert!(
+        !all_flag_values(&companion_args, "-v")
+            .iter()
+            .any(|mount| mount.contains("docker.sock") || mount.contains("secrets")),
+        "a companion mounted a forbidden host path: {companion_args:?}"
+    );
+}
+
+#[test]
+fn list_sweep_inspect_and_exists_work_through_the_fake() {
+    let machine = Machine::new("inspect");
+    machine.fake.insert_container("s_a", true);
+    machine.fake.insert_container("s_b", false);
+    machine.fake.insert_network("agents_a", true);
+    machine.fake.insert_network("agents_b", true);
+    let image = format!("holosmith-base:{}", holosmith_core::VERSION);
+    machine.fake.insert_image(&image);
+    machine
+        .fake
+        .set_image_labels(&image, BTreeMap::from([("k".to_string(), "v".to_string())]));
+    machine
+        .fake
+        .set_gateway("bridge", Some("172.17.0.1".to_string()));
+
+    match machine
+        .request(
+            1,
+            Operation::List {
+                prefix: "s_a".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Names { names } => assert_eq!(names, vec!["s_a".to_string()]),
+        other => panic!("expected Names, got {other:?}"),
+    }
+    match machine
+        .request(
+            2,
+            Operation::Inspect {
+                subject: InspectSubject::Container,
+                name: "s_a".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::ContainerState { exists, running } => {
+            assert!(exists);
+            assert!(running);
+        }
+        other => panic!("expected ContainerState, got {other:?}"),
+    }
+    match machine
+        .request(
+            3,
+            Operation::Inspect {
+                subject: InspectSubject::ImageLabels,
+                name: image.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Labels { labels } => assert_eq!(labels.get("k").map(String::as_str), Some("v")),
+        other => panic!("expected Labels, got {other:?}"),
+    }
+    match machine
+        .request(
+            4,
+            Operation::Inspect {
+                subject: InspectSubject::NetworkGateway,
+                name: "bridge".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Gateway { address } => assert_eq!(address.as_deref(), Some("172.17.0.1")),
+        other => panic!("expected Gateway, got {other:?}"),
+    }
+    match machine
+        .request(
+            5,
+            Operation::Exists {
+                subject: ExistsSubject::Image,
+                name: image.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Exists { exists } => assert!(exists),
+        other => panic!("expected Exists, got {other:?}"),
+    }
+    match machine
+        .request(
+            6,
+            Operation::Exists {
+                subject: ExistsSubject::Container,
+                name: "s_b".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Exists { exists } => assert!(exists),
+        other => panic!("expected Exists, got {other:?}"),
+    }
+    match machine
+        .request(
+            7,
+            Operation::Exists {
+                subject: ExistsSubject::ContainerRunning,
+                name: "s_b".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Exists { exists } => assert!(!exists),
+        other => panic!("expected Exists false, got {other:?}"),
+    }
+    match machine
+        .request(
+            8,
+            Operation::Sweep {
+                prefix: "s_".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Removed { count } => assert_eq!(count, 2),
+        other => panic!("expected Removed, got {other:?}"),
+    }
+    assert!(!machine.fake.container_exists("s_a"));
+    assert!(!machine.fake.container_exists("s_b"));
+}
+
+#[test]
+fn policy_refuses_unknown_runtimes_devices_and_bad_session_shape() {
+    let mut machine = Machine::new("refusals-shape");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let mut base = machine.session_request("demo", "0123456789abcdef");
+
+    base.runtime = Some("gpu".to_string());
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "unknown_runtime");
+    assert!(sentence.contains("gpu"), "{sentence}");
+
+    base.runtime = Some("../runc".to_string());
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "invalid_runtime");
+
+    base.runtime = None;
+    base.devices = vec!["esp32".to_string()];
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "unknown_device");
+    assert!(sentence.contains("esp32"), "{sentence}");
+
+    base.devices = vec!["/dev/ttyUSB0".to_string()];
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "invalid_device");
+
+    // A configured device whose host path is absent and one restricted to another project.
+    let missing_device = machine.root.join("missing-device");
+    machine.reconfigure(|settings| {
+        settings.devices = DeviceCatalog::new().with("esp32", DeviceBinding::new(&missing_device));
+    });
+    base.devices = vec!["esp32".to_string()];
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "device_absent");
+
+    let present = machine.root.join("device");
+    std::fs::write(&present, "").expect("device stand-in");
+    machine.reconfigure(|settings| {
+        settings.devices = DeviceCatalog::new()
+            .with("esp32", DeviceBinding::new(&present))
+            .with(
+                "other",
+                DeviceBinding::new(&present).restricted_to(vec!["elsewhere".to_string()]),
+            );
+    });
+    base.devices = vec!["other".to_string()];
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "device_not_allowed");
+    base.devices = vec!["esp32".to_string()];
+    assert!(matches!(
+        machine
+            .request(
+                1,
+                Operation::CreateSession {
+                    session: base.clone()
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+
+    base.session_id = "../escape".to_string();
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "invalid_session");
+    base.session_id = "0123456789abcdef".to_string();
+
+    base.project = "../escape".to_string();
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "invalid_project");
+    base.project = "demo".to_string();
+
+    base.model = String::new();
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: base.clone(),
+    });
+    assert_eq!(code, "invalid_model");
+    base.model = "claude-sonnet-4.5".to_string();
+
+    base.subagents = true;
+    assert!(matches!(
+        machine
+            .request(
+                2,
+                Operation::CreateSession {
+                    session: base.clone()
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let arguments = run_args(&machine.fake, "s_0123456789abcdef");
+    assert!(arguments.iter().any(|word| word == "-e"), "{arguments:?}");
+}
+
+#[test]
+fn policy_refuses_mounts_outside_the_machine_roots_and_secret_mounts_on_sessions() {
+    let machine = Machine::new("refusals-mounts");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let base = machine.session_request("demo", "0123456789abcdef");
+
+    let mut outside = base.clone();
+    outside.mounts = vec![MountSpec {
+        host: PathBuf::from("/etc/passwd"),
+        at: PathBuf::from("/etc/passwd"),
+        read_only: true,
+        source: MountSource::File,
+    }];
+    let (code, sentence) = machine.refused(Operation::CreateSession { session: outside });
+    assert_eq!(code, "mount_not_allowed");
+    assert!(!sentence.contains("docker"), "{sentence}");
+
+    let mut parent = base.clone();
+    parent.mounts = vec![MountSpec {
+        host: machine.root.join("data/../escape"),
+        at: PathBuf::from("/escape"),
+        read_only: false,
+        source: MountSource::Directory,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: parent });
+    assert_eq!(code, "mount_not_allowed");
+
+    let mut relative = base.clone();
+    relative.mounts = vec![MountSpec {
+        host: PathBuf::from("relative/mount"),
+        at: PathBuf::from("/mnt"),
+        read_only: false,
+        source: MountSource::Directory,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: relative });
+    assert_eq!(code, "mount_not_allowed");
+
+    let secrets = machine.settings.config.data_root.join("secrets");
+    let mut secret = base.clone();
+    secret.mounts = vec![MountSpec {
+        host: secrets.clone(),
+        at: secrets.clone(),
+        read_only: true,
+        source: MountSource::Directory,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: secret });
+    assert_eq!(code, "secret_mount_forbidden");
+
+    let mut socket = base.clone();
+    socket.mounts = vec![MountSpec {
+        host: PathBuf::from("/var/run/docker.sock"),
+        at: PathBuf::from("/var/run/docker.sock"),
+        read_only: false,
+        source: MountSource::File,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: socket });
+    assert_eq!(code, "mount_not_allowed");
+
+    // A mount source that does not exist is refused with its own code, not silently created by Docker.
+    let missing = machine.root.join("data/sessions/0123456789abcdef/missing");
+    let mut absent = base.clone();
+    absent.mounts = vec![MountSpec {
+        host: missing.clone(),
+        at: missing,
+        read_only: false,
+        source: MountSource::Directory,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: absent });
+    assert_eq!(code, "mount_missing");
+
+    // A companion may not name the secrets directory either.
+    let companion =
+        machine.project_with_companion("demo", "firecracker", "FROM holosmith-base:test\n");
+    let mut bad_companion = companion.clone();
+    bad_companion.mounts = vec![MountSpec {
+        host: secrets.clone(),
+        at: secrets,
+        read_only: true,
+        source: MountSource::Directory,
+    }];
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad_companion,
+        force: false,
+    });
+    assert_eq!(code, "secret_mount_forbidden");
+}
+
+#[test]
+fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusals() {
+    let mut machine = Machine::new("catalogues");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let device_path = machine.root.join("fake-device");
+    // The path is deliberately absent on the host; the fake Docker adapter's device filesystem says it is there.
+    machine.reconfigure(|settings| {
+        settings.runtimes = RuntimeCatalog::default().with("sysbox", "sysbox-runc");
+        settings.devices = DeviceCatalog::new()
+            .with("esp32", DeviceBinding::new(&device_path).gid(993))
+            .with(
+                "restricted",
+                DeviceBinding::new(&device_path).restricted_to(vec!["elsewhere".to_string()]),
+            );
+    });
+    machine.fake.set_device_present(&device_path, true);
+    machine.fake.insert_runtime("sysbox-runc");
+
+    // A mapped logical runtime and device become --runtime and --device/--group-add.
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    request.devices = vec!["esp32".to_string()];
+    assert!(matches!(
+        machine
+            .request(
+                1,
+                Operation::CreateSession {
+                    session: request.clone()
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let args = run_args(&machine.fake, "s_0123456789abcdef");
+    assert_eq!(
+        flag_value(&args, "--runtime").as_deref(),
+        Some("sysbox-runc"),
+        "{args:?}"
+    );
+    assert_eq!(
+        all_flag_values(&args, "--device"),
+        vec![format!("{0}:{0}", device_path.display())],
+        "{args:?}"
+    );
+    assert_eq!(
+        all_flag_values(&args, "--group-add"),
+        vec!["993".to_string()],
+        "{args:?}"
+    );
+
+    // A mapped host runtime the daemon does not offer is refused, and adding it fixes the same request.
+    machine.fake.set_runtimes(["runc"]);
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: request.clone(),
+    });
+    assert_eq!(code, "runtime_unavailable", "{sentence}");
+    assert!(
+        sentence.contains("sysbox-runc") && sentence.contains("sysbox"),
+        "{sentence}"
+    );
+    machine.fake.insert_runtime("sysbox-runc");
+
+    // A device the fake filesystem says is absent is refused before Docker is asked to create anything.
+    machine.fake.set_device_present(&device_path, false);
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: request.clone(),
+    });
+    assert_eq!(code, "device_absent", "{sentence}");
+    assert!(sentence.contains("esp32"), "{sentence}");
+    assert!(
+        sentence.contains("resume or recreate"),
+        "the refusal does not say how a hotplugged device is attached: {sentence}"
+    );
+    machine.fake.set_device_present(&device_path, true);
+
+    // Project restriction and unknown logical names are refused with their own codes.
+    let mut restricted = request.clone();
+    restricted.devices = vec!["restricted".to_string()];
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: restricted,
+    });
+    assert_eq!(code, "device_not_allowed", "{sentence}");
+    assert!(
+        sentence.contains("demo") && sentence.contains("restricted"),
+        "{sentence}"
+    );
+
+    let mut unknown_runtime = request.clone();
+    unknown_runtime.runtime = Some("gpu".to_string());
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: unknown_runtime,
+    });
+    assert_eq!(code, "unknown_runtime");
+
+    // The companion shares the same catalogs and the same resolve/refuse path.
+    let mut companion =
+        machine.project_with_companion("demo", "fire", "FROM holosmith-base:test\n");
+    companion.runtime = Some("sysbox".to_string());
+    companion.devices = vec!["esp32".to_string()];
+    assert!(matches!(
+        machine
+            .request(
+                2,
+                Operation::CreateCompanion {
+                    session_id: "0123456789abcdef".to_string(),
+                    project: "demo".to_string(),
+                    companion: companion.clone(),
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let companion_args = machine
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            DockerCall::RunDetached { name, arguments } if name.contains("fire") => Some(arguments),
+            _ => None,
+        })
+        .expect("companion container run");
+    assert_eq!(
+        flag_value(&companion_args, "--runtime").as_deref(),
+        Some("sysbox-runc"),
+        "{companion_args:?}"
+    );
+    assert_eq!(
+        all_flag_values(&companion_args, "--device"),
+        vec![format!("{0}:{0}", device_path.display())],
+        "{companion_args:?}"
+    );
+    assert_eq!(
+        all_flag_values(&companion_args, "--group-add"),
+        vec!["993".to_string()],
+        "{companion_args:?}"
+    );
+
+    // The default request still has no --runtime flag: runc is Docker's own default.
+    let default_request = machine.session_request("demo", "fedcba9876543210");
+    assert!(matches!(
+        machine
+            .request(
+                3,
+                Operation::CreateSession {
+                    session: default_request
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let default_args = run_args(&machine.fake, "s_fedcba9876543210");
+    assert_eq!(
+        flag_value(&default_args, "--runtime"),
+        None,
+        "{default_args:?}"
+    );
+
+    // A mapped device is attached at container create, so a stop/remove and resume/recreate while the host path is
+    // absent is refused, and plugging it back in lets the recreate carry the same --device/--group-add again.
+    let hotplug_id = "0011223344556677";
+    let mut hotplug = machine.session_request("demo", hotplug_id);
+    hotplug.runtime = Some("sysbox".to_string());
+    hotplug.devices = vec!["esp32".to_string()];
+    machine.fake.set_device_present(&device_path, false);
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: hotplug.clone(),
+    });
+    assert_eq!(code, "device_absent", "{sentence}");
+    assert!(
+        sentence.contains("resume or recreate") && sentence.contains("esp32"),
+        "{sentence}"
+    );
+    machine.fake.set_device_present(&device_path, true);
+    assert!(matches!(
+        machine
+            .request(
+                4,
+                Operation::CreateSession {
+                    session: hotplug.clone()
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    assert!(matches!(
+        machine
+            .request(
+                5,
+                Operation::StopSession {
+                    session_id: hotplug_id.to_string()
+                }
+            )
+            .outcome,
+        Outcome::Stopped { .. }
+    ));
+    assert!(matches!(
+        machine
+            .request(
+                6,
+                Operation::RemoveSession {
+                    session_id: hotplug_id.to_string()
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+    machine.fake.set_device_present(&device_path, false);
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: hotplug.clone(),
+    });
+    assert_eq!(code, "device_absent");
+    machine.fake.set_device_present(&device_path, true);
+    assert!(matches!(
+        machine
+            .request(7, Operation::CreateSession { session: hotplug })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let hotplug_name = format!("s_{hotplug_id}");
+    let recreated_args = machine
+        .fake
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            DockerCall::CreateContainer { name, arguments } if name == hotplug_name => {
+                Some(arguments)
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("the hotplugged session was recreated");
+    assert_eq!(
+        all_flag_values(&recreated_args, "--device"),
+        vec![format!("{0}:{0}", device_path.display())],
+        "{recreated_args:?}"
+    );
+    assert_eq!(
+        all_flag_values(&recreated_args, "--group-add"),
+        vec!["993".to_string()],
+        "{recreated_args:?}"
+    );
+}
+
+#[test]
+fn settings_read_the_machine_catalogues_from_the_config() {
+    let device_path = std::path::PathBuf::from("/dev/ttyUSB0");
+    let mut config = holosmith_core::config::Config::default();
+    config.runtimes.insert(
+        holosmith_core::runtime::RuntimeName::parse("sysbox").expect("valid runtime"),
+        "sysbox-runc".to_string(),
+    );
+    config.devices.insert(
+        holosmith_core::device::DeviceName::parse("esp32").expect("valid device"),
+        DeviceBinding::new(&device_path).gid(993),
+    );
+    let settings = Settings::new(config, std::path::PathBuf::from("/bin/true"));
+    assert_eq!(
+        settings
+            .runtimes
+            .resolve(Some("sysbox"))
+            .expect("config runtime mapping")
+            .host,
+        "sysbox-runc"
+    );
+    assert_eq!(
+        settings
+            .devices
+            .binding("esp32")
+            .expect("config device mapping")
+            .path,
+        device_path
+    );
+}
+
+#[test]
+fn stopping_and_removing_a_session_stops_and_removes_its_companions() {
+    let machine = Machine::new("companion-lifecycle");
+    let network = NetworkKind::Session {
+        session_id: "0123456789abcdef".to_string(),
+    };
+    assert!(matches!(
+        machine
+            .request(1, Operation::EnsureNetwork { network })
+            .outcome,
+        Outcome::Ok
+    ));
+    let one = machine.project_with_companion("demo", "db", "FROM holosmith-base:test\n");
+    let two = machine.project_with_companion("demo", "cache", "FROM holosmith-base:test\n");
+    for (id, companion) in [(2, one), (3, two)] {
+        match machine
+            .request(
+                id,
+                Operation::CreateCompanion {
+                    session_id: "0123456789abcdef".to_string(),
+                    project: "demo".to_string(),
+                    companion,
+                },
+            )
+            .outcome
+        {
+            Outcome::Created { name } => {
+                assert!(name.starts_with("c_0123456789abcdef_"), "{name}")
+            }
+            other => panic!("expected Created, got {other:?}"),
+        }
+    }
+    assert!(
+        machine.fake.container_running("c_0123456789abcdef_db")
+            && machine.fake.container_running("c_0123456789abcdef_cache"),
+        "the companions were not started"
+    );
+    match machine
+        .request(
+            4,
+            Operation::StopSession {
+                session_id: "0123456789abcdef".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Stopped { .. } => {}
+        other => panic!("expected Stopped, got {other:?}"),
+    }
+    assert!(
+        !machine.fake.container_running("c_0123456789abcdef_db")
+            && !machine.fake.container_running("c_0123456789abcdef_cache"),
+        "stopping the session left a companion running"
+    );
+    assert!(
+        machine.fake.container_exists("c_0123456789abcdef_db")
+            && machine.fake.container_exists("c_0123456789abcdef_cache"),
+        "stopping the session removed its companions instead of stopping them"
+    );
+    assert!(matches!(
+        machine
+            .request(
+                5,
+                Operation::RemoveSession {
+                    session_id: "0123456789abcdef".to_string(),
+                },
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+    assert!(
+        !machine.fake.container_exists("c_0123456789abcdef_db")
+            && !machine.fake.container_exists("c_0123456789abcdef_cache"),
+        "removing the session left a companion behind"
+    );
+    // The explicit companion lifecycle requests are the same idempotent operations for a resume/delete path.
+    machine.fake.insert_container("c_0123456789abcdef_db", true);
+    assert!(matches!(
+        machine
+            .request(
+                6,
+                Operation::RemoveCompanions {
+                    session_id: "0123456789abcdef".to_string(),
+                },
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+    assert!(!machine.fake.container_exists("c_0123456789abcdef_db"));
+    assert!(matches!(
+        machine
+            .request(
+                7,
+                Operation::RemoveCompanions {
+                    session_id: "0123456789abcdef".to_string(),
+                },
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+}
+
+#[test]
+fn companion_cleanup_continues_across_individual_failures_and_reports_them() {
+    let machine = Machine::new("companion-best-effort");
+    let network = NetworkKind::Session {
+        session_id: "0123456789abcdef".to_string(),
+    };
+    assert!(matches!(
+        machine
+            .request(1, Operation::EnsureNetwork { network })
+            .outcome,
+        Outcome::Ok
+    ));
+    let one = machine.project_with_companion("demo", "a", "FROM holosmith-base:test\n");
+    let two = machine.project_with_companion("demo", "b", "FROM holosmith-base:test\n");
+    for (id, companion) in [(2, one), (3, two)] {
+        assert!(matches!(
+            machine
+                .request(
+                    id,
+                    Operation::CreateCompanion {
+                        session_id: "0123456789abcdef".to_string(),
+                        project: "demo".to_string(),
+                        companion,
+                    },
+                )
+                .outcome,
+            Outcome::Created { .. }
+        ));
+    }
+    machine.fake.fail_next("the first companion stop failed");
+    let (code, sentence) = machine.refused(Operation::StopCompanions {
+        session_id: "0123456789abcdef".to_string(),
+    });
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(
+        sentence.contains("c_0123456789abcdef_a"),
+        "the failed companion is not named: {sentence}"
+    );
+    assert!(
+        machine.fake.container_running("c_0123456789abcdef_a"),
+        "the first stop was expected to fail"
+    );
+    assert!(
+        !machine.fake.container_running("c_0123456789abcdef_b"),
+        "one failed stop skipped the other companion"
+    );
+
+    machine.fake.insert_container("c_0123456789abcdef_a", true);
+    machine.fake.insert_container("c_0123456789abcdef_b", true);
+    machine.fake.fail_next("the first companion remove failed");
+    let (code, sentence) = machine.refused(Operation::RemoveCompanions {
+        session_id: "0123456789abcdef".to_string(),
+    });
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(
+        sentence.contains("c_0123456789abcdef_a"),
+        "the failed companion is not named: {sentence}"
+    );
+    assert!(
+        machine.fake.container_exists("c_0123456789abcdef_a"),
+        "the first removal was expected to fail"
+    );
+    assert!(
+        !machine.fake.container_exists("c_0123456789abcdef_b"),
+        "one failed removal skipped the other companion"
+    );
+}
+
+#[test]
+fn stopping_or_removing_a_session_still_touches_its_container_when_companions_fail() {
+    let machine = Machine::new("companion-session-best-effort");
+    let session = "0123456789abcdef".to_string();
+    machine.fake.insert_container("s_0123456789abcdef", true);
+    machine.fake.insert_container("c_0123456789abcdef_db", true);
+    machine.fake.fail_next("the companion stop refused");
+    let (code, sentence) = machine.refused(Operation::StopSession {
+        session_id: session.clone(),
+    });
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(
+        !machine.fake.container_running("s_0123456789abcdef"),
+        "a companion stop failure skipped stopping the session container"
+    );
+
+    machine.fake.insert_container("s_0123456789abcdef", true);
+    machine.fake.insert_container("c_0123456789abcdef_db", true);
+    machine.fake.fail_next("the companion remove refused");
+    let (code, sentence) = machine.refused(Operation::RemoveSession {
+        session_id: session,
+    });
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(
+        !machine.fake.container_exists("s_0123456789abcdef"),
+        "a companion remove failure skipped removing the session container"
+    );
+}
+
+#[test]
+fn a_companion_creation_refusal_rolls_back_its_container_and_keeps_other_sessions_alone() {
+    let machine = Machine::new("companion-failure");
+    let companion = machine.project_with_companion("demo", "db", "FROM holosmith-base:test\n");
+    machine
+        .fake
+        .fail_next("the daemon refused to run the companion");
+    let (code, sentence) = machine.refused(Operation::CreateCompanion {
+        session_id: "0123456789abcdef".to_string(),
+        project: "demo".to_string(),
+        companion: companion.clone(),
+    });
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(!machine.fake.container_exists("c_0123456789abcdef_db"));
+    // Another session's companion with a similar id is not this session's to remove.
+    machine.fake.insert_container("c_fedcba9876543210_db", true);
+    assert!(matches!(
+        machine
+            .request(
+                8,
+                Operation::RemoveCompanions {
+                    session_id: "0123456789abcdef".to_string(),
+                },
+            )
+            .outcome,
+        Outcome::Ok
+    ));
+    assert!(
+        machine.fake.container_exists("c_fedcba9876543210_db"),
+        "removing one session's companions took another session's"
+    );
+}
+
+#[test]
+fn policy_refuses_bad_recipes_companions_networks_proxies_and_unknown_inspects() {
+    let machine = Machine::new("refusals-other");
+
+    machine.project_with_recipe("empty", "  \n");
+    let (code, sentence) = machine.refused(Operation::BuildProjectImage {
+        project: "empty".to_string(),
+        force: false,
+    });
+    assert_eq!(code, "unusable_image");
+    assert!(sentence.contains("empty"), "{sentence}");
+
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let companion = machine.project_with_companion("demo", "fire", "FROM holosmith-base:test\n");
+    let mut bad_name = companion.clone();
+    bad_name.name = "a/b".to_string();
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad_name,
+        force: false,
+    });
+    assert_eq!(code, "invalid_companion");
+    let mut escape = companion.clone();
+    escape.dockerfile = "../outside.Dockerfile".to_string();
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: escape,
+        force: false,
+    });
+    assert_eq!(code, "invalid_companion");
+
+    let (code, _) = machine.refused(Operation::EnsureNetwork {
+        network: NetworkKind::Session {
+            session_id: "../escape".to_string(),
+        },
+    });
+    assert_eq!(code, "invalid_session");
+
+    let (code, _) = machine.refused(Operation::Inspect {
+        subject: InspectSubject::ImageLabels,
+        name: "evil:latest".to_string(),
+    });
+    assert_eq!(code, "unknown_image");
+    let (code, _) = machine.refused(Operation::Exists {
+        subject: ExistsSubject::Image,
+        name: "evil:latest".to_string(),
+    });
+    assert_eq!(code, "unknown_image");
+
+    let (code, _) = machine.refused(Operation::List {
+        prefix: String::new(),
+    });
+    assert_eq!(code, "invalid_prefix");
+    let (code, _) = machine.refused(Operation::Sweep {
+        prefix: "../".to_string(),
+    });
+    assert_eq!(code, "invalid_prefix");
+
+    let (code, _) = machine.refused(Operation::Inspect {
+        subject: InspectSubject::Container,
+        name: "bad name".to_string(),
+    });
+    assert_eq!(code, "invalid_name");
+}
+
+#[test]
+fn docker_failures_become_semantic_refusals_and_never_leak_docker_stderr() {
+    let machine = Machine::new("docker-error");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine
+        .fake
+        .fail_next("the daemon exploded: Error response from daemon: secret stderr");
+    let request = machine.session_request("demo", "0123456789abcdef");
+    let (code, sentence) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "docker_failed");
+    assert!(
+        !sentence.contains("secret stderr") && !sentence.contains("Error response"),
+        "Docker stderr leaked into a refusal: {sentence}"
+    );
+    assert!(!sentence.is_empty());
+}
+
+#[test]
+fn project_image_build_failure_names_the_failing_step_and_the_log() {
+    let machine = Machine::new("build-error");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine
+        .fake
+        .fail_build("RUN the failing step printed this line");
+    let (code, sentence) = machine.refused(Operation::BuildProjectImage {
+        project: "demo".to_string(),
+        force: false,
+    });
+    assert_eq!(code, "build_failed");
+    assert!(
+        sentence.contains("hs-demo.log"),
+        "the refusal does not name the build log: {sentence}"
+    );
+    assert!(
+        sentence.contains("the failing step printed this line"),
+        "the refusal does not carry the failing line: {sentence}"
+    );
+}
+
+#[test]
+fn policy_refuses_bad_thinking_helper_duplicate_devices_prefix_and_names() {
+    let mut machine = Machine::new("refusals-more");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let base = machine.session_request("demo", "0123456789abcdef");
+
+    let mut bad = base.clone();
+    bad.thinking = "  ".to_string();
+    let (code, _) = machine.refused(Operation::CreateSession { session: bad });
+    assert_eq!(code, "invalid_thinking");
+
+    let mut bad = base.clone();
+    bad.helper = machine.root.join("not-the-helper");
+    let (code, _) = machine.refused(Operation::CreateSession { session: bad });
+    assert_eq!(code, "invalid_helper");
+
+    let present = machine.root.join("device");
+    std::fs::write(&present, "").expect("device stand-in");
+    machine.reconfigure(|settings| {
+        settings.devices = DeviceCatalog::new()
+            .with("esp32", DeviceBinding::new(&present))
+            .with("other", DeviceBinding::new(&present));
+    });
+    let mut duplicate = machine.session_request("demo", "0123456789abcdef");
+    duplicate.devices = vec!["esp32".to_string(), "esp32".to_string()];
+    let (code, sentence) = machine.refused(Operation::CreateSession { session: duplicate });
+    assert_eq!(code, "invalid_device");
+    assert!(sentence.contains("esp32"), "{sentence}");
+
+    for prefix in ["", ".", "..", "-x", "a b"] {
+        let (code, _) = machine.refused(Operation::List {
+            prefix: prefix.to_string(),
+        });
+        assert_eq!(code, "invalid_prefix", "prefix {prefix:?}");
+    }
+    for name in ["-x", ".", "..", "bad name"] {
+        let (code, _) = machine.refused(Operation::Inspect {
+            subject: InspectSubject::Container,
+            name: name.to_string(),
+        });
+        assert_eq!(code, "invalid_name", "name {name:?}");
+    }
+}
+
+#[test]
+fn policy_refuses_companion_runtime_device_and_outside_mounts() {
+    let machine = Machine::new("refusals-companion");
+    let companion = machine.project_with_companion("demo", "fire", "FROM holosmith-base:test\n");
+    // A valid companion is accepted when checked through a build.
+    assert!(matches!(
+        machine
+            .request(
+                1,
+                Operation::BuildCompanionImage {
+                    project: "demo".to_string(),
+                    companion: companion.clone(),
+                    force: false,
+                }
+            )
+            .outcome,
+        Outcome::Built { .. }
+    ));
+    let mut bad = companion.clone();
+    bad.runtime = Some("gpu".to_string());
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad,
+        force: false,
+    });
+    assert_eq!(code, "unknown_runtime");
+
+    let mut bad = companion.clone();
+    bad.runtime = Some("../runc".to_string());
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad,
+        force: false,
+    });
+    assert_eq!(code, "invalid_runtime");
+
+    let mut bad = companion.clone();
+    bad.devices = vec!["nope".to_string()];
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad,
+        force: false,
+    });
+    assert_eq!(code, "unknown_device");
+
+    let mut bad = companion.clone();
+    bad.devices = vec!["/dev/null".to_string()];
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad,
+        force: false,
+    });
+    assert_eq!(code, "invalid_device");
+
+    let mut bad = companion.clone();
+    bad.mounts = vec![MountSpec {
+        host: PathBuf::from("/etc/passwd"),
+        at: PathBuf::from("/etc/passwd"),
+        read_only: true,
+        source: MountSource::File,
+    }];
+    let (code, _) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: bad,
+        force: false,
+    });
+    assert_eq!(code, "mount_not_allowed");
+}
+
+#[test]
+fn a_symlink_under_an_allowed_root_cannot_escape_the_mount_whitelist() {
+    let machine = Machine::new("symlink-mount");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let base = machine.session_request("demo", "0123456789abcdef");
+    let link = machine.settings.config.data_root.join("escape-link");
+    std::os::unix::fs::symlink("/etc", &link).expect("symlink");
+    let mut request = base;
+    request.mounts = vec![MountSpec {
+        host: link.clone(),
+        at: PathBuf::from("/escape"),
+        read_only: true,
+        source: MountSource::Directory,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "mount_not_allowed");
+}
+
+#[test]
+fn image_builds_check_the_daemon_architecture_against_the_compiled_target() {
+    let machine = Machine::new("architecture");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let companion = machine.project_with_companion("demo", "fire", "FROM holosmith-base:test\n");
+    let target = env!("HOLOSMITH_TARGET");
+    let binary = target.split('-').next().unwrap_or(target);
+    let expected = match binary {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let mismatch = if expected == "amd64" {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    machine.fake.set_arch(mismatch);
+    for operation in [
+        Operation::SessionImage {
+            project: "demo".to_string(),
+        },
+        Operation::BuildProjectImage {
+            project: "demo".to_string(),
+            force: true,
+        },
+        Operation::BuildCompanionImage {
+            project: "demo".to_string(),
+            companion: companion.clone(),
+            force: true,
+        },
+    ] {
+        let (code, sentence) = machine.refused(operation);
+        assert_eq!(code, "architecture_mismatch", "{sentence}");
+        assert!(sentence.contains(mismatch), "{sentence}");
+        assert!(sentence.contains(binary), "{sentence}");
+    }
+    machine.fake.set_arch("riscv64");
+    let (code, sentence) = machine.refused(Operation::SessionImage {
+        project: "demo".to_string(),
+    });
+    assert_eq!(code, "architecture_mismatch");
+    assert!(
+        sentence.contains("riscv64") && sentence.contains(binary),
+        "{sentence}"
+    );
+}
+
+#[test]
+fn sibling_artifact_resolution_never_returns_the_broker_and_the_base_build_archives_the_product_binary()
+ {
+    let machine = Machine::new("artifacts");
+    let release = machine.root.join("release");
+    std::fs::create_dir_all(&release).expect("release dir");
+    let broker = release.join("holosmith-broker");
+    let holosmith = release.join("holosmith");
+    std::fs::write(&broker, "BROKER").expect("broker");
+    std::fs::write(&holosmith, "HOLOSMITH-PRODUCT").expect("holosmith");
+    assert_eq!(
+        holosmith_broker::settings::sibling_artifact(&broker, "holosmith").expect("sibling"),
+        holosmith
+    );
+    let empty = machine.root.join("empty/release");
+    std::fs::create_dir_all(&empty).expect("empty release dir");
+    let missing = empty.join("holosmith-broker");
+    assert!(
+        holosmith_broker::settings::sibling_artifact(&missing, "holosmith").is_err(),
+        "a missing sibling is a refusal, not the broker path"
+    );
+    assert!(
+        holosmith_broker::settings::resolve_artifact(
+            &broker,
+            Some(broker.clone()),
+            "--helper",
+            "holosmith"
+        )
+        .is_err(),
+        "the broker binary itself was accepted as a session helper"
+    );
+    assert_eq!(
+        holosmith_broker::settings::resolve_artifact(
+            &broker,
+            Some(holosmith.clone()),
+            "--helper",
+            "holosmith"
+        )
+        .expect("an explicit artifact is accepted"),
+        holosmith
+    );
+
+    let mut machine = machine;
+    let product = machine.root.join("product-holosmith");
+    std::fs::write(&product, "PRODUCT-ONLY-BYTES").expect("product binary");
+    machine.reconfigure(|settings| {
+        settings.product_binary = product.clone();
+        settings.config.base_image = holosmith_core::version::base_image();
+    });
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    // Helper and product are distinct artifacts; a session mounts the helper, the lazy base build archives the product.
+    let request = machine.session_request("demo", "0123456789abcdef");
+    assert!(matches!(
+        machine
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let args = run_args(&machine.fake, "s_0123456789abcdef");
+    let mounts = all_flag_values(&args, "-v");
+    assert!(
+        mounts
+            .iter()
+            .any(|mount| mount.contains(&machine.settings.helper.display().to_string())),
+        "the session does not mount the helper: {mounts:?}"
+    );
+    assert!(
+        mounts
+            .iter()
+            .all(|mount| !mount.contains("product-holosmith")),
+        "the session mounted the product binary: {mounts:?}"
+    );
+    let bytes = machine
+        .fake
+        .build_requests()
+        .into_iter()
+        .find_map(|build| match build.source {
+            BuildSource::Archive(bytes) => Some(bytes),
+            BuildSource::Directory { .. } => None,
+        })
+        .expect("the lazy base build archives the Dockerfile and the product binary");
+    assert!(
+        bytes
+            .windows(b"PRODUCT-ONLY-BYTES".len())
+            .any(|window| window == b"PRODUCT-ONLY-BYTES"),
+        "the base build did not archive the product binary"
+    );
+    assert!(
+        !bytes
+            .windows(b"exit 0".len())
+            .any(|window| window == b"exit 0"),
+        "the base build archived the helper instead"
+    );
+}
+
+#[test]
+fn broker_socket_preparation_refuses_non_sockets_and_live_sockets_and_sets_modes() {
+    let root = std::env::temp_dir().join(format!("hsb-sock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("scratch");
+    let run = root.join("run");
+    let path = run.join("broker.sock");
+
+    // A regular file is not ours to remove.
+    std::fs::create_dir_all(&run).expect("run dir");
+    std::fs::write(&path, "operator file").expect("file");
+    assert!(holosmith_broker::server::listen(&path).is_err());
+    assert!(path.is_file(), "a non-socket was removed");
+    std::fs::remove_file(&path).expect("remove file");
+
+    // A live socket is refused, not unlinked.
+    let live = std::os::unix::net::UnixListener::bind(&path).expect("live bind");
+    assert!(holosmith_broker::server::listen(&path).is_err());
+    drop(live);
+    assert!(path.exists(), "a live socket was removed");
+
+    // A stale socket is replaced; the new directory is 0700 and socket 0600.
+    std::fs::remove_dir_all(&run).expect("remove run");
+    let listener = holosmith_broker::server::listen(&path).expect("bind");
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(
+        std::fs::metadata(&run)
+            .expect("run metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&path)
+            .expect("socket metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    drop(listener);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn session_image_builds_probes_and_reports_the_two_launch_facts() {
+    let machine = Machine::new("session-image");
+    machine.project_with_recipe(
+        "demo",
+        "ARG HOLOSMITH_BASE_IMAGE\nFROM ${HOLOSMITH_BASE_IMAGE}\n",
+    );
+    match machine
+        .request(
+            1,
+            Operation::SessionImage {
+                project: "demo".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::SessionImage {
+            image,
+            pi_version,
+            subagents,
+        } => {
+            assert!(image.starts_with("hs-demo:"), "{image}");
+            assert_eq!(pi_version, holosmith_core::pins::pi_version());
+            assert!(subagents);
+        }
+        other => panic!("expected SessionImage, got {other:?}"),
+    }
+    let probes = machine.fake.image_probe_calls();
+    assert_eq!(
+        probes, 2,
+        "the first resolution probes pi and subagents once"
+    );
+    match machine
+        .request(
+            2,
+            Operation::SessionImage {
+                project: "demo".to_string(),
+            },
+        )
+        .outcome
+    {
+        Outcome::SessionImage { image, .. } => assert!(image.starts_with("hs-demo:"), "{image}"),
+        other => panic!("expected SessionImage, got {other:?}"),
+    }
+    assert_eq!(
+        machine.fake.image_probe_calls(),
+        probes,
+        "a second start re-probed the image's launch facts"
+    );
+}
+
+#[test]
+fn self_test_runs_on_the_fake_and_cleans_its_network() {
+    let machine = Machine::new("selftest");
+    match machine.request(1, Operation::SelfTest).outcome {
+        Outcome::SelfTest {
+            result: holosmith_core::broker_protocol::SelfTestOutcome::Passed,
+            ..
+        } => {}
+        other => panic!("expected Passed self-test, got {other:?}"),
+    }
+    assert!(!machine.fake.network_exists("holosmith-selftest"));
+}
+
+#[test]
+fn a_sysbox_session_runs_session_init_mounts_docker_storage_and_keeps_privileged_false() {
+    let mut machine = Machine::new("sysbox-session");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine.reconfigure(|settings| {
+        settings.runtimes = RuntimeCatalog::default().with("sysbox", "sysbox-runc");
+    });
+    machine.fake.insert_runtime("sysbox-runc");
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        machine
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let arguments = run_args(&machine.fake, "s_0123456789abcdef");
+    assert_eq!(
+        flag_value(&arguments, "--runtime").as_deref(),
+        Some("sysbox-runc")
+    );
+    assert_eq!(flag_value(&arguments, "--user").as_deref(), Some("0:0"));
+    assert!(!arguments.iter().any(|word| word == "--privileged"));
+    let docker = machine
+        .settings
+        .config
+        .data_root
+        .join("sessions/0123456789abcdef/docker");
+    assert!(
+        docker.is_dir(),
+        "the session Docker storage was not created"
+    );
+    assert!(
+        all_flag_values(&arguments, "-v")
+            .iter()
+            .any(|mount| mount == &format!("{}:/var/lib/docker", docker.display())),
+        "the inner Docker storage is not mounted: {arguments:?}"
+    );
+    let image_at = arguments
+        .iter()
+        .position(|word| word == "hs-demo:" || word.starts_with("hs-demo:"))
+        .expect("project image");
+    let command = &arguments[image_at + 1..];
+    assert_eq!(command[1], "session-init");
+    assert_eq!(command[2], "--");
+    assert_eq!(command[4], "pty");
+    assert_eq!(command[5], "--protocol");
+}
+
+#[test]
+fn session_storage_cleanup_uses_a_trusted_helper_and_policy_refuses_unsafe_paths() {
+    let mut machine = Machine::new("sysbox-cleanup");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine.reconfigure(|settings| {
+        settings.runtimes = RuntimeCatalog::default().with("sysbox", "sysbox-runc");
+    });
+    machine.fake.insert_runtime("sysbox-runc");
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        machine
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let data_root = machine.settings.config.data_root.clone();
+    let session_dir = data_root.join("sessions/0123456789abcdef");
+    assert!(session_dir.join("docker").is_dir());
+
+    machine.fake.clear_calls();
+    assert_eq!(
+        machine
+            .request(
+                2,
+                Operation::RemoveSessionStorage {
+                    session_id: "0123456789abcdef".to_string(),
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    );
+    let cleanup = machine
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            DockerCall::RunEphemeral { arguments } => Some(arguments),
+            _ => None,
+        })
+        .expect("cleanup ran a trusted helper container");
+    let joined = cleanup.join(" ");
+    assert!(joined.contains("--network none"), "{joined}");
+    assert!(joined.contains("--user 0:0"), "{joined}");
+    assert!(joined.contains("--cap-drop ALL"), "{joined}");
+    assert!(joined.contains("--cap-add DAC_OVERRIDE"), "{joined}");
+    assert!(
+        joined.contains("--security-opt no-new-privileges"),
+        "{joined}"
+    );
+    assert!(joined.contains("--entrypoint rm"), "{joined}");
+    assert!(
+        joined.contains(&format!("-v {}:/cleanup", session_dir.display())),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("holosmith-base:test -rf /cleanup/docker"),
+        "{joined}"
+    );
+    assert!(!joined.contains("--privileged"), "{joined}");
+
+    machine.fake.clear_calls();
+    let (code, sentence) = machine.refused(Operation::RemoveSessionStorage {
+        session_id: "../escape".to_string(),
+    });
+    assert_eq!(code, "invalid_session");
+    assert!(sentence.contains("safe session id"), "{sentence}");
+    assert!(
+        machine.fake.calls().is_empty(),
+        "an invalid session id ran a helper: {:?}",
+        machine.fake.calls()
+    );
+
+    let outside = machine.root.join("outside-docker");
+    std::fs::create_dir_all(&outside).expect("outside dir");
+    let escaped_id = "fedcba9876543210";
+    let escaped_session = data_root.join("sessions").join(escaped_id);
+    std::fs::create_dir_all(&escaped_session).expect("session dir");
+    std::os::unix::fs::symlink(&outside, escaped_session.join("docker")).expect("symlink");
+    machine.fake.clear_calls();
+    let (code, sentence) = machine.refused(Operation::RemoveSessionStorage {
+        session_id: escaped_id.to_string(),
+    });
+    assert_eq!(code, "storage_not_allowed");
+    assert!(sentence.contains("symlink"), "{sentence}");
+    assert!(
+        machine.fake.calls().is_empty(),
+        "a symlinked storage path ran a helper: {:?}",
+        machine.fake.calls()
+    );
+
+    machine.fake.clear_calls();
+    assert_eq!(
+        machine
+            .request(
+                3,
+                Operation::RemoveSessionStorage {
+                    session_id: "1111111111111111".to_string(),
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    );
+    assert!(
+        machine.fake.calls().is_empty(),
+        "an absent Docker directory started a helper: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn worktree_ownership_adoption_uses_a_fixed_minimal_helper_and_refuses_unsafe_paths() {
+    let machine = Machine::new("worktree-owner");
+    let projects = machine.settings.config.projects_root.clone();
+    let id = "0123456789abcdef";
+    let worktree = projects.join(".worktrees").join(id);
+    std::fs::create_dir_all(worktree.join("nested")).expect("worktree");
+    std::fs::write(worktree.join("nested/file"), "work\n").expect("file");
+    let metadata = std::fs::symlink_metadata(&worktree).expect("metadata");
+    use std::os::unix::fs::MetadataExt as _;
+    let (uid, gid) = (metadata.uid(), metadata.gid());
+
+    // A different target owner forces the helper to run (the fake Docker does not chown).
+    let target_uid = uid.wrapping_add(1);
+    let target_gid = gid.wrapping_add(1);
+    assert_eq!(
+        machine
+            .request(
+                1,
+                Operation::AdoptWorktree {
+                    session_id: id.to_string(),
+                    project: "demo".to_string(),
+                    owner_uid: target_uid,
+                    owner_gid: target_gid,
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    );
+    let helper = machine
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            DockerCall::RunEphemeral { arguments } => Some(arguments),
+            _ => None,
+        })
+        .expect("ownership helper ran");
+    let joined = helper.join(" ");
+    assert!(joined.contains("--rm"), "{joined}");
+    assert!(joined.contains("--network none"), "{joined}");
+    assert!(joined.contains("--user 0:0"), "{joined}");
+    assert!(joined.contains("--cap-drop ALL"), "{joined}");
+    assert!(joined.contains("--cap-add CHOWN"), "{joined}");
+    assert!(joined.contains("--cap-add DAC_OVERRIDE"), "{joined}");
+    assert!(
+        joined.contains("--security-opt no-new-privileges"),
+        "{joined}"
+    );
+    assert!(joined.contains("--entrypoint chown"), "{joined}");
+    let mounts: Vec<&String> = helper
+        .windows(2)
+        .filter(|pair| pair[0] == "-v")
+        .map(|pair| &pair[1])
+        .collect();
+    assert_eq!(
+        mounts,
+        [&format!("{}:/work", worktree.display())],
+        "the ownership helper mounted something besides the session worktree: {helper:?}"
+    );
+    assert!(
+        joined.ends_with(&format!(
+            "holosmith-base:test -R -h {target_uid}:{target_gid} /work"
+        )),
+        "{joined}"
+    );
+    assert!(!joined.contains("--privileged"), "{joined}");
+    assert!(!joined.contains("docker.sock"), "{joined}");
+
+    // Adopting an already host-owned tree is idempotent: no helper runs for the repeated request.
+    machine.fake.clear_calls();
+    assert_eq!(
+        machine
+            .request(
+                2,
+                Operation::AdoptWorktree {
+                    session_id: id.to_string(),
+                    project: "demo".to_string(),
+                    owner_uid: uid,
+                    owner_gid: gid,
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    );
+    assert!(
+        machine.fake.calls().is_empty(),
+        "an already host-owned worktree started a helper: {:?}",
+        machine.fake.calls()
+    );
+    // The port's ensure_owned form is the same idempotent adoption and also skips the helper.
+    machine.fake.clear_calls();
+    let ownership = holosmith_broker::worktree_owner::DockerWorktreeOwnership::new(
+        &machine.fake,
+        "holosmith-base:test",
+    );
+    let changed = holosmith_broker::worktree_owner::WorktreeOwnership::ensure_owned(
+        &ownership, &worktree, uid, gid,
+    )
+    .expect("ensure_owned on an owned tree");
+    assert!(changed.is_empty());
+    assert!(
+        machine.fake.calls().is_empty(),
+        "an already host-owned worktree started a helper: {:?}",
+        machine.fake.calls()
+    );
+    // The adopt spelling returns nothing to change for an owned tree too.
+    let changed =
+        holosmith_broker::worktree_owner::WorktreeOwnership::adopt(&ownership, &worktree, uid, gid)
+            .expect("adopt on an owned tree");
+    assert!(changed.is_empty());
+    assert!(machine.fake.calls().is_empty());
+
+    // An absent worktree is a no-op (delete retry / stop after removal).
+    assert_eq!(
+        machine
+            .request(
+                3,
+                Operation::AdoptWorktree {
+                    session_id: "1111111111111111".to_string(),
+                    project: "demo".to_string(),
+                    owner_uid: uid,
+                    owner_gid: gid,
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    );
+    assert!(machine.fake.calls().is_empty());
+
+    // A symlinked worktree is refused and never mounted.
+    let outside = machine.root.join("outside-tree");
+    std::fs::create_dir_all(&outside).expect("outside");
+    let linked_id = "fedcba9876543210";
+    std::fs::create_dir_all(projects.join(".worktrees")).expect("worktrees");
+    std::os::unix::fs::symlink(&outside, projects.join(".worktrees").join(linked_id))
+        .expect("symlink");
+    machine.fake.clear_calls();
+    let (code, sentence) = machine.refused(Operation::AdoptWorktree {
+        session_id: linked_id.to_string(),
+        project: "demo".to_string(),
+        owner_uid: uid,
+        owner_gid: gid,
+    });
+    assert_eq!(code, "worktree_not_allowed");
+    assert!(sentence.contains("symlink"), "{sentence}");
+    assert!(machine.fake.calls().is_empty());
+
+    // A worktree path that is a regular file is refused and never mounted.
+    let file_id = "0011223344556677";
+    std::fs::write(projects.join(".worktrees").join(file_id), "not a directory")
+        .expect("file worktree");
+    machine.fake.clear_calls();
+    let (code, sentence) = machine.refused(Operation::AdoptWorktree {
+        session_id: file_id.to_string(),
+        project: "demo".to_string(),
+        owner_uid: uid,
+        owner_gid: gid,
+    });
+    assert_eq!(code, "worktree_not_allowed");
+    assert!(sentence.contains("not a directory"), "{sentence}");
+    assert!(machine.fake.calls().is_empty());
+
+    // Bad session / project ids are refused before any path is composed.
+    machine.fake.clear_calls();
+    let (code, _) = machine.refused(Operation::AdoptWorktree {
+        session_id: "../escape".to_string(),
+        project: "demo".to_string(),
+        owner_uid: uid,
+        owner_gid: gid,
+    });
+    assert_eq!(code, "invalid_session");
+    let (code, _) = machine.refused(Operation::AdoptWorktree {
+        session_id: id.to_string(),
+        project: "../demo".to_string(),
+        owner_uid: uid,
+        owner_gid: gid,
+    });
+    assert_eq!(code, "invalid_project");
+    assert!(machine.fake.calls().is_empty());
+}
+
+#[test]
+fn worktree_policy_refuses_a_symlinked_worktrees_directory_and_never_mounts_outside() {
+    let machine = Machine::new("worktree-root-link");
+    let projects = machine.settings.config.projects_root.clone();
+    let outside = machine.root.join("outside-worktrees");
+    let id = "0123456789abcdef";
+    std::fs::create_dir_all(outside.join(id)).expect("outside worktree");
+    std::os::unix::fs::symlink(&outside, projects.join(".worktrees")).expect("worktrees link");
+    let metadata = std::fs::symlink_metadata(outside.join(id)).expect("metadata");
+    use std::os::unix::fs::MetadataExt as _;
+    let (uid, gid) = (metadata.uid(), metadata.gid());
+    let (code, sentence) = machine.refused(Operation::AdoptWorktree {
+        session_id: id.to_string(),
+        project: "demo".to_string(),
+        owner_uid: uid,
+        owner_gid: gid,
+    });
+    assert_eq!(code, "worktree_not_allowed");
+    assert!(sentence.contains("symlink"), "{sentence}");
+    assert!(
+        machine.fake.calls().is_empty(),
+        "a symlinked worktrees directory started a helper: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn inner_docker_storage_persists_across_stop_and_container_replacement() {
+    let mut machine = Machine::new("storage-persists");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine.reconfigure(|settings| {
+        settings.runtimes = RuntimeCatalog::default().with("sysbox", "sysbox-runc");
+    });
+    machine.fake.insert_runtime("sysbox-runc");
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        machine
+            .request(
+                1,
+                Operation::CreateSession {
+                    session: request.clone(),
+                }
+            )
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let docker = machine
+        .settings
+        .config
+        .data_root
+        .join("sessions/0123456789abcdef/docker");
+    let marker = docker.join("layer-marker");
+    std::fs::write(&marker, "persisted\n").expect("storage marker");
+
+    assert!(matches!(
+        machine
+            .request(
+                2,
+                Operation::StopSession {
+                    session_id: "0123456789abcdef".to_string(),
+                }
+            )
+            .outcome,
+        Outcome::Stopped { .. }
+    ));
+    assert!(marker.exists(), "stopping removed the inner Docker storage");
+
+    // A resume replaces the container: the old one is removed and a new one created over the same storage.
+    assert_eq!(
+        machine
+            .request(
+                3,
+                Operation::RemoveSession {
+                    session_id: "0123456789abcdef".to_string(),
+                }
+            )
+            .outcome,
+        Outcome::Ok
+    );
+    assert!(matches!(
+        machine
+            .request(4, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    assert!(
+        marker.exists(),
+        "replacing the session container removed the inner Docker storage"
+    );
+}

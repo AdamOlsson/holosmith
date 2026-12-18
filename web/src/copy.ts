@@ -61,9 +61,8 @@ export function stoppedNotice(reason: string | null): string | null {
 }
 
 // The machine's drain, or `null` when it is taking work: a draining machine is stopping its sessions and coming back
-// when the restart does. It is here rather than in `service.ts` because a session's screen draws it above the box, and
-// this file is where every sentence a screen shows is a pure function with a test. The update screen has no line of
-// its own about the drain: that screen's fact is the why-the-button-is-off sentence (ADR-0158).
+// when the restart does. It is here because a session's screen draws it above the box, and this file is where every
+// sentence a screen shows is a pure function with a test.
 export function drainText(draining: boolean): string | null {
   return draining
     ? "this machine is draining for a restart: its sessions are stopping, and it comes back when the restart does"
@@ -162,8 +161,8 @@ export type PaneText = {
  * (ADR-0154, ADR-0180). A resumed terminal is a new pi on the alternate buffer, so it clears the buffer and repaints —
  * the pane's own grid report is what makes it — and what the kept screen held is never the last thing the operator sees.
  *
- * `kept` is whether the page holds an emulator keyed to this host and this session id. A screen with none has nothing
- * to keep and opens one either way.
+ * `kept` is whether the page holds an emulator keyed to this session id. A screen with none has nothing to keep and
+ * opens one either way.
  */
 export function keepsScreen(state: SessionState, kept: boolean): boolean {
   return kept && state !== "deleting";
@@ -174,8 +173,7 @@ export function paneText(facts: {
   reason: string | null;
   /**
    * The pinned download a failed build did not reach: the row's `status_fetch`, `null` when the failure is not one the
-   * classification names, and **absent** for a row a release before the class wrote — a hub forwards a peer's rows byte
-   * for byte, so the key is missing rather than null there. Both mean "no class".
+   * classification names, and **absent** for a row a release before the class wrote. Both mean "no class".
    */
   fetch?: string | null;
   draining: boolean;
@@ -208,9 +206,9 @@ function paneSentence(
     // what says a host is the subject at all. Any class is therefore this session's sentence — a class this build has
     // not heard of still means a fetch, because that is what the column records.
     //
-    // `== null` and not `=== null`, deliberately: a row from a machine on a release before the class does not carry
-    // the key at all, so its `error` rows read `undefined` — and treating that as a class would say "a download did not
-    // answer" about every failure that machine ever had.
+    // `== null` and not `=== null`, deliberately: a row from a release before the class does not carry the key at
+    // all, so its `error` rows read `undefined` — and treating that as a class would say "a download did not answer"
+    // about every failure that machine ever had.
     return fetch == null ? ERROR_NOTICE : FETCH_UNANSWERED_NOTICE;
   }
   if (status === "deleting") {
@@ -236,11 +234,8 @@ function paneSentence(
  * Whether entering a session's screen resumes it without a press.
  *
  * The status half is `resumeOffered` — the table's two `resume` rows, `stopped` and `error`, and nothing else — and the
- * two other facts are about the screen rather than the row:
+ * other fact is about the machine rather than the row:
  *
- * - **`local`**: a hub forwards a request but not a terminal (ADR-0076, ADR-0138), so resuming a peer's session here
- *   would start a container on a machine whose screen this page cannot open. The peer's own screen, opened on the
- *   peer, resumes it.
  * - **`draining`**: the machine is stopping its sessions and coming back when the restart does, so every POST would be
  *   refused `draining`. Waiting for the restart is the operator's, and the next entry resumes it.
  *
@@ -250,10 +245,9 @@ function paneSentence(
  */
 export function autoResumeOnEnter(facts: {
   status: SessionState;
-  local: boolean;
   draining: boolean;
 }): boolean {
-  return facts.local && !facts.draining && resumeOffered(facts.status);
+  return !facts.draining && resumeOffered(facts.status);
 }
 
 /**
@@ -277,8 +271,7 @@ export const RESUME_ATTEMPTS = 3;
  * - **A refusal** is the machine's answer about a state, a project or a request, and the same POST a second later
  *   earns the same refusal: a `4xx` therefore ends the attempt at once, and so do the two `5xx` codes that are waits
  *   rather than failures — `draining` (503) is a restart in progress and `disk_floor` (507) is free space, and each
- *   sentence says how long it lasts. What is left of the refusals is the machine falling over (`internal`, and the two
- *   a hub answers for a peer it could not reach).
+ *   sentence says how long it lasts. What is left of the refusals is the machine falling over (`internal`).
  * - **No answer at all** (`accepted: false`, `code` and `status` `null`) is the transport: the request either never
  *   arrived or its answer was lost, and that is the one failure a second POST can fix.
  * - **An accepted POST that settled** (`accepted: true`) is the 202 whose row went `error` or `stopped` afterwards — the
@@ -488,86 +481,55 @@ export function resumeSessionLabel(id: string): string {
   return `Resume session ${id}`;
 }
 
-// The host name this machine uses for its own sessions (GLOSSARY's **Local**).
+// --- the single-machine paths --------------------------------------------------------------
 //
-// It is the one word that means *this* machine: `apiPath` shortens it into `/api/…` and `sessionHref` into
-// `/sessions/…`, and the API agrees — `/api/hosts/local/<rest>` is a `308` to `/api/<rest>` (ADR-0076).
-export const LOCAL_HOST = "local";
+// One machine, one API: every path the page spells goes straight to `/api/<rest>`. Why a function rather than a
+// `${...}` in each caller: a path the page spells is a string a `web/test/` case pins (ADR-0067's lesson), and seven
+// call sites spelling one prefix is how the eighth forgets it.
 
-// --- the machine a request is for (ADR-0076) ---------------------------------------------
-//
-// One page, every machine's data. A session lives on exactly one machine, and the hub reaches it at
-// `/api/hosts/<host>/<rest>` where the peer serves it at `/api/<rest>` (ADR-0074) — so **every** path the page
-// spells takes the host it is for, and `local` is the one name that means *this* machine. The API agrees about
-// that word: `/api/hosts/local/<rest>` is a `308` to `/api/<rest>`, so the two spellings of "here" are the same
-// request.
-//
-// Why a function rather than a `${host}` in each caller: a path the page spells is a string a `web/test/` case
-// pins (ADR-0067's lesson), and seven call sites spelling one prefix is how the eighth forgets it.
-
-export function apiPath(host: string, rest: string): string {
+export function apiPath(rest: string): string {
   const tail = rest.replace(/^\/+/, "");
-  return host === LOCAL_HOST ? `/api/${tail}` : `/api/hosts/${encodeURIComponent(host)}/${tail}`;
+  return `/api/${tail}`;
 }
 
-// One session's route on the machine that owns it.
-export function sessionPath(host: string, id: string): string {
-  return apiPath(host, `sessions/${encodeURIComponent(id)}`);
+// One session's route.
+export function sessionPath(id: string): string {
+  return apiPath(`sessions/${encodeURIComponent(id)}`);
 }
 
-// One of a session's four actions, on the machine that owns it.
-export function sessionActionPath(host: string, id: string, action: string): string {
-  return `${sessionPath(host, id)}/${action}`;
+// One of a session's actions.
+export function sessionActionPath(id: string, action: string): string {
+  return `${sessionPath(id)}/${action}`;
 }
 
 // The sessions screen's address, and the app bar's mark's way home (ADR-0161).
 //
-// `/` is the list: `screens.ts`'s `screenFor` answers this screen for every path that is neither one session's nor the
-// update screen's, and the server answers the app shell for all of them (ADR-0007) — so this is the one address every
-// other address falls back to, and the one the bar can link to without knowing which screen it was drawn over.
+// `/` is the list: `screens.ts`'s `screenFor` answers this screen for every path that is not one session's address,
+// and the server answers the app shell for all of them (ADR-0007) — so this is the one address every other address
+// falls back to, and the one the bar can link to without knowing which screen it was drawn over.
 export const HOME_PATH = "/";
 
-// Where a session's page is. `/sessions/<id>` is this machine's, and `/hosts/<host>/sessions/<id>` is another
-// machine's — the API's own prefix, one level out: the address bar names whose session the operator is looking at,
-// a reload lands on the same machine's terminal, and a forwarded call has a path built the same way.
-export function sessionHref(host: string, id: string): string {
-  return host === LOCAL_HOST
-    ? `/sessions/${encodeURIComponent(id)}`
-    : `/hosts/${encodeURIComponent(host)}/sessions/${encodeURIComponent(id)}`;
-}
-
-// Which roles forward another machine's requests (spec Roles, `Role` in the config). The app asks it wherever a
-// peer's data would otherwise be shown as if it were this machine's (ADR-0074).
-export function forwards(role: string): boolean {
-  return role === "hub" || role === "both";
+// Where a session's page is: `/sessions/<id>`, which is the only session address the one machine has.
+export function sessionHref(id: string): string {
+  return `/sessions/${encodeURIComponent(id)}`;
 }
 
 // Where the stream is. One spelling, so the list and the screen cannot ask for different paths,
 // and no `since=` parameter is invented: the browser resends the last SSE `id` (a seq) as
 // `Last-Event-ID` and the server replays after it (ADR-0014).
-export function streamPath(host: string, id: string): string {
-  return sessionActionPath(host, id, "events");
+export function streamPath(id: string): string {
+  return sessionActionPath(id, "events");
 }
 
-export type SessionAddress = { host: string; id: string };
-
-export function sessionIdFromPath(pathname: string): SessionAddress | null {
+// The session id from `/sessions/<id>`; every other address, including the retired machine-qualified shape, is null.
+export function sessionIdFromPath(pathname: string): string | null {
   const segments = pathname.split("/");
   // A leading slash gives an empty first segment: ["", "sessions", "<id>"].
-  if (segments[0] !== "") {
+  if (segments[0] !== "" || segments.length !== 3 || segments[1] !== "sessions") {
     return null;
   }
-  // ["", "hosts", "<host>", "sessions", "<id>"]
-  if (segments.length === 5 && segments[1] === "hosts" && segments[3] === "sessions") {
-    const host = segments[2];
-    const id = segments[4];
-    return host === "" || id === "" ? null : { host, id };
-  }
-  if (segments.length === 3 && segments[1] === "sessions") {
-    const id = segments[2];
-    return id === "" ? null : { host: LOCAL_HOST, id };
-  }
-  return null;
+  const id = segments[2];
+  return id === "" ? null : id;
 }
 
 // --- the Changes sheet (ADR-0067) --------------------------------------------------------
@@ -764,8 +726,8 @@ export function publishedNotice(published: Published): string {
 
 // Where one file's diff is: the changes view's second route, with the path percent-encoded exactly once. The route
 // compares the decoded string against `files[]`, so a path with a space, a `?` or a `#` must survive the trip.
-export function diffPath(host: string, id: string, path: string): string {
-  return `${sessionPath(host, id)}/changes/diff?path=${encodeURIComponent(path)}`;
+export function diffPath(id: string, path: string): string {
+  return `${sessionPath(id)}/changes/diff?path=${encodeURIComponent(path)}`;
 }
 
 // ---- the sessions screen's rows -------------------------------------------------------------
@@ -820,45 +782,16 @@ export function shortAge(at: number, now: number): string {
   return `${Math.floor(elapsed / DAY_S)}d`;
 }
 
-// What a machine is called on a row's meta line: the name this machine was given, or `local`, and a peer's registry
-// name as it is. `hostLabel`'s "· this machine" belongs to a picker that offers several machines; a row's line has no
-// room for it, and the list is flat, so every row names its own machine the same way.
-export function rowHostLabel(host: string, machineName: string): string {
-  if (host !== LOCAL_HOST) {
-    return host;
-  }
-  return machineName === "" ? LOCAL_HOST : machineName;
+// What the one machine is called: its `machine_name` config value, and `local` (the config key's default) when it has
+// none. One pure rule, so every row names the machine the same way.
+export function machineLabel(name: string): string {
+  return name === "" ? "local" : name;
 }
 
-// What a machine is called where a screen has to name it as an owner: a picker's option, and the sentence a session
-// on another machine earns. `local` is the reserved name this machine's own sessions are reached by, and "· this
-// machine" is what says which machine the page is on — no machine's own name can say that (two may share one).
-export function hostLabel(host: string): string {
-  return host === LOCAL_HOST ? "local · this machine" : host;
-}
-
-// What **this** machine is called in a picker that offers several machines.
-//
-// `hostLabel` answers for a name in the URL space, where this machine's is the reserved `local`; a machine that has
-// been given a `machine_name` of its own says so instead, because that is the string its notifications carry and the
-// operator needs to see it. The `· this machine` half stays: it is *whose* page this is, which no name can say (two
-// machines may be called the same thing by mistake).
-export function ownLabel(machineName: string): string {
-  return machineName === "" || machineName === LOCAL_HOST
-    ? "local · this machine"
-    : `${machineName} · this machine`;
-}
-
-// What a machine has been up, from the health answer's `uptime_s`: the update screen's one mono fact about it.
-export function uptimeText(uptimeS: number): string {
-  const hours = Math.floor(uptimeS / HOUR_S);
-  const minutes = Math.floor((uptimeS % HOUR_S) / MINUTE_S);
-  return hours > 0 ? `up ${hours}h ${minutes}m` : `up ${minutes}m`;
-}
-
-// The row's one line: the machine, the state, and how long ago it last did anything.
-export function rowMeta(host: string, state: SessionState, at: number, now: number): string {
-  return `${host} · ${stateWord(state)} · ${shortAge(at, now)}`;
+// The row's one line: the machine, the state, and how long ago it last did anything. `machine` is `machineLabel`'s
+// answer.
+export function rowMeta(machine: string, state: SessionState, at: number, now: number): string {
+  return `${machine} · ${stateWord(state)} · ${shortAge(at, now)}`;
 }
 
 // What the list says when it holds no sessions at all: a machine nothing has been created on yet, which is a state and
@@ -876,11 +809,6 @@ export const THINKING_OPTIONS: readonly Thinking[] = [
 ];
 
 export const DEFAULT_THINKING = "medium";
-
-// What the new-session sheet says when there is nowhere to create: a hub reaches no server, or this machine's role
-// runs no sessions and its registry names no reachable peer. The sheet still opens — the bar's one button is the
-// affordance — and this is the sentence that stands where the press would.
-export const NO_CREATE_TARGET = "no machine is reachable, so there is nowhere to start a session yet";
 
 // The sheet's title, which is also the name a screen reader announces it by: one constant, because the `<h2>` and the
 // dialog's `aria-label` are the same words and two spellings of one title is how they drift.
@@ -925,7 +853,7 @@ export const CLONE_NOT_AVAILABLE =
 // like a name — and not `.worktrees`, the reserved directory the sessions' worktrees live in, where a project is one no
 // list and no report would show.
 //
-// **The rule has one owner and it is not this file**: `crates/holosmith/src/projects.rs`'s `name_is_valid` is what the
+// **The rule has one owner and it is not this file**: `crates/holosmith-controller/src/projects/projects.rs`'s `name_is_valid` is what the
 // create and `project add` ask, and this is a second spelling of it because the page has to draw the design's refusal
 // frame before there is a route to refuse it. Two things keep the copy honest — `project add`'s own sentence is copied
 // below word for word, and a `bad_project` answer from the route this press calls replaces it (`createFailure`, which
@@ -935,7 +863,7 @@ export const CLONE_NOT_AVAILABLE =
 // typed, and a red sentence under an untouched field would be an accusation.
 const PROJECT_NAME = /^[A-Za-z0-9._-]{1,255}$/;
 
-// `crates/holosmith/src/worktree.rs`'s `WORKTREES`: the directory every session's worktree lives in, which that file's
+// `crates/holosmith-controller/src/git/worktree.rs`'s `WORKTREES`: the directory every session's worktree lives in, which that file's
 // two readers skip, so a project of that name is one nothing lists.
 const WORKTREES = ".worktrees";
 
@@ -972,81 +900,6 @@ export function projectOptions(projects: readonly string[]): string[] {
   }
   return unique.length === 0 ? ["holosmith"] : unique;
 }
-
-// ---- which machine a create may name ---------------------------------------------------------
-
-
-// Where one session's owner is *not* this machine. The one comparison the page can make: a registry row whose origin
-// is the origin this page was served from is this machine. The server's own `hosts::is_local` also folds a scheme's
-// default port, which a page cannot do without inventing a second copy of the folding — so a row registered with the
-// port spelled out is drawn as a second machine, forwarded to over the network, exactly as ADR-0074 says the server
-// treats it.
-export function isLocalRow(url: string, origin: string): boolean {
-  return stripOriginSlash(url) === stripOriginSlash(origin);
-}
-
-function stripOriginSlash(origin: string): string {
-  return origin.replace(/\/+$/, "");
-}
-
-// Whether this machine offers the new-session form **for itself** (item 5's "a hub-only machine shows no
-// new-session affordance for itself").
-//
-// From `/api/health`'s `role`, which the page already fetches — no new field and no probe. A `hub` runs no
-// sessions and refuses `POST /api/sessions` with `403 sessions_disabled` (ADR-0074), so a button there is a button
-// whose only answer is that refusal.
-export function createOffered(role: string): boolean {
-  return role !== "hub";
-}
-
-// Which machine a create may name (spec item 11's "the hub is the only thing I open").
-//
-// A create names its machine **in the path**: the form posts to `POST /api/hosts/<host>/sessions`, which is the
-// hub's forwarding route reaching that machine's own `POST /api/sessions` — so the answer is the peer's own row, the
-// `403 sessions_disabled` this machine answers for itself stays true, and there is no second route and no `machine`
-// key on a create's body (ADR-0074: the owning machine is the URL).
-//
-// The list is this machine first — when this machine can create at all — then every registry row the last probe
-// called `reachable`. An unreachable machine is **not** offered: the answer would be the hop's own refusal, and a
-// picker whose choice can only fail is a control with one sentence (ADR-0076 D3's rule, one screen over). The order
-// is the registry's, which is by name, so the list is stable between loads.
-export function createTargets(
-  role: string,
-  rows: readonly { name: string; reach: string; url: string }[],
-  origin: string,
-): string[] {
-  const local = createOffered(role) ? [LOCAL_HOST] : [];
-  // Two filters, both the screen's own rules one hop out. A machine that does not `forwards` reaches no peer at all
-  // (its own `/api/hosts/<name>/…` is a `404 not_found`), so it must offer no peer here. And a registry row whose
-  // `url` is this machine is this machine: a seed that names it would otherwise offer one computer twice.
-  if (!forwards(role)) {
-    return local;
-  }
-  const reachable = rows
-    .filter((row) => row.reach === "reachable" && !isLocalRow(row.url, origin))
-    .map((row) => row.name);
-  return [...local, ...reachable];
-}
-
-// What a session's page says under the sentence when the machine that owns it did not answer at all. The pane, the keys,
-// the delete and the Changes sheet are all requests to that machine, so the page offers none of them: this sentence is
-// why there is nothing else on the screen.
-// The two codes that mean **the machine did not answer**: the hub's own `502` and `504` for a forwarded call. They earn
-// the peer's message alone, without a code in front: `upstream_unreachable: workshop could not be reached at http://…`
-// reads as a word to look up about a machine that is simply away.
-export const UPSTREAM_CODES: readonly string[] = ["upstream_unreachable", "upstream_timeout"];
-
-export function isAwayCode(code: string): boolean {
-  return UPSTREAM_CODES.includes(code);
-}
-
-export function awaySentence(code: string, message: string): string {
-  return isAwayCode(code) ? message : `${code}: ${message}`;
-}
-
-// What a session's page says under the sentence when the machine that owns it did not answer at all.
-export const AWAY_DETAIL =
-  "every action on a session is a request to the machine that owns it, so they are offered again once it answers";
 
 // A session page whose machine went away **while the page was open**. The read that drew the screen
 // succeeded, so there is no reply to quote; the stream's own connection failing is the observation, and a screen kept

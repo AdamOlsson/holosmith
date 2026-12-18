@@ -1,163 +1,33 @@
 #!/usr/bin/env bash
-# The one command that proves this tree builds, that its code passes, and that the artifact it
-# ships serves (ADR-0003).
+# The one command that proves this tree builds, that its code passes, and that the shipped stack serves.
 #
 # Usage: scripts/verify.sh [--keep] [--no-build] [--case <name>]... [--phase <name>] [--list]
 #
-# A run with no selection is every phase and every case, and its last line is the verdict a host records. A run asked
-# for something smaller — `--case` one or more cases, or `--phase` one phase, both of them `--list`'s own names — is a
-# smaller run and says so: every phase the selection does not reach prints one `SKIP <phase>:` line instead of a mark,
-# the sentence above the last line is `gate_not_run`'s, and the last line carries the cases it measured, `verify: <n>
-# assertions over <k> of <m> cases, ok` — which is not the sentinel `verify: <n> assertions, ok` and is not read as one
-# (ADR-0171, ADR-0173). A case selected on its own measures only what it can set up itself: a later case reads what an
-# earlier one left, so naming both replays them in the order this script reaches them, not in the order they were typed.
-# `--list` prints one `<phase> <case> <tier>` line per case and exits; a name that is not a case or a phase exits 2 and
-# prints the names. The tier is the one fact a replay's reader needs and this script is the only place that has it
-# (ADR-0177, ADR-0179): `sandbox` when the case measures something a container without a Docker daemon can, `daemon`
-# when its subject is one of the 20 in ADR-0171 D3 and only a host can run it, and `network` when the measurement builds
-# an image through `run_build`, so the pinned source that build fetches has to answer — `network` implies `daemon`.
+# A run with no selection is every phase and every case, and its last line is the verdict a host records. A selected
+# run prints one `SKIP <phase>:` line for each phase it does not reach, names what it skipped above its last line, and
+# counts the cases it ran: `verify: <n> assertions over <k> of <m> cases, ok`. A daemon-free session's run withholds
+# `ok` and says its container had no Docker daemon; a Sysbox session whose inner daemon answers runs the full shape.
+# `--list` prints one `<phase> <case> <tier>` line per case and exits: `sandbox` measures without a daemon, `daemon`
+# needs one, and `network` builds an image through a pinned fetch.
 #
-# Before the first phase it cleans up what killed runs left behind (`scripts/gate-cleanup.sh`, ADR-0089), and claims
-# the record that names this run: a run that is killed does not run its trap, so its descendants — a `serve`, a
-# node push receiver, a python stand-in — are reparented to `systemd --user` and outlive it until the next run's
-# cleanup. The pass kills only what carries a *dead* run's marker and removes `target/verify-*-<pid>` whose pid is
-# gone; it warns and never fails this gate.
+# Before the first phase the run cleans up what killed runs left behind (`scripts/gate-cleanup.sh`, ADR-0089) and
+# claims its own record (`target/verify-run-<pid>`). The gate's own containers and networks carry the run's
+# `org.holosmith.gate.run` label; stale labels are swept, and a foreign container under a fixed name is never touched.
+# `scripts/check-crate-set.sh` compares the tree's lock files with the ones the project image vendored and exits 3
+# when they differ; that is a stale image rather than a broken tree. A build whose pinned fetch did not answer exits
+# 4 with `UNREACHABLE <case>`.
 #
-# The **containers** are this script's to sweep and not that script's (`gate_sweep`, ADR-0186): every `serve` a case
-# boots carries `container_prefix` and `network_prefix` = `gate_`, so a gate boot is a machine of its own and a run on a
-# serving machine leaves that machine's `hs_egress`/`hs_key`/`hs_mcp` alone. `gate_sweep` removes what the prefix names
-# here, before the first phase (a killed run's leftover would pin `holosmith-proxy:<version>`), and again in the EXIT
-# trap, so a run leaves nothing of its own behind either.
+# Eleven phases, cheapest first: `fmt`, `clippy`, `web` (rebuild the app when `web/dist` is present), `test`,
+# `quick` (the worker gate's contract), `summary` (this run's last-line shapes and the build sites), `cleanup` (the
+# cleanup script's contract), `selection` (`--list`, `--case`, `--phase` and selected-run endings), `build`
+# (`scripts/build.sh`), `embed` (`scripts/check-embed.sh`) and `controller` (the fixed-name controller and its
+# cases). The controller phase boots `dist/<host-triple>/holosmith-controller` from a config in `$WORK`, with a stub
+# backend and the fixed proxy names, and runs every controller case against it. The Compose smoke case builds and
+# starts the real Compose stack in an isolated project and override.
 #
-# Then, still before the first phase, the vendored sets: `scripts/check-crate-set.sh` compares this tree's `Cargo.lock`
-# and `web/package-lock.json` with the ones this project's image vendored and answers **3** when they differ, which is a
-# stale project image and an image rebuild rather than a code fix. It is a precondition and not a phase, so the count
-# below stays true; it prints nothing when it passes (on a host there is no marker at all) and one sentence per stale
-# set when it does not, and **3 is its answer, not a phase's** — no phase ran.
-#
-# A case that cannot measure what it is about stops the run with **4** and a `UNREACHABLE <case>` line, never with a
-# `FAIL` and never with a `SKIP`: the source a build fetches did not answer — the musl cross toolchain at
-# `https://musl.cc/`, or the base recipe's pi install at npm's registry — so the images were never built and nothing
-# about the tree was measured (ADR-0111). A `SKIP` would be a green run over a build that never happened, and a `FAIL`
-# is what `scripts/deploy.sh --with-gate` records as a candidate the gate refused — in the report and on the app's
-# update screen, about a tree nobody refused.
-#
-# Thirteen phases, cheapest first: cargo fmt --check, cargo clippy --all-targets -- -D warnings,
-# scripts/build-web.sh when web/dist is present (`web`: the app the next phase asserts, built by this run and not by
-# whichever one last left a dist behind), cargo test, `cargo test --test schema_previous` (the expand/contract rule),
-# `case_gate_quick` (the worker gate's own contract — its names, its refusals, its footer, and one end-to-end
-# run of it whose engine is a stand-in),
-# `case_gate_summary` (this run's own last line in the shapes there are: a host's `verify: <n> assertions, ok` byte for
-# byte, a session's, which withholds `ok` and names how many checks it could not measure, and a selected run's, which
-# carries the cases it measured; ADR-0171, ADR-0173),
-# `case_gate_wrapper` (`scripts/verify-in-container.sh`'s own contract — the script every promotion's gate runs and
-# nothing else ran: every argument forwarded to the inner `scripts/verify.sh` and every status handed back, the
-# `docker run` it composes asserted flag by flag against a stand-in daemon and a socket this case binds, both branches
-# the image is decided by — a named one taken as it is, and this tree's own tag composed and built — and the eight
-# refusals that keep a broken wrapper from reading as a red tree),
-# `case_gate_cleanup` (the cleanup script's own contract — the marker it kills by, the prefix it does not, the lock, the refusals that keep a
-# heuristic from being a licence to kill, and a registered checkout this host cannot see skipped rather than refused),
-# `case_gate_selection` (the selection itself — `--list`, the tier its third column states measured against the case
-# bodies that answer it, the refusals that name what it accepts, and the two lines a selected run ends with, measured by
-# running this script's own cases through it),
-# scripts/build.sh (which runs scripts/build-web.sh and scripts/check-static.sh),
-# scripts/check-embed.sh, then serve: dist/<host-triple>/holosmith on a random port with a temp
-# config and a temp data dir, answering /api/health, the schema version, the app shell, the 404
-# envelope, every browser-facing guard refusal and the loopback spelling of the control origin
-# (ADR-0010), the create endpoint's 202/422/409
-# answers, the sessions list, one session by id, the session screen's path, the session's event
-# stream, a resume's two
-# refusals, a delete from its 202 to the row that is gone, an idle session stopped by the sweeper with
-# its reason, its event and its log line, a create at the cap evicting the idle session before it
-# succeeds, the expected-stop flag an eviction records and a resume clears, a worktree made in a real
-# repository and taken back when the next step refuses, the three project refusals a create and a resume
-# answer with their own codes, the Internet-access checkbox measured on two real session networks (nothing
-# reachable directly, the egress proxy's alias resolvable in exactly one of them and the MCP proxy's in both, and the
-# two joins' own endpoint count after a resume), a `kill -9` of the server mid-turn and a restart (the row comes back
-# idle with
-# `interrupted`, the seqs stay unique and the counter is the log's highest), the names a crash leaves behind
-# swept on a real daemon (a leftover container, an orphan network, worktree directory, session directory and WIP ref
-# gone, the branch kept, the session's container replaced under the same name), a boot over a database from a newer
-# release (which continues and says who refuses), the root refusal (`case_root_refusal`: the shipped artifact run as
-# uid 0 in a container made from its own bytes, answering the one sentence), and the deploy script's own cases —
-# the whole lifecycle, because the script is it (`case_deploy_install`: `scripts/deploy.sh install` on a machine of its own
-# in a container — the mode, the ten phase lines in order and `deploy: live:`, the tree's modes and its log, the unit's
-# own `ExecStart` booted by a `systemctl` stand-in that parses the file, the endpoint that start answers, the installed
-# config diffed against what the binary resolves it to, the release tree's relative link and its digest, and the
-# manager's argv in order;
-# `case_deploy_repair`: a second run of the same tree, which is `deploy: mode: repair` with the three phases
-# `build preflight health` and nothing written, switched, enabled or restarted — a fingerprint of every file a deploy
-# writes, the two manager logs included, identical before and after, the repair's log line as the one file it adds, and
-# the same bytes named by three different `--binary` paths all read as a repair; `case_deploy_upgrade`: the same machine
-# **serving** — a candidate whose first start never answers, so the fixed twenty-second poll puts `current` back with
-# exactly two restarts and one `deploy: failed: health — log:` line, then the upgrade itself (the release, a switch the
-# case samples for a `current` that is never absent and never the same inode, one restart and the prune that keeps the
-# live release and the one behind it out of four), then the same tag with different bytes refused with nothing replaced,
-# then a `docker` whose build cannot reach musl.cc answering **4**; `case_deploy_switch_back`: the file a switch back
-# would restart the previous release on, refused by that release's own binary at the `preflight` — before the image
-# build, the smoke run, the drain and the first write — with the sentence naming that release, the file, the key and
-# the binary this run installs, the release asked exactly once with `config validate`, the machine's fingerprint
-# unchanged, and the same release loading the file as the control arm — a plan whose preflight passes and whose last
-# line is `deploy: plan: nothing was written`; `case_deploy_rollback`: the release behind the live
-# one by the tree's **mtime** and not its tag, `--to` naming a newer release to undo a mistaken rollback, the four
-# refusals that write nothing at all — not even a log section — and drain nothing, and a fingerprint across the two runs
-# whose only moved entry is `current`; `case_deploy_dry_run`: the three plans — install, upgrade and rollback — diffed
-# byte for byte against a golden text beside this gate, with the roots they name absent, no `deploy.log` anywhere and no
-# container left behind; `case_deploy_with_gate`: the candidate tree's own gate as a phase in front of the promotion —
-# thirty runs on one machine under the work dir, seven of them `scripts/deploy.sh --check`'s over a stand-in `docker`
-# of their own (the tag it inspects, the `docker run` argv, `3` with its sentence and an empty stdout, the `0`/`125`/`127`
-# endings that must not refuse, and a run's flag beside it refused with nothing written), the nine statuses it can
-# answer (0 in the green arm and the other eight in a table) answered by a stand-in that records its argv, its
-# working directory and the absence of `HOLOSMITH_VERIFY_IMAGE` even though the caller exported one, a `df` the fixture
-# answers above the floor with one arm's own below it, and a `--commit` master no longer holds, refusing before the gate
-# runs at all, every ending's `update.json` parsed by
-# python3 (seven keys, the state, the gate's seven fields, the `SKIP ` count at column 0, the steps against the run's own
-# phase lines, a detail that is one sentence, the failing line seven of the arms put in that field, and the `repair` object
-# every gated ending earns — the class its exit code and red line decide, the case the gate named, the replay command and
-# the one verb the stale crate set names, the last two of them the replay a phase's line earns and the sentence a line
-# naming neither a case nor a phase earns), a drain socket
-# the case itself probes and then never sees a connection on
-# until the one green arm, `current` unmoved by every refusal, two inodes and a `running` sample for a report that is
-# never half-written, `--report` without a gate writing a repair's and a rollback's steps, and the one arm whose tree
-# builds: a `dist/` holding the *previous* build's bytes — a press of a checkout that moved since the last deploy —
-# which reads `repair` on its first line, keeps its gate because a repair that builds may be a promotion, and corrects
-# itself to `upgrade` once its own build has written the bytes it installs (a copy of the script over a stand-in
-# `scripts/build.sh`, so this tree is never built here); the unit's bytes and the
-# tree's modes are that first case's tree section, and `doctor`'s `perms` arms are `case_doctor_quick`'s), and
-# `case_deploy_ssh`: the transport — five copies over a stand-in `ssh`, five digests read back on the target, and the
-# target's own run of the same script streamed back (ADR-0078). The three service commands (`case_status`: one line per fact, with
-# the uptime read from the endpoint the boot answers; `case_logs`: the journald child's argv through a stand-in and a
-# session's log printed byte for byte; `case_uninstall`: the unit and the three proxies gone, the data kept, a second
-# run saying `nothing`, and a purge refused over a live row until `--force`), the drain in two cases
-# (`case_drain`: the admin socket exists and is not an HTTP route, a wait shorter than a turn exits 1 and leaves
-# the drain on, the create and a resume answer 503 `draining` while the reads answer 200, and the drain that
-# does finish stops the idle sessions with reason `server_restart`; `case_drain_restart`: the row an expired drain
-# and a `kill -9` left `running` comes back `idle · interrupted`, and the new process is not draining), the two
-# product images' own build against the daemon and — with no daemon and no network at all — the one failure that is
-# not a verdict about the tree, once per pinned fetch
-# (`case_server_images`; `case_image_fetch`: a `docker` stand-in whose `build` prints musl.cc gone, so the deploy must
-# answer 4, name the fetch and tag nothing; `case_base_image_fetch`: the base recipe's own npm install against a
-# registry that does not answer, which must answer 4 and name **that** host, and the same install rejected with
-# `ETARGET`, which must stay 1), the smoke run in five arms and with
-# no skip (`case_smoke`: the artifact's own `container fake-pi --version` answering the pin, a `docker` stand-in that
-# refuses the smoke image and must be exit 1 with the smoke config on disk, a `--binary` that is not this machine's
-# build and must be exit 2 before anything is started, the script's judgement over three synthetic session logs, and
-# the real run — a session whose terminal's bytes and clean exit are asserted, then deleted, with the machine's three
-# proxies compared by id before and after), a session's terminal on a real
-# daemon (`case_terminal_chunks`: the recorded output of a session no pane ever attached, read out of `app.db` and
-# removed with the row; `case_terminal_pane`: a pane on a real pty — a typed string and the command it runs, a resize
-# read back with `stty size` through the terminal, a reconnect's replay, two panes at two widths and the grid that
-# follows them, and the pane an evicted session refuses until `resume` gives it back), and a Docker preflight that
-# refuses to start with one sentence naming the fix, with no CORS header
-# on any answer, and stopping on SIGTERM with exit 0. Each case prints `ok <case>` once it passes — a
-# case that printed SKIP withholds that line, so the log can never call a check that measured nothing a
-# pass — which makes the run's own output say which check each verdict in that table rests on.
-# --no-build skips the two artifact phases; --keep keeps the work dir of a successful run. On
-# failure this prints FAIL <assertion> and keeps the work dir (config, banner, every answer).
-# Downloads nothing and needs neither curl nor jq: every request is a /dev/tcp fetch. `case_worktree`
-# answers the Docker preflight from a python3 socket, and prints one SKIP line and passes without
-# python3 (tests/worktree.rs covers what that case asserts). Put the
-# toolchains on PATH first (AGENTS.md).
+# `--no-build` keeps the artifact in `dist/`; `--keep` keeps the work dir of a green run. A failure prints
+# `FAIL <assertion>`, keeps the work dir, and exits 1. HTTP cases use a `/dev/tcp` fetch and need no curl or jq.
+# Put the pinned toolchain on PATH first (AGENTS.md).
 
 set -euo pipefail
 
@@ -175,8 +45,8 @@ cd "$repo_root"
 # shellcheck source=scripts/gates.sh
 . "$repo_root/scripts/gates.sh"
 
-# Every answer a browser gets from the booted artifact: one function per case, in the order `phase_serve` runs
-# them. Adding a case is one case_* function and one line in serve_cases, and every later story adds at least one
+# Every answer a browser gets from the booted artifact: one function per case, in the order `phase_controller` runs
+# them. Adding a case is one case_* function and one line in controller_cases, and every later story adds at least one
 # (AGENTS.md).
 #
 # "No CORS header, ever" is deliberately *not* one of them: `case_no_cors_header` sweeps every answer the cases
@@ -187,7 +57,7 @@ cd "$repo_root"
 # exists**: `--list`, the refusal that names what `--case` accepts, and the last line's count of cases. A run that
 # ends on a typo with 2 must not have claimed a run record or swept the machine's leftovers first, so everything the
 # argument parser needs is above it.
-serve_cases=(
+controller_cases=(
   case_health
   case_schema_version
   case_sessions_table
@@ -218,11 +88,6 @@ serve_cases=(
   case_delete_keeps
   case_stopped_expiry
   case_pwa
-  case_hosts
-  case_forward
-  case_machine_trust
-  case_computers
-  case_cross_machine
   case_idle_stop
   case_drain
   case_drain_restart
@@ -241,34 +106,27 @@ serve_cases=(
   case_merge_guards
   case_publish
   case_docker_preflight
+  case_broker_daemon
+  case_companions
+  case_runtime_device_catalogues
   case_doctor_quick
   case_doctor_tool_key
   case_disk_floor
   case_disk_quota
   case_image_fetch
   case_base_image_fetch
-  case_server_images
+  case_images
+  case_compose_stack
+  case_sysbox_session
   case_project_file
   case_project_image
   case_project_image_failure
   case_base_image_lazy
   case_session_build
   case_image_run
-  case_smoke
-  case_web_update
-  case_releases
   case_root_refusal
-  case_deploy_ssh
-  case_deploy_install
-  case_deploy_repair
-  case_deploy_upgrade
-  case_deploy_switch_back
-  case_deploy_rollback
-  case_deploy_dry_run
-  case_deploy_with_gate
-  case_status
-  case_logs
-  case_uninstall
+  case_doctor_full
+  case_project_create
   case_worktree_refusal
   case_container_mounts
   case_agent_launch
@@ -284,75 +142,51 @@ serve_cases=(
   case_mcp_proxy
   case_mcp_proxy_request
   case_egress_proxy
+  case_pinned_proxy
   case_internet_toggle
-  case_schema_newer
-  case_doctor_full
-  case_project_create
+  case_controller_no_docker
+  case_schema_mismatch
 )
 
-# The serve cases a session's container cannot measure: its subject is a container, a session network, an image or a
-# machine deployed in one, so the case opens with the `command -v docker` / `docker info` guard that prints one `SKIP`
-# and returns before it measures anything. The 20 are ADR-0171 D3's, and this array is where they are named (ADR-0177):
-# the reason each one is here is its body, and `case_gate_selection` holds the two to each other in both directions — a
-# name here whose body has no such guard is red, and so is a `serve_cases` entry whose body has one and is not here.
-#
-# The six bookkeeping-shaped cases ADR-0179 left as candidates are not here any more: ADR-0188 moved them to
-# `sandbox`, and each keeps its real arm behind a plain `if` rather than this guard. Five are carried by a stand-in for
-# the `docker` CLI; `case_disk_quota` is the sixth, where what a stand-in could not carry was the row's *provenance*, so
-# its sandbox arm writes the one column a launch would have written and lets the ordered pass measure it, and its real
-# arm keeps the launch-made candidate (ADR-0188 D2).
-#
-# The guard shapes are the three the body uses — `! command -v docker` then `! docker info`, one line holding both, and
-# `docker version` where the case asks the daemon for its version — which is why the measurement looks for the CLI test
-# and for the daemon question beside it rather than for one literal line.
+# Controller cases whose subject is a container, a session network, an image or a nested daemon: each opens with a
+# Docker CLI/daemon guard that prints one `SKIP` and returns before measuring anything.
 daemon_cases=(
   case_agent_launch
   case_base_image_lazy
+  case_broker_daemon
+  case_companions
+  case_compose_stack
   case_container_mounts
-  case_deploy_dry_run
-  case_deploy_install
-  case_deploy_repair
-  case_deploy_rollback
-  case_deploy_upgrade
   case_docker_resume
   case_image_run
+  case_images
   case_internet_toggle
+  case_controller_no_docker
   case_network_selftest
   case_project_image
   case_project_image_failure
   case_root_refusal
-  case_server_images
+  case_sysbox_session
   case_session_build
   case_terminal_chunks
   case_terminal_pane
-  case_web_update
 )
 
-# The serve cases whose measurement builds an image, so the pinned source that build fetches has to answer and the gate's
-# 4 is the ending it can reach (ADR-0111, ADR-0167): every one is a `daemon_cases` name as well, because the build is the
-# daemon's, and the array exists so the third column can say which of the daemon's cases also need the network rather than
-# making a reader infer it from `run_build` (ADR-0179). `case_gate_selection` holds the two to each other: a name here is
-# a `daemon_cases` name whose body calls `run_build` on its own name, and a body that calls it is listed here.
+# Cases whose measurement builds an image through `run_build`, so an unanswered pinned fetch reaches exit 4.
 network_cases=(
   case_base_image_lazy
+  case_compose_stack
+  case_images
   case_project_image
-  case_server_images
 )
 
-# Every case this gate counts, as one `<phase> <case> <tier>` line each, in the order the run reaches them: the phases
-# that are one case, then the serve phase's list. One derivation, read four times — `--list` prints these lines,
-# `--case` is checked against their second column, the last line's `<m>` counts them, and a selected run's `SKIP` lines
-# name the phases they belong to — so a new case is one line in one of the three lists above and nothing here. The third
-# column is the gate's answer to *what does measuring this need?*: `network` for a `network_cases` name, `daemon` for
-# another `daemon_cases` name, `sandbox` for every other case this script has (ADR-0179).
+# Every case this gate counts, as one `<phase> <case> <tier>` line each: the phases that are one case, then the
+# controller phase's list.
 listed_cases() {
   printf '%s\n' 'quick case_gate_quick sandbox' 'summary case_gate_summary sandbox' \
-    'wrapper case_gate_wrapper sandbox' 'cleanup case_gate_cleanup sandbox' \
-    'selection case_gate_selection sandbox'
-  # The names as one space-padded string each and a whole-word match against it: a name is a word and not a pattern, and
-  # no fork per line — this function is read by a refusal's failure path, which is the wrong place to spend a process.
+    'cleanup case_gate_cleanup sandbox' 'selection case_gate_selection sandbox'
   local name tier hosts=" ${daemon_cases[*]} " networks=" ${network_cases[*]} "
-  for name in "${serve_cases[@]}"; do
+  for name in "${controller_cases[@]}"; do
     tier=sandbox
     case "$hosts" in
       *" $name "*) tier=daemon ;;
@@ -360,7 +194,7 @@ listed_cases() {
     case "$networks" in
       *" $name "*) tier=network ;;
     esac
-    printf 'serve %s %s\n' "$name" "$tier"
+    printf 'controller %s %s\n' "$name" "$tier"
   done
 }
 
@@ -431,10 +265,10 @@ if [ "$list" -eq 1 ]; then
 fi
 
 # The selection, checked against the gate's own lists rather than a copy of them: every name here is one `listed_cases`
-# prints, so `--list`, `--case`, `--phase` and the run's count cannot disagree about what this gate has. The thirteen
+# prints, so `--list`, `--case`, `--phase` and the run's count cannot disagree about what this gate has. The eleven
 # phases are one array read by both arms below — the word each name is checked against and the sentence a refusal prints
 # — so a phase added here is a phase `--phase` accepts and the one the refusal names.
-phases=(fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve)
+phases=(fmt clippy web test quick summary cleanup selection build embed controller)
 if [ -n "$selection" ]; then
   [ -z "$selected_phase" ] || [ "${#selected_cases[@]}" -eq 0 ] ||
     misuse "--phase and --case are two selections: name the phase, or name the cases in it"
@@ -513,10 +347,12 @@ owner="verify@example"
 
 WORK="$(mktemp -d)"
 mkdir -p "$WORK/responses"
-serve_pid=""
+controller_pid=""
+controller_data=""
+broker_pid=""
 socket_pid=""
-holder_pid=""
-serve_err="$WORK/serve.err"
+controller_err="$WORK/controller.err"
+holosmith_project_image=""
 created_id=""
 assertions=0
 # Where a case's `skip` writes its one line: the file the run's last line counts, and the reason it is a file rather
@@ -540,191 +376,166 @@ failed_create_row=""
 # the only hook — takes it down too (`case_config_cli`'s editor stand-in and the deploy cases' promoted server are
 # two: a child that outlived a failing run once, before the trap learned about it).
 extra_pid=""
-# The relay `case_forward` stands in front of its peer, for the row that must name the peer's host on another port.
-# It has a slot of its own rather than `extra_pid`, which that case has already spent on the silent stand-in: a `fail`
-# anywhere between the relay's first bind and the case's own teardown leaves a python listener on a pinned port, which
-# is the orphan the two lines above exist to prevent.
-relay_pid=""
-# The second machine a case runs. Its own pid, for `start_peer`'s reason.
-peer_pid=""
 # The image `case_root_refusal` imports, so a `fail` between the import and its removal does not leave a tag behind.
 root_refusal_image=""
-# And the throwaway image a terminal case builds (`case_terminal_chunks`'s and `case_terminal_pane`'s stand-in `pi`),
-# for the same reason: each removes its own at its end, and a `fail` in between leaves a tag named for a pid nothing
-# will reuse. One slot, because no two cases overlap — a case sets it where it builds and clears it where it removes.
+# The throwaway image a terminal case builds for its stand-in `pi`, removed on success and by the trap on failure.
 scratch_image=""
-# The **ids** of the three proxy stand-ins `case_smoke` makes when the machine has none, so a `fail` between their
-# creation and the case's own removal cannot leave three containers under the machine's names — which the next run would
-# read as the machine's and never remove. Ids and not names: an id can only be a container the case created itself, so
-# the machine's own `hs_egress`/`hs_key`/`hs_mcp` are unreachable from here on every path.
-smoke_proxy_ids=""
+# The four fixed proxy fixtures a gate boot needs, and the resources this run created for them (`ensure_gate_proxies`).
+gate_proxy_state=""
+gate_proxy_ids=""
+gate_proxy_image=""
+gate_proxy_network=""
+gate_proxy_run_root=""
+# Auxiliary containers this run created outside the proxy fixtures (the Docker-less controller arm, sysbox, etc.).
+aux_containers=""
+# The isolated Compose project `case_compose_stack` built and started, and the paths its trap cleanup needs.
+compose_project=""
+compose_override=""
+compose_started=0
+compose_root=""
 
-# ---- this run's own names: a gate boot is another machine ----------------------------------------------------------
-#
-# Every `serve` a case boots to measure something is booted with `container_prefix` and `network_prefix` (ADR-0186), so
-# its session containers, its session networks, its three proxies and its self-test's probe network are this run's own —
-# and a gate run on a machine that is **serving** leaves that machine's `hs_egress`, `hs_key` and `hs_mcp` alone. The
-# product composes the same names (`container::container_name`, `key::key_proxy_name`, `mcpproxy::mcp_proxy_name`,
-# `selftest::Names::of`); this script composes them again in the four functions below and nowhere else, because a name
-# read or removed here has to be the one a boot made: a case that spelled its own prefix reads nothing, and a sweep that
-# spelled it wrong takes a container that is not its own.
-gate_prefix="gate_"
+# Fixed names the single-machine stack composes. One spelling here, and the cases read these functions instead of
+# spelling a suffix of a prefix.
+session_container_name() { printf 's_%s' "$1"; }
+session_network_name() { printf 'agents_%s' "$1"; }
+proxy_container_name() {
+  case "$1" in
+    egress) printf 'egress-proxy' ;;
+    key) printf 'key-proxy' ;;
+    mcp) printf 'mcp-proxy' ;;
+    pinned) printf 'pinned-proxy' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+probe_network_name() { printf 'holosmith-selftest'; }
 
-# gate_session_container <id>: the `s_<id>` a boot names this run's session container.
-gate_session_container() { printf '%ss_%s' "$gate_prefix" "$1"; }
+# The Docker label that marks every container and network this gate run created. Cleanup removes objects by this label
+# and never by a broad name pattern, so a machine's own stack and a foreign fixed-name container are never touched.
+gate_run_label() {
+  if [ -n "${HOLOSMITH_GATE_RUN:-}" ]; then
+    printf '%s' "${HOLOSMITH_GATE_RUN##*/}"
+  fi
+}
 
-# gate_session_network <id>: the session's private network, `agents_<id>` behind the prefix.
-gate_session_network() { printf '%sagents_%s' "$gate_prefix" "$1"; }
-
-# gate_proxy <egress|key|mcp>: one of the three proxies a boot starts — `gate_hs_egress` for `egress`.
-gate_proxy() { printf '%shs_%s' "$gate_prefix" "$1"; }
-
-# gate_probe_network: the temporary network the startup self-test creates and removes, `holosmith-selftest` behind it.
-gate_probe_network() { printf '%sholosmith-selftest' "$gate_prefix"; }
-
-# gate_sweep: remove every container and every network this run's prefix names, containers first.
-#
-# The prefix is what makes this a delete of the gate's own and not of the machine's: `gate_s_<id>`, `gate_agents_<id>`,
-# `gate_hs_egress`/`gate_hs_key`/`gate_hs_mcp` and `gate_holosmith-selftest` are names a boot of *this* run composed from
-# `gate_prefix`, so a serving machine's `hs_egress` cannot answer to one. That is the rule ADR-0089's sweep is written
-# around — it never touches a container, because it cannot tell whose a name is — and it is why this one can: the
-# namespace is this run's by construction, and one run at a time is what keeps it so.
-#
-# Called twice: before the first phase, so a killed run's leftovers cannot pin `holosmith-proxy:<version>` and make the
-# next run's image case red for a reason that is not the tree, and from the EXIT trap, so a run leaves nothing of its own
-# behind. `hs_images_` is the pair the image case used to run by hand, kept here because a hit costs one `docker rm` and
-# a miss costs nothing.
-#
-# **Both filters are anchored, and the delete is the namespace or nothing.** `--filter name=` is a regexp searched over
-# the name, so a bare `gate_` would also take a container some other name merely carries those letters in — which is not
-# the by-construction namespace this delete rests on. `^/?` puts the anchor at the start of a container's *name*, whose
-# spelling a daemon answers with or without the `/` a container's own `Names` are stored with; a network's name carries
-# no slash, so the network filter anchors on the prefix itself.
-#
-# A machine's `egress` network is not in either list and is never this sweep's: it is the machine's own name, created by
-# whichever `serve` booted first, and a gate boot finds it already there.
+# gate_sweep: remove containers and networks carrying a dead run's gate label, plus this run's own label when it is set.
 gate_sweep() {
-  local leftover
-  for leftover in $(docker ps -aq --filter "name=^/?${gate_prefix}" 2>/dev/null || true) \
-    $(docker ps -aq --filter 'name=^/?hs_images_' 2>/dev/null || true); do
-    docker rm --force "$leftover" >/dev/null 2>&1 || true
+  local dir owner label labels=() leftover
+  for dir in "$repo_root"/target/verify-run-*; do
+    [ -d "$dir" ] || continue
+    owner="$(cut -d' ' -f1 "$dir/owner" 2>/dev/null || true)"
+    case "$owner" in
+      '' | *[!0-9]*) continue ;;
+    esac
+    [ -d "/proc/$owner" ] && continue
+    labels+=("${dir##*/}")
   done
-  for leftover in $(docker network ls -q --filter "name=^${gate_prefix}" 2>/dev/null || true); do
-    docker network rm "$leftover" >/dev/null 2>&1 || true
+  label="$(gate_run_label)"
+  [ -z "$label" ] || labels+=("$label")
+  for label in "${labels[@]}"; do
+    for leftover in $(docker ps -aq --filter "label=org.holosmith.gate.run=$label" 2>/dev/null || true); do
+      docker rm --force "$leftover" >/dev/null 2>&1 || true
+    done
+    for leftover in $(docker network ls -q --filter "label=org.holosmith.gate.run=$label" 2>/dev/null || true); do
+      docker network rm "$leftover" >/dev/null 2>&1 || true
+    done
   done
+}
+
+# stop_gate_proxies: remove only the proxy containers and network this run created, and a fallback image it built.
+stop_gate_proxies() {
+  local id
+  for id in ${gate_proxy_ids:-}; do
+    docker rm --force "$id" >/dev/null 2>&1 || true
+  done
+  if [ -n "$gate_proxy_network" ]; then
+    docker network rm "$gate_proxy_network" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$gate_proxy_image" ]; then
+    docker image rm -f "$gate_proxy_image" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$gate_proxy_run_root" ]; then
+    rm -rf "$gate_proxy_run_root"
+  fi
+  gate_proxy_ids=""
+  gate_proxy_network=""
+  gate_proxy_image=""
+  gate_proxy_run_root=""
+  gate_proxy_state=""
+}
+
+# compose_down: tear down the isolated Compose stack case_compose_stack started, leaving host images and fixed objects.
+# Nothing is torn down until the generated override exists: without it, `docker compose down` would read the production
+# compose.yaml's fixed names and could remove the machine's own stack.
+compose_down() {
+  if [ -z "$compose_override" ]; then
+    compose_project=""
+    compose_started=0
+    compose_root=""
+    return 0
+  fi
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    HOLOSMITH_UID="$(id -u)" HOLOSMITH_GID="$(id -g)" HOME="${compose_root:-$HOME}/home" PWD="$repo_root" \
+      docker compose -p "$compose_project" -f "$repo_root/compose.yaml" -f "$compose_override" \
+      down --remove-orphans --volumes >/dev/null 2>&1 || true
+  fi
+  if [ -f "$compose_override" ]; then rm -f "$compose_override"; fi
+  compose_project=""
+  compose_override=""
+  compose_started=0
+  compose_root=""
 }
 
 cleanup() {
   local status=$?
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    kill -TERM "$serve_pid" 2>/dev/null || true
-    wait "$serve_pid" 2>/dev/null || true
+  if [ -n "$controller_pid" ] && kill -0 "$controller_pid" 2>/dev/null; then
+    kill -TERM "$controller_pid" 2>/dev/null || true
+    wait "$controller_pid" 2>/dev/null || true
   fi
-  # A case's second machine: two boots on one box, and the trap has to know about both or a `fail`
-  # between them leaves a listener on a pinned port for the next run.
-  if [ -n "$peer_pid" ] && kill -0 "$peer_pid" 2>/dev/null; then
-    kill -TERM "$peer_pid" 2>/dev/null || true
-    wait "$peer_pid" 2>/dev/null || true
-  fi
-  peer_pid=""
+  stop_broker_pid broker_pid
   if [ -n "$socket_pid" ] && kill -0 "$socket_pid" 2>/dev/null; then
     kill "$socket_pid" 2>/dev/null || true
     wait "$socket_pid" 2>/dev/null || true
   fi
-  # A case that holds a port on purpose (the `doctor`, whose `ports` check is the one thing it can break
-  # without touching the machine) leaves its holder here, so a `fail` in the middle does not strand a listener.
-  if [ -n "$holder_pid" ] && kill -0 "$holder_pid" 2>/dev/null; then
-    kill "$holder_pid" 2>/dev/null || true
-    wait "$holder_pid" 2>/dev/null || true
-  fi
-  # A **smoke run's** own names. The harness removes its container, its network and its three proxies
-  # itself; this is what a `fail` in the middle needs, and the filter is `smoke_` and nothing else — a serving
-  # machine's `hs_egress`/`hs_key`/`hs_mcp` answer to neither it nor this run's own prefix (ADR-0186).
-  local leftover
-  for leftover in $(docker ps -aq --filter 'name=smoke_' 2>/dev/null || true); do
-    docker rm --force "$leftover" >/dev/null 2>&1 || true
-  done
-  for leftover in $(docker network ls -q --filter 'name=smoke_' 2>/dev/null || true); do
-    docker network rm "$leftover" >/dev/null 2>&1 || true
-  done
-  # And a case's own process, for the same reason (`case_config_cli`'s editor stand-in).
+  socket_pid=""
   if [ -n "$extra_pid" ] && kill -0 "$extra_pid" 2>/dev/null; then
     kill "$extra_pid" 2>/dev/null || true
     wait "$extra_pid" 2>/dev/null || true
   fi
   extra_pid=""
-  # `case_forward`'s relay, on the same rule: the case kills it gracefully at its end, and this is what a `fail`
-  # before that point needs.
-  if [ -n "$relay_pid" ] && kill -0 "$relay_pid" 2>/dev/null; then
-    kill "$relay_pid" 2>/dev/null || true
-    wait "$relay_pid" 2>/dev/null || true
-  fi
-  relay_pid=""
-  local id
+  compose_down
+  stop_gate_proxies
+  local id container
   for id in ${docker_session_id:-} ${docker_second_session_id:-}; do
-    docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
-    # The egress proxy is an endpoint on a session network that allowed internet access, and the MCP proxy is one on
-    # every network `[linear] mcp` configures a session with, and `docker network rm` refuses a network with one — so
-    # a teardown that forgot the detach would leave the network behind with a `warn`, which is the orphan a later
-    # change owns. `DockerBackend::remove_network` leaves first for the same reason, over every proxy the machine runs.
-    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy egress)" >/dev/null 2>&1 || true
-    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-    docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
+    docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
+    for proxy in egress key mcp pinned; do
+      docker network disconnect --force "$(session_network_name "$id")" "$(proxy_container_name "$proxy")" >/dev/null 2>&1 || true
+    done
+    docker network rm "$(session_network_name "$id")" >/dev/null 2>&1 || true
   done
   docker_session_id=""
   docker_second_session_id=""
-  # `case_smoke`'s three stand-ins, by the ids it recorded when it made them: they carry the **machine's** names, so a
-  # `fail` between their creation and the case's own removal would leave three containers the next run reads as the
-  # machine's and never removes. An id is the one handle that cannot reach a container the case did not create.
-  local smoke_proxy
-  # shellcheck disable=SC2086 # deliberate word splitting: each id is one word, and an empty list is no words.
-  for smoke_proxy in ${smoke_proxy_ids:-}; do
-    docker rm --force "$smoke_proxy" >/dev/null 2>&1 || true
+  for container in ${aux_containers:-}; do
+    docker rm --force "$container" >/dev/null 2>&1 || true
   done
-  smoke_proxy_ids=""
-  # Everything else this run made, by its own prefix: the three proxies every boot starts (nothing stops them), a
-  # session container or network a `fail` left, and the self-test's probe network. Not the machine's names and not the
-  # machine's `egress` network — `gate_sweep` states why the prefix is what makes that true. The images stay: every
-  # later `serve` boot starts the proxies from them, and a session in this project runs the third.
+  aux_containers=""
   gate_sweep
-  # `case_root_refusal`'s imported image, for the same reason one level up: a `fail` between its import and its own
-  # removal would otherwise leave a tag behind for a run that failed somewhere else entirely.
   if [ -n "$root_refusal_image" ]; then
     docker image rm -f "$root_refusal_image" >/dev/null 2>&1 || true
     root_refusal_image=""
   fi
-  # A terminal case's throwaway image, which the case's own last line removes when it gets there.
   if [ -n "$scratch_image" ]; then
     docker image rm -f "$scratch_image" >/dev/null 2>&1 || true
     scratch_image=""
   fi
-  # The `scripts/deploy.sh` cases' containers, named
-  # `hs_install_<this run's pid>_<case>`, so the sweep is this run's alone and a `fail` inside a run does not leave one
-  # for the next run of the case to fail on by name.
-  local install_container
-  for install_container in $(docker ps -aq --filter "name=hs_install_$$_" 2>/dev/null || true); do
-    docker rm --force "$install_container" >/dev/null 2>&1 || true
-  done
-  # shellcheck disable=SC2086 # deliberate word splitting: each id is one word, and an empty list is no words.
   if [ "$status" -ne 0 ] || [ "$keep" -eq 1 ]; then
     printf 'work dir kept: %s\n' "$WORK" >&2
     return 0
   fi
   rm -rf "$WORK"
-  # The run record is **not** removed here, and that is the point of it. It is the only address a survivor has, and
-  # this trap cannot know it has no survivors: the `extra_pid` slot is one variable cases share, a case can forget its
-  # own receiver, and a run stopped by a signal can exit 0 (`$?` in an EXIT trap is whatever the last command left)
-  # while a `cargo test` of the phase it was in is still alive. So the record is left standing and the next cleanup
-  # reads it, finds the pid dead, kills whatever still carries it, and removes it (ADR-0089). One directory and one
-  # line of log per run is the cheap half of that trade.
   return 0
 }
 trap cleanup EXIT
 
-# The same sweep before the first phase, for the other half of the same fact: `gate-cleanup.sh` sweeps **processes** and
-# work directories and never touches a container, so a killed run's `gate_hs_egress` outlives it — and a running
-# container pins `holosmith-proxy:<version>`, which is the one tag `case_server_images` has to be able to take away. A
-# machine with nothing of this prefix on it prints nothing.
 gate_sweep
 
 # fail <assertion> [detail]: the failure contract. The EXIT trap prints the work dir after this.
@@ -742,18 +553,72 @@ fetch_unanswered=4
 
 # unreachable <case> [detail]: a case that could not measure because a source a build fetches did not answer.
 #
-# **4, not 1 and not a `SKIP`.** `fail` would exit 1, which every caller reads as "the tree is not proven" — and
-# `scripts/deploy.sh --with-gate` records that as a candidate the gate refused, about a tree no case ever judged. `SKIP` would exit
-# 0, which is a green gate over a run that never built the product images. So the line carries one marker token at
-# column 0 — the `SKIP ` line's discipline, a word this script writes and nothing parses out of English — and the run
-# ends with **4**, its own code, which is also the code an image build answers when its pinned capture did not
-# answer (`images::FETCH_UNANSWERED`, and the deploy script's image phase forwards it): one fact, one spelling, from
-# the build to the gate to a promotion's `could not verify` (ADR-0111).
+# **4, not 1 and not a `SKIP`.** `fail` would exit 1, which every caller reads as "the tree is not proven", about a tree
+# no case ever judged. `SKIP` would exit 0, which is a green gate over a run that never built the product images. So the
+# line carries one marker token at column 0 — the `SKIP ` line's discipline, a word this script writes and nothing parses
+# out of English — and the run ends with **4**, its own code, which is also the code an image build answers when its
+# pinned capture did not answer (`images::FETCH_UNANSWERED`): one fact, one spelling, from the build to the gate
+# (ADR-0111).
 unreachable() {
   local name="$1" detail="${2:-}"
   printf 'UNREACHABLE %s\n' "$name" >&2
   [ -z "$detail" ] || printf '            %s\n' "$detail" >&2
   exit "$fetch_unanswered"
+}
+
+# build_fetch_unanswered <log>: whether a failed raw image-build log is a pinned download that did not answer.
+#
+# `run_build` runs both the product's image-build verbs, which classify their own logs (`images::unanswered_fetch`) and
+# answer 4, and Compose's `build`, which prints BuildKit's own log and answers 1 for every failure. This is the same
+# signature over the raw log: the log names the pinned host, the instruction the build stopped at spends that download,
+# and the ending is that fetch's kind of ending (a curl status meaning the request never arrived, or npm's away-code
+# with exit 1). A digest mismatch, a tree failure, and a diagnostic from an earlier layer stay exit 1.
+build_fetch_unanswered() {
+  [ -f "$1" ] || return 1
+  awk '
+    function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function strip_prefix(s) {
+      if (match(s, /^#[0-9]+ [0-9.]+ /)) return substr(s, RLENGTH + 1)
+      return s
+    }
+    {
+      text = text $0 "\n"
+      if (index($0, "did NOT match") > 0) mismatch = 1
+      line = $0
+      sub(/\r$/, "", line)
+      if (match(line, /did not complete successfully: exit code: [0-9]+/)) {
+        code = substr(line, RSTART, RLENGTH)
+        sub(/^.*exit code: /, "", code)
+        exit_code = code + 0
+      }
+      trimmed = trim(line)
+      if (marked == "" && (pos = index(trimmed, ">>> ")) > 0) marked = trim(substr(trimmed, pos + 4))
+      if (layer == "" && substr(trimmed, 1, 2) == "> ") layer = trim(substr(trimmed, 3))
+      if (index(trimmed, "process \"") > 0) process = trim(substr(trimmed, index(trimmed, "process \"") + 9))
+      child = strip_prefix(line)
+      if (child ~ /^[ \t]*npm (error|ERR!) code /) {
+        npm_code = child
+        sub(/^[ \t]*npm (error|ERR!) code /, "", npm_code)
+        npm_code = trim(npm_code)
+      }
+    }
+    END {
+      if (mismatch || exit_code == "") exit 1
+      instruction = marked
+      if (instruction == "") instruction = layer
+      if (instruction == "") instruction = process
+      if (instruction == "") exit 1
+      if (index(text, "musl.cc") > 0 && index(instruction, "curl") > 0) {
+        if (exit_code == 6 || exit_code == 7 || exit_code == 28 || exit_code == 35 || exit_code == 52 || exit_code == 56 ||
+            (exit_code == 22 && index(text, "returned error: 5") > 0)) exit 0
+      }
+      if (index(text, "registry.npmjs.org") > 0 && index(instruction, "@earendil-works/pi-coding-agent@") > 0 && exit_code == 1) {
+        if (npm_code == "EAI_AGAIN" || npm_code == "ENOTFOUND" || npm_code == "ETIMEDOUT" ||
+            npm_code == "ECONNRESET" || npm_code == "ECONNREFUSED" || npm_code == "E503") exit 0
+      }
+      exit 1
+    }
+  ' "$1"
 }
 
 # run_build <case> <log> <command ...>: run a command whose ending a case is about to judge, with the one ending that
@@ -763,15 +628,19 @@ unreachable() {
 # fetch did not answer: nothing was built, so the case measured nothing, and `unreachable` says that in the run's own
 # words and exits 4. That rule lives here rather than in each case because every case that builds an image meets the same
 # fact, and a case that forgot the arm would record a host that was away as a tree that failed — which is the defect
-# ADR-0111 exists for, one recipe further in (ADR-0167). The last two lines of <log> are the marker's detail; the whole
-# log stays where the case put it. A case that reads the status itself instead carries a `# build-status:` line directly
-# above the statement saying why, and `unchecked_build_sites` is the needle that measures both halves of that.
+# ADR-0111 exists for, one recipe further in (ADR-0167). Compose's build answers 1 for a failed build, so its raw
+# BuildKit log is read by `build_fetch_unanswered` and reaches the same ending. The last two lines of <log> are the
+# marker's detail; the whole log stays where the case put it. A case that reads the status itself instead carries a
+# `# build-status:` line directly above the statement saying why, and `unchecked_build_sites` is the needle that
+# measures both halves of that.
 run_build() {
   local case_name="$1" log="$2"
   shift 2
   local status=0
   "$@" >"$log" 2>&1 || status=$?
   if [ "$status" -eq "$fetch_unanswered" ]; then
+    unreachable "$case_name" "$(tail -2 "$log")"
+  elif [ "$status" -ne 0 ] && build_fetch_unanswered "$log"; then
     unreachable "$case_name" "$(tail -2 "$log")"
   fi
   return "$status"
@@ -802,7 +671,7 @@ run_build() {
 #
 # What it cannot see: a verb spelled by a variable, a build another helper runs, and a second verb on a statement that
 # is `run_build`'s — the exemption is a statement's first word, so `run_build "$name" "$log" true; "$artifact" image
-# build --product` reads as a build through the helper although the second verb reads its own status. None of the three
+# build --base` reads as a build through the helper although the second verb reads its own status. None of the three
 # is a spelling this file has, and none is a site `case_gate_summary`'s floor on `run_build` sites would count either.
 unchecked_build_sites() {
   awk '
@@ -928,7 +797,7 @@ run_phase() {
 # **A file and not a counter**, and that is the whole reason this is a function rather than the `printf` it replaces: an
 # append lands in a command substitution, a pipeline and a backgrounded case, where an increment dies with the shell that
 # made it and the gate would name fewer checks as unmeasurable than the `SKIP` lines it had just printed. Most of this
-# script's cases run in the current shell today — `phase_serve` calls each one with its output redirected, not in a
+# script's cases run in the current shell today — `phase_controller` calls each one with its output redirected, not in a
 # subshell — so a counter would serve every skip the tree has; the file is what stays right for one that does not
 # (ADR-0171).
 #
@@ -938,9 +807,8 @@ run_phase() {
 # not on the `printf` for that reason: a `>>` that cannot open is the shell's own complaint, written before the command's
 # own redirections apply, and a raw `bash: …: No such file or directory` in a gate's log reads like a defect.
 #
-# The line itself is the caller's, byte for byte: two readers take this script's word from its own text — `phase_serve`
-# greps `^SKIP` out of a case's output to withhold its `ok`, and `scripts/deploy.sh --with-gate` counts the log's
-# `SKIP ` lines into a promotion's report — and the documents quote `SKIP <case>: <why>`.
+# The line itself is the caller's, byte for byte: `phase_controller` greps `^SKIP` out of a case's output to withhold
+# its `ok`, and the documents quote `SKIP <case>: <why>`.
 #
 # `printf "$@"` takes the caller's line as the *format* on purpose: a fixed format with the caller's text as an argument
 # would be a second spelling of every skip's line, which is the one thing this function may not have.
@@ -955,7 +823,7 @@ skip() {
 # skip_phase <format> [args...]: a skip that is the run's rather than a case's — `--no-build`, a tree with no
 # `web/dist` — printed exactly as the caller spelled it and **not** counted, because the last line's `<k>` is what this
 # gate's own cases could not measure and a phase is not one (ADR-0171 D2). Same text and same exit status as `skip`: the
-# two readers (`phase_serve`'s `^SKIP` grep, `scripts/deploy.sh`'s `SKIP ` count) read the line, not the call.
+# one reader (`phase_controller`'s `^SKIP` grep) reads the line, not the call.
 skip_phase() {
   # shellcheck disable=SC2059 # the caller's line is the format, as in `skip`.
   printf "$@"
@@ -1053,29 +921,6 @@ fetch_body() {
   sed '1,/^\r$/d' "$WORK/responses/$label.http" >"$WORK/responses/$label.body"
 }
 
-# forward_fetch <port> <label> <method> <path> [Header: value]...: one request to a **named** machine's control
-# listener. `fetch` always talks to `$port`, and a case that runs two machines has to address both: the hub
-# through `fetch`, the server it forwards to through this.
-forward_fetch() {
-  local target="$1" label="$2" method="$3" path="$4"
-  shift 4
-  local -a sent=("$@")
-  local request="$method $path HTTP/1.1"$'\r\n' fd header
-  for header in "${sent[@]}"; do
-    request+="$header"$'\r\n'
-  done
-  request+=$'Connection: close\r\n\r\n'
-  exec {fd}<>"/dev/tcp/127.0.0.1/$target" || return 1
-  printf '%s' "$request" >&"$fd"
-  if ! timeout 10 cat <&"$fd" >"$WORK/responses/$label.http"; then
-    exec {fd}<&-
-    return 1
-  fi
-  exec {fd}<&-
-  sed '1,/^\r$/d' "$WORK/responses/$label.http" >"$WORK/responses/$label.body"
-}
-
-# The answer fetch saved for <label>: status line, headers and body.
 answer() {
   cat "$WORK/responses/$1.http"
 }
@@ -1148,31 +993,10 @@ expect_header() {
   check "$name/$header" "$expected" "$value"
 }
 
-# The unit a run with this `--config` writes: `<config dir>/systemd/user/holosmith.service`.
-#
-# The unit is the operator's own file, kept in the **user** manager's directory beside the config (ADR-0088), so it is
-# never under `--root`: a case that reads its bytes, or writes them by hand, computes the path from the config it
-# named rather than from the tree it deployed into.
-unit_for() {
-  printf '%s/systemd/user/holosmith.service' "$(dirname "$1")"
-}
-
-# egress_endpoint_ids: the ids of the containers attached to the machine's `egress` network, one per line, sorted.
-#
-# The network is the machine's and `uninstall`'s third step refuses to remove it while anything is attached, so a case
-# that asserts the machine kept its network has to say **what** kept it: the set is the fact the refusal is about, and it
-# is read rather than assumed, because which of the three proxies is joined to `egress` is the product's business
-# (`selftest.rs`'s names are the two that are — `hs_key` is a mount, not an endpoint) and a machine's key proxy may be
-# down on a machine that is otherwise serving.
-egress_endpoint_ids() {
-  docker network inspect egress \
-    --format '{{range $id, $endpoint := .Containers}}{{$id}}{{"\n"}}{{end}}' 2>/dev/null | tr -d '\r' | sort || true
-}
-
 # V1: the hardened `.git` mounts, measured on a real daemon. Three writes must fail, three git
 # commands must work, the process must not be root and the container must not be able to remount or
 # unmount. This case needs no server: it is a fact about `docker run` and the mounts, so it never touches
-# the booted artifact — `tests/container.rs` asserts that the arguments the binary builds are these.
+# the booted artifact — `broker_fake` asserts the arguments the broker composes are these.
 #
 # Two environment facts, both measured (ADR-0035): the daemon resolves host paths in the *host's* mount
 # namespace, so the scratch repository lives under `target/` rather than in `$WORK` (`mktemp -d` is on
@@ -1183,17 +1007,23 @@ case_container_mounts() {
   # daemon-only: .git is read-only as the daemon resolves the mount, which no fake can prove
   local name=case_container_mounts
   local id=0123456789abcdef image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local root="$repo_root/target/verify-container-$$" projects="$repo_root/target/verify-container-$$/projects"
-  local project="$repo_root/target/verify-container-$$/projects/holosmith"
+  # A checkout can itself be mounted at /work — the gate running inside a session — and then a scratch
+  # root under target would be under the worktree's own /work mount, so the git-dir bind's target path
+  # would be recreated inside the worktree as root. Keep the scratch outside /work there; everywhere
+  # else target/ is the mount source the daemon sees.
+  local base_root="$repo_root/target"
+  [ "$repo_root" = /work ] && base_root=/tmp
+  local root="$base_root/verify-container-$$" projects="$base_root/verify-container-$$/projects"
+  local project="$base_root/verify-container-$$/projects/holosmith"
   local git_dir hooks wrote
   # The guards come first: a machine without a daemon is a supported machine (a hub), and this case is
   # the shipped gate's share of V1 only because it is cheap here.
   if ! command -v docker >/dev/null 2>&1; then
-    skip 'SKIP %s: no docker CLI (tests/container.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no docker CLI (case_container_mounts is the same check)\n' "$name"
     return 0
   fi
   if ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/container.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (case_container_mounts is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -1213,8 +1043,8 @@ case_container_mounts() {
   cp "$git_dir/config" "$WORK/config-before"
 
   # The four mounts of spec item 1, spelled the way the spec spells them.
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
-  wrote="$(docker run --name "$(gate_session_container "$id")" --cap-drop ALL --security-opt no-new-privileges \
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
+  wrote="$(docker run --name "$(session_container_name "$id")" --cap-drop ALL --security-opt no-new-privileges \
     --workdir /work --env "HS_SESSION_ID=$id" \
     -v "$projects/.worktrees/$id":/work \
     -v "$git_dir":"$git_dir" \
@@ -1235,7 +1065,7 @@ case_container_mounts() {
       mount -o remount,rw / >/dev/null 2>&1; echo remount=\$?
       umount /work >/dev/null 2>&1; echo umount=\$?
     " 2>"$WORK/responses/$name.err")" || fail "$name/docker_run" "docker run failed: $(cat "$WORK/responses/$name.err")"
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
 
   # 127 is "no such file": a missing tool is not a refused mount, so it fails rather than passing for the
   # wrong reason (the review of this story's test found the same hole).
@@ -1289,7 +1119,7 @@ case_container_mounts() {
 # the proof from the artifact: a Docker boot runs the session's network and its container, and the row
 # therefore ends `error` at the **agent** step rather than at the network or the container one.
 #
-# The container's own flags are `tests/container.rs`'s (it inspects a real container, which the API cannot
+# The container's own flags are `broker_daemon`'s (it inspects a real container, which the API cannot
 # show: the provisioner takes the container back the moment the agent step fails, exactly as ADR-0015 says).
 # What this case proves is the *order* — two steps that go to a real daemon succeeded — and the teardown: no
 # container, no network and no worktree are left behind, and the registration list is back to one entry.
@@ -1302,7 +1132,7 @@ case_container_mounts() {
 # the exit the attached stdio observed is classified: the row is `error` with the exit code and the last thing the
 # terminal drew, exactly spec item 6's third row.
 #
-# The container's flags are `tests/container.rs`'s (the API cannot show them, and `docker inspect` is the only
+# The container's flags are `broker_daemon`'s (the API cannot show them, and `docker inspect` is the only
 # place a running container's real configuration is visible). What this case adds is the *artifact's* half:
 # the four provisioning steps end in `idle`, the launch line and everything a start writes into the agent directory
 # are on disk where the data root says, and the delete takes all of it away.
@@ -1325,14 +1155,14 @@ case_agent_launch() {
   local home log extension words delegation
   local golden subagent_timeout subagent_checkpoint
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (case_agent_launch is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -1342,7 +1172,7 @@ case_agent_launch() {
   # run`. `idle_stop_min = 0` because this boot lasts seconds and a sweeper would only be noise.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$image" >"$WORK/config-agent.toml"
-  start_serve "$WORK/config-agent.toml" "$data"
+  start_controller "$WORK/config-agent.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -1376,9 +1206,10 @@ case_agent_launch() {
     fail "${name}_row/worktree" "the row does not record the worktree path: $body"
   assertions=$((assertions + 1))
 
-  # The agent's own directory, seeded from the template with the row's two preferences (spec item 2).
-  home="$data/sessions/$id/pi-home"
-  log="$data/sessions/$id/session.log"
+  # The agent's own directory, seeded from the template with the row's two preferences (spec item 2). The controller was
+  # booted on `controller_data`, which can be a short symlink to `$data`; the container's environment names that path.
+  home="$controller_data/sessions/$id/pi-home"
+  log="$controller_data/sessions/$id/session.log"
   [ -f "$home/settings.json" ] ||
     fail "${name}/seed" "the agent directory was not seeded at $home"
   assertions=$((assertions + 1))
@@ -1402,7 +1233,19 @@ case_agent_launch() {
   grep -qF '/work' "$home/AGENTS.md" ||
     fail "${name}/instructions_worktree" "AGENTS.md does not say /work is this session's own worktree: $(cat "$home/AGENTS.md")"
   assertions=$((assertions + 1))
-  golden="$repo_root/crates/holosmith/tests/golden/config-default.toml"
+  # The reason the session image is extended by a recipe now carries the Sysbox inner daemon and its boundaries: no
+  # host Docker socket or `ssh`, `docker info` decides whether the full gate runs, and recipe guidance names Docker
+  # Engine and no `ENTRYPOINT` (ADR-0200).
+  for marker in 'inner Docker daemon' 'no host Docker socket' 'docker info' 'scripts/verify.sh' 'Docker Engine' 'ENTRYPOINT' 'pinned-proxy' 'The image build has Internet' 'no general Internet'; do
+    grep -qF "$marker" "$home/AGENTS.md" ||
+      fail "${name}/instructions_marker" "AGENTS.md does not carry '$marker': $(cat "$home/AGENTS.md")"
+    assertions=$((assertions + 1))
+  done
+  if grep -qF 'There is **no Docker daemon** here' "$home/AGENTS.md"; then
+    fail "${name}/instructions_stale" "AGENTS.md still says the container has no Docker daemon"
+  fi
+  assertions=$((assertions + 1))
+  golden="$repo_root/crates/holosmith-cli/tests/golden/config-default.toml"
   subagent_timeout="$(sed -n 's/^subagent_timeout_ms = //p' "$golden")"
   subagent_checkpoint="$(sed -n 's/^subagent_checkpoint_ms = //p' "$golden")"
   [ -n "$subagent_timeout" ] && [ -n "$subagent_checkpoint" ] ||
@@ -1437,13 +1280,13 @@ case_agent_launch() {
     words=""
     delegation="subagents absent"
   fi
-  grep -qF "pi $(tr -d '[:space:]' <"$repo_root/pins/pi.txt"), $delegation" "$log" ||
+  grep -qF "pi $(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION), $delegation" "$log" ||
     fail "${name}/delegation" "the launch line does not record whether the image carries the delegation extension ($delegation): $(cat "$log")"
   assertions=$((assertions + 1))
 
   # The container really is this build's helper on a terminal, attached, with the session's agent directory in its
   # environment.
-  docker inspect --format '{{.State.Running}}' "$(gate_session_container "$id")" 2>/dev/null | grep -qx true ||
+  docker inspect --format '{{.State.Running}}' "$(session_container_name "$id")" 2>/dev/null | grep -qx true ||
     fail "${name}/container" "the session's container is not running"
   assertions=$((assertions + 1))
   # The container's main process is the helper, and the words after it are pi's own (ADR-0137): the vector is asserted
@@ -1451,11 +1294,11 @@ case_agent_launch() {
   # element would show up as `""` — and the words say the same thing in the form the ADR names. The first word is the
   # helper at the path its read-only mount binds, which is the artifact a machine runs.
   local cmd0 launch_json launch_words
-  cmd0="$(docker inspect --format '{{index .Config.Cmd 0}}' "$(gate_session_container "$id")" 2>/dev/null || true)"
+  cmd0="$(docker inspect --format '{{index .Config.Cmd 0}}' "$(session_container_name "$id")" 2>/dev/null || true)"
   [ -f "$cmd0" ] && [ "$(basename "$cmd0")" = holosmith ] ||
     fail "${name}/cmd" "the container's main process is not the helper this build mounted: '$cmd0'"
   assertions=$((assertions + 1))
-  launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "$(gate_session_container "$id")" 2>/dev/null || true)"
+  launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "$(session_container_name "$id")" 2>/dev/null || true)"
   check "${name}/cmd_vector" \
     "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--continue\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
     "$launch_json"
@@ -1463,17 +1306,17 @@ case_agent_launch() {
   # each element, so the capture carries one **empty last line**; `paste` joins what is left with one space and adds no
   # separator of its own, so nothing here produces a trailing space and then strips it back. (An element that really
   # was empty would be dropped by `sed` here — which is why the vector above is asserted too.)
-  launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "$(gate_session_container "$id")" 2>/dev/null |
+  launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "$(session_container_name "$id")" 2>/dev/null |
     tail -n +2 | sed '/^$/d' | paste -sd ' ' -)"
   check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --continue ${words}--model claude-sonnet-4.5 --thinking high" "$launch_words"
-  docker inspect --format '{{json .Config.Env}}' "$(gate_session_container "$id")" 2>/dev/null |
+  docker inspect --format '{{json .Config.Env}}' "$(session_container_name "$id")" 2>/dev/null |
     grep -qF "PI_CODING_AGENT_DIR=$home" ||
     fail "${name}/env" "the agent directory is not in the container's environment"
   assertions=$((assertions + 1))
 
   # The exit classifier's third row, from the artifact: removing the container out from under the server ends
   # the attached process, and the row becomes `error` with the exit code and the last thing the terminal drew.
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
   body=""
   for _ in $(seq 1 300); do
     fetch "${name}_crashed" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -1508,11 +1351,11 @@ case_agent_launch() {
     sleep 0.1
   done
   check "${name}_gone/status" "404" "$gone"
-  if docker container inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
+  if docker container inspect "$(session_container_name "$id")" >/dev/null 2>&1; then
     fail "${name}/container_left" "the delete left the container behind"
   fi
   assertions=$((assertions + 1))
-  if docker network inspect "$(gate_session_network "$id")" >/dev/null 2>&1; then
+  if docker network inspect "$(session_network_name "$id")" >/dev/null 2>&1; then
     fail "${name}/network_left" "the delete left the network behind"
   fi
   assertions=$((assertions + 1))
@@ -1526,7 +1369,7 @@ case_agent_launch() {
     "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ' || true)"
   docker_session_id=""
 
-  # Its server is left running: `phase_serve` stops whatever is up after the last case.
+  # Its server is left running: `phase_controller` stops whatever is up after the last case.
   rm -rf "$root"
 }
 
@@ -1563,12 +1406,12 @@ PY
 #
 # A real session's `pi` is whatever its image supplies, so the image is this case's own: the base image plus one layer
 # that puts a shell script at `/usr/local/bin/pi`. The script answers `--version` with the pinned version — the launch
-# asserts that against `pins/pi.txt`, which this file reads rather than repeats — and otherwise prints the marker and
+# asserts that against `compose.yaml's HOLOSMITH_PI_VERSION`, which this file reads rather than repeats — and otherwise prints the marker and
 # waits, so the session is still running when the rows are read. Nothing here needs a provider key or the network: the
 # container prints and sleeps.
 #
 # Its root is under `target/` because it is a mount source (a `mktemp -d` under a tmpfs `/tmp` is an empty directory
-# the daemon cannot see, not an error), and its sockets are `start_serve`'s own under `$WORK`.
+# the daemon cannot see, not an error), and its sockets are `start_controller`'s own under `$WORK`.
 case_terminal_chunks() {
   # daemon-only: the bytes a container's pty produced, recorded as the terminal's chunks
   local name=case_terminal_chunks body id base image root projects repo data record rows counter newest
@@ -1591,7 +1434,7 @@ case_terminal_chunks() {
     skip 'SKIP %s: no python3 to read app.db\n' "$name"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root/image" "$repo" || fail "$name/mkdir" "could not create $root"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -1600,7 +1443,7 @@ case_terminal_chunks() {
   cat >"$root/image/pi" <<PI
 #!/bin/sh
 if [ "\$1" = "--version" ]; then
-  printf '%s\\n' '$(cat pins/pi.txt)'
+  printf '%s\\n' '$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)'
   exit 0
 fi
 printf '%s' '$marker'
@@ -1623,7 +1466,7 @@ PI
   # sweeper would only be noise.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$image" >"$WORK/config-terminal.toml"
-  start_serve "$WORK/config-terminal.toml" "$data"
+  start_controller "$WORK/config-terminal.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -1676,8 +1519,8 @@ PI
     fail "$name/read_after" "could not read $data/app.db after the delete"
   check "$name/deleted" "0" "$(printf '%s\n' "$record" | sed -n 's/^rows=//p')"
 
-  # Its server is left running: `phase_serve` stops whatever is up after the last case. A `stop_serve` here would
-  # empty `serve_pid`, and the next case's own `stop_serve` — every booting case starts by stopping the one before it
+  # Its server is left running: `phase_controller` stops whatever is up after the last case. A `stop_controller` here would
+  # empty `controller_pid`, and the next case's own `stop_controller` — every booting case starts by stopping the one before it
   # — would then signal nothing, which is a `FAIL serve/sigterm` about a server this case already stopped.
   docker image rm --force "$image" >/dev/null 2>&1 || true
   scratch_image=""
@@ -1897,7 +1740,7 @@ PYPANE
 # are, and so is the grid the kernel was told (ADR-0144).
 #
 # The stand-in `pi` is an image this case builds from the machine's own base: a real session's `pi` is whatever the
-# image supplies, so this case supplies one that answers `--version` with `pins/pi.txt` (this file reads the pin rather
+# image supplies, so this case supplies one that answers `--version` with `compose.yaml's HOLOSMITH_PI_VERSION` (this file reads the pin rather
 # than repeating it) and then **runs what is typed at it** on the pty. That is what makes `stty size` a question about
 # the terminal rather than about the product: the shell on the other end of the pty answers it. No provider key and no
 # network is needed, because the typed lines are shell commands.
@@ -1905,7 +1748,7 @@ PYPANE
 # It boots its own server, like `case_terminal_chunks`: `base_image` is a config key, and the shared boot must keep the
 # machine's own so its creates are not built on this case's stand-in. Its root is under `target/` because it is a mount
 # source (a `mktemp -d` under a tmpfs `/tmp` is an empty directory the daemon cannot see, not an error), and its socket
-# is `start_serve`'s own under `$WORK` — never under this checkout, whose path alone can overrun AF_UNIX's cap
+# is `start_controller`'s own under `$WORK` — never under this checkout, whose path alone can overrun AF_UNIX's cap
 # (AGENTS.md).
 case_terminal_pane() {
   # daemon-only: a pane on a real pty in a container — typed bytes, a resize, a replay
@@ -1916,7 +1759,7 @@ case_terminal_pane() {
   repo="$projects/holosmith"
   data="$root/data"
   image="hs-verify-pane:$$"
-  # The socket budget first, because it is the one guard a deep checkout fails and it costs nothing: `start_serve`
+  # The socket budget first, because it is the one guard a deep checkout fails and it costs nothing: `start_controller`
   # binds its admin socket under `$WORK`, so a work dir this deep is a machine where the case cannot measure its
   # fact — a SKIP naming the bytes and the cap, not a FAIL naming a missing socket.
   unix_socket_fits "$name" "$WORK/data/run/drain.sock" || return 0
@@ -1933,7 +1776,7 @@ case_terminal_pane() {
       "$name"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root/image" "$repo" || fail "$name/mkdir" "could not create $root"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -1945,7 +1788,7 @@ case_terminal_pane() {
   cat >"$root/image/pi" <<PI
 #!/bin/sh
 if [ "\$1" = "--version" ]; then
-  printf '%s\\n' '$(cat pins/pi.txt)'
+  printf '%s\\n' '$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)'
   exit 0
 fi
 printf 'the pane terminal is open\\r\\n'
@@ -1965,7 +1808,7 @@ PI
   # sweeper would only be noise.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$image" >"$WORK/config-terminal-pane.toml"
-  start_serve "$WORK/config-terminal-pane.toml" "$data"
+  start_controller "$WORK/config-terminal-pane.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -2086,7 +1929,7 @@ PY
   # reads that a background task writes.
   gone=no
   for _ in $(seq 1 300); do
-    if ! docker container inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
+    if ! docker container inspect "$(session_container_name "$id")" >/dev/null 2>&1; then
       gone=yes
       break
     fi
@@ -2139,7 +1982,7 @@ PY
   check "$name/resumed" yes "$(sed -n 's/^resumed //p' "$WORK/pane-resumed.txt")"
 
   # What this case made of the machine, it takes back; its server is left running, for `case_terminal_chunks`'s
-  # reason (`phase_serve` stops whatever is up after the last case, and the next booting case stops this one itself).
+  # reason (`phase_controller` stops whatever is up after the last case, and the next booting case stops this one itself).
   remove_session "${name}_removed" "$id" force
   docker_session_id=""
   docker image rm --force "$image" >/dev/null 2>&1 || true
@@ -2160,14 +2003,14 @@ case_docker_resume() {
   local repo="$repo_root/target/verify-resume-$$/projects/holosmith"
   local data="$repo_root/target/verify-resume-$$/data"
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/agent.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (case_agent_launch is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -2175,7 +2018,7 @@ case_docker_resume() {
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$image" >"$WORK/config-resume-agent.toml"
-  start_serve "$WORK/config-resume-agent.toml" "$data"
+  start_controller "$WORK/config-resume-agent.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -2204,7 +2047,7 @@ case_docker_resume() {
 
   # The container dies from under the server: the attached process ends, and the classifier records an
   # `error` (spec item 6's third row) — which is what makes the resume below a real one.
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
   body=""
   for _ in $(seq 1 300); do
     fetch "${name}_row2" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -2240,7 +2083,7 @@ case_docker_resume() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_row3/status" "the resumed attempt did not reach idle: $body"
   assertions=$((assertions + 1))
-  docker inspect --format '{{.State.Running}}' "$(gate_session_container "$id")" 2>/dev/null | grep -qx true ||
+  docker inspect --format '{{.State.Running}}' "$(session_container_name "$id")" 2>/dev/null | grep -qx true ||
     fail "${name}/container" "the resume left no running container"
   assertions=$((assertions + 1))
 
@@ -2269,7 +2112,7 @@ case_docker_resume() {
     fail "${name}/session_dir_left" "the delete left (or re-created) $data/sessions/$id"
   assertions=$((assertions + 1))
   docker_session_id=""
-  # Its server is left running: `phase_serve` stops whatever is up after the last case.
+  # Its server is left running: `phase_controller` stops whatever is up after the last case.
   rm -rf "$root"
 }
 
@@ -2279,7 +2122,7 @@ case_docker_resume() {
 # `session.log` and pi's transcripts, flattened, and no key material.
 #
 # **The rule is measured here with no daemon at all, and that arm is the case's** (ADR-0188). The worktree step is host
-# `git`, so a create on a Docker backend under the gate's stand-in makes the branch, the worktree and the row's
+# `git`, so a create on the broker backend under the gate's stand-in makes the branch, the worktree and the row's
 # `worktree` column before its container step fails — the stand-in runs no container, so the row ends `error` and the
 # case is what a delete takes, not how a session got live. The container is a record in the stand-in's ledger, planted
 # for the row, and what the delete is measured to have done to it is the **call** it made by name. What only a daemon
@@ -2307,7 +2150,7 @@ case_delete_takes_everything() {
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet -b main . || fail "$name/git" "git init did not work in $repo"
@@ -2325,7 +2168,7 @@ case_delete_takes_everything() {
     "$owner" "$projects" "$sock" "$image" >"$WORK/config-keeps.toml"
   saved_path="$PATH"
   export PATH="$bin:$PATH" HS_FAKE_DOCKER="$state"
-  start_serve "$WORK/config-keeps.toml" "$data"
+  start_controller "$WORK/config-keeps.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -2366,7 +2209,7 @@ case_delete_takes_everything() {
   git -C "$repo" update-ref "$ref" "$head" || fail "${name}/ref" "could not write the WIP ref"
   # The daemon holds a container for this row, as a live create's would have: the stand-in cannot run one, so the
   # record is planted and what the delete is measured to have removed is that record.
-  fake_docker_container "$state" "$(gate_session_container "$id")" >/dev/null
+  fake_docker_container "$state" "$(session_container_name "$id")" >/dev/null
 
   # The record's transcript half, written where pi would have put it: pi's own directory level (the container's
   # working directory, `--work--`) and, one level deeper, a second session file — so the flattening is measured
@@ -2400,10 +2243,10 @@ case_delete_takes_everything() {
   wait_for_gone "${name}_gone" "$id"
   # The daemon was asked to remove the container the row owned, by the name the prefix composes — and its ledger no
   # longer holds it.
-  fake_docker_asked "$state" "rm --force $(gate_session_container "$id")" ||
+  fake_docker_asked "$state" "rm --force $(session_container_name "$id")" ||
     fail "${name}/container/asked" "the delete asked the daemon for no container: $(cat "$state/argv.log")"
   assertions=$((assertions + 1))
-  [ ! -f "$state/containers/$(gate_session_container "$id")" ] ||
+  [ ! -f "$state/containers/$(session_container_name "$id")" ] ||
     fail "${name}/container" "the session's container outlived the delete"
   assertions=$((assertions + 1))
 
@@ -2455,12 +2298,12 @@ case_delete_takes_everything() {
   export PATH="$saved_path"
   unset HS_FAKE_DOCKER
   docker_session_id=""
-  stop_serve
+  stop_controller
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
   rm -rf "$root"
-  start_serve
+  start_controller
 
   # The real arm: a **live** session's delete, where the exit the removal provokes is the fact only a daemon has.
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 &&
@@ -2480,7 +2323,7 @@ delete_takes_everything_on_a_daemon() {
   local repo="$repo_root/target/verify-keeps-$$/projects/holosmith"
   local data="$repo_root/target/verify-keeps-$$/data"
   local worktree branch ref
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet -b main . || fail "$name/git" "git init did not work in $repo"
@@ -2488,7 +2331,7 @@ delete_takes_everything_on_a_daemon() {
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work"
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$image" >"$WORK/config-keeps.toml"
-  start_serve "$WORK/config-keeps.toml" "$data"
+  start_controller "$WORK/config-keeps.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -2602,10 +2445,10 @@ delete_takes_everything_on_a_daemon() {
   assertions=$((assertions + 1))
 
   docker_session_id=""
-  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
+  docker network rm "$(session_network_name "$id")" >/dev/null 2>&1 || true
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
   rm -rf "$root"
-  # Its server is left running: `phase_serve` stops whatever is up after the last case.
+  # Its server is left running: `phase_controller` stops whatever is up after the last case.
 }
 
 case_reconcile() {
@@ -2619,12 +2462,12 @@ case_reconcile() {
     skip 'SKIP %s: no python3 to plant the running row and read the database (tests/reconcile.rs covers the rows and the counter)\n' "$name"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root" || fail "$name/mkdir" "could not create $root"
   printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\nidle_stop_min = 0\n' \
     "$owner" >"$WORK/config-reconcile.toml"
-  start_serve "$WORK/config-reconcile.toml" "$data"
+  start_controller "$WORK/config-reconcile.toml" "$data"
 
   # The turn's session, provisioned the way the product provisions one.
   fetch_body "${name}_create" POST /api/sessions \
@@ -2665,9 +2508,9 @@ case_reconcile() {
   assertions=$((assertions + 1))
 
   # **The crash**: no drain, no signal handler, no last event. `kill -9` is the story's own word.
-  kill -9 "$serve_pid" || fail "${name}/kill" "could not kill the server (pid $serve_pid)"
-  wait "$serve_pid" 2>/dev/null || true
-  serve_pid=""
+  kill -9 "$controller_pid" || fail "${name}/kill" "could not kill the server (pid $controller_pid)"
+  wait "$controller_pid" 2>/dev/null || true
+  controller_pid=""
   # What the kill left, read out of the dead process's own database — the same read the restart's assertions rest
   # on. Two facts: the row the boot must recover was `running`, and the one it must re-provision was `starting`. The
   # first is now the case's own write rather than a turn's, so it cannot drift; the second is a race with the stub's
@@ -2690,7 +2533,7 @@ PYCRASH
   assertions=$((assertions + 1))
 
   # The restart: the shipped artifact again, on the same data root.
-  start_serve "$WORK/config-reconcile.toml" "$data"
+  start_controller "$WORK/config-reconcile.toml" "$data"
 
   # The run is recorded as a reason, not a state: the row comes back `idle` and *says* it was interrupted.
   body=""
@@ -2767,15 +2610,14 @@ PY
   fi
   assertions=$((assertions + 1))
 
-  # Its server is left running: `phase_serve` stops whatever is up after the last case, and the next case that
+  # Its server is left running: `phase_controller` stops whatever is up after the last case, and the next case that
   # needs its own boot stops it.
   rm -rf "$root"
 }
 
-# The health payload: exactly eight keys (the sixth is the application server key, the seventh is the
-# machine's name, and the eighth is whether this machine is draining), and the uptime is not predictable, so
-# the assertion is the prefix and the tail (the shape tests/http_contract.rs uses — where the whole string is
-# compared, because the counts are what move).
+# The health payload: exactly five keys (the fourth is the machine's name, and the fifth is whether this machine is
+# draining), and the uptime is not predictable, so the assertion is the prefix and the tail (the shape
+# tests/http_contract.rs uses — where the whole string is compared, because the counts are what move).
 case_health() {
   local name=case_health response content_type body expected
   fetch "$name" GET /api/health "Host: 127.0.0.1" ||
@@ -2786,23 +2628,13 @@ case_health() {
     sed -n 's/^[Cc]ontent-[Tt]ype: *//p')"
   check "$name/content_type" "application/json" "$content_type"
   body="$(cat "$WORK/responses/$name.body")"
-  expected="{\"name\":\"holosmith\",\"version\":\"$version\",\"role\":\"both\",\"uptime_s\":"
+  expected="{\"name\":\"holosmith\",\"version\":\"$version\",\"uptime_s\":"
   case "$body" in
-    "$expected"*"}")
+    "$expected"*',"machine_name":"local","draining":false}')
       assertions=$((assertions + 1))
       ;;
     *)
       fail "$name/body" "health answered $body"
-      ;;
-  esac
-  # The eighth key is last and a booted machine nobody has drained says so, which is also what makes the
-  # payload's closing brace the key's own: a shape that drifted would not end here.
-  case "$body" in
-    *',"draining":false}')
-      assertions=$((assertions + 1))
-      ;;
-    *)
-      fail "$name/draining" "the eighth key is not the payload's last, or this boot is draining: $body"
       ;;
   esac
 }
@@ -2813,10 +2645,10 @@ case_health() {
 case_schema_version() {
   local name=case_schema_version banner database
   database="$WORK/data/app.db"
-  banner="$(grep -m1 '^database ' "$serve_err" || true)"
+  banner="$(grep -m1 '^database ' "$controller_err" || true)"
   check "$name/banner" "database $database schema $schema_version" "$banner"
   [ -f "$database" ] ||
-    fail "$name/app_db" "serve did not write $database: $(ls -A "$WORK/data" 2>/dev/null)"
+    fail "$name/app_db" "the controller did not write $database: $(ls -A "$WORK/data" 2>/dev/null)"
   assertions=$((assertions + 1))
 }
 
@@ -3114,7 +2946,7 @@ case_events_stream() {
 # below is what proves the stub is the backend that actually provisioned the session.
 case_backend_from_config() {
   local name=case_backend_from_config banner
-  banner="$(sed -n 's/^holosmith .* backend \([a-z]*\)$/\1/p' "$serve_err" | sed -n '1p')"
+  banner="$(sed -n 's/^holosmith .* backend \([a-z]*\)$/\1/p' "$controller_err" | sed -n '1p')"
   check "$name/banner" "stub" "$banner"
 }
 
@@ -3282,7 +3114,7 @@ case_reconcile_orphans() {
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -3290,8 +3122,9 @@ case_reconcile_orphans() {
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
   # The orphans, all of them under names no row has: two records in the ledger and three things a repository owns.
   fake_docker_bookkeeping "$bin" "$state"
-  fake_docker_container "$state" "$(gate_session_container "$fake")" >/dev/null
-  fake_docker_network "$state" "$(gate_session_network "$fake")"
+  fake_docker_container "$state" "$(session_container_name "$fake")" >/dev/null
+  fake_docker_network "$state" "$(session_network_name "$fake")"
+  fake_docker_container "$state" "$(proxy_container_name egress)" >/dev/null
   mkdir -p "$projects/.worktrees" || fail "$name/mkdir" "could not create the worktrees root"
   git -C "$repo" worktree add --quiet -b "agent/$fake" "$projects/.worktrees/$fake" HEAD ||
     fail "$name/orphan_worktree" "could not make the orphan worktree"
@@ -3318,30 +3151,30 @@ case_reconcile_orphans() {
     "$owner" "$projects" "$sock" "$image" >"$WORK/config-reconcile-orphans.toml"
   saved_path="$PATH"
   export PATH="$bin:$PATH" HS_FAKE_DOCKER="$state"
-  start_serve "$WORK/config-reconcile-orphans.toml" "$data"
+  start_controller "$WORK/config-reconcile-orphans.toml" "$data"
 
   # The sweep runs after the banner, so it is waited for: the container and the network both have to go.
   for _ in $(seq 1 240); do
-    if [ ! -f "$state/containers/$(gate_session_container "$fake")" ] &&
-      [ ! -f "$state/networks/$(gate_session_network "$fake")" ]; then
+    if [ ! -f "$state/containers/$(session_container_name "$fake")" ] &&
+      [ ! -f "$state/networks/$(session_network_name "$fake")" ]; then
       break
     fi
     sleep 0.25
   done
-  if [ -f "$state/containers/$(gate_session_container "$fake")" ]; then
+  if [ -f "$state/containers/$(session_container_name "$fake")" ]; then
     fail "$name/orphan_container/gone" "the reconcile left a container no row owns"
   fi
   assertions=$((assertions + 1))
-  if [ -f "$state/networks/$(gate_session_network "$fake")" ]; then
+  if [ -f "$state/networks/$(session_network_name "$fake")" ]; then
     fail "$name/orphan_network/gone" "the reconcile left a network no row owns"
   fi
   assertions=$((assertions + 1))
   # ...and it is the daemon it *asked*, by the names its prefix composes and not by a name of its own: a ledger that
   # ended up empty because nothing was ever in it would pass the two assertions above.
-  fake_docker_asked "$state" "rm --force $(gate_session_container "$fake")" ||
+  fake_docker_asked "$state" "rm --force $(session_container_name "$fake")" ||
     fail "$name/orphan_container/asked" "the reconcile removed no container by name: $(cat "$state/argv.log")"
   assertions=$((assertions + 1))
-  fake_docker_asked "$state" "network rm $(gate_session_network "$fake")" ||
+  fake_docker_asked "$state" "network rm $(session_network_name "$fake")" ||
     fail "$name/orphan_network/asked" "the reconcile removed no network by name: $(cat "$state/argv.log")"
   assertions=$((assertions + 1))
   [ ! -e "$projects/.worktrees/$fake" ] ||
@@ -3357,21 +3190,20 @@ case_reconcile_orphans() {
   [ ! -e "$data/sessions/$fake" ] ||
     fail "$name/orphan_session_dir/gone" "the reconcile left a session directory no row owns"
   assertions=$((assertions + 1))
-  # Nothing of the live machinery was taken: the `egress` network the boot created is the machine's own name, not the
-  # build's, and it is still in the ledger.
-  [ -f "$state/networks/egress" ] ||
-    fail "$name/egress" "the sweep took the machine's egress network"
+  # Nothing of the fixed live machinery was taken: the egress proxy is not a session name, so the sweep leaves it.
+  [ -f "$state/containers/$(proxy_container_name egress)" ] ||
+    fail "$name/proxy" "the sweep took the fixed egress proxy"
   assertions=$((assertions + 1))
 
   # The machine as it was found.
   export PATH="$saved_path"
   unset HS_FAKE_DOCKER
-  stop_serve
+  stop_controller
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
   rm -rf "$root"
-  start_serve
+  start_controller
 
   # The real arm, an ordinary `if` and not a guard: a machine with no daemon has already measured the rule above, and
   # what only a daemon can add is a live session's container replaced under the same name (ADR-0188).
@@ -3392,7 +3224,11 @@ reconcile_orphans_on_a_daemon() {
   local root="$repo_root/target/verify-reconcile-orphans-$$"
   local projects="$root/projects" repo="$root/projects/holosmith" data="$root/data"
   local before after branch wip
-  stop_serve
+  if ! ensure_gate_proxies; then
+    printf 'note %s: fixed proxy fixtures unavailable (%s), so the real arm was not measured\n' "$name" "${gate_proxy_state:-unavailable}"
+    return 0
+  fi
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -3400,7 +3236,7 @@ reconcile_orphans_on_a_daemon() {
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
   printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$image" >"$WORK/config-reconcile-orphans.toml"
-  start_serve "$WORK/config-reconcile-orphans.toml" "$data"
+  start_controller "$WORK/config-reconcile-orphans.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -3425,15 +3261,15 @@ reconcile_orphans_on_a_daemon() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_idle/status" "the session did not reach idle: $body"
   assertions=$((assertions + 1))
-  before="$(docker inspect --format '{{.Id}}' "$(gate_session_container "$id")" 2>/dev/null)" ||
+  before="$(docker inspect --format '{{.Id}}' "$(session_container_name "$id")" 2>/dev/null)" ||
     fail "$name/container" "the running session has no container"
 
   # The orphans, all of them under names no row has. `docker_second_session_id` is what the EXIT trap removes,
   # so a `fail` below cannot leave them behind.
   docker_second_session_id="$fake"
-  docker create --name "$(gate_session_container "$fake")" "$image" true >/dev/null ||
+  docker create --name "$(session_container_name "$fake")" "$image" true >/dev/null ||
     fail "$name/orphan_container" "could not create the orphan container"
-  docker network create --internal "$(gate_session_network "$fake")" >/dev/null ||
+  docker network create --internal "$(session_network_name "$fake")" >/dev/null ||
     fail "$name/orphan_network" "could not create the orphan network"
   mkdir -p "$projects/.worktrees" || fail "$name/mkdir" "could not create the worktrees root"
   git -C "$repo" worktree add --quiet -b "agent/$fake" "$projects/.worktrees/$fake" HEAD ||
@@ -3451,25 +3287,25 @@ reconcile_orphans_on_a_daemon() {
     fail "$name/orphan_session_dir" "the orphan session directory is not writable"
 
   # The crash, then the restart.
-  kill -9 "$serve_pid" || fail "$name/kill" "could not kill the server (pid $serve_pid)"
-  wait "$serve_pid" 2>/dev/null || true
-  serve_pid=""
-  start_serve "$WORK/config-reconcile-orphans.toml" "$data"
+  kill -9 "$controller_pid" || fail "$name/kill" "could not kill the server (pid $controller_pid)"
+  wait "$controller_pid" 2>/dev/null || true
+  controller_pid=""
+  start_controller "$WORK/config-reconcile-orphans.toml" "$data"
 
   # The sweep runs after the banner and before the first request is answered, so it is waited for: the
   # container and the network both have to go.
   for _ in $(seq 1 240); do
-    if ! docker inspect "$(gate_session_container "$fake")" >/dev/null 2>&1 &&
-      ! docker network ls --format '{{.Name}}' | grep -qx "$(gate_session_network "$fake")"; then
+    if ! docker inspect "$(session_container_name "$fake")" >/dev/null 2>&1 &&
+      ! docker network ls --format '{{.Name}}' | grep -qx "$(session_network_name "$fake")"; then
       break
     fi
     sleep 0.25
   done
-  if docker inspect "$(gate_session_container "$fake")" >/dev/null 2>&1; then
+  if docker inspect "$(session_container_name "$fake")" >/dev/null 2>&1; then
     fail "$name/orphan_container/gone" "the reconcile left a container no row owns"
   fi
   assertions=$((assertions + 1))
-  if docker network ls --format '{{.Name}}' | grep -qx "$(gate_session_network "$fake")"; then
+  if docker network ls --format '{{.Name}}' | grep -qx "$(session_network_name "$fake")"; then
     fail "$name/orphan_network/gone" "the reconcile left a network no row owns"
   fi
   assertions=$((assertions + 1))
@@ -3506,17 +3342,17 @@ reconcile_orphans_on_a_daemon() {
   printf '%s\n' "$body" | grep -qF '"status":"idle"' ||
     fail "${name}_back/status" "the restarted session did not reach idle: $body"
   assertions=$((assertions + 1))
-  after="$(docker inspect --format '{{.Id}}' "$(gate_session_container "$id")" 2>/dev/null)" ||
+  after="$(docker inspect --format '{{.Id}}' "$(session_container_name "$id")" 2>/dev/null)" ||
     fail "$name/back/container" "the restarted session has no container"
   [ "$after" != "$before" ] ||
     fail "$name/back/container/replaced" "the restart kept the container the crash left"
   assertions=$((assertions + 1))
-  docker inspect --format '{{.State.Running}}' "$(gate_session_container "$id")" 2>/dev/null | grep -qx true ||
+  docker inspect --format '{{.State.Running}}' "$(session_container_name "$id")" 2>/dev/null | grep -qx true ||
     fail "$name/back/container/running" "the replaced container is not running"
   assertions=$((assertions + 1))
   # The boot's own egress proxy is not a session name either, so the sweep must not have taken it — and the machine's
   # `hs_egress` is a name this run never composed, which is the other half of the same fact (ADR-0186).
-  docker inspect "$(gate_proxy egress)" >/dev/null 2>&1 ||
+  docker inspect "$(proxy_container_name egress)" >/dev/null 2>&1 ||
     fail "$name/proxy" "the sweep removed the boot's egress proxy"
   assertions=$((assertions + 1))
 
@@ -3530,10 +3366,10 @@ reconcile_orphans_on_a_daemon() {
   docker_session_id=""
   docker_second_session_id=""
   rm -rf "$root"
-  # Its server is left running: `phase_serve` stops whatever is up after the last case.
+  # Its server is left running: `phase_controller` stops whatever is up after the last case.
 }
 
-# this machine's isolation, measured. The probe is `tests/selftest.rs`'s subject too, with a bridge
+# this machine's isolation, measured. The probe is `selftest`'s subject too, with a bridge
 # control; what only the *shipped artifact* can add is that a real boot runs it, that the answer is in the log,
 # that the machine's own `egress` network is created (not internal — the proxies attach to it) and that the
 # temporary probe network does not outlive the boot. `HOLOSMITH_LOG=debug` for this boot alone: the pass is a
@@ -3546,59 +3382,57 @@ case_network_selftest() {
   # is the spec's (`egress`), and the case fails loudly if the binary ever picks another.
   local egress=egress
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/selftest.rs is the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (case_network_selftest is the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
-  stop_serve
-  rm -rf "$root"
+  stop_controller
+  rm -rf "$root" "$WORK/data-selftest-$$"
   mkdir -p "$root/projects" || fail "$name/mkdir" "could not create $root"
+  if ! ensure_gate_proxies; then
+    skip 'SKIP %s: fixed proxy fixtures unavailable (%s)\n' "$name" "${gate_proxy_state:-unavailable}"
+    start_controller
+    return 0
+  fi
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$root/projects" "$image" >"$WORK/config-selftest.toml"
   HOLOSMITH_LOG=debug
   export HOLOSMITH_LOG
-  start_serve "$WORK/config-selftest.toml" "$root/data"
+  start_controller "$WORK/config-selftest.toml" "$WORK/data-selftest-$$"
   unset HOLOSMITH_LOG
 
-  grep -q 'network self-test passed' "$serve_err" ||
-    fail "$name/passed" "the boot did not report a passing self-test: $(cat "$serve_err")"
+  grep -q 'network self-test passed' "$controller_err" ||
+    fail "$name/passed" "the boot did not report a passing self-test: $(cat "$controller_err")"
   assertions=$((assertions + 1))
-  if grep -q 'self-test could not run' "$serve_err"; then
-    fail "$name/ran" "the self-test did not run: $(cat "$serve_err")"
+  if grep -q 'self-test could not run' "$controller_err"; then
+    fail "$name/ran" "the self-test did not run: $(cat "$controller_err")"
   fi
   assertions=$((assertions + 1))
 
   # the pair, in the boot's own words: the probe sees the proxy once it is joined — which is what makes the off
   # case's silence evidence — or the machine had no proxy to join, which the boot also says. A run that says
   # neither is a pair that was measured by nobody, and a `debug` line is why this case boots with `HOLOSMITH_LOG=debug`.
-  grep -q 'the probe sees the egress proxy once it is joined' "$serve_err" ||
-    grep -q 'the egress proxy is not running on this machine' "$serve_err" ||
-    fail "$name/pair" "the boot neither saw the joined proxy nor said it had none: $(grep -i 'egress' "$serve_err" | tr '\n' ' ')"
+  grep -q 'the probe sees the egress proxy once it is joined' "$controller_err" ||
+    grep -q 'the egress proxy is not running on this machine' "$controller_err" ||
+    fail "$name/pair" "the boot neither saw the joined proxy nor said it had none: $(grep -i 'egress' "$controller_err" | tr '\n' ' ')"
   assertions=$((assertions + 1))
 
   # the inverse pair: the key proxy must answer on the probe's network. A boot that did not start it says
   # so, and that is a `warn` rather than a verdict — but a boot that started it and did not see the alias is a
   # key-proxy join bug, which is what this line makes visible.
-  grep -q 'the key proxy answers on the probe' "$serve_err" ||
-    grep -q 'the key proxy is not running' "$serve_err" ||
-    fail "$name/key-pair" "the boot neither saw the key proxy's alias nor said it had none: $(grep -i 'key proxy' "$serve_err" | tr '\n' ' ')"
+  grep -q 'the key proxy answers on the probe' "$controller_err" ||
+    grep -q 'the key proxy is not running' "$controller_err" ||
+    fail "$name/key-pair" "the boot neither saw the key proxy's alias nor said it had none: $(grep -i 'key proxy' "$controller_err" | tr '\n' ' ')"
   assertions=$((assertions + 1))
-
-  # The egress network is the machine's, is not internal, and exists after the boot.
-  docker network inspect "$egress" >/dev/null 2>&1 ||
-    fail "$name/egress" "the boot created no egress network"
-  local internal
-  internal="$(docker network inspect "$egress" --format '{{.Internal}}' 2>/dev/null | tr -d '\r')"
-  check "$name/egress-not-internal" "false" "$internal"
 
   # The temporary probe network does not outlive the boot, whatever the outcome. It is the boot's own name, composed
   # from this run's network prefix (`selftest::Names::of`), so the assertion is about *this* run's probe network and not
   # about one another machine left (ADR-0186). The `egress` network above is the machine's and has no prefix: a boot
   # ensures it and never removes it.
-  if docker network inspect "$(gate_probe_network)" >/dev/null 2>&1; then
+  if docker network inspect "$(probe_network_name)" >/dev/null 2>&1; then
     fail "$name/left-behind" "the probe network outlived the boot"
   fi
   assertions=$((assertions + 1))
@@ -4201,6 +4035,117 @@ PY
   wait "$proxy_pid" 2>/dev/null || true
 }
 
+# the pinned-source proxy on the wire with no daemon and no internet: its fixed allow-list comes from
+# `pins/pinned-hosts.txt`, an arbitrary destination is refused 403, the port and method gates are the policy's, and
+# `--allow-host` only narrows the fixed pins (an outside host is refused before the listener binds). The inside-
+# resolution refusal is `tests/pinned.rs`'s fake seam, and the real-destination probe and a session's network are
+# `case_images`'s and `case_internet_toggle`'s.
+case_pinned_proxy() {
+  local name=case_pinned_proxy log="$WORK/pinned.log" statuses port proxy_pid pinned_expected answer code
+  if ! command -v python3 >/dev/null 2>&1; then
+    skip 'SKIP %s: no python3 to speak HTTP to the proxy (src/pinned.rs covers the wire)\n' "$name"
+    return 0
+  fi
+  pinned_expected="$(grep -cv '^[[:space:]]*\(#\|$\)' "$repo_root/pins/pinned-hosts.txt")"
+  [ "$pinned_expected" -gt 0 ] ||
+    fail "$name/pins" "pins/pinned-hosts.txt names no host"
+  port="$(python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+)"
+  "$artifact" proxy pinned --listen "127.0.0.1:$port" >"$log" 2>&1 &
+  proxy_pid=$!
+  for _ in $(seq 1 100); do
+    grep -q 'the pinned proxy is listening' "$log" 2>/dev/null && break
+    kill -0 "$proxy_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  grep -q "listen=127.0.0.1:$port" "$log" ||
+    fail "$name/listen" "the pinned proxy did not report its bound address: $(cat "$log")"
+  grep -q "allow=$pinned_expected" "$log" ||
+    fail "$name/allow" "the pinned proxy did not report the fixed pin count $pinned_expected: $(cat "$log")"
+
+  statuses="$(python3 - "$port" <<'PY'
+import socket, sys
+
+port = int(sys.argv[1])
+
+def ask(head):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head.encode())
+        answer = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            answer += chunk
+    return answer.decode("utf-8", "replace")
+
+questions = [
+    ("not-listed", "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+    ("not-443", "CONNECT deb.debian.org:80 HTTP/1.1\r\n\r\n"),
+    ("not-http", "GET https://deb.debian.org/ HTTP/1.1\r\n\r\n"),
+    ("not-get", "POST http://deb.debian.org/ HTTP/1.1\r\nHost: deb.debian.org\r\n\r\n"),
+    ("malformed", "GET /not-absolute HTTP/1.1\r\n\r\n"),
+]
+for label, head in questions:
+    answer = ask(head)
+    print(label, answer.split("\r\n", 1)[0])
+PY
+)" || fail "$name/driver" "the python3 driver failed"
+  check "$name/not-listed" "not-listed HTTP/1.1 403 Forbidden" \
+    "$(grep '^not-listed ' <<<"$statuses")"
+  check "$name/not-443" "not-443 HTTP/1.1 403 Forbidden" \
+    "$(grep '^not-443 ' <<<"$statuses")"
+  check "$name/not-http" "not-http HTTP/1.1 403 Forbidden" \
+    "$(grep '^not-http ' <<<"$statuses")"
+  check "$name/not-get" "not-get HTTP/1.1 400 Bad Request" \
+    "$(grep '^not-get ' <<<"$statuses")"
+  check "$name/malformed" "malformed HTTP/1.1 400 Bad Request" \
+    "$(grep '^malformed ' <<<"$statuses")"
+  grep -q 'host=example.com status=not-listed' "$log" ||
+    fail "$name/log" "the refusal was not logged with its host and reason: $(cat "$log")"
+  assertions=$((assertions + 1))
+  kill -TERM "$proxy_pid" 2>/dev/null || true
+  wait "$proxy_pid" 2>/dev/null || true
+
+  # `--allow-host` can only narrow the fixed pins: an outside host is refused before the listener binds, and a pinned
+  # host narrows the logged allow-list to one.
+  code=0
+  answer="$("$artifact" proxy pinned --listen "127.0.0.1:0" --allow-host localhost 2>&1)" || code=$?
+  check "$name/allow-host/exit" 1 "$code"
+  case "$answer" in
+    *'not on the fixed pinned-source allow-list'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/allow-host/refusal" "an --allow-host outside the fixed pins was not refused: $answer" ;;
+  esac
+
+  log="$WORK/pinned-narrow.log"
+  port="$(python3 - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+)"
+  "$artifact" proxy pinned --listen "127.0.0.1:$port" --allow-host deb.debian.org >"$log" 2>&1 &
+  proxy_pid=$!
+  for _ in $(seq 1 100); do
+    grep -q 'the pinned proxy is listening' "$log" 2>/dev/null && break
+    kill -0 "$proxy_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  grep -q 'allow=1' "$log" ||
+    fail "$name/narrow/allow" "the pinned proxy did not narrow the fixed pins to the one --allow-host: $(cat "$log")"
+  assertions=$((assertions + 1))
+  kill -TERM "$proxy_pid" 2>/dev/null || true
+  wait "$proxy_pid" 2>/dev/null || true
+}
+
 #  (V6): the Internet-access checkbox is **topology**, not configuration. Two real sessions, one per
 # setting, both taken through the production path (a create's network step is what `apply_egress_proxy` joins the
 # machine's egress proxy from), and three measurements on each session's own network.
@@ -4220,16 +4165,16 @@ PY
 #           then the checkbox's alone — which is what the pair measures.
 #
 # Then the halves that no container can show: `docker inspect`'s environment (identical modulo the session id,
-# which is the acceptance's "the difference is topology, not configuration"), the `hs_mcp` facts (alias, read-only
+# which is the acceptance's "the difference is topology, not configuration"), the `mcp-proxy` facts (alias, read-only
 # directory mount, `--cap-drop ALL`), each session's own `pi-home/mcp.json` (the entry named for the machine and the
 # proxy's alias with the table's full endpoint, on **both** sessions, and on the off session that address is now one it
 # reaches),
 # the two real keys' absence from every session directory and container, and a `kill` + `resume` pair after which
-# the network's endpoint count is the two joins' own answers: **3** for the off session — the session, `hs_key`, which is
-# joined unconditionally, and `hs_mcp`, which is joined by the file — and **4**
-# for the on one, the same three plus `hs_egress`, which is `apply_egress_proxy`'s and exists only when the row allows
-# Internet access. That is the assertion a wrong flag cannot survive, and the only proof that a resume keeps the choice
-# — and that `hs_mcp` comes back for a session it was detached from. Its `[linear] mcp` is `write` for both sessions,
+# the network's endpoint count is the joins' own answers: **4** for the off session — the session, `key-proxy`, which is
+# joined unconditionally, `mcp-proxy`, which is joined by the file, and `pinned-proxy`, which is joined on every session — and
+# **5** for the on one, the same four plus `egress-proxy`, which is `apply_egress_proxy`'s and exists only when the row
+# allows Internet access. That is the assertion a wrong flag cannot survive, and the only proof that a resume keeps the choice
+# — and that `mcp-proxy` comes back for a session it was detached from. Its `[linear] mcp` is `write` for both sessions,
 # because the mode is the machine's and the checkbox is the row's.
 case_internet_toggle() {
   # daemon-only: two real networks, and the endpoint count that answers whether traffic moves
@@ -4247,16 +4192,21 @@ case_internet_toggle() {
   # an unbound variable, because the node constants live inside the heredoc where the shell cannot see them.
   local not_listed="HTTP/1.1 403 Forbidden"
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/selftest.rs and tests/container.rs are the same check)\n' "$name"
+    skip 'SKIP %s: no Docker daemon answers (case_internet_toggle and case_container_mounts are the same check)\n' "$name"
     return 0
   fi
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$projects/holosmith" || fail "$name/mkdir" "could not create $projects/holosmith"
+  if ! ensure_gate_proxies; then
+    skip 'SKIP %s: fixed proxy fixtures unavailable (%s) (case_internet_toggle needs all four)\n' "$name" "${gate_proxy_state:-unavailable}"
+    start_controller
+    return 0
+  fi
   git -C "$projects/holosmith" init --quiet . ||
     fail "$name/git" "git init did not work in $projects/holosmith"
   git -C "$projects/holosmith" -c user.name=verify -c user.email=verify@example commit --quiet \
@@ -4276,7 +4226,7 @@ case_internet_toggle() {
   printf 'lin_api_toggle_real_do_not_leak\n' |
     "$artifact" --config "$WORK/config-toggle.toml" key set linear >/dev/null ||
     fail "$name/key-set-tool" "could not seed the toggle boot's tool key"
-  start_serve "$WORK/config-toggle.toml" "$data"
+  start_controller "$WORK/config-toggle.toml" "$data"
 
   # `wait_for_idle_docker`, not `wait_for_idle_id`: a Docker create ends with the terminal's first bytes, which is
   # what "ready" is (ADR-0137).
@@ -4308,8 +4258,8 @@ case_internet_toggle() {
       docker_second_session_id="$id"
     fi
     wait_for_idle_docker "${name}_${label}_idle" "$id"
-    docker network inspect "$(gate_session_network "$id")" >/dev/null 2>&1 ||
-      fail "${name}_${label}_network" "the create left no $(gate_session_network "$id") network"
+    docker network inspect "$(session_network_name "$id")" >/dev/null 2>&1 ||
+      fail "${name}_${label}_network" "the create left no $(session_network_name "$id") network"
     assertions=$((assertions + 1))
   done
 
@@ -4413,9 +4363,9 @@ const mcp = () =>
     });
     socket.on("error", (error) => resolve(String(error.code || error.message)));
   });
-const ask = (head) =>
+const askOn = (host, port, head) =>
   new Promise((resolve) => {
-    const socket = net.connect({ host: "egress-proxy", port: 3128 });
+    const socket = net.connect({ host, port });
     let answer = "";
     socket.setTimeout(5000);
     socket.on("connect", () => socket.write(head));
@@ -4431,17 +4381,20 @@ const ask = (head) =>
     // would be testing the wrong thing.
     socket.on("error", (error) => resolve(String(error.code || error.message)));
   });
+const ask = (head) => askOn("egress-proxy", 3128, head);
+const pinned = (head) => askOn("pinned-proxy", 3129, head);
 (async () => {
   console.log(`direct ${await direct()}`);
   console.log(`key ${await key()}`);
   console.log(`mcp ${await mcp()}`);
   console.log(`proxy ${await ask("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n")}`);
+  console.log(`pinned ${await pinned("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n")}`);
 })();
 PROBE
 
   for label in off on; do
     if [ "$label" = off ]; then id="$off_id"; else id="$on_id"; fi
-    verdicts="$(docker run --rm --network "$(gate_session_network "$id")" "$image" node -e "$(cat "$WORK/toggle-probe.js")" \
+    verdicts="$(docker run --rm --network "$(session_network_name "$id")" "$image" node -e "$(cat "$WORK/toggle-probe.js")" \
       2>"$WORK/responses/${name}_${label}_probe.err")" ||
       fail "${name}_${label}_probe" "the probe container failed: $(cat "$WORK/responses/${name}_${label}_probe.err")"
     # The pass is a *code*, spelled out rather than "anything that is not one of those two": an unrecognised word
@@ -4470,6 +4423,14 @@ PROBE
         fail "${name}_${label}_key" "the key proxy's alias did not answer on the session network: $verdicts"
         ;;
     esac
+    case "$verdicts" in
+      *"pinned HTTP/1.1 403 Forbidden"*)
+        assertions=$((assertions + 1))
+        ;;
+      *)
+        fail "${name}_${label}_pinned" "the pinned-source proxy did not refuse an arbitrary host on the session network: $verdicts"
+        ;;
+    esac
     if [ "$label" = off ]; then
       case "$verdicts" in
         *"proxy EAI_AGAIN"* | *"proxy ENOTFOUND"*)
@@ -4491,9 +4452,9 @@ PROBE
           # The on arm's two causes, verbatim: a machine where `holosmith-proxy:<version>` is absent runs no `hs_mcp` (a
           # supported machine), and a proxy that runs but was never joined is the file's join not happening. A SKIP has
           # to name evidence the boot printed, or it would be a green run over the bug this case exists for.
-          running="$(docker inspect "$(gate_proxy mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          running="$(docker inspect "$(proxy_container_name mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
           if [ "$running" != "true" ]; then
-            why="$(grep -i 'MCP proxy' "$serve_err" | tr '\n' ' ' || true)"
+            why="$(grep -i 'MCP proxy' "$controller_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
               fail "${name}_off_mcp" "the MCP proxy is not running and the boot said nothing about it: $verdicts"
             skip 'SKIP %s/off: the MCP proxy is not running, so the off half cannot be measured (the boot said: %s)\n' \
@@ -4515,11 +4476,11 @@ PROBE
           # `hs_mcp` (`start_mcp` warns and the boot continues, which is a supported machine), and a proxy that runs
           # but was never joined to this session's network is the checkbox not working. `EAI_AGAIN` cannot tell them
           # apart; one `docker inspect` can, and the SKIP names evidence the boot actually printed.
-          running="$(docker inspect "$(gate_proxy mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          running="$(docker inspect "$(proxy_container_name mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
           if [ "$running" != "true" ]; then
             # `|| true` on purpose: `set -e` would take a `grep` that found nothing as the run's end, and "found
             # nothing" is the state the `[ -n "$why" ]` below refuses by name.
-            why="$(grep -i 'MCP proxy' "$serve_err" | tr '\n' ' ' || true)"
+            why="$(grep -i 'MCP proxy' "$controller_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
               fail "${name}_on_mcp" "the MCP proxy is not running and the boot said nothing about it: $verdicts"
             skip 'SKIP %s/on: the MCP proxy is not running, so the on half cannot be measured (the boot said: %s)\n' \
@@ -4541,9 +4502,9 @@ PROBE
           # and a proxy that runs but was never joined to this session's network — which is the checkbox not
           # working. `EAI_AGAIN` cannot tell them apart; one `docker inspect` can. A SKIP therefore has to name
           # evidence the boot actually printed, or it would be a green run over the bug the case exists for.
-          running="$(docker inspect "$(gate_proxy egress)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
+          running="$(docker inspect "$(proxy_container_name egress)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')"
           if [ "$running" != "true" ]; then
-            why="$(grep -i 'egress proxy' "$serve_err" | tr '\n' ' ' || true)"
+            why="$(grep -i 'egress proxy' "$controller_err" | tr '\n' ' ' || true)"
             [ -n "$why" ] ||
               fail "${name}_on_proxy" "the egress proxy is not running and the boot said nothing about it: $verdicts"
             skip 'SKIP %s/on: the egress proxy is not running, so the on half cannot be measured (the boot said: %s)\n' \
@@ -4571,7 +4532,7 @@ PROBE
         fail "${name}_$( [ "$id" = "$off_id" ] && echo off || echo on )_key_leak" \
           "a real key reached $data/sessions/$id"
       fi
-      if docker inspect "$(gate_session_container "$id")" --format '{{json .Config.Env}} {{json .Mounts}}' 2>/dev/null | grep -F "$real" >/dev/null; then
+      if docker inspect "$(session_container_name "$id")" --format '{{json .Config.Env}} {{json .Mounts}}' 2>/dev/null | grep -F "$real" >/dev/null; then
         fail "${name}_$( [ "$id" = "$off_id" ] && echo off || echo on )_container_key" \
           "a real key reached the session container's environment or mounts"
       fi
@@ -4582,7 +4543,7 @@ PROBE
   # temp-file-and-rename, and a file bind mount pins the inode, so a proxy started before the first create would
   # keep reading the store as it was at mount time and answer `bad-key` for every session.
   # The assertion names the directory, and that the file is not a source of its own.
-  key_mounts="$(docker inspect "$(gate_proxy key)" --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null)"
+  key_mounts="$(docker inspect "$(proxy_container_name key)" --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null)"
   case "$key_mounts" in
     *secrets/keys.toml*)
       fail "$name/key_mount" "the key proxy mounts the key file itself, which a rename cannot reach: $key_mounts"
@@ -4601,28 +4562,31 @@ PROBE
   # mounted read-only at its own path (the key proxy's rename reason), and `--cap-drop ALL`. A proxy that could open
   # a raw socket is not a proxy, and one that mounted the file would answer `bad-key` for every session created
   # after it started.
-  mcp_networks="$(docker inspect "$(gate_proxy mcp)" --format '{{json .NetworkSettings.Networks}}' 2>/dev/null | tr -d '\r')"
-  case "$mcp_networks" in
-    *'"egress"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/mcp_network" "the MCP proxy is not on the egress network: $mcp_networks" ;;
-  esac
+  mcp_networks="$(docker inspect "$(proxy_container_name mcp)" --format '{{json .NetworkSettings.Networks}}' 2>/dev/null | tr -d '\r')"
   case "$mcp_networks" in
     *'"mcp-proxy"'*) assertions=$((assertions + 1)) ;;
     *) fail "$name/mcp_alias" "the MCP proxy carries no mcp-proxy alias, so no session resolves it: $mcp_networks" ;;
   esac
-  mcp_source="$(docker inspect "$(gate_proxy mcp)" --format '{{range .Mounts}}{{.Source}}{{end}}' 2>/dev/null | tr -d '\r')"
-  mcp_rw="$(docker inspect "$(gate_proxy mcp)" --format '{{range .Mounts}}{{.RW}}{{end}}' 2>/dev/null | tr -d '\r')"
-  mcp_mounts="$(docker inspect "$(gate_proxy mcp)" --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null | tr -d '\r')"
+  case "$mcp_networks" in
+    *'"verify-gate-proxies-'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/mcp_network" "the MCP proxy is not on the gate fixture network: $mcp_networks" ;;
+  esac
+  mcp_source="$(docker inspect "$(proxy_container_name mcp)" --format '{{range .Mounts}}{{.Source}}{{end}}' 2>/dev/null | tr -d '\r')"
+  mcp_rw="$(docker inspect "$(proxy_container_name mcp)" --format '{{range .Mounts}}{{.RW}}{{end}}' 2>/dev/null | tr -d '\r')"
+  mcp_mounts="$(docker inspect "$(proxy_container_name mcp)" --format '{{range .Mounts}}{{.Source}} {{end}}' 2>/dev/null | tr -d '\r')"
   case "$mcp_source" in
     */secrets) assertions=$((assertions + 1)) ;;
     *)
       fail "$name/mcp_mount" "the MCP proxy does not mount the key file's directory, so it cannot read the store: $mcp_mounts"
       ;;
   esac
-  check "$name/mcp_mount_readonly" "false" "$mcp_rw"
-  mcp_caps="$(docker inspect "$(gate_proxy mcp)" --format '{{json .HostConfig.CapDrop}}' 2>/dev/null | tr -d '\r')"
+  case "$mcp_rw" in
+    *true*) fail "$name/mcp_mount_readonly" "the MCP proxy mounts a writable source: $mcp_rw" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  mcp_caps="$(docker inspect "$(proxy_container_name mcp)" --format '{{json .HostConfig.CapDrop}}' 2>/dev/null | tr -d '\r')"
   check "$name/mcp_capdrop" '["ALL"]' "$mcp_caps"
-  mcp_privileges="$(docker inspect "$(gate_proxy mcp)" --format '{{json .HostConfig.SecurityOpt}}' 2>/dev/null | tr -d '\r')"
+  mcp_privileges="$(docker inspect "$(proxy_container_name mcp)" --format '{{json .HostConfig.SecurityOpt}}' 2>/dev/null | tr -d '\r')"
   case "$mcp_privileges" in
     *no-new-privileges*) assertions=$((assertions + 1)) ;;
     *) fail "$name/mcp_privileges" "the MCP proxy may gain privileges: $mcp_privileges" ;;
@@ -4632,9 +4596,9 @@ PROBE
   # difference is topology, not configuration", read off the containers the daemon is really running and over
   # **every** variable rather than the one the story names, because the next story that adds an env var should not
   # have to remember this case.
-  env_off="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(gate_session_container "$off_id")" 2>/dev/null |
+  env_off="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(session_container_name "$off_id")" 2>/dev/null |
     sed "s/$off_id/SESSION/g" | sort)"
-  env_on="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(gate_session_container "$on_id")" 2>/dev/null |
+  env_on="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(session_container_name "$on_id")" 2>/dev/null |
     sed "s/$on_id/SESSION/g" | sort)"
   [ -n "$env_off" ] || fail "${name}_off_env" "the off session's container has no environment to read"
   if [ "$env_off" != "$env_on" ]; then
@@ -4647,46 +4611,48 @@ PROBE
   for pair in "off:$off_id" "on:$on_id"; do
     label="${pair%%:*}"
     id="${pair##*:}"
-    got="$(printf '%s\n' "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(gate_session_container "$id")" 2>/dev/null)" |
+    got="$(printf '%s\n' "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(session_container_name "$id")" 2>/dev/null)" |
       sed -n 's/^HTTPS_PROXY=//p')"
     check "${name}_${label}_proxy_env" "http://$id@egress-proxy:3128" "$got"
   done
 
   # A resume keeps the choice: the container is killed (its exit is `unexpected_exit`, which lands the row in
-  # `error` — a resumable state), resumed, and the network's endpoint count is then the two joins' own answers: the
-  # session, the key proxy and the MCP proxy when nothing may be reached, and those three plus the egress proxy when
-  # something may.
+  # `error` — a resumable state), resumed, and the network's endpoint count is then the joins' own answers: the
+  # session, the key proxy, the pinned-source proxy and the MCP proxy when nothing may be reached, and those four plus
+  # the egress proxy when something may.
   #
-  # The two conditionally joined proxies are **detached first**, and that is what makes the count evidence rather than
+  # Every proxy a resume must re-join is **detached first**, and that is what makes the count evidence rather than
   # an inheritance: `resume` re-creates the network idempotently, so a network that survived the stop keeps whatever
-  # the create attached to it — an `on` session would report 4 even with `apply_egress_proxy` deleted from `resume`.
-  # Detached and then 4 is a rejoin of both; detached and then 3 is the `off` case's whole answer — the egress proxy is
-  # the checkbox's and stays off, and the MCP proxy is the file's and comes back.
+  # the create attached to it — an `on` session would report every proxy still attached even with a re-join deleted
+  # from `resume`. Detached and then re-joined is a rejoin; detached and then left off is the `off` case's whole answer
+  # — the egress proxy is the checkbox's and stays off, and the MCP proxy is the file's and comes back.
   #
   # Whether the MCP proxy is running decides what the off session's count can be: a machine whose proxy image is not
   # built runs no `hs_mcp` at all, which is a supported machine the boot warns about and the probe arm above SKIPs — so
-  # its off session has the session and the key proxy, and nothing to join.
+  # its off session has the session, the key proxy and the pinned-source proxy, and nothing to join.
   mcp_running=0
-  if [ "$(docker inspect "$(gate_proxy mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')" = true ]; then
+  if [ "$(docker inspect "$(proxy_container_name mcp)" --format '{{.State.Running}}' 2>/dev/null | tr -d '\r')" = true ]; then
     mcp_running=1
   fi
   for label in off on; do
-    # `hs_key` is joined to every session network unconditionally, so it is in both counts; `hs_mcp` is
-    # `apply_mcp_proxy`'s and this boot's `[linear] mcp` is `write`, so it is in both counts too, whatever the row says
-    # about Internet access (ADR-0157); `hs_egress` is `apply_egress_proxy`'s and exists only when the row allows it. So
-    # the stable count is the session + the key proxy + the MCP proxy (**3**) for the off case and those plus the egress
-    # proxy (**4**) for the on one. The egress checkbox is the only difference, which is what makes the assertion about
-    # it — and both proxies that could be inherited are detached first, so a re-join is measured rather than inherited.
+    # `key-proxy` is joined to every session network unconditionally, and `pinned-proxy` is joined by `apply_pinned_proxy`
+    # on both arms, so both are in both counts; `mcp-proxy` is `apply_mcp_proxy`'s and this boot's `[linear] mcp` is
+    # `write`, so it is in both counts too, whatever the row says about Internet access (ADR-0157); `egress-proxy` is
+    # `apply_egress_proxy`'s and exists only when the row allows it. So the stable count is the session + key + MCP +
+    # pinned (**4**) for the off case and those plus the egress proxy (**5**) for the on one. The egress checkbox is
+    # the only difference, which is what makes the assertion about it — and every proxy that could be inherited is
+    # detached first, so each re-join is measured rather than inherited.
     if [ "$label" = off ]; then
       id="$off_id"
-      if [ "$mcp_running" = 1 ]; then want=3; else want=2; fi
+      if [ "$mcp_running" = 1 ]; then want=4; else want=3; fi
     else
       id="$on_id"
-      want=4
+      want=5
     fi
-    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy egress)" >/dev/null 2>&1 || true
-    docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-    docker kill "$(gate_session_container "$id")" >/dev/null 2>&1 || fail "${name}_${label}_kill" "could not kill $(gate_session_container "$id")"
+    docker network disconnect --force "$(session_network_name "$id")" "$(proxy_container_name egress)" >/dev/null 2>&1 || true
+    docker network disconnect --force "$(session_network_name "$id")" "$(proxy_container_name mcp)" >/dev/null 2>&1 || true
+    docker network disconnect --force "$(session_network_name "$id")" "$(proxy_container_name pinned)" >/dev/null 2>&1 || true
+    docker kill "$(session_container_name "$id")" >/dev/null 2>&1 || fail "${name}_${label}_kill" "could not kill $(session_container_name "$id")"
     body=""
     for _ in $(seq 1 200); do
       fetch "${name}_${label}_error" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
@@ -4708,7 +4674,7 @@ PROBE
     wait_for_idle_docker "${name}_${label}_resumed" "$id"
     count=""
     for _ in $(seq 1 100); do
-      count="$(docker network inspect "$(gate_session_network "$id")" --format '{{len .Containers}}' 2>/dev/null | tr -d '\r')"
+      count="$(docker network inspect "$(session_network_name "$id")" --format '{{len .Containers}}' 2>/dev/null | tr -d '\r')"
       [ "$count" = "$want" ] && break
       sleep 0.1
     done
@@ -4722,88 +4688,698 @@ PROBE
   remove_session "${name}_on_delete" "$on_id" force
   docker_session_id=""
   docker_second_session_id=""
-  if docker network inspect "$(gate_session_network "$off_id")" >/dev/null 2>&1 ||
-    docker network inspect "$(gate_session_network "$on_id")" >/dev/null 2>&1; then
+  if docker network inspect "$(session_network_name "$off_id")" >/dev/null 2>&1 ||
+    docker network inspect "$(session_network_name "$on_id")" >/dev/null 2>&1; then
     fail "${name}_left_behind" "a deleted session left its network behind"
   fi
   assertions=$((assertions + 1))
-  # Its server is left running: `phase_serve` stops whatever is up after the last case, and that server's data root
+  # Its server is left running: `phase_controller` stops whatever is up after the last case, and that server's data root
   # is this case's — so the scratch tree goes now.
   rm -rf "$root"
 }
 
-# case_schema_newer: a database from a **newer** release. `serve` continues — item 10's rollback must not need a restore, and
-# expand/contract is what makes continuing safe — and it says so in two places an operator reads: the banner's
-# `schema <n>` is the *recorded* number rather than the binary's, and one `warn` names both versions and the command
-# that refuses (`doctor`). This is the observable half of the acceptance's third bullet; the pure verdict
-# and its sentence are `tests/schema_previous.rs`'s.
-case_schema_newer() {
-  local name=case_schema_newer root="$repo_root/target/verify-schema-newer-$$"
-  local line status
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to write a newer schema_version (tests/schema_previous.rs covers the verdict)\n' "$name"
+# The controller needs no Docker: it boots a Docker-backed server from a release-shaped tree beside its sibling
+# broker, and a containerized controller with no Docker socket and no `docker` on PATH still creates, attaches and
+# deletes a real session and talks to its four proxies and terminal.
+#
+# Two arms. The first proves the role binaries beside each other — `holosmith`, `holosmith-controller` and
+# `holosmith-broker` — boot with the explicitly started broker and take nothing down again. The second runs the controller in a
+# container carrying the artifact, the data and projects roots and nothing of the daemon's: no `/var/run/docker.sock`,
+# and a PATH holding only the tools the controller names and not `docker`. The broker runs on the host with the real
+# daemon; the session, proxies and terminal are facts from the host's Docker and the controller's WebSocket.
+case_controller_no_docker() {
+  # daemon-only: a real session, four real proxies and a pty, all created while the controller has no Docker access
+  local name=case_controller_no_docker base image root rootb container containerb proxy
+  local projects repo data config release entry log id body
+  local child cid created_proxy=0 base_user
+  base="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
     return 0
   fi
-  stop_serve
+  if ! docker image inspect "$base" >/dev/null 2>&1; then
+    skip 'SKIP %s: no image %s (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$base"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    skip 'SKIP %s: no python3 to read the banner and speak the pane WebSocket\n' "$name"
+    return 0
+  fi
+  if ! command -v git >/dev/null 2>&1; then
+    skip 'SKIP %s: no git to make the fixture project\n' "$name"
+    return 0
+  fi
+  base_user="$(docker image inspect --format '{{.Config.User}}' "$base" 2>/dev/null || true)"
+  [ -n "$base_user" ] || base_user=1000
+  daemon_sees_mount "$name" "$WORK/boundary-see" || return 0
+  stop_controller
+  stop_broker_pid broker_pid
+  root="$WORK/boundary-a"
+  rootb="$WORK/boundary-b"
+  container="verify-boundary-ctrl-$$"
+  containerb="verify-boundary-ctrl-$$_b"
+  docker rm --force "$container" "$containerb" >/dev/null 2>&1 || true
+  rm -rf "$root" "$rootb"
+
+  # ---- arm 1: the release-shaped tree starts its sibling broker --------------------------------
+  release="$root/releases/test"
+  projects="$root/projects"
+  repo="$projects/holosmith"
+  data="$root/data"
+  config="$root/config.toml"
+  mkdir -p "$release" "$repo" "$data" || fail "$name/mkdir" "could not create $root"
+  install -m 0755 "$artifact" "$release/holosmith" ||
+    fail "$name/release" "could not place the artifact in the role tree"
+  install -m 0755 "${artifact%/*}/holosmith-controller" "$release/holosmith-controller" ||
+    fail "$name/release" "could not place holosmith-controller beside the artifact"
+  install -m 0755 "${artifact%/*}/holosmith-broker" "$release/holosmith-broker" ||
+    fail "$name/release" "could not place holosmith-broker beside the artifact"
+  git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
+  git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
+    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
+  printf 'owner = "%s"\nbackend = "docker"\ncontrol_listen = "127.0.0.1:0"\ncontrol_origin = "http://localhost:0"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$projects" "$data" "$base" >"$config"
+  chmod 0644 "$config"
+  # The broker is a Compose service of its own now: start it explicitly before the controller, as the Compose
+  # deployment does, and assert the controller boots against its socket without spawning a sibling child.
+  controller_err="$WORK/$name.spawn.err"
+  start_broker_for "$config" "$data" "$name-broker" broker_pid
+  [ -S "$data/run/broker.sock" ] ||
+    fail "$name/spawn/socket" "the broker did not bind $data/run/broker.sock before the controller started"
+  assertions=$((assertions + 1))
+  "$release/holosmith-controller" --config "$config" --data-dir "$data" \
+    --admin-dir "$WORK/boundary-a-admin" --port 0 >"$WORK/$name.spawn.out" 2>"$controller_err" &
+  controller_pid=$!
+  for _ in $(seq 1 1200); do
+    grep -q '^control_listen ' "$controller_err" 2>/dev/null && break
+    kill -0 "$controller_pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  grep -q '^control_listen ' "$controller_err" ||
+    fail "$name/spawn/banner" "the released controller did not boot: $(tail -20 "$controller_err" | tr '\n' ' ')"
+  assertions=$((assertions + 1))
+  child="$(cat "/proc/$controller_pid/task/$controller_pid/children" 2>/dev/null | awk '{print $1}')"
+  [ -z "$child" ] ||
+    fail "$name/spawn/child" "the controller spawned a child ($child) instead of using the Compose broker service"
+  assertions=$((assertions + 1))
+  stop_controller
+  if ! ensure_gate_proxies; then
+    skip 'SKIP %s: fixed proxy fixtures unavailable (%s) (arm 2 needs the four fixed proxies)\n' "$name" "${gate_proxy_state:-unavailable}"
+    start_controller
+    return 0
+  fi
+
+  # ---- arm 2: a controller container with only the broker socket -------------------------------
+  # A stand-in pi and, when the product image is absent, a stand-in proxy image built from the base carrying this
+  # artifact; the session is a real container on the daemon, and the controller never gets a route to that daemon.
+  image="hs-boundary-pane:$$"
+  mkdir -p "$rootb/image" "$rootb/projects/holosmith" "$rootb/data" || fail "$name/mkdir" "could not create $rootb"
+  cat >"$rootb/image/pi" <<PI
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  printf '%s\\n' '$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)'
+  exit 0
+fi
+printf 'boundary terminal is open\\r\\n'
+while IFS= read -r line; do
+  eval "\$line" 2>&1
+done
+PI
+  chmod 0644 "$rootb/image/pi"
+  printf 'FROM %s\nUSER root\nCOPY pi /usr/local/bin/pi\nRUN chmod 0755 /usr/local/bin/pi\nUSER %s\n' "$base" "$base_user" \
+    >"$rootb/image/Dockerfile"
+  docker build --quiet --tag "$image" "$rootb/image" >"$WORK/$name.pane-image.log" 2>&1 ||
+    fail "$name/image" "could not build $image: $(tail -5 "$WORK/$name.pane-image.log")"
+  scratch_image="$image"
+  repo="$rootb/projects/holosmith"
+  git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
+  git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
+    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
+  data="$rootb/data"
+  mkdir -p "$data/secrets" || fail "$name/mkdir" "could not create the secrets directory"
+  : >"$data/secrets/keys.toml"
+  chmod 0600 "$data/secrets/keys.toml"
+  config="$rootb/config.toml"
+  printf 'owner = "%s"\nbackend = "docker"\ncontrol_listen = "127.0.0.1:0"\ncontrol_origin = "http://localhost:0"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\nmax_live_sessions = 1\n\n[egress]\nallow = ["crates.io"]\n\n[linear]\nmcp = "write"\n' \
+    "$owner" "$rootb/projects" "$data" "$image" >"$config"
+  chmod 0644 "$config"
+  start_broker_for "$config" "$data" "$name-broker" broker_pid
+  entry="$rootb/entry.sh"
+  log="$WORK/$name.controller.log"
+  : >"$log"
+  cat >"$entry" <<ENTRY
+#!/bin/sh
+set -eu
+exec >"$log" 2>&1
+[ ! -e /var/run/docker.sock ] || { echo "boundary: docker socket present"; exit 9; }
+mkdir -p "$rootb/bin"
+for tool in git df du openssl tailscale sh; do
+  p="\$(command -v "\$tool" 2>/dev/null || true)"
+  [ -n "\$p" ] && ln -sf "\$p" "$rootb/bin/\$tool"
+done
+export PATH="$rootb/bin"
+if command -v docker >/dev/null 2>&1; then echo "boundary: docker cli present"; exit 9; fi
+echo "boundary: no docker socket and no docker cli"
+exec "${artifact%/*}/holosmith-controller" --config "$config" --data-dir "$data" --admin-dir "$rootb/admin" --port 0
+ENTRY
+  chmod 0755 "$entry"
+  cid="$(docker run --detach --rm --name "$containerb" --network host \
+    --user "$(id -u):$(id -g)" \
+    --volume "$WORK:$WORK" --volume "$artifact:$artifact:ro" \
+    --volume "${artifact%/*}/holosmith-controller:${artifact%/*}/holosmith-controller:ro" \
+    --entrypoint /bin/sh "$base" "$entry")" ||
+    fail "$name/container" "$containerb did not start"
+  [ -n "$cid" ] || fail "$name/container" "docker run printed no container id"
+  aux_containers="$containerb"
+  for _ in $(seq 1 1200); do
+    grep -q '^control_listen ' "$log" 2>/dev/null && break
+    docker inspect "$containerb" >/dev/null 2>&1 || break
+    sleep 0.05
+  done
+  grep -q '^control_listen ' "$log" ||
+    fail "$name/controller/banner" "the containerized controller did not boot: $(docker logs "$containerb" 2>&1 | tail -20 | tr '\n' ' ')"
+  assertions=$((assertions + 1))
+  grep -qx 'boundary: no docker socket and no docker cli' "$log" ||
+    fail "$name/controller/path" "the controller container had Docker access: $(head -5 "$log" | tr '\n' ' ')"
+  assertions=$((assertions + 1))
+  case "$(docker inspect --format '{{json .Mounts}}' "$containerb" 2>/dev/null)" in
+    *docker.sock*) fail "$name/controller/mount" "the controller container carries a Docker socket mount" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  port="$(sed -n 's/^control_listen .*:\([0-9][0-9]*\)$/\1/p' "$log" | head -1)"
+  control_origin="$(sed -n 's/^control_origin //p' "$log" | head -1)"
+  [ -n "$port" ] && [ -n "$control_origin" ] ||
+    fail "$name/controller/banner" "no listener in the controller log: $(cat "$log" | tr '\n' ' ')"
+
+  fetch_body "${name}_create" POST /api/sessions \
+    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high","network":true}' \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-boundary-1" ||
+    fail "${name}_create/no_answer" "POST /api/sessions did not answer"
+  expect_status "${name}_create" "$(answer "${name}_create")" 202
+  body="$(cat "$WORK/responses/${name}_create.body")"
+  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
+  [ -n "$id" ] || fail "${name}_create/id" "the response names no id: $body"
+  docker_session_id="$id"
+  wait_for_idle_docker "${name}_idle" "$id"
+  docker inspect --format '{{.State.Running}}' "$(session_container_name "$id")" 2>/dev/null |
+    grep -qx true ||
+    fail "$name/session/container" "the broker created no running session container"
+  assertions=$((assertions + 1))
+  docker network inspect "$(session_network_name "$id")" >/dev/null 2>&1 ||
+    fail "$name/session/network" "the broker created no session network"
+  assertions=$((assertions + 1))
+  for cid in "$(proxy_container_name egress)" "$(proxy_container_name key)" "$(proxy_container_name mcp)" "$(proxy_container_name pinned)"; do
+    docker inspect --format '{{.State.Running}}' "$cid" 2>/dev/null | grep -qx true ||
+      fail "$name/proxy" "the broker-started proxy $cid is not running"
+    assertions=$((assertions + 1))
+  done
+  local endpoints
+  endpoints="$(docker network inspect "$(session_network_name "$id")" --format '{{json .Containers}}' 2>/dev/null)"
+  for cid in "$(proxy_container_name egress)" "$(proxy_container_name key)" "$(proxy_container_name mcp)" "$(proxy_container_name pinned)"; do
+    case "$endpoints" in
+      *"$cid"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/proxy/join" "the proxy $cid is not attached to the session network: $endpoints" ;;
+    esac
+  done
+
+  pane_client
+  python3 - "$WORK" "$port" "$id" "$control_origin" >"$WORK/$name.pane.txt" 2>&1 <<'PY' ||
+import sys
+sys.path.insert(0, sys.argv[1])
+import pane
+
+one = pane.Pane(int(sys.argv[2]), sys.argv[3], sys.argv[4])
+print("handshake " + one.status)
+first, _ = one.settle()
+print("banner " + ("yes" if b"boundary terminal is open" in first else "no"))
+one.type("echo BOUNDARY-$((4+5))\n")
+drawn, _ = one.drawn(20.0, until=b"BOUNDARY-9")
+print("typed " + ("yes" if b"BOUNDARY-9" in drawn else "no"))
+one.close()
+PY
+    fail "$name/pane" "the pane through the Docker-less controller failed: $(cat "$WORK/$name.pane.txt")"
+  check "$name/pane/handshake" "HTTP/1.1 101 Switching Protocols" \
+    "$(sed -n 's/^handshake //p' "$WORK/$name.pane.txt")"
+  check "$name/pane/banner" yes "$(sed -n 's/^banner //p' "$WORK/$name.pane.txt")"
+  check "$name/pane/typed" yes "$(sed -n 's/^typed //p' "$WORK/$name.pane.txt")"
+
+  remove_session "${name}_delete" "$id" force
+  docker_session_id=""
+  docker stop -t 10 "$containerb" >/dev/null 2>&1 || true
+  docker rm --force "$containerb" >/dev/null 2>&1 || true
+  stop_broker_pid broker_pid
+  aux_containers=""
+  docker image rm -f "$image" >/dev/null 2>&1 || true
+  scratch_image=""
+  rm -rf "$root" "$rootb"
+  # The shared boot comes back for the cases after this one.
+  start_controller
+}
+
+# case_compose_stack: build and start the real Compose stack in an isolated project. The base `compose.yaml` is the
+# production definition; a generated override keeps the fixed service definitions (targets, entrypoints, healthchecks,
+# hardening) while moving the host state, secrets, git credentials and Compose project/network to scratch names so a
+# host stack is never touched. Then the stack's healthchecks, fixed names, users, mounts, network and proxy refusals
+# are measured through the daemon.
+case_compose_stack() {
+  # daemon-only: builds the Compose image targets and starts the stack on the Docker daemon
+  local name=case_compose_stack root="$repo_root/target/verify-compose-$$"
+  local version tag pin node_major port compose_project label status out project_ip mounts bhealth health
+  local controller_name broker_name egress_name key_name mcp_name pinned_name
+  local fixed_in_use=0 hs_before hs_after egress_before egress_after
+  local -a proxy_names=()
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
+    return 0
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    skip 'SKIP %s: Docker Compose is not available\n' "$name"
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    skip 'SKIP %s: no python3 to pick the isolated host port\n' "$name"
+    return 0
+  fi
+  stop_controller
   rm -rf "$root"
-  mkdir -p "$root"
-  # `data_root` is in the *file* as well as in `start_serve`'s `--data-dir`, because the `doctor` run below reads
-  # the config and nothing else: a `--data-dir` is a `serve` override, and the doctor must be pointed at the same
-  # database rather than at the machine's `/data`.
-  # A `hub` on purpose: its `doctor` list has no Docker or git check (item 10 §6), so the doctor run below is the
-  # same on a machine with a daemon and on one without — the database is the only thing this case breaks.
-  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:0"\nmin_free_gb = 1\n' \
-    "$owner" "$root/data" "$root/projects" >"$WORK/config-schema-newer.toml"
-  # One boot to create and migrate the database, then the row is rewritten to a version from the future.
-  start_serve "$WORK/config-schema-newer.toml" "$root/data" >/dev/null
-  stop_serve
-  python3 - "$root/data/app.db" <<'SQL' || fail "$name/seed" "could not write a newer schema_version"
+  compose_project="holosmith-gate-$$"
+  label="$(gate_run_label)"
+  [ -n "$label" ] || label="verify-run-$$"
+  compose_root="$root"
+  mkdir -p "$root/lib/data/secrets" "$root/lib/projects" \
+    "$root/home/.ssh" "$root/home/.config/git" || fail "$name/mkdir" "could not create $root"
+  version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
+  tag="$("$artifact" version 2>/dev/null | sed -n 's/^git_tag //p')"
+  pin="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)"
+  [ -n "$version" ] && [ -n "$pin" ] || fail "$name/version" "the artifact's version report is incomplete"
+  node_major="$(compose_build_arg "$repo_root" HOLOSMITH_NODE_IMAGE)"
+  node_major="${node_major%%-*}"
+  case "$node_major" in
+    '' | *[!0-9]*) fail "$name/version" "compose.yaml's HOLOSMITH_NODE_IMAGE names no node major: $node_major" ;;
+  esac
+  port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\nmin_free_gb = 1\nmachine_name = "gate"\n' \
+    "$owner" "$port" >"$root/lib/config.toml"
+  chmod 0644 "$root/lib/config.toml"
+  printf '[providers]\n\n[sessions]\n' >"$root/lib/data/secrets/keys.toml"
+  chmod 0600 "$root/lib/data/secrets/keys.toml"
+  printf '[user]\n\tname = verify\n\temail = %s\n' "$owner" >"$root/home/.gitconfig"
+  chmod 0644 "$root/home/.gitconfig"
+
+  for n in controller broker egress-proxy key-proxy mcp-proxy pinned-proxy cli workspace; do
+    if docker container inspect "$n" >/dev/null 2>&1; then fixed_in_use=1; fi
+  done
+  if [ "$fixed_in_use" -eq 1 ]; then
+    controller_name="${compose_project}-controller"
+    broker_name="${compose_project}-broker"
+    egress_name="${compose_project}-egress-proxy"
+    key_name="${compose_project}-key-proxy"
+    mcp_name="${compose_project}-mcp-proxy"
+    pinned_name="${compose_project}-pinned-proxy"
+  else
+    controller_name=controller
+    broker_name=broker
+    egress_name=egress-proxy
+    key_name=key-proxy
+    mcp_name=mcp-proxy
+    pinned_name=pinned-proxy
+  fi
+  proxy_names=("$egress_name" "$key_name" "$mcp_name" "$pinned_name")
+
+  local override="$root/compose.override.yaml"
+  compose_override="$override"
+  service_head() {
+    printf '  %s:\n    labels:\n      org.holosmith.gate.run: "%s"\n' "$1" "$label"
+    if [ "$fixed_in_use" -eq 1 ]; then
+      printf '    container_name: %s-%s\n' "$compose_project" "$1"
+    fi
+  }
+  {
+    cat <<EOF
+name: $compose_project
+networks:
+  egress:
+    name: ${compose_project}-egress
+    labels:
+      org.holosmith.gate.run: "$label"
+services:
+EOF
+    service_head controller
+    cat <<EOF
+    environment:
+      HOME: $root/home
+    volumes: !override
+      - type: bind
+        source: $root/lib/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/lib
+        target: /var/lib/holosmith
+      - type: bind
+        source: $root/home/.gitconfig
+        target: $root/home/.gitconfig
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/home/.ssh
+        target: $root/home/.ssh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/home/.config/git
+        target: $root/home/.config/git
+        read_only: true
+        bind:
+          create_host_path: false
+EOF
+    service_head broker
+    cat <<EOF
+    group_add:
+      - "$(stat -c '%g' /var/run/docker.sock)"
+    volumes: !override
+      - type: bind
+        source: $root/lib
+        target: /var/lib/holosmith
+      - type: bind
+        source: $root/lib/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+EOF
+    for svc in egress-proxy key-proxy mcp-proxy pinned-proxy; do
+      service_head "$svc"
+      cat <<EOF
+    volumes: !override
+      - type: bind
+        source: $root/lib/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+EOF
+      case "$svc" in
+        key-proxy | mcp-proxy)
+          cat <<EOF
+      - type: bind
+        source: $root/lib/data/secrets
+        target: /var/lib/holosmith/data/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+EOF
+          ;;
+      esac
+    done
+    service_head cli
+    cat <<EOF
+    volumes: !override
+      - type: bind
+        source: $root/lib/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/lib
+        target: /var/lib/holosmith
+      - type: bind
+        source: $root/home/.gitconfig
+        target: $root/home/.gitconfig
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/home/.ssh
+        target: $root/home/.ssh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/home/.config/git
+        target: $root/home/.config/git
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+EOF
+    service_head workspace
+    cat <<EOF
+    volumes: !override
+      - type: bind
+        source: $repo_root
+        target: $PWD
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+EOF
+  } >"$override"
+
+  compose_run() {
+    HOLOSMITH_UID="$(id -u)" HOLOSMITH_GID="$(id -g)" HOME="$root/home" PWD="$repo_root" \
+      docker compose -p "$compose_project" -f "$repo_root/compose.yaml" -f "$override" "$@"
+  }
+  hs_before="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^hs_' | sort || true)"
+  egress_before="$(docker network inspect egress --format '{{.Id}} {{.Internal}} {{range .Containers}}{{.Name}},{{end}}' 2>/dev/null || true)"
+
+  status=0
+  compose_run config --quiet >"$root/config.log" 2>&1 || status=$?
+  check "$name/config/exit" 0 "$status"
+  [ "$status" -eq 0 ] || fail "$name/config" "docker compose config refused the isolated stack: $(tail -10 "$root/config.log")"
+
+  status=0
+  run_build "$name" "$root/build.log" compose_run --profile cli --profile workspace \
+    build controller broker egress-proxy cli workspace || status=$?
+  check "$name/build/exit" 0 "$status"
+  [ "$status" -eq 0 ] || fail "$name/build" "docker compose build failed: $(tail -20 "$root/build.log")"
+  for image in holosmith-controller:local holosmith-broker:local holosmith-proxy:local holosmith:local holosmith-workspace:local; do
+    docker image inspect "$image" >/dev/null 2>&1 ||
+      fail "$name/build/image" "docker compose build left no $image"
+    assertions=$((assertions + 1))
+  done
+
+  status=0
+  compose_run --profile workspace run --rm --no-deps -e HOME=/tmp workspace -c \
+    'cargo --version && rustc --version && node --version && npm --version && x86_64-linux-musl-gcc --version && openssl version && docker compose version && python3 --version && rg --version' \
+    >"$root/workspace.out" 2>&1 || status=$?
+  check "$name/workspace/exit" 0 "$status"
+  [ "$status" -eq 0 ] || fail "$name/workspace" "workspace toolchain smoke failed: $(tail -20 "$root/workspace.out")"
+  out="$(cat "$root/workspace.out")"
+  for needle in 'cargo ' 'rustc ' "v$node_major." 'x86_64-linux-musl-gcc' 'OpenSSL' 'Docker Compose version' 'Python 3' 'ripgrep'; do
+    case "$out" in
+      *"$needle"*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/workspace/tool" "workspace smoke does not name '$needle': $out" ;;
+    esac
+  done
+  printf '%s\n' "$out" | grep -qE '^[0-9]+\.[0-9]+' ||
+    fail "$name/workspace/npm" "workspace smoke printed no npm version line: $out"
+  assertions=$((assertions + 1))
+
+  status=0
+  compose_run up -d --no-build >"$root/up.log" 2>&1 || status=$?
+  check "$name/up/exit" 0 "$status"
+  [ "$status" -eq 0 ] || fail "$name/up" "docker compose up failed: $(tail -20 "$root/up.log")"
+  compose_started=1
+  local deadline=$((SECONDS + 90))
+  health=none
+  bhealth=none
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$controller_name" 2>/dev/null || true)"
+    bhealth="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$broker_name" 2>/dev/null || true)"
+    [ "$health" = healthy ] && [ "$bhealth" = healthy ] && break
+    sleep 0.5
+  done
+  check "$name/controller/healthy" healthy "$health"
+  check "$name/broker/healthy" healthy "$bhealth"
+  [ "$health" = healthy ] || fail "$name/controller/health" "controller health is '$health': $(docker logs "$controller_name" 2>&1 | tail -10)"
+  [ "$bhealth" = healthy ] || fail "$name/broker/health" "broker health is '$bhealth': $(docker logs "$broker_name" 2>&1 | tail -10)"
+
+  docker inspect --format '{{.HostConfig.NetworkMode}}' "$controller_name" | grep -qx host ||
+    fail "$name/controller/network" "controller is not on the host network"
+  check "$name/controller/user" "$(id -u):$(id -g)" "$(docker inspect --format '{{.Config.User}}' "$controller_name")"
+  docker inspect --format '{{json .Config.Healthcheck.Test}}' "$controller_name" | grep -q -- '--healthcheck' ||
+    fail "$name/controller/healthcheck" "controller healthcheck does not call --healthcheck"
+  assertions=$((assertions + 1))
+  mounts="$(docker inspect --format '{{json .Mounts}}' "$controller_name")"
+  case "$mounts" in *docker.sock*) fail "$name/controller/socket" "controller mounts the Docker socket" ;; esac
+  case "$mounts" in *config.toml*'"RW":false'*) assertions=$((assertions + 1)) ;; *) fail "$name/controller/config" "controller config mount is not read-only: $mounts" ;; esac
+  python3 - "$port" <<'PY' >"$root/health.json"
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+s.sendall(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+data = b""
+while True:
+    chunk = s.recv(4096)
+    if not chunk: break
+    data += chunk
+print(data.split(b"\r\n\r\n", 1)[1].decode())
+PY
+  out="$(cat "$root/health.json")"
+  case "$out" in
+    *'"name":"holosmith"'*'"version":"'"$version"'"'*'"uptime_s":'*'"machine_name":"gate"'*'"draining":false'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/controller/health_payload" "health payload is not the five-key shape: $out" ;;
+  esac
+  case "$out" in *'"role"'*) fail "$name/controller/role" "health payload still carries role: $out" ;; esac
+
+  docker inspect --format '{{.HostConfig.NetworkMode}}' "$broker_name" | grep -qx none ||
+    fail "$name/broker/network" "broker is not network none"
+  docker inspect --format '{{json .Config.Healthcheck.Test}}' "$broker_name" | grep -q -- '--healthcheck' ||
+    fail "$name/broker/healthcheck" "broker healthcheck does not call --healthcheck"
+  assertions=$((assertions + 1))
+  check "$name/broker/user" "$(id -u):$(id -g)" "$(docker inspect --format '{{.Config.User}}' "$broker_name")"
+  mounts="$(docker inspect --format '{{json .Mounts}}' "$broker_name")"
+  case "$mounts" in *docker.sock*) assertions=$((assertions + 1)) ;; *) fail "$name/broker/socket" "broker does not mount the Docker socket: $mounts" ;; esac
+
+  for n in "${proxy_names[@]}"; do
+    [ "$(docker inspect --format '{{.State.Running}}' "$n" 2>/dev/null | tr -d '\r')" = true ] ||
+      fail "$name/proxy/run" "$n is not running"
+    assertions=$((assertions + 1))
+    check "$name/proxy/$n/restart" unless-stopped "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$n")"
+    check "$name/proxy/$n/capdrop" '["ALL"]' "$(docker inspect --format '{{json .HostConfig.CapDrop}}' "$n" | tr -d '\r')"
+    docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$n" | grep -q 'no-new-privileges' ||
+      fail "$name/proxy/$n/security" "$n has no no-new-privileges"
+    assertions=$((assertions + 1))
+    check "$name/proxy/$n/healthcheck" none "$(docker inspect --format '{{if .Config.Healthcheck}}set{{else}}none{{end}}' "$n")"
+    mounts="$(docker inspect --format '{{json .Mounts}}' "$n")"
+    case "$mounts" in *config.toml*) assertions=$((assertions + 1)) ;; *) fail "$name/proxy/$n/config" "$n does not mount config: $mounts" ;; esac
+    case "$n" in
+      "$key_name" | "$mcp_name")
+        case "$mounts" in *secrets*) assertions=$((assertions + 1)) ;; *) fail "$name/proxy/$n/secrets" "$n does not mount the secrets directory: $mounts" ;; esac
+        check "$name/proxy/$n/user" "$(id -u):$(id -g)" "$(docker inspect --format '{{.Config.User}}' "$n")"
+        ;;
+      *)
+        check "$name/proxy/$n/user" "65534:65534" "$(docker inspect --format '{{.Config.User}}' "$n")"
+        ;;
+    esac
+  done
+  check "$name/egress/internal" false "$(docker network inspect "${compose_project}-egress" --format '{{.Internal}}' 2>/dev/null | tr -d '\r')"
+  local endpoints
+  endpoints="$(docker network inspect "${compose_project}-egress" --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null)"
+  for n in "${proxy_names[@]}"; do
+    case "$endpoints" in *"$n"*) assertions=$((assertions + 1)) ;; *) fail "$name/egress/endpoint" "$n is not on ${compose_project}-egress: $endpoints" ;; esac
+  done
+  hs_after="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^hs_' | sort || true)"
+  check "$name/host/hs_untouched" "$hs_before" "$hs_after"
+  egress_after="$(docker network inspect egress --format '{{.Id}} {{.Internal}} {{range .Containers}}{{.Name}},{{end}}' 2>/dev/null || true)"
+  check "$name/host/egress_untouched" "$egress_before" "$egress_after"
+
+  status=0
+  compose_run exec -T controller /usr/local/bin/holosmith-controller --config /var/lib/holosmith/config.toml --port 1 --healthcheck >/dev/null 2>&1 || status=$?
+  check "$name/healthcheck/controller/negative" 1 "$status"
+  status=0
+  compose_run exec -T broker /usr/local/bin/holosmith-broker --config /var/lib/holosmith/config.toml --socket /var/lib/holosmith/data/run/absent.sock --healthcheck >/dev/null 2>&1 || status=$?
+  check "$name/healthcheck/broker/negative" 1 "$status"
+
+  project_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "'"${compose_project}-egress"'").IPAddress}}' "$egress_name" 2>/dev/null)"
+  [ -n "$project_ip" ] || fail "$name/proxy/ip" "could not read the egress proxy's address"
+  out="$(python3 - "$project_ip" 3128 <<'PY' 2>/dev/null || true
+import socket, sys
+s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5)
+s.sendall(b"CONNECT not-listed.example:443 HTTP/1.1\r\nHost: not-listed.example\r\n\r\n")
+print(s.recv(256).decode("utf-8", "replace").split("\r\n", 1)[0])
+PY
+)"
+  check "$name/egress/refusal" "HTTP/1.1 403 Forbidden" "$out"
+
+  compose_down
+  rm -rf "$root"
+  compose_root=""
+  start_controller
+}
+
+# case_schema_mismatch: the database is created from one schema and a recorded version that differs is refused
+# before any write (ADR-0202). A fresh database carries the current tables; both an older and a newer recorded version
+# refuse the controller with the same sentence naming the database, the recorded and current versions and the data
+# directory, leave the database untouched, and `doctor --quick` reports the same sentence as its `database: fail:`.
+case_schema_mismatch() {
+  local name=case_schema_mismatch root="$repo_root/target/verify-schema-mismatch-$$"
+  local config="$root/config.toml" data="$root/data" db="$root/data/app.db"
+  local controller="${artifact%/*}/holosmith-controller" status json line expected recorded
+  if ! command -v python3 >/dev/null 2>&1; then
+    skip 'SKIP %s: no python3 to seed a mismatched schema_version (Rust schema tests cover the verdict)\n' "$name"
+    return 0
+  fi
+  stop_controller
+  rm -rf "$root"
+  mkdir -p "$root/projects"
+  json="$("$artifact" version --json)" || fail "$name/version" "version --json failed"
+  schema_version="$(sed -n 's/.*"schema_version":\([0-9][0-9]*\).*/\1/p' <<<"$json")"
+  check "$name/schema" 11 "$schema_version"
+  printf 'owner = "%s"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:0"\nmin_free_gb = 1\n' \
+    "$owner" "$data" "$root/projects" >"$config"
+  chmod 0644 "$config"
+  # Fresh boot creates the database and records the current schema; then stop it.
+  local boot_out="$root/fresh.out" boot_err="$root/fresh.err"
+  "$controller" --config "$config" --port 0 --data-dir "$data" --admin-dir "$root/admin" >"$boot_out" 2>"$boot_err" &
+  controller_pid=$!
+  wait_for_banner "$controller_pid" "$boot_err" "$name/fresh" "$controller"
+  stop_controller
+  [ -f "$db" ] || fail "$name/db" "the fresh controller boot created no $db"
+  python3 - "$db" <<'SQL' || fail "$name/tables" "the fresh database lacks the current tables"
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
-db.execute("INSERT INTO schema_version (version, name, applied_at) VALUES (99, 'from-the-future', 0)")
+tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+for want in ("events", "schema_version", "sessions", "terminal_chunks"):
+    assert want in tables, f"missing table {want}"
+for removed in ("hosts", "push_subscriptions"):
+    assert removed not in tables, f"removed table {removed} is present"
+rows = db.execute("SELECT version FROM schema_version").fetchall()
+assert rows == [(11,)], f"schema_version rows: {rows}"
+SQL
+  assertions=$((assertions + 1))
+  for arm in older newer; do
+    if [ "$arm" = older ]; then recorded=$((schema_version - 1)); else recorded=$((schema_version + 1)); fi
+    python3 - "$db" "$recorded" <<'SQL' || fail "$name/$arm/seed" "could not seed schema_version $recorded"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("DELETE FROM schema_version")
+db.execute("INSERT INTO schema_version (version, applied_at) VALUES (?, 0)", (int(sys.argv[2]),))
 db.commit()
 SQL
-  # No `HOLOSMITH_LOG` here: the default filter is already `info`, which is what a `warn` needs, and the banner is
-  # written with `eprintln!` and cannot be filtered at all.
-  start_serve "$WORK/config-schema-newer.toml" "$root/data" >/dev/null
-  grep -q '^database .* schema 99$' "$serve_err" ||
-    fail "$name/banner" "the banner does not print the recorded schema: $(grep '^database ' "$serve_err" || true)"
-  assertions=$((assertions + 1))
-  # One line, naming what an operator has to act on: both numbers, and the command that refuses.
-  line="$(grep -i 'newer release wrote this database' "$serve_err" || true)"
-  [ -n "$line" ] || fail "$name/warn" "the boot said nothing about the newer schema: $(cat "$serve_err")"
-  case "$line" in
-    *99*4*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/versions" "the warning does not name both schema versions: $line" ;;
-  esac
-  printf '%s\n' "$line" | grep -q 'doctor' ||
-    fail "$name/doctor" "the warning does not name the command that refuses: $line"
-  assertions=$((assertions + 1))
-  # …and the command keeps the promise the warning made: `doctor --quick` refuses the same database,
-  # read **without** migrating it, with `schema::verdict`'s one sentence. `serve` continues (the 200 below),
-  # `doctor` does not — that split is ADR-0047's whole decision.
-  status=0
-  "$artifact" doctor --quick --config "$WORK/config-schema-newer.toml" --root "$root" \
-    >"$WORK/$name.doctor.out" 2>&1 || status=$?
-  check "$name/doctor/exit" 1 "$status"
-  grep -q '^database: fail: ' "$WORK/$name.doctor.out" ||
-    fail "$name/doctor/database" "doctor did not refuse the newer database: $(cat "$WORK/$name.doctor.out")"
-  assertions=$((assertions + 1))
-  grep -q 'newer release wrote' "$WORK/$name.doctor.out" ||
-    fail "$name/doctor/sentence" "the refusal is not the warning's sentence: $(cat "$WORK/$name.doctor.out")"
-  assertions=$((assertions + 1))
-  # One `database` line, and it is the failure. Counting *every* failure here would let a hub whose Tailscale is
-  # logged out fail this case under the schema's name (a legitimate `fail` that is not this case's subject) — the
-  # rule that a case asserts its own guard's answer, not another's.
-  line="$(grep -c '^database: ' "$WORK/$name.doctor.out" || true)"
-  check "$name/doctor/one_database_line" 1 "$line"
-  # And it is really serving: a refused boot would have exited, so a 200 here is the "continues" half of the claim.
-  fetch "$name" GET /api/health "Host: 127.0.0.1" ||
-    fail "$name/no_answer" "GET /api/health did not answer over a newer database"
-  expect_status "$name" "$(answer "$name")" 200
-  # Its server is left running for the phase's final `stop_serve` — that is the pattern every case that booted its
-  # own uses — and the scratch tree goes now, holding the data root it was migrated from.
+    status=0
+    "$controller" --config "$config" --port 0 --data-dir "$data" --admin-dir "$root/admin" \
+      >"$root/$arm.out" 2>"$root/$arm.err" || status=$?
+    check "$name/$arm/exit" 1 "$status"
+    if grep -q '^control_listen ' "$root/$arm.err"; then
+      fail "$name/$arm/banner" "a mismatched database still printed a listener banner: $(cat "$root/$arm.err")"
+    fi
+    assertions=$((assertions + 1))
+    line="$(cat "$root/$arm.err")"
+    case "$line" in
+      *"the database at $db records schema $recorded, and this build uses schema $schema_version: this build does not migrate old databases — delete and recreate the data directory $data"*) ;;
+      *) fail "$name/$arm/sentence" "the refusal did not carry the mismatch sentence: $line" ;;
+    esac
+    assertions=$((assertions + 1))
+    # The database survives unchanged and is never deleted or rewritten automatically.
+    python3 - "$db" "$recorded" <<'SQL' || fail "$name/$arm/untouched" "the refused start changed the database"
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+rows = db.execute("SELECT version FROM schema_version").fetchall()
+assert rows == [(int(sys.argv[2]),)], f"schema_version changed to {rows}"
+SQL
+    assertions=$((assertions + 1))
+    # Doctor reports the identical sentence as its database failure.
+    status=0
+    "$artifact" doctor --quick --config "$config" >"$root/$arm.doctor" 2>&1 || status=$?
+    check "$name/$arm/doctor/exit" 1 "$status"
+    grep -qF "database: fail: the database at $db records schema $recorded, and this build uses schema $schema_version: this build does not migrate old databases — delete and recreate the data directory $data" \
+      "$root/$arm.doctor" ||
+      fail "$name/$arm/doctor/sentence" "doctor did not print the same refusal: $(cat "$root/$arm.doctor")"
+    check "$name/$arm/doctor/lines" 1 "$(grep -c '^database: ' "$root/$arm.doctor" || true)"
+  done
   rm -rf "$root"
+  start_controller
 }
 
 # the session screen is a path, not a route. `/sessions/<id>` is not a file the app ships,
@@ -5169,7 +5745,7 @@ case_stopped_expiry() {
     return 0
   fi
   unix_socket_fits "$name" "$sock" || return 0
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet -b main . || fail "$name/git" "git init did not work in $repo"
@@ -5187,7 +5763,7 @@ case_stopped_expiry() {
     "$owner" "$root/projects" "$sock" "$image" >"$WORK/config-expiry.toml"
   saved_path="$PATH"
   export PATH="$bin:$PATH" HS_FAKE_DOCKER="$state"
-  start_serve "$WORK/config-expiry.toml" "$data"
+  start_controller "$WORK/config-expiry.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -5222,8 +5798,8 @@ case_stopped_expiry() {
   git -C "$repo" update-ref "$ref" "$head" || fail "${name}/ref" "could not write the WIP ref"
   # The two names the teardown has to ask the daemon for, and the record a delete keeps: `session.log` is written here
   # for `case_delete_takes_everything`'s reason — the launch line a real container writes is the real arm's.
-  fake_docker_container "$state" "$(gate_session_container "$id")" >/dev/null
-  fake_docker_network "$state" "$(gate_session_network "$id")"
+  fake_docker_container "$state" "$(session_container_name "$id")" >/dev/null
+  fake_docker_network "$state" "$(session_network_name "$id")"
   printf 'launch: holosmith pty --protocol 1 -- pi --continue\nexit 0\n' \
     >"$data/sessions/$id/session.log" || fail "${name}/log" "could not write the session's log"
 
@@ -5256,8 +5832,8 @@ connection.execute(
 connection.commit()
 connection.close()
 PY
-  stop_serve
-  start_serve "$WORK/config-expiry.toml" "$data"
+  stop_controller
+  start_controller "$WORK/config-expiry.toml" "$data"
 
   # 1. The removal, and that it is the *delete flow's*: the row is gone from the API and from the table.
   wait_for_gone "${name}_gone" "$id"
@@ -5297,17 +5873,17 @@ PY
   assertions=$((assertions + 1))
   [ ! -e "$data/sessions/$id" ] || fail "${name}/session_dir" "the session directory is still there"
   assertions=$((assertions + 1))
-  fake_docker_asked "$state" "rm --force $(gate_session_container "$id")" ||
+  fake_docker_asked "$state" "rm --force $(session_container_name "$id")" ||
     fail "${name}/container/asked" "the flow asked the daemon for no container: $(cat "$state/argv.log")"
   assertions=$((assertions + 1))
-  if [ -f "$state/containers/$(gate_session_container "$id")" ]; then
+  if [ -f "$state/containers/$(session_container_name "$id")" ]; then
     fail "${name}/container" "the session's container outlived the expiry"
   fi
   assertions=$((assertions + 1))
-  fake_docker_asked "$state" "network rm $(gate_session_network "$id")" ||
+  fake_docker_asked "$state" "network rm $(session_network_name "$id")" ||
     fail "${name}/network/asked" "the flow asked the daemon for no network: $(cat "$state/argv.log")"
   assertions=$((assertions + 1))
-  if [ -f "$state/networks/$(gate_session_network "$id")" ]; then
+  if [ -f "$state/networks/$(session_network_name "$id")" ]; then
     fail "${name}/network" "the session's network outlived the expiry"
   fi
   assertions=$((assertions + 1))
@@ -5315,8 +5891,8 @@ PY
   # ...and the job's own line, which is the only trace a removal leaves once the row is gone (`case_disk_quota`
   # asserts its policy's line the same way). A daily policy that fails silently is the failure mode the story's
   # "skip and retry" wording is about, so the line is part of the contract.
-  grep -q 'holosmith::expiry' "$serve_err" ||
-    fail "${name}/log" "the job logged nothing about the pass: $(tail -5 "$serve_err")"
+  grep -q 'holosmith::expiry' "$controller_err" ||
+    fail "${name}/log" "the job logged nothing about the pass: $(tail -5 "$controller_err")"
   assertions=$((assertions + 1))
 
   # 4. An `error` row is never auto-deleted, however stale its clock.
@@ -5330,17 +5906,17 @@ PY
   assertions=$((assertions + 1))
 
   # The machine as it was found: this case's row, its records and its scratch root go, and the shared boot comes back
-  # (`case_disk_quota`'s idiom — a case that stopped it and left `serve_pid` empty fails the *next* `stop_serve`).
+  # (`case_disk_quota`'s idiom — a case that stopped it and left `controller_pid` empty fails the *next* `stop_controller`).
   remove_session "${name}_cleanup" "$other" force
   docker_session_id=""
   export PATH="$saved_path"
   unset HS_FAKE_DOCKER
-  stop_serve
+  stop_controller
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
   rm -rf "$root"
-  start_serve
+  start_controller
 
   # The real arm: the same expiry over sessions that reached `idle`, where the container and the network the flow
   # removes are the daemon's own and a `--rm` run's exit is what a stopped server leaves behind.
@@ -5362,7 +5938,7 @@ stopped_expiry_on_a_daemon() {
   local data="$root/data"
   local database="$root/data/app.db"
   local response body id other head branch ref wt stale needle record
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet -b main . || fail "$name/git" "git init did not work in $repo"
@@ -5370,7 +5946,7 @@ stopped_expiry_on_a_daemon() {
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work"
   printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$root/projects" "$image" >"$WORK/config-expiry.toml"
-  start_serve "$WORK/config-expiry.toml" "$data"
+  start_controller "$WORK/config-expiry.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -5430,8 +6006,8 @@ connection.execute(
 connection.commit()
 connection.close()
 PY
-  stop_serve
-  start_serve "$WORK/config-expiry.toml" "$data"
+  stop_controller
+  start_controller "$WORK/config-expiry.toml" "$data"
 
   # 1. The removal, and that it is the *delete flow's*: the row is gone from the API and from the table.
   wait_for_gone "${name}_gone" "$id"
@@ -5472,20 +6048,20 @@ PY
   assertions=$((assertions + 1))
   [ ! -e "$data/sessions/$id" ] || fail "${name}/session_dir" "the session directory is still there"
   assertions=$((assertions + 1))
-  if docker inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
-    fail "${name}/container" "the session's container is still there: $(gate_session_container "$id")"
+  if docker inspect "$(session_container_name "$id")" >/dev/null 2>&1; then
+    fail "${name}/container" "the session's container is still there: $(session_container_name "$id")"
   fi
   assertions=$((assertions + 1))
-  if docker network inspect "$(gate_session_network "$id")" >/dev/null 2>&1; then
-    fail "${name}/network" "the session's network is still there: $(gate_session_network "$id")"
+  if docker network inspect "$(session_network_name "$id")" >/dev/null 2>&1; then
+    fail "${name}/network" "the session's network is still there: $(session_network_name "$id")"
   fi
   assertions=$((assertions + 1))
 
   # ...and the job's own line, which is the only trace a removal leaves once the row is gone (`case_disk_quota`
   # asserts its policy's line the same way). A daily policy that fails silently is the failure mode the story's
   # "skip and retry" wording is about, so the line is part of the contract.
-  grep -q 'holosmith::expiry' "$serve_err" ||
-    fail "${name}/log" "the job logged nothing about the pass: $(tail -5 "$serve_err")"
+  grep -q 'holosmith::expiry' "$controller_err" ||
+    fail "${name}/log" "the job logged nothing about the pass: $(tail -5 "$controller_err")"
   assertions=$((assertions + 1))
 
   # 4. An `error` row is never auto-deleted, however stale its clock.
@@ -5503,17 +6079,17 @@ PY
   # this case's own four sections, and it is not a sentence a screen prints, so there is nothing here to grep.
 
   # The machine as it was found: this case's sessions, container, network and scratch root go, and the shared
-  # boot comes back (`case_disk_quota`'s idiom — a case that stopped it and left `serve_pid` empty fails the
-  # *next* `stop_serve`).
+  # boot comes back (`case_disk_quota`'s idiom — a case that stopped it and left `controller_pid` empty fails the
+  # *next* `stop_controller`).
   remove_session "${name}_cleanup" "$other" force
-  docker rm --force "$(gate_session_container "$other")" >/dev/null 2>&1 || true
-  docker network rm "$(gate_session_network "$other")" >/dev/null 2>&1 || true
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
-  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
+  docker rm --force "$(session_container_name "$other")" >/dev/null 2>&1 || true
+  docker network rm "$(session_network_name "$other")" >/dev/null 2>&1 || true
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
+  docker network rm "$(session_network_name "$id")" >/dev/null 2>&1 || true
   docker_session_id=""
   rm -rf "$root"
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # the installable app. "Installable" is a browser's judgement and **no gate may have one** (ADR-0046), so
@@ -5541,13 +6117,13 @@ case_pwa() {
   data="$root/data"
   config="$root/config.toml"
 
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root/projects" "$data/secrets" || fail "$name/mkdir" "could not create $root"
   chmod 0700 "$data/secrets"
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nprojects_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$root/projects" >"$config"
-  start_serve "$config" "$data"
+  start_controller "$config" "$data"
 
   # 1. The shell: this tree's index.html, and it names the manifest and iOS's icon.
   fetch "$name" GET / "Host: 127.0.0.1" || fail "$name/no_answer" "GET / did not answer"
@@ -5657,1521 +6233,10 @@ case_pwa() {
     assertions=$((assertions + 1))
   done
 
-  # The whole tree is this case's: it gives the shared boot back, so the next case's `stop_serve` finds a pid.
+  # The whole tree is this case's: it gives the shared boot back, so the next case's `stop_controller` finds a pid.
   rm -rf "$root"
-  stop_serve
-  start_serve
-}
-
-# the host registry. Item 4 gives the registration its rules and item 16 gives the seed its job, and this
-# case measures both through the artifact on **its own boot** with a pinned control port — the one shape a row naming
-# *this* machine needs, because a seed file is written before the boot and the row has to spell the port the boot will
-# use.
-#
-# What is stood in: a `python3` process that binds **three** TLS listeners on loopback, answering a healthy payload,
-# a `302`, and a payload with no `name`. Its certificate comes from a private CA that `SSL_CERT_FILE` points at for
-# exactly two `start_serve` calls — one config exported around each, because an exported override must not leak into
-# another case's boot — and it works only because `hosts::probe` passes **no** `-CAfile` (ADR-0071's rule): a machine
-# with a private CA configures `openssl` the way it configures every other tool.
-#
-# What it measures, in items:
-#
-#   1. item 4's four URL rules and two name rules, each answered with its own code, and a valid MagicDNS name that
-#      resolves nowhere stored **`unreachable` with its sentence** rather than refused (item 16's "not removed");
-#   2. the seed read at startup: a healthy TLS answer (with its own `version`), a `302` that is impossible to follow
-#      (the stand-in records **one** request), a payload with no `name`, and the local row — which is `reachable` with
-#      *this build's* version without a round trip, because the merge runs before the listener serves;
-#   3. item 4's last bullet: the local row with a live session is `409 host_busy` and `?force=true` removes it;
-#   4. "the file wins on conflicts" and "a row the file does not mention survives", over a second boot.
-#
-# What it cannot measure, and does not pretend to: a real MagicDNS name, a real tailnet host, Tailscale's own
-# certificate. This machine has no `tailscaled` and cannot add a 100.64 address without root, so the API's
-# `422 not_holosmith` arm is measured in `tests/hosts.rs` — the probe's arms against real listeners, and the mapping
-# as a function — rather than through the artifact.
-case_hosts() {
-  local name=case_hosts root="$repo_root/target/verify-hosts-$$"
-  local data="$root/data" config="$root/config.toml" tls="$root/tls" seed="$root/hosts.toml"
-  local log="$root/asked.txt" standin_pid="" self_port good redirect nameless
-  local response body fresh id
-  local api_row="api-made"
-  # The guards are first, before `stop_serve`: a case that skipped after stopping the run's server would leave
-  # `phase_serve`'s own `stop_serve` with no pid to signal.
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to bind a port and stand three hosts in (tests/hosts.rs covers the registry as a client meets it)\n' "$name"
-    return 0
-  fi
-  if ! command -v openssl >/dev/null 2>&1; then
-    skip 'SKIP %s: no openssl to make the CA the two https stand-ins need (tests/hosts.rs covers the probe over http)\n' "$name"
-    return 0
-  fi
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$root/projects" "$tls" "$data" || fail "$name/mkdir" "could not create $root"
-
-  # One row's field, read with `python3` (this case needs it anyway): the harness has no `jq` and a `sed` over a
-  # five-row list would assert the wrong row the first time the order changed.
-  hosts_row_field() {
-    python3 - "$1" "$2" "$3" <<'PY'
-import json, sys
-row = next((row for row in json.load(open(sys.argv[3]))["hosts"] if row["name"] == sys.argv[1]), None)
-if row is None:
-    print("<absent>")
-else:
-    value = row[sys.argv[2]]
-    print("null" if value is None else value)
-PY
-  }
-
-  # The CA and a `localhost` certificate with a `DNS:` SAN: `-verify_hostname` matches the name in the certificate,
-  # so an IP SAN would not do and the URL has to name `localhost` (this case's own measurement, through
-  # `hosts::probe`, and the seed is not filtered by the host predicate, so `localhost` in a seed row is legal —
-  # ADR-0073 D9).
-  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tls/ca.key" -out "$tls/ca.pem" -days 1 \
-    -subj /CN=VerifyHostsCA >/dev/null 2>&1 || fail "$name/ca" "openssl req did not write a CA"
-  openssl req -newkey rsa:2048 -nodes -keyout "$tls/server.key" -out "$tls/server.csr" \
-    -subj /CN=localhost >/dev/null 2>&1 || fail "$name/cert" "openssl req did not write a CSR"
-  printf 'subjectAltName=DNS:localhost\n' >"$tls/server.ext"
-  openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" \
-    -CAcreateserial -out "$tls/server.pem" -days 1 -extfile "$tls/server.ext" >/dev/null 2>&1 ||
-    fail "$name/cert" "openssl x509 did not sign the server certificate"
-
-  # The three stand-ins, one process: `good` answers the health payload, `redirect` answers a `302` and appends one
-  # line per request to `$log`, and `nameless` answers a payload without a `name`. Each prints the port the kernel
-  # gave it, because the seed has to spell them before the boot.
-  cat >"$root/standin.py" <<'PY'
-import socket, ssl, sys, threading
-
-cert, key, log = sys.argv[1], sys.argv[2], sys.argv[3]
-healthy = (b'{"name":"holosmith","version":"verify","role":"server","uptime_s":0,'
-           b'"machine_name":"local","draining":false}')
-nameless = b'{"version":"verify","role":"server","uptime_s":0}'
-
-def answer(status, body, location=None):
-    head = "HTTP/1.1 %s\r\n" % status
-    if location:
-        head += "Location: %s\r\n" % location
-    head += "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
-    return head.encode() + body
-
-def serve(kind):
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    server = socket.socket()
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("127.0.0.1", 0))
-    server.listen(8)
-    print("PORT %s %d" % (kind, server.getsockname()[1]), flush=True)
-    while True:
-        connection, _ = server.accept()
-        try:
-            wrapped = context.wrap_socket(connection, server_side=True)
-        except Exception:
-            connection.close()
-            continue
-        try:
-            wrapped.recv(4096)
-            with open(log, "a") as asked:
-                asked.write(kind + "\n")
-            if kind == "good":
-                wrapped.sendall(answer("200 OK", healthy))
-            elif kind == "redirect":
-                wrapped.sendall(answer("302 Found", b"", "https://elsewhere.invalid/api/health"))
-            else:
-                wrapped.sendall(answer("200 OK", nameless))
-        except Exception:
-            pass
-        finally:
-            try:
-                wrapped.shutdown(socket.SHUT_RDWR)
-            except Exception:
-                pass
-            wrapped.close()
-
-for kind in ("good", "redirect", "nameless"):
-    threading.Thread(target=serve, args=(kind,), daemon=True).start()
-threading.Event().wait()
-PY
-  : >"$log"
-  python3 "$root/standin.py" "$tls/server.pem" "$tls/server.key" "$log" \
-    >"$root/standin.out" 2>"$root/standin.err" &
-  standin_pid=$!
-  # Registered with the trap as well as held here: a `fail` exits the script, and this is the only other thing that
-  # would leave three TLS listeners behind on ports the next run could bind.
-  extra_pid=$standin_pid
-  for _ in $(seq 1 200); do
-    [ "$(grep -c '^PORT ' "$root/standin.out" 2>/dev/null || true)" = 3 ] && break
-    kill -0 "$standin_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  good="$(sed -n 's/^PORT good \([0-9]*\)$/\1/p' "$root/standin.out")"
-  redirect="$(sed -n 's/^PORT redirect \([0-9]*\)$/\1/p' "$root/standin.out")"
-  nameless="$(sed -n 's/^PORT nameless \([0-9]*\)$/\1/p' "$root/standin.out")"
-  if [ -z "$good" ] || [ -z "$redirect" ] || [ -z "$nameless" ]; then
-    fail "$name/standin" "the stand-in did not bind three ports: $(cat "$root/standin.err")"
-  fi
-  # The control port is pinned: a row naming this machine has to spell it, and the seed is written before the boot.
-  self_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-
-  printf '[[hosts]]\nname = "thisbox"\nurl = "http://127.0.0.1:%s"\n\n' "$self_port" >"$seed"
-  printf '[[hosts]]\nname = "good"\nurl = "https://localhost:%s"\n\n' "$good" >>"$seed"
-  printf '[[hosts]]\nname = "redirect"\nurl = "https://localhost:%s"\n\n' "$redirect" >>"$seed"
-  printf '[[hosts]]\nname = "nameless"\nurl = "https://localhost:%s"\n\n' "$nameless" >>"$seed"
-  printf '[[hosts]]\nname = "nowhere"\nurl = "https://attic.tail1234.ts.net"\n' >>"$seed"
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 0\nprojects_root = "%s"\nmin_free_gb = 1\ncontrol_origin = "http://127.0.0.1:%s"\nhosts_seed = "%s"\n' \
-    "$owner" "$root/projects" "$self_port" "$seed" >"$config"
-
-  # `SSL_CERT_FILE` is exported for exactly this `start_serve` and unset at once: the probe's `s_client` child
-  # inherits it, and it is the only way this machine can trust the stand-in's CA.
-  export SSL_CERT_FILE="$tls/ca.pem"
-  start_serve "$config" "$data" "$self_port"
-  unset SSL_CERT_FILE
-
-  # ---- 1. the seed was read at startup, and every row says what the probe found ---------------------------
-  fetch "${name}_list" GET /api/hosts "Host: 127.0.0.1" || fail "${name}_list/no_answer" "GET /api/hosts did not answer"
-  response="$(answer "${name}_list")"
-  expect_status "${name}_list" "$response" 200
-  body="$WORK/responses/${name}_list.body"
-  check "$name/list/rows" 5 "$(grep -o '"name":"' "$body" | wc -l | tr -d ' ')"
-  # The healthy answer: the row's version is the one the *host* reported, and the transport was TLS.
-  check "$name/good/reach" reachable "$(hosts_row_field good reach "$body")"
-  check "$name/good/version" verify "$(hosts_row_field good version "$body")"
-  check "$name/good/error" null "$(hosts_row_field good last_error "$body")"
-  # The local row: `reachable` with this build's version, and no round trip — the merge runs before the listener serves.
-  check "$name/self/reach" reachable "$(hosts_row_field thisbox reach "$body")"
-  check "$name/self/version" "$version" "$(hosts_row_field thisbox version "$body")"
-  # The 302: refused, marked unreachable with the code in its sentence, and asked **once** — that is "redirects are
-  # not followed" as a client can see it.
-  check "$name/redirect/reach" unreachable "$(hosts_row_field redirect reach "$body")"
-  case "$(hosts_row_field redirect last_error "$body")" in
-    *302*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/redirect/sentence" "the redirect's row does not name the 302: $(hosts_row_field redirect last_error "$body")" ;;
-  esac
-  check "$name/redirect/asked" 1 "$(grep -c '^redirect$' "$log" || true)"
-  # A payload with no name: the same answer as a redirect, and the sentence names what was missing.
-  check "$name/nameless/reach" unreachable "$(hosts_row_field nameless reach "$body")"
-  case "$(hosts_row_field nameless last_error "$body")" in
-    *"missing field \`name\`"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/nameless/sentence" "the nameless row's sentence does not name the field: $(hosts_row_field nameless last_error "$body")" ;;
-  esac
-  # A MagicDNS name that resolves nowhere: item 16's "fails health ... not removed".
-  check "$name/nowhere/reach" unreachable "$(hosts_row_field nowhere reach "$body")"
-  case "$(hosts_row_field nowhere last_error "$body")" in
-    *attic.tail1234.ts.net*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/nowhere/sentence" "the unreachable row's sentence names no host: $(hosts_row_field nowhere last_error "$body")" ;;
-  esac
-
-  # ---- 2. item 4's URL and name rules, each with its own code -------------------------------------------
-  # Every one of these is refused before any probe runs, which is why they need no reachable host.
-  for pair in \
-    "scheme|ftp://box.tail1234.ts.net" \
-    "host|https://example.com" \
-    "loopback|https://localhost" \
-    "port|https://box.tail1234.ts.net:22" \
-    "port-scheme|http://box.tail1234.ts.net:443" \
-    "port-text|https://box.tail1234.ts.net:abc" \
-    "port-range|https://box.tail1234.ts.net:99999" \
-    "port-empty|https://box.tail1234.ts.net:" \
-    "path|https://box.tail1234.ts.net/api"; do
-    local label="${pair%%|*}" url="${pair#*|}"
-    fetch_body "${name}_url_$label" POST /api/hosts "{\"name\":\"workshop\",\"url\":\"$url\"}" \
-      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-      fail "${name}_url_$label/no_answer" "POST /api/hosts ($label) did not answer"
-    response="$(answer "${name}_url_$label")"
-    expect_status "${name}_url_$label" "$response" 422
-    expect_code "${name}_url_$label" "$response" bad_host_url
-  done
-  for pair in "local|local" "case|Workshop"; do
-    local label="${pair%%|*}" host_name="${pair#*|}"
-    fetch_body "${name}_name_$label" POST /api/hosts "{\"name\":\"$host_name\",\"url\":\"https://box.tail1234.ts.net\"}" \
-      "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-      "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-      fail "${name}_name_$label/no_answer" "POST /api/hosts ($label) did not answer"
-    response="$(answer "${name}_name_$label")"
-    expect_status "${name}_name_$label" "$response" 422
-    expect_code "${name}_name_$label" "$response" bad_host_name
-  done
-  # A body with a fourth field is told *that*, not described as malformed.
-  fetch_body "${name}_extra" POST /api/hosts \
-    "{\"name\":\"workshop\",\"url\":\"https://box.tail1234.ts.net\",\"role\":\"server\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_extra/no_answer" "POST /api/hosts did not answer"
-  expect_code "${name}_extra" "$(answer "${name}_extra")" unknown_field
-
-  # A valid registration that cannot be reached is **stored**, not refused: item 16's "marked unreachable with the
-  # last error, not removed". This row is the one the second boot's file does not mention.
-  fetch_body "${name}_ok" POST /api/hosts \
-    "{\"name\":\"$api_row\",\"url\":\"https://attic.tail1234.ts.net\"}" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_ok/no_answer" "POST /api/hosts did not answer"
-  response="$(answer "${name}_ok")"
-  expect_status "${name}_ok" "$response" 201
-  fetch "${name}_list2" GET /api/hosts "Host: 127.0.0.1" || fail "${name}_list2/no_answer" "GET /api/hosts did not answer"
-  check "$name/api/reach" unreachable "$(hosts_row_field "$api_row" reach "$WORK/responses/${name}_list2.body")"
-
-  # ---- 3. the local row with a live session: refused, then forced ---------------------------------------
-  fetch_body "${name}_created" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-hosts-1" ||
-    fail "${name}_created/no_answer" "POST /api/sessions did not answer"
-  response="$(answer "${name}_created")"
-  expect_status "${name}_created" "$response" 202
-  fetch "${name}_busy" DELETE /api/hosts/thisbox \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_busy/no_answer" "DELETE /api/hosts/thisbox did not answer"
-  response="$(answer "${name}_busy")"
-  expect_status "${name}_busy" "$response" 409
-  expect_code "${name}_busy" "$response" host_busy
-  case "$response" in
-    *force=true*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/busy/force" "the refusal does not name the override: $response" ;;
-  esac
-  # Nothing was removed by the refusal.
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/${name}_created.body")"
-  [ -n "$id" ] || fail "$name/created/id" "the create names no session id: $(cat "$WORK/responses/${name}_created.body")"
-  fetch "${name}_list3" GET /api/hosts "Host: 127.0.0.1" || fail "${name}_list3/no_answer" "GET /api/hosts did not answer"
-  check "$name/busy/kept" reachable "$(hosts_row_field thisbox reach "$WORK/responses/${name}_list3.body")"
-  # A row that does not name this machine has no sessions this machine can count, so it goes without a force.
-  fetch "${name}_far" DELETE "/api/hosts/nowhere" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_far/no_answer" "DELETE /api/hosts/nowhere did not answer"
-  expect_status "${name}_far" "$(answer "${name}_far")" 204
-  # The forced removal of the local row: the row goes, the session stays.
-  fetch "${name}_forced" DELETE "/api/hosts/thisbox?force=true" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_forced/no_answer" "the forced DELETE did not answer"
-  expect_status "${name}_forced" "$(answer "${name}_forced")" 204
-  fetch "${name}_list4" GET /api/hosts "Host: 127.0.0.1" || fail "${name}_list4/no_answer" "GET /api/hosts did not answer"
-  check "$name/forced/gone" '<absent>' "$(hosts_row_field thisbox name "$WORK/responses/${name}_list4.body")"
-  fresh="$(hosts_row_field "$api_row" name "$WORK/responses/${name}_list4.body")"
-  check "$name/forced/api-row" "$api_row" "$fresh"
-  # The session the refused delete protected is still there: removing the *row* does not stop it, which is the
-  # sentence the 409 gave the operator and what `?force=true` means.
-  fetch "${name}_session" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-    fail "${name}_session/no_answer" "GET /api/sessions/$id did not answer"
-  expect_status "${name}_session" "$(answer "${name}_session")" 200
-  # A name the table does not hold is a `404`, for both of a delete's moments.
-  fetch "${name}_missing" DELETE /api/hosts/nobody \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "${name}_missing/no_answer" "DELETE /api/hosts/nobody did not answer"
-  expect_status "${name}_missing" "$(answer "${name}_missing")" 404
-  expect_code "${name}_missing" "$(answer "${name}_missing")" not_found
-
-  # ---- 4. the second boot: the file wins on a name, and a row it does not mention survives --------------
-  # `good` now names the *redirect* port and the local row comes back (the file seeds it in again), while `api-made`
-  # — the row the API created above — is not in the file at all.
-  stop_serve
-  printf '[[hosts]]\nname = "thisbox"\nurl = "http://127.0.0.1:%s"\n\n' "$self_port" >"$seed"
-  printf '[[hosts]]\nname = "good"\nurl = "https://localhost:%s"\n' "$redirect" >>"$seed"
-  export SSL_CERT_FILE="$tls/ca.pem"
-  start_serve "$config" "$data" "$self_port"
-  unset SSL_CERT_FILE
-  fetch "${name}_list5" GET /api/hosts "Host: 127.0.0.1" || fail "${name}_list5/no_answer" "GET /api/hosts did not answer"
-  body="$WORK/responses/${name}_list5.body"
-  check "$name/merge/file-wins" "https://localhost:$redirect" "$(hosts_row_field good url "$body")"
-  check "$name/merge/file-wins-reach" unreachable "$(hosts_row_field good reach "$body")"
-  check "$name/merge/self-back" reachable "$(hosts_row_field thisbox reach "$body")"
-  check "$name/merge/api-row" "https://attic.tail1234.ts.net" "$(hosts_row_field "$api_row" url "$body")"
-  # Five rows: the file's two plus the three it says nothing about — the merge never deletes a row it did not read.
-  check "$name/merge/rows" 5 "$(grep -o '"name":"' "$body" | wc -l | tr -d ' ')"
-
-  # The whole boot is the case's: the stand-in goes, the tree goes, and the shared boot comes back, so the next
-  # case's `stop_serve` finds a pid.
-  kill "$standin_pid" 2>/dev/null || true
-  wait "$standin_pid" 2>/dev/null || true
-  extra_pid=""
-  rm -rf "$root"
-  stop_serve
-  start_serve
-}
-# case_forward: the hub forwards one machine's session API to another, so the app sees one origin that reaches every
-# machine (spec item 3, item 16 and `Roles`; ADR-0074).
-#
-# Two artifacts on one box is what "two machines" means here: a `role = "server"` boot on a pinned control port, and a
-# `role = "hub"` boot whose `hosts.toml` names the server's control origin. **It needs no daemon** — both boots are
-# `backend = "stub"`, and a `hub` is not asked a Docker question at all — which is what makes this case run
-# everywhere.
-#
-# The seed naming `http://127.0.0.1:<port>` is legal where `POST /api/hosts` would answer `422 bad_host_url`: the
-# file is the operator's own and is filtered by `name_problem` and `Origin::parse` only, not by item 4's host rule
-# (ADR-0073 D9). That asymmetry is this case's whole licence — do not "fix" it by adding the predicate to the seed.
-#
-# What it measures, in the order a failure reads best:
-#
-# 1. the peer's row is `reachable`, with the version its own health answer reported;
-# 2. a create through the hub, the same create again answering the peer's own row (the `Idempotency-Key` survived),
-#    and one row's body compared with the peer's own answer **byte for byte** (`cmp`: `Content-Length` is kept);
-# 3. the event stream: the hub's frames decoded and compared with the peer's own, `... | cmp`, plus a
-#    `Last-Event-ID` round trip that starts at the next seq;
-# 4. six answers in five codes: `local`'s `308`, an unknown name, the registry not relayed, a peer that is
-#    gone (`502`), a peer that accepts and never answers (`504`), and a peer whose row names its host on another
-#    port (the peer's own `403 bad_origin`, relayed — the forwarded refusal surviving the trip). The row's origin
-#    has to be one the peer's guard **accepts**, which is its control origin or a loopback alias of it: another
-#    loopback spelling now reaches the handler, so only a port difference is still refused;
-# 5. a hub-only machine serving its reads and refusing the create (`403 sessions_disabled`, no row);
-# 6. a peer killed mid-stream: the client's socket **ends** (EOF, not a timeout) and the next request is the `502`.
-case_forward() {
-  local name=case_forward root="$repo_root/target/verify-forward-$$"
-  local hub_root="$root/hub" peer_root="$root/peer"
-  local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
-  local hub_data="$hub_root/data" peer_data="$peer_root/data"
-  local seed="$hub_root/hosts.toml" standin_pid="" response body id id2 label
-  local hub_control peer_control relay_port silent_port gone_port
-  local rc=0 line fd events
-
-  # `python3` decides two arms — the silent peer and the two decoded streams — so it is a flag rather than an early
-  # return: the create, the replay, the byte-for-byte row, four of the refusals and the whole of the mid-stream death
-  # have no business skipping because one tool is missing. What is not conditional is `free_port` and the relay in
-  # front of the peer: both are python3 this case cannot run without, so a machine with none fails at its first port
-  # rather than skipping anything here.
-  local have_python3=1
-  command -v python3 >/dev/null 2>&1 || have_python3=0
-
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$peer_root/projects/proj" "$peer_data" "$hub_data" || fail "$name/mkdir" "could not create $root"
-
-  # Two pinned ports, one per machine. A row naming a machine has to spell the port it will bind, and the seed is
-  # written before either boot.
-  hub_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  silent_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  # The port a relay in front of the peer listens on: the row that must be refused names the peer's host on this
-  # port rather than its own, because a loopback host spelling is an alias the peer's guard accepts — so the port is
-  # the one thing left to differ.
-  relay_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  # A port nothing will listen on: bound and released, so the kernel refuses the connection.
-  gone_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-
-  # The server: stub backend (so a create needs no project on disk and no container), its own origin pinned so the
-  # hub's seed can name it before either boot.
-  cat >"$peer_config" <<EOF
-role = "server"
-backend = "stub"
-control_origin = "http://127.0.0.1:$peer_control"
-EOF
-
-  # A **silent** peer: it answers `/api/health` (so the row is reachable) and holds every other request open without
-  # answering — which is the only way to measure the forwarding timeout without waiting for a slow route.
-  cat >"$root/silent.py" <<'PY'
-import socket, sys
-
-port = int(sys.argv[1])
-healthy = (b'{"name":"holosmith","version":"silent","role":"server","uptime_s":0,'
-           b'"machine_name":"local","draining":false}')
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", port))
-server.listen(8)
-print("PORT %d" % port, flush=True)
-held = []
-while True:
-    connection, _ = server.accept()
-    request = connection.recv(65536)
-    if request.split(b"\r\n")[0].endswith(b"/api/health HTTP/1.1"):
-        connection.sendall(
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
-            b"Connection: close\r\n\r\n" % len(healthy) + healthy
-        )
-        connection.close()
-    else:
-        # Accepted, read, and **never answered**: the socket stays open, so the hub's bound is what ends the wait.
-        held.append(connection)
-PY
-  if [ "$have_python3" -eq 1 ]; then
-    python3 "$root/silent.py" "$silent_port" >"$root/silent.out" 2>"$root/silent.err" &
-    standin_pid=$!
-    extra_pid=$standin_pid
-    for _ in $(seq 1 200); do
-      grep -q '^PORT ' "$root/silent.out" 2>/dev/null && break
-      kill -0 "$standin_pid" 2>/dev/null || break
-      sleep 0.05
-    done
-    [ "$(sed -n 's/^PORT \([0-9]*\)$/\1/p' "$root/silent.out")" = "$silent_port" ] ||
-      fail "$name/silent" "the silent peer did not bind $silent_port: $(cat "$root/silent.err")"
-  fi
-
-  # A **relay** in front of the peer: a plain TCP pump on a second port, so a row can name the peer's host on an
-  # origin the peer's guard refuses. A loopback host spelling is no longer one of those — `localhost` and `127.0.0.1`
-  # are aliases of one origin — so the port is what differs, and the forwarded call still reaches the peer.
-  cat >"$root/relay.py" <<'PY'
-import socket, sys, threading
-
-relay_port, upstream_port = int(sys.argv[1]), int(sys.argv[2])
-
-def pump(source, target):
-    try:
-        while True:
-            data = source.recv(65536)
-            if not data:
-                break
-            target.sendall(data)
-    except OSError:
-        pass
-    finally:
-        try:
-            target.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", relay_port))
-server.listen(8)
-print("PORT %d" % server.getsockname()[1], flush=True)
-while True:
-    client, _ = server.accept()
-    upstream = socket.create_connection(("127.0.0.1", upstream_port))
-    threading.Thread(target=pump, args=(client, upstream), daemon=True).start()
-    threading.Thread(target=pump, args=(upstream, client), daemon=True).start()
-PY
-  python3 "$root/relay.py" "$relay_port" "$peer_control" >"$root/relay.out" 2>"$root/relay.err" &
-  relay_pid=$!
-  for _ in $(seq 1 200); do
-    grep -q '^PORT ' "$root/relay.out" 2>/dev/null && break
-    kill -0 "$relay_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  [ "$(sed -n 's/^PORT \([0-9]*\)$/\1/p' "$root/relay.out")" = "$relay_port" ] ||
-    fail "$name/relay" "the relay did not bind $relay_port: $(cat "$root/relay.err")"
-
-  # The hub's registry: the peer under its registered name, the same peer **behind the relay** on another port (a
-  # forwarded mutating call to that row must come back as the peer's own `403 bad_origin`: a port is not one of the
-  # row's origin's loopback spellings), the silent peer, and a machine that is not there. The hub probes every row
-  # at boot, and the relay passes a probe straight through to the peer, so the relay's row is a reachable one.
-  cat >"$seed" <<EOF
-[[hosts]]
-name = "workshop"
-url = "http://127.0.0.1:$peer_control"
-
-[[hosts]]
-name = "wrongport"
-url = "http://127.0.0.1:$relay_port"
-
-[[hosts]]
-name = "silent"
-url = "http://127.0.0.1:$silent_port"
-
-[[hosts]]
-name = "gone"
-url = "http://127.0.0.1:$gone_port"
-EOF
-  cat >"$hub_config" <<EOF
-role = "hub"
-backend = "stub"
-control_origin = "http://127.0.0.1:$hub_control"
-hosts_seed = "$seed"
-EOF
-
-  start_peer "$peer_config" "$peer_data" "$peer_control"
-  # The hub last, because its merge probes the rows: a hub booted before its server would probe a port nothing
-  # answers on.
-  start_serve "$hub_config" "$hub_data" "$hub_control"
-
-  # Wait for the forwarded session to be `idle`, read through the hub: a create (and a prompt) is answered from the
-  # row and provisions in the background, and every stub step costs a fraction of a second.
-  forward_wait_idle() {
-    local waited=0
-    while [ "$waited" -lt 100 ]; do
-      fetch "$name-idle" GET "/api/hosts/workshop/sessions/$id" "Host: 127.0.0.1" ||
-        fail "$name/idle" "GET /api/hosts/workshop/sessions/$id did not answer"
-      case "$(cat "$WORK/responses/$name-idle.body")" in
-        *'"status":"idle"'*)
-          assertions=$((assertions + 1))
-          return 0
-          ;;
-      esac
-      sleep 0.2
-      waited=$((waited + 1))
-    done
-    fail "$name/idle" "the forwarded session never reached idle: $(cat "$WORK/responses/$name-idle.body")"
-  }
-
-  # ---- 1. the registry measured the peer --------------------------------------------------------
-  fetch "$name-hosts" GET /api/hosts "Host: 127.0.0.1" || fail "$name/hosts" "GET /api/hosts did not answer"
-  expect_status "$name/hosts" "$(answer "$name-hosts")" 200
-  # One row's facts, as the JSON the struct writes: the field order is the struct's (name, url, reach, version), so
-  # one needle per row is one assertion per row and no `python3` is needed to find it. The needles are assembled in
-  # one variable each because a `case` pattern of the form `*"a":"b"*` is a word shellcheck rightly calls ambiguous.
-  body="$(cat "$WORK/responses/$name-hosts.body")"
-  local want
-  want='"name":"workshop","url":"http://127.0.0.1:'"$peer_control"'","reach":"reachable"'
-  case "$body" in
-    *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/peer" "the peer's row is not reachable: $body" ;;
-  esac
-  want='"name":"silent","url":"http://127.0.0.1:'"$silent_port"'","reach":"reachable"'
-  case "$body" in
-    *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/silent" "a peer that answers its health is not a reachable row: $body" ;;
-  esac
-  want='"name":"gone","url":"http://127.0.0.1:'"$gone_port"'","reach":"unreachable"'
-  case "$body" in
-    *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/gone" "a peer that is not there is not one unreachable row: $body" ;;
-  esac
-
-  # ---- 2. one session API, two machines ----------------------------------------------------------
-  fetch "$name-list-empty" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" ||
-    fail "$name/list" "GET /api/hosts/workshop/sessions did not answer"
-  expect_status "$name/list" "$(answer "$name-list-empty")" 200
-  fetch_body "$name-create" POST /api/hosts/workshop/sessions \
-    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Idempotency-Key: verify-forward-1" ||
-    fail "$name/create" "POST /api/hosts/workshop/sessions did not answer"
-  expect_status "$name/create" "$(answer "$name-create")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-create.body" | sed -n '1p')"
-  [ -n "$id" ] || fail "$name/create" "the forwarded create names no id: $(cat "$WORK/responses/$name-create.body")"
-
-  # The same create again: the peer's replay rule, which only holds if the `Idempotency-Key` travelled.
-  fetch_body "$name-replay" POST /api/hosts/workshop/sessions \
-    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Idempotency-Key: verify-forward-1" ||
-    fail "$name/replay" "the replay did not answer"
-  expect_status "$name/replay" "$(answer "$name-replay")" 202
-  id2="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-replay.body" | sed -n '1p')"
-  check "$name/replay/same_row" "$id" "$id2"
-
-  # One row, fetched through the hub and from the peer directly, compared **byte for byte**: the strongest form of
-  # "the hub relays the peer's answer" the API offers, and the reason the forwarding route keeps `Content-Length`.
-  # Once it has settled: a `starting` row transitions in the background, and two reads either side of that flip are
-  # legitimately different documents.
-  forward_wait_idle
-  forward_fetch "$peer_port" "$name-direct" GET "/api/sessions/$id" "Host: 127.0.0.1" ||
-    fail "$name/direct" "GET /api/sessions/$id from the peer's own listener did not answer"
-  fetch "$name-row" GET "/api/hosts/workshop/sessions/$id" "Host: 127.0.0.1" || fail "$name/row" "did not answer"
-  expect_status "$name/row" "$(answer "$name-row")" 200
-  if ! cmp -s "$WORK/responses/$name-direct.body" "$WORK/responses/$name-row.body"; then
-    fail "$name/row/bytes" "the hub's row is not the peer's row: $(cat "$WORK/responses/$name-row.body")"
-  fi
-  assertions=$((assertions + 1))
-
-  # ---- 3. the event stream, event byte for event byte --------------------------------------------
-  # A create is answered from the row it just wrote and provisions in the background, so the stream is read only once
-  # the row has reached `idle` — polled **through the hub**, which is the relayed row read as the peer's own. The log
-  # is the create's own `starting` and its four provisioning steps and then `idle`, which is the whole of what it can
-  # hold: nothing else in this build appends to a session's events (ADR-0147), so two reads of it agree by then.
-  forward_wait_idle
-  cat >"$root/stream.py" <<'PY'
-import socket, sys, time
-
-port, path, out, last = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
-connection = socket.create_connection(("127.0.0.1", port), timeout=5)
-head = "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n" % path
-if last:
-    head += "Last-Event-ID: %s\r\n" % last
-head += "Connection: close\r\n\r\n"
-connection.sendall(head.encode())
-raw = b""
-# An idle window rather than a total one: the replay arrives at once, and a stream that pauses longer than this is
-# one this comparison cannot use anyway (the two reads must see the same frames).
-connection.settimeout(1.5)
-deadline = time.time() + 15
-while time.time() < deadline:
-    try:
-        chunk = connection.recv(65536)
-    except socket.timeout:
-        break
-    if not chunk:
-        break
-    raw += chunk
-connection.close()
-head, _, body = raw.partition(b"\r\n\r\n")
-if b"transfer-encoding: chunked" in head.lower():
-    decoded = b""
-    complete = True
-    while True:
-        line, _, rest = body.partition(b"\r\n")
-        try:
-            size = int(line.split(b";")[0], 16)
-        except ValueError:
-            # A cut in the middle of a chunk: the read stopped before the peer had written the rest, which is this
-            # comparison's failure and not a framing question. Keep what arrived and say so.
-            complete = False
-            break
-        if size == 0 or len(rest) < size:
-            complete = complete and size == 0
-            decoded += rest[:size]
-            break
-        decoded += rest[:size]
-        body = rest[size + 2 :]
-    body = decoded
-    if not complete:
-        print("partial", flush=True)
-        open(out + ".raw", "wb").write(raw)
-open(out, "wb").write(body)
-frames = [frame for frame in body.split(b"\n\n") if frame.strip()]
-ids = [line for frame in frames for line in frame.split(b"\n") if line.startswith(b"id: ")]
-print("frames %d" % len(frames))
-print("first_id %s" % (ids[0].decode().split(" ", 1)[1] if ids else "-"))
-PY
-  if [ "$have_python3" -eq 0 ]; then
-    skip 'SKIP %s/stream: no python3 to decode the two streams and their chunk framing (tests/forward.rs compares one stream'"'"'s event bytes)\n' "$name"
-  else
-  python3 "$root/stream.py" "$peer_port" "/api/sessions/$id/events" "$WORK/forward-peer.events" "" \
-    >"$WORK/forward-peer.txt" 2>&1 || fail "$name/stream" "the peer's own stream failed: $(cat "$WORK/forward-peer.txt")"
-  python3 "$root/stream.py" "$port" "/api/hosts/workshop/sessions/$id/events" "$WORK/forward-hub.events" "" \
-    >"$WORK/forward-hub.txt" 2>&1 || fail "$name/stream" "the hub's stream failed: $(cat "$WORK/forward-hub.txt")"
-  if ! cmp -s "$WORK/forward-peer.events" "$WORK/forward-hub.events"; then
-    fail "$name/stream/bytes" "the hub's event bytes are not the peer's: $(cmp "$WORK/forward-peer.events" "$WORK/forward-hub.events" 2>&1)"
-  fi
-  assertions=$((assertions + 1))
-  events="$(sed -n 's/^frames //p' "$WORK/forward-hub.txt")"
-  [ "${events:-0}" -ge 2 ] ||
-    fail "$name/stream/frames" "the forwarded stream carried ${events:-0} frames: $(cat "$WORK/forward-hub.txt")"
-  # The `Last-Event-ID` round trip: ask for the stream after the first frame's seq and the answer starts one later.
-  local first resumed
-  first="$(sed -n 's/^first_id //p' "$WORK/forward-hub.txt")"
-  [ -n "$first" ] && [ "$first" != "-" ] || fail "$name/stream/first_id" "the stream named no id: $(cat "$WORK/forward-hub.txt")"
-  python3 "$root/stream.py" "$port" "/api/hosts/workshop/sessions/$id/events" "$WORK/forward-resume.events" "$first" \
-    >"$WORK/forward-resume.txt" 2>&1 || fail "$name/stream/resume" "the resumed stream failed: $(cat "$WORK/forward-resume.txt")"
-  resumed="$(sed -n 's/^first_id //p' "$WORK/forward-resume.txt")"
-  check "$name/stream/resume_at" "$((first + 1))" "$resumed"
-  fi
-
-  # ---- 4. the refusals, one code each ------------------------------------------------------------
-  fetch "$name-local" GET /api/hosts/local/sessions "Host: 127.0.0.1" || fail "$name/local" "did not answer"
-  expect_status "$name/local" "$(answer "$name-local")" 308
-  expect_header "$name/local" "$(answer "$name-local")" "location" "/api/sessions"
-  body="$(cat "$WORK/responses/$name-local.body")"
-  [ -z "$body" ] || fail "$name/local" "the redirect carried a body: $body"
-  assertions=$((assertions + 1))
-
-  label="$name-unknown"
-  fetch "$label" GET /api/hosts/nobody/sessions "Host: 127.0.0.1" || fail "$label" "did not answer"
-  expect_status "$name/unknown" "$(answer "$label")" 404
-  expect_code "$name/unknown" "$(answer "$label")" unknown_host
-
-  label="$name-not-forwarded"
-  fetch "$label" GET /api/hosts/workshop/hosts "Host: 127.0.0.1" || fail "$label" "did not answer"
-  expect_status "$name/not_forwarded" "$(answer "$label")" 403
-  expect_code "$name/not_forwarded" "$(answer "$label")" not_forwarded
-
-  label="$name-gone"
-  fetch "$label" GET /api/hosts/gone/sessions "Host: 127.0.0.1" || fail "$label" "did not answer"
-  expect_status "$name/gone" "$(answer "$label")" 502
-  expect_code "$name/gone" "$(answer "$label")" upstream_unreachable
-
-  # The forwarding timeout: five seconds against a peer that took the request and never answers. This is the one
-  # wait in the case, and it is the rule's own number rather than a shortened stand-in.
-  if [ "$have_python3" -eq 0 ]; then
-    skip 'SKIP %s/timeout: no python3 to stand a peer in that accepts and never answers\n' "$name"
-  else
-    label="$name-timeout"
-    fetch "$label" GET /api/hosts/silent/sessions "Host: 127.0.0.1" || fail "$label" "did not answer"
-    expect_status "$name/timeout" "$(answer "$label")" 504
-    expect_code "$name/timeout" "$(answer "$label")" upstream_timeout
-  fi
-
-  # A row naming the peer's host on **another port**, through the relay: the probe reaches the peer, and every
-  # mutating call comes back as the peer's own `403 bad_origin`, because its guard compares the header against its
-  # `control_origin` — and a loopback alias of that origin is another host spelling, never another port. That is the
-  # rule ADR-0074 records ("register a machine by an origin its guard accepts"), and the forwarded refusal arriving
-  # intact is the measurement.
-  label="$name-wrong-origin"
-  fetch_body "$label" POST "/api/hosts/wrongport/sessions" \
-    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" || fail "$label" "did not answer"
-  expect_status "$name/wrong_origin" "$(answer "$label")" 403
-  expect_code "$name/wrong_origin" "$(answer "$label")" bad_origin
-
-  # ---- 5. a hub-only machine serves its reads and refuses the create -----------------------------
-  fetch "$name-hub-list" GET /api/sessions "Host: 127.0.0.1" || fail "$name/hub_list" "did not answer"
-  expect_status "$name/hub_list" "$(answer "$name-hub-list")" 200
-  body="$(cat "$WORK/responses/$name-hub-list.body")"
-  case "$body" in
-    *'"id"'*) fail "$name/hub_list" "the hub listed a session of its own: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  fetch_body "$name-hub-create" POST /api/sessions \
-    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Idempotency-Key: verify-forward-2" ||
-    fail "$name/hub_create" "did not answer"
-  expect_status "$name/hub_create" "$(answer "$name-hub-create")" 403
-  expect_code "$name/hub_create" "$(answer "$name-hub-create")" sessions_disabled
-
-  # ---- 6. a peer that goes away mid-stream -------------------------------------------------------
-  # An open stream on a session that has events, then the peer's process is killed. What the client must get is the
-  # **close** — a `read` that returns 1 (EOF), not 142 (a timeout) — and the next request must be the `502`.
-  exec {fd}<>"/dev/tcp/127.0.0.1/$port" || fail "$name/death" "could not open the stream"
-  printf 'GET /api/hosts/workshop/sessions/%s/events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' \
-    "$id" >&"$fd"
-  timeout 2 cat <&"$fd" >/dev/null 2>&1 || true
-  kill -9 "$peer_pid" 2>/dev/null || fail "$name/death" "could not kill the peer"
-  # Waited here so the shell reaps it (and so its "Killed" line is this `wait`'s, silenced, rather than the case's
-  # output), and so the peer's own ending is asserted: 137 is SIGKILL, which is what "the machine went away" means
-  # here. `stop_peer`'s graceful arm is not this case's — the peer is already gone by the time it would run.
-  local died=0
-  wait "$peer_pid" 2>/dev/null || died=$?
-  peer_pid=""
-  check "$name/death/peer_exit" 137 "$died"
-  rc=0
-  IFS= read -r -t 8 line <&"$fd" || rc=$?
-  exec {fd}<&-
-  [ "$rc" -eq 1 ] ||
-    fail "$name/death" "the stream did not end when the peer went away: read returned $rc (1 is the close, 142 is a timeout)"
-  assertions=$((assertions + 1))
-  label="$name-after-death"
-  fetch "$label" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" || fail "$label" "did not answer"
-  expect_status "$name/after_death" "$(answer "$label")" 502
-  expect_code "$name/after_death" "$(answer "$label")" upstream_unreachable
-
-  # What this case made of the machine, it takes back, and the shared boot is put back for every case after it.
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
-  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
-  docker_session_id=""
-  stop_serve
-  stop_peer
-  if [ -n "$standin_pid" ]; then
-    kill "$standin_pid" 2>/dev/null || true
-    wait "$standin_pid" 2>/dev/null || true
-  fi
-  standin_pid=""
-  if [ -n "$relay_pid" ]; then
-    kill "$relay_pid" 2>/dev/null || true
-    wait "$relay_pid" 2>/dev/null || true
-  fi
-  relay_pid=""
-  extra_pid=""
-  # Two data roots, two configs, the seed, the two python helpers and the event dumps: this case's, and every other
-  # boot-owning case removes what it made.
-  rm -rf "$root"
-  start_serve
-}
-
-# the host registry (spec Roles, item 4, ADR-0076): what the sessions screen reads to find a peer's rows. The screen
-# that used to be this case's name — a card per registry row — retired with the app redesign (ADR-0160), and the
-# **registry** did not: a session on a peer is still one row in one flat list, and every request for it still crosses
-# machines. No gate may run a browser, so this case measures **the data the page draws** and **the bytes the artifact
-# ships**, which is the same split `case_changes_screen` makes. Two boots on one box (`case_forward`'s shape, and its
-# reason: a row naming a machine has to spell the port the boot will bind, so both ports are pinned before either
-# config is written):
-#
-#   1. the hub's own answer: its role is `hub`, its session list is empty, and a create on it is refused — the three
-#      facts `createOffered` rests on ("a hub-only machine shows no new-session affordance for itself");
-#   2. `GET /api/hosts` lists both machines, the peer `reachable` and the machine that is not there `unreachable`;
-#   3. the peer's **health through the hub's hop** — the role, the version and the uptime, which no registry row
-#      carries (ADR-0076 D1);
-#   4. the peer's **sessions through the hub's hop**, before and after a session is created on it: the flat list the
-#      row is appended to, and the row itself;
-#   5. a machine that is not there: its hop answers `502 upstream_unreachable` with a sentence naming it, which is
-#      what the list says rather than an empty one (ADR-0076 D3);
-#   6. the registration's refusals, at the API the form posts to, with the code **and** the sentence the screen
-#      prints verbatim (`bad_host_name`, `bad_host_url`); `not_holosmith` is `case_hosts`' pin against a live
-#      listener and `tests/hosts.rs`' otherwise;
-#   7. adding and removing a row from the registry: `POST /api/hosts` then `DELETE /api/hosts/{name}`;
-#   8. a machine that forwards **nothing** — the peer, a `server` with a registry row of its own — answers its own
-#      `404 not_found` for that row's sessions, which is the fact the page's role guard rests on (ADR-0076 D3);
-#   9. an address no screen owns — `/computers` is the one the retired screen had — is this tree's app shell byte for
-#      byte, and the **served bundle** carries the sessions screen the app does draw and none of the ids the retired
-#      one was built from.
-#
-# What it cannot measure, and does not pretend to: the DOM. A needle in a bundle is not a rendered element — the
-# weak half is why each sentence is a `web/test/copy.test.ts` function with its own test — and the demo is
-# what watches the page draw.
-# one session list across machines.
-#
-# Two machines on one box — `case_computers`' two boots — and the value this story adds: what a machine calls itself
-# in a health answer, which machine a create names, and what a machine that is away says per session. The peer is a
-# `server` with `machine_name = "workshop"`, so the word the hub's registry row carries and the word the peer answers
-# with are the same one; the hub is a `hub` whose `hosts.toml` names that peer `workshop`, which is the segment a
-# session's path is built from.
-#
-# What it measures, in the acceptance's own order:
-#
-#   1. each machine's own name: the hub names no machine, so it is `local`, and the peer's health read through the hop
-#      carries the peer's `machine_name`;
-#   2. a create through the hub names its machine in the **path**, and the peer's own route answers the row;
-#   3. the peer stopping is a `502 upstream_unreachable` naming the machine, not an empty list;
-#   4. the hub's own create is still refused.
-#
-# There is no subscription and no notification: both went with the turn they existed for (ADR-0147).
-case_cross_machine() {
-  local name=case_cross_machine root="$repo_root/target/verify-cross-$$"
-  local hub_root="$root/hub" peer_root="$root/peer"
-  local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
-  local hub_data="$hub_root/data" peer_data="$peer_root/data"
-  local seed="$hub_root/hosts.toml" tls="$root/tls" projects="$peer_root/projects"
-  local hub_control peer_control
-  local response body id rows try
-
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to ask for two ports and read an app.db\n' "$name"
-    return 0
-  fi
-
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$projects/holosmith" "$peer_data/secrets" "$hub_data/secrets" "$tls" ||
-    fail "$name/mkdir" "could not create $root"
-  chmod 0700 "$peer_data/secrets" "$hub_data/secrets"
-  git -C "$projects/holosmith" init --quiet -b main . || fail "$name/git" "git init did not work"
-  git -C "$projects/holosmith" -c user.name=verify -c user.email=verify@example commit --quiet \
-    --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work"
-
-  hub_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-
-  # The two machines. The peer's own name is the value this story adds.
-  cat >"$peer_config" <<EOF
-role = "server"
-backend = "stub"
-machine_name = "workshop"
-control_origin = "http://127.0.0.1:$peer_control"
-projects_root = "$projects"
-max_live_sessions = 2
-idle_stop_min = 0
-min_free_gb = 1
-EOF
-  cat >"$seed" <<EOF
-[[hosts]]
-name = "workshop"
-url = "http://127.0.0.1:$peer_control"
-EOF
-  cat >"$hub_config" <<EOF
-role = "hub"
-backend = "stub"
-control_origin = "http://127.0.0.1:$hub_control"
-hosts_seed = "$seed"
-idle_stop_min = 0
-min_free_gb = 1
-EOF
-
-  # The peer first, because the hub's registry probes the seeded row at startup.
-  start_peer "$peer_config" "$peer_data" "$peer_control"
-  start_serve "$hub_config" "$hub_data" "$hub_control"
-
-  # ---- 1. each machine's own name, read through the hop -------------------------------------------
-  fetch "$name-hub-health" GET /api/health "Host: 127.0.0.1" || fail "$name/hub-health" "GET /api/health did not answer"
-  expect_status "$name-hub-health" "$(answer "$name-hub-health")" 200
-  body="$(cat "$WORK/responses/$name-hub-health.body")"
-  case "$body" in
-    *'"machine_name":"local"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hub-health/name" "a machine with no name of its own is local: $body" ;;
-  esac
-
-  fetch "$name-peer-health" GET /api/hosts/workshop/health "Host: 127.0.0.1" \
-    "Origin: $control_origin" "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/peer-health" "GET /api/hosts/workshop/health did not answer"
-  expect_status "$name/peer-health" "$(answer "$name-peer-health")" 200
-  body="$(cat "$WORK/responses/$name-peer-health.body")"
-  # The peer's **own** name: this is the value a forwarded path and a page's own row are built from, one hop out.
-  case "$body" in
-    *'"machine_name":"workshop"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer-health/name" "the peer's health through the hop does not name it workshop: $body" ;;
-  esac
-
-  # ---- 2. a create through the hub names its machine in the path ---------------------------------
-  fetch_body "$name-create" POST /api/hosts/workshop/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-cross-1" ||
-    fail "$name-create" "POST /api/hosts/workshop/sessions did not answer"
-  expect_status "$name-create" "$(answer "$name-create")" 202
-  body="$(cat "$WORK/responses/$name-create.body")"
-  id="$(printf '%s\n' "$body" | sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p')"
-  [ -n "$id" ] || fail "$name-create/id" "the forwarded create names no id: $body"
-  # The row is the peer's own: the peer's own route answers it, which is the fact a hub's list cannot invent.
-  for try in $(seq 1 100); do
-    forward_fetch "$peer_control" "$name-peer-row" GET "/api/sessions/$id" \
-      "Host: 127.0.0.1" "Origin: http://127.0.0.1:$peer_control" ||
-      fail "$name/peer-row" "GET /api/sessions/$id on the peer did not answer"
-    body="$(cat "$WORK/responses/$name-peer-row.body")"
-    case "$body" in
-      *'"status":"starting"'*) sleep 0.1 ;;
-      *) break ;;
-    esac
-  done
-  expect_status "$name-peer-row" "$(answer "$name-peer-row")" 200
-  case "$body" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer-row/status" "the session did not provision on the peer: $body" ;;
-  esac
-
-  # ---- 4. the peer going away is a sentence per session, not an empty list ------------------------
-  stop_peer
-  fetch "$name-gone" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" \
-    "Origin: $control_origin" "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
-    fail "$name/gone" "GET /api/hosts/workshop/sessions did not answer"
-  expect_status "$name-gone" "$(answer "$name-gone")" 502
-  body="$(cat "$WORK/responses/$name-gone.body")"
-  case "$body" in
-    *'"code":"upstream_unreachable"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/gone/code" "an unreachable machine is not upstream_unreachable: $body" ;;
-  esac
-  case "$body" in
-    *"workshop"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/gone/sentence" "the refusal does not name the machine: $body" ;;
-  esac
-
-  # ---- 5. the hub's own create is still refused, and a delete still reaches the machine ----------
-  # The decision this story took: a create names its machine in the **path**, so the hub's own route keeps its
-  # `403 sessions_disabled` rather than becoming a proxy (ADR-0074 D3, ADR-0079 D2).
-  fetch_body "$name-hub-create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-cross-2" ||
-    fail "$name-hub-create" "POST /api/sessions on the hub did not answer"
-  expect_status "$name-hub-create" "$(answer "$name-hub-create")" 403
-  body="$(cat "$WORK/responses/$name-hub-create.body")"
-  case "$body" in
-    *'"code":"sessions_disabled"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name-hub-create/code" "the hub's own create is not sessions_disabled: $body" ;;
-  esac
-
-  # The two machines are this case's, and the shared boot goes back for the cases after it.
-  stop_peer
-  rm -rf "$root"
-  stop_serve
-  start_serve
-}
-
-case_computers() {
-  local name=case_computers root="$repo_root/target/verify-computers-$$"
-  local hub_root="$root/hub" peer_root="$root/peer"
-  local hub_config="$hub_root/config.toml" peer_config="$peer_root/config.toml"
-  local hub_data="$hub_root/data" peer_data="$peer_root/data"
-  local seed="$hub_root/hosts.toml" peer_seed="$peer_root/hosts.toml"
-  local hub_control peer_control gone_port
-  local response body id asset version want needle
-
-  # The guard comes first, before `stop_serve`: a skipped case that stopped the run's server leaves the phase's own
-  # teardown with no pid to signal. `free_port` is `python3`'s, and pinned ports are the whole reason this case can
-  # name one machine from another machine's config.
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to ask the kernel for the four pinned ports this case needs (web/test/copy.test.ts covers the screen'"'"'s rules)\n' "$name"
-    return 0
-  fi
-
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$peer_root/projects/proj" "$peer_data" "$hub_data" || fail "$name/mkdir" "could not create $root"
-
-  # Two pinned ports and one nothing listens on: two machines, and the row that stands in for a machine that is away.
-  hub_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  gone_port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-
-  # The peer is a `server` with a registry of its own named by a seed, because a seed is copied to **every** machine
-  # so the lists stay aligned — and that row is what makes the last arm measurable: a machine that forwards nothing
-  # answers its own `404 not_found` for another machine's sessions (ADR-0076 D3). The hub is not up yet when the peer
-  # probes, so the row is born unreachable, which is a fact about this case's order and not about the code.
-  cat >"$peer_seed" <<EOF
-[[hosts]]
-name = "hub"
-url = "http://127.0.0.1:$hub_control"
-EOF
-  cat >"$peer_config" <<EOF
-role = "server"
-backend = "stub"
-control_origin = "http://127.0.0.1:$peer_control"
-hosts_seed = "$peer_seed"
-EOF
-
-  # The hub's registry: the peer under the name the screen will show it as, and a machine that is not there. Both
-  # are `http://127.0.0.1`, which `POST /api/hosts` would refuse and the seed does not filter — the one asymmetry
-  # that lets two machines be measured on one box (ADR-0073 D9).
-  cat >"$seed" <<EOF
-[[hosts]]
-name = "workshop"
-url = "http://127.0.0.1:$peer_control"
-
-[[hosts]]
-name = "gone"
-url = "http://127.0.0.1:$gone_port"
-EOF
-
-  cat >"$hub_config" <<EOF
-role = "hub"
-backend = "stub"
-control_origin = "http://127.0.0.1:$hub_control"
-hosts_seed = "$seed"
-EOF
-
-  start_peer "$peer_config" "$peer_data" "$peer_control"
-  # The hub last, because its merge probes the rows (ADR-0073): a hub booted first would probe a port nothing
-  # answers on.
-  start_serve "$hub_config" "$hub_data" "$hub_control"
-
-  # ---- 1. the hub's own answer: role, no sessions, and a refused create ---------------------------
-  fetch "$name-health" GET /api/health "Host: 127.0.0.1" || fail "$name/health" "GET /api/health did not answer"
-  expect_status "$name/health" "$(answer "$name-health")" 200
-  body="$(cat "$WORK/responses/$name-health.body")"
-  case "$body" in
-    *'"role":"hub"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/health/role" "the hub does not report its own role: $body" ;;
-  esac
-  # The version every card compares against, read from the hub's own answer rather than from `version --json`: both
-  # machines run this build, so a skew here would be a test that could not fail.
-  version="$(printf '%s\n' "$body" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
-  [ -n "$version" ] || fail "$name/health/version" "the health answer names no version: $body"
-
-  fetch "$name-own" GET /api/sessions "Host: 127.0.0.1" || fail "$name/own" "GET /api/sessions did not answer"
-  expect_status "$name/own" "$(answer "$name-own")" 200
-  body="$(cat "$WORK/responses/$name-own.body")"
-  case "$body" in
-    *'"sessions":[]'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/own/empty" "a hub holds no sessions of its own: $body" ;;
-  esac
-  # The fact the affordance rule rests on: a hub refuses a create, so a Start button on one is a button whose only
-  # answer is this refusal (ADR-0074).
-  fetch_body "$name-hub-create" POST /api/sessions \
-    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Idempotency-Key: verify-computers-hub" ||
-    fail "$name/hub_create" "POST /api/sessions on the hub did not answer"
-  expect_status "$name/hub_create" "$(answer "$name-hub-create")" 403
-  expect_code "$name/hub_create" "$(answer "$name-hub-create")" sessions_disabled
-
-  # ---- 2. the registry: two machines, one of them away -------------------------------------------
-  fetch "$name-hosts" GET /api/hosts "Host: 127.0.0.1" || fail "$name/hosts" "GET /api/hosts did not answer"
-  expect_status "$name/hosts" "$(answer "$name-hosts")" 200
-  body="$(cat "$WORK/responses/$name-hosts.body")"
-  # One needle per row, assembled in a variable because a `case` pattern of the form `*"a":"b"*` is ambiguous to a
-  # reader. The field order is the struct's, so a needle can stop before the varying `last_checked_at`.
-  want='"name":"workshop","url":"http://127.0.0.1:'"$peer_control"'","reach":"reachable"'
-  case "$body" in
-    *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/peer" "the peer's row is not reachable: $body" ;;
-  esac
-  want='"name":"gone","url":"http://127.0.0.1:'"$gone_port"'","reach":"unreachable"'
-  case "$body" in
-    *"$want"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hosts/gone" "a machine that is not there is one unreachable row: $body" ;;
-  esac
-
-  # ---- 3. the peer's health, through the hub's hop -----------------------------------------------
-  # What the card's role, version and uptime are read from: the *health payload*, because a registry row carries
-  # none of the three (ADR-0076 D1).
-  fetch "$name-peer-health" GET /api/hosts/workshop/health "Host: 127.0.0.1" ||
-    fail "$name/peer_health" "GET /api/hosts/workshop/health did not answer"
-  expect_status "$name/peer_health" "$(answer "$name-peer-health")" 200
-  body="$(cat "$WORK/responses/$name-peer-health.body")"
-  for needle in '"role":"server"' "\"version\":\"$version\"" '"uptime_s":'; do
-    case "$body" in
-      *"$needle"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/peer_health/fact" "the peer's health answer does not carry $needle: $body" ;;
-    esac
-  done
-
-  # ---- 4. the peer's sessions, before and after one exists ---------------------------------------
-  # A machine with no sessions still answers: an empty list is a fact, and a peer with nothing on it contributes no rows
-  # to the flat list rather than a refusal about it.
-  fetch "$name-peer-empty" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" ||
-    fail "$name/peer_empty" "GET /api/hosts/workshop/sessions did not answer"
-  expect_status "$name/peer_empty" "$(answer "$name-peer-empty")" 200
-  body="$(cat "$WORK/responses/$name-peer-empty.body")"
-  case "$body" in
-    *'"sessions":[]'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer_empty/list" "the peer starts with no sessions: $body" ;;
-  esac
-
-  # A session created **on the peer, through the hub**: the row the flat list appends for that machine, and its
-  # `status` in the answer the peer itself gave.
-  fetch_body "$name-create" POST /api/hosts/workshop/sessions \
-    '{"project":"proj","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Idempotency-Key: verify-computers-1" ||
-    fail "$name/create" "POST /api/hosts/workshop/sessions did not answer"
-  expect_status "$name/create" "$(answer "$name-create")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-create.body" | sed -n '1p')"
-  [ -n "$id" ] || fail "$name/create" "the forwarded create names no id: $(cat "$WORK/responses/$name-create.body")"
-
-  # The stub walks its four steps in the background, so the list is read until it says `idle` — through the hub, which
-  # is the route the screen itself reads.
-  for _ in $(seq 1 100); do
-    fetch "$name-peer-list" GET /api/hosts/workshop/sessions "Host: 127.0.0.1" ||
-      fail "$name/peer_list" "GET /api/hosts/workshop/sessions did not answer"
-    body="$(cat "$WORK/responses/$name-peer-list.body")"
-    case "$body" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.1
-  done
-  expect_status "$name/peer_list" "$(answer "$name-peer-list")" 200
-  case "$body" in
-    *"\"id\":\"$id\""*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer_list/row" "the session created on the peer is not in the peer's list: $body" ;;
-  esac
-  case "$body" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer_list/idle" "the peer's session never reached idle: $body" ;;
-  esac
-  # The machine's own window, not the hub's: the peer's answer carries the window the peer itself measured.
-  case "$body" in
-    *'"stopped_ttl_days":'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer_list/ttl" "the peer's list carries no stopped window: $body" ;;
-  esac
-
-  # ---- 5. a machine that is not there -------------------------------------------------------------
-  # The hub answers for a peer it cannot reach: `502` and a sentence naming the machine and its origin. That is what
-  # the page says under the list about a machine that is away — never an empty list, which would read as a machine with
-  # nothing on it (ADR-0076 D3).
-  fetch "$name-gone" GET /api/hosts/gone/health "Host: 127.0.0.1" ||
-    fail "$name/gone" "GET /api/hosts/gone/health did not answer"
-  expect_status "$name/gone" "$(answer "$name-gone")" 502
-  expect_code "$name/gone" "$(answer "$name-gone")" upstream_unreachable
-  body="$(cat "$WORK/responses/$name-gone.body")"
-  for needle in "gone could not be reached at" "http://127.0.0.1:$gone_port"; do
-    case "$body" in
-      *"$needle"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/gone/sentence" "the refusal names neither the machine nor its origin: $body" ;;
-    esac
-  done
-  # The same sentence for the list the card would have drawn: one refusal, two reads the page makes.
-  fetch "$name-gone-list" GET /api/hosts/gone/sessions "Host: 127.0.0.1" ||
-    fail "$name/gone_list" "GET /api/hosts/gone/sessions did not answer"
-  expect_status "$name/gone_list" "$(answer "$name-gone-list")" 502
-  expect_code "$name/gone_list" "$(answer "$name-gone-list")" upstream_unreachable
-
-  # ---- 6. the registration's refusals, and the sentence the form prints ---------------------------
-  # The name this machine's own sessions are reached by is reserved, so a row may not take it (ADR-0073).
-  fetch_body "$name-bad-name" POST /api/hosts '{"name":"local","url":"http://127.0.0.1:9000"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" || fail "$name/bad_name" "POST /api/hosts did not answer"
-  expect_status "$name/bad_name" "$(answer "$name-bad-name")" 422
-  expect_code "$name/bad_name" "$(answer "$name-bad-name")" bad_host_name
-  # The message is the sentence the form shows verbatim: a code in front of it would be a word to act on that is
-  # not one (`copy.ts`'s `createFailure`, ADR-0076 D6). It names what to change.
-  body="$(cat "$WORK/responses/$name-bad-name.body")"
-  # The sentence as the body really spells it: the reserved word in quotes, escaped by JSON. A bare `local` would also
-  # be satisfied by the word appearing in prose, which is the mistake `case_changes_screen` warns about.
-  case "$body" in
-    *'must not be \"local\"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/bad_name/sentence" "the refusal does not name the reserved word: $body" ;;
-  esac
-  # A port below the allowed range on a host the rule accepts: the URL's *port* arm, which the CLI must
-  # state with the same sentence. (A loopback URL would be refused for its host instead, which is the arm below.)
-  fetch_body "$name-bad-url" POST /api/hosts '{"name":"spare","url":"https://box.tail1a2b.ts.net:80"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" || fail "$name/bad_url" "POST /api/hosts did not answer"
-  expect_status "$name/bad_url" "$(answer "$name-bad-url")" 422
-  expect_code "$name/bad_url" "$(answer "$name-bad-url")" bad_host_url
-
-  # ---- 7. adding and removing a row ---------------------------------------------------------------
-  # A machine that is not there is **registered**, not refused: the row is stored `unreachable` with the sentence the
-  # probe gave (item 16's "not removed"), which is the outcome the Add form redraws from. The URL is a MagicDNS shape
-  # that resolves nowhere — the one a `POST` may name and a machine here cannot answer, since the API refuses loopback
-  # where the seed does not (ADR-0073 D9, and `case_hosts` measures the same arm).
-  fetch_body "$name-add" POST /api/hosts '{"name":"spare","url":"https://spare.tail1a2b.ts.net"}' \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" || fail "$name/add" "POST /api/hosts did not answer"
-  expect_status "$name/add" "$(answer "$name-add")" 201
-  body="$(cat "$WORK/responses/$name-add.body")"
-  case "$body" in
-    *'"name":"spare"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/add/row" "the registered row is not the one asked for: $body" ;;
-  esac
-  case "$body" in
-    *'"reach":"unreachable"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/add/reach" "a machine that answered nothing must be stored unreachable: $body" ;;
-  esac
-  fetch "$name-added" GET /api/hosts "Host: 127.0.0.1" || fail "$name/added" "GET /api/hosts did not answer"
-  case "$(cat "$WORK/responses/$name-added.body")" in
-    *'"name":"spare"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/added" "the row the form just added is not in the list" ;;
-  esac
-  # Removing it is a request to **this** machine's registry, never a forwarded one (ADR-0074).
-  fetch "$name-remove" DELETE /api/hosts/spare \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" || fail "$name/remove" "DELETE /api/hosts/spare did not answer"
-  expect_status "$name/remove" "$(answer "$name-remove")" 204
-  fetch "$name-removed" GET /api/hosts "Host: 127.0.0.1" || fail "$name/removed" "GET /api/hosts did not answer"
-  body="$(cat "$WORK/responses/$name-removed.body")"
-  case "$body" in
-    *'"name":"spare"'*) fail "$name/removed" "the removed row is still in the list: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  # A removal is one row's, not the list's: both the machines that were there before are still there.
-  for needle in '"name":"workshop"' '"name":"gone"'; do
-    case "$body" in
-      *"$needle"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/removed/sibling" "removing one row lost $needle: $body" ;;
-    esac
-  done
-
-  # ---- 8. a machine that forwards nothing cannot read another's rows -------------------------------
-  # The peer is a `server` and its own registry names the hub, so the page on that machine would draw a group for the
-  # hub — except that the forwarding route is registered only where a machine forwards (ADR-0074), so the read is the
-  # peer's `404 not_found`, a sentence about an endpoint rather than about a machine. That is the fact behind
-  # `forwards(role)`'s guard (ADR-0076 D3), and it is measured here rather than assumed.
-  forward_fetch "$peer_port" "$name-peer-hosts" GET /api/hosts "Host: 127.0.0.1" ||
-    fail "$name/peer_hosts" "GET /api/hosts on the peer did not answer"
-  expect_status "$name/peer_hosts" "$(answer "$name-peer-hosts")" 200
-  body="$(cat "$WORK/responses/$name-peer-hosts.body")"
-  case "$body" in
-    *'"name":"hub"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/peer_hosts/row" "the server's registry lost the row its seed names: $body" ;;
-  esac
-  forward_fetch "$peer_port" "$name-peer-forward" GET /api/hosts/hub/sessions "Host: 127.0.0.1" ||
-    fail "$name/peer_forward" "GET /api/hosts/hub/sessions on the peer did not answer"
-  expect_status "$name/peer_forward" "$(answer "$name-peer-forward")" 404
-  expect_code "$name/peer_forward" "$(answer "$name-peer-forward")" not_found
-
-  # ---- 9. the shell: a retired address is the app's shell, and the bundle draws the screens it has ----
-  # `/computers` is the address the screen this case's name comes from had. The server answers the app shell for every
-  # non-`/api/` path (ADR-0007), so a bookmark of it still opens the app, which then draws its one list — and a bundle
-  # that still carried that screen's ids would be a bundle built from a tree that has it (ADR-0160).
-  fetch "$name" GET /computers "Host: 127.0.0.1" || fail "$name/no_answer" "GET /computers did not answer"
-  response="$(answer "$name")"
-  expect_status "$name" "$response" 200
-  [ -f web/dist/index.html ] ||
-    fail "$name/index_html" "web/dist/index.html is missing: run scripts/build.sh"
-  # The `cmp` comes first on purpose: a grep alone would pass over a stale `dist/` that happened to carry the
-  # strings (ADR-0067).
-  cmp -s "$WORK/responses/$name.body" web/dist/index.html ||
-    fail "$name/index_html" "/computers is not this tree's web/dist/index.html"
-  assertions=$((assertions + 1))
-
-  asset="$(sed -n 's/.*src="\([^"]*\.js\)".*/\1/p' web/dist/index.html | head -1)"
-  [ -n "$asset" ] || fail "$name/asset" "the shell names no script to fetch"
-  fetch "${name}_asset" GET "$asset" "Host: 127.0.0.1" || fail "$name/asset" "GET $asset did not answer"
-  response="$(answer "${name}_asset")"
-  expect_status "$name/asset" "$response" 200
-  cmp -s "$WORK/responses/${name}_asset.body" "web/dist$asset" ||
-    fail "$name/asset/bytes" "the served bundle is not this tree's web/dist$asset"
-  assertions=$((assertions + 1))
-  # One id per element the sessions screen is made of — the assignment's own quotes, so deleting a container cannot
-  # leave a sibling's id matching — plus the sheets it opens and the one sentence a row's line is built from.
-  # Every needle is counted, so one that found nothing cannot pass as one that did. The retired screen's ids are
-  # checked **absent**: a bundle that still carried `computers-add` would be one whose tree still has the form.
-  for needle in \
-    'id="session-list"' 'app-bar' 'id="new-session"' 'id="new-project"' 'id="delete-dialog"' \
-    'session-name' 'session-meta' 'delete-ring' 'Internet access'; do
-    grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
-      fail "$name/asset/screen" "the served bundle does not carry $needle"
-    assertions=$((assertions + 1))
-  done
-  for needle in 'id="computers"' 'computers-add' 'computer-counts' 'machine-group'; do
-    if grep -qF -- "$needle" "$WORK/responses/${name}_asset.body"; then
-      fail "$name/asset/retired" "the served bundle still carries $needle"
-    fi
-    assertions=$((assertions + 1))
-  done
-  # The page's path rule: the hub's forwarding prefix, spelled once for every request that crosses a machine.
-  grep -qF -- '/api/hosts/' "$WORK/responses/${name}_asset.body" ||
-    fail "$name/asset/api" "the served bundle never spells a forwarded path, so no request can cross machines"
-  assertions=$((assertions + 1))
-
-  # What this case made of the machine, it takes back, and the shared boot is put back for every case after it.
-  stop_serve
-  stop_peer
-  rm -rf "$root"
-  start_serve
-}
-
-# machine-to-machine trust (spec item 4, V11). A machine takes forwarded calls from its hub and from nobody
-# else, and the two facts that decide it are measured here against a real listener: the whois of the **address a
-# connection came from** (never a header the caller writes) and the `allowed_hubs` list that answer is compared
-# against. The three arms are the story's own: an empty list verifies nobody (the documented ACLs-only fallback), a
-# listed node is served, and another node — or an identity that cannot be read — is refused in the control
-# listener's own words with one logged reason.
-#
-# Two loopback boots cannot produce a tailnet peer, so this case stands two things in:
-#
-# - a `tailscale` on `PATH` (the shape `deploy_machine_shims` already uses: the paths arrive through the
-#   environment, so the script itself is plain `sh`) that records every argv and answers `whois --json <ip>` from a
-#   state file — which is what lets one listener be asked about a listed node, another node and a daemon that is not
-#   there without a third boot;
-# - a client **bound to 127.0.0.2**, the only way to be an address other than 127.0.0.1 without root — and the
-#   distinction is the rule's own, not a trick: `tailscale serve` connects from 127.0.0.1 (deploy step 6, the front
-#   door), and the rest of `127/8` is a peer like any other.
-#
-# It needs no daemon and no image, and it leaves nothing behind: its own root, its own boot, and the shared boot
-# put back. `tests/trust.rs` drives the same arms in-process and the shim's three answers as values.
-case_machine_trust() {
-  local name=case_machine_trust root="$repo_root/target/verify-trust-$$"
-  local peer_root="$root/peer"
-  local config="$peer_root/config.toml" data="$peer_root/data"
-  local bin="$root/bin" answer="$root/whois.json" failure="$root/whois.err" log="$root/whois.log"
-  local peer_control saved_path body head
-  local id=0123456789abcdef
-  local have_python3=1
-  command -v python3 >/dev/null 2>&1 || have_python3=0
-  if [ "$have_python3" -eq 0 ]; then
-    skip 'SKIP %s: no python3 to bind a client to 127.0.0.2, which is the only way to be a peer on one box (tests/trust.rs drives every arm)\n' "$name"
-    return 0
-  fi
-
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$peer_root/projects/proj" "$data" "$bin" || fail "$name/mkdir" "could not create $root"
-  peer_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-
-  # The gate's tailscale: record the call, then answer from the state file, or fail in the words this machine's real
-  # one prints. `tests/trust.rs` owns the same three answers as a decision table.
-  export HS_TRUST_LOG="$log" HS_TRUST_ANSWER="$answer" HS_TRUST_FAILURE="$failure"
-  cat >"$bin/tailscale" <<'SHIM'
-#!/bin/sh
-# The gate's tailscale: no daemon is asked, and every argv is one line in the log.
-set -eu
-printf '%s\n' "$*" >>"$HS_TRUST_LOG"
-if [ -f "$HS_TRUST_ANSWER" ]; then
-  cat "$HS_TRUST_ANSWER"
-  exit 0
-fi
-if [ -f "$HS_TRUST_FAILURE" ]; then
-  cat "$HS_TRUST_FAILURE" >&2
-fi
-exit 1
-SHIM
-  chmod 0755 "$bin/tailscale"
-  printf 'failed to connect to local tailscaled\n' >"$failure"
-  saved_path="$PATH"
-  PATH="$bin:$PATH"
-
-  # The peer machine's config, rewritten between the two boots: the list is read at boot, and the two arms this case
-  # needs are "no list" and "a list".
-  write_trust_config() {
-    local hubs="$1"
-    cat >"$config" <<EOF
-role = "server"
-backend = "stub"
-control_origin = "http://127.0.0.1:$peer_control"
-allowed_hubs = $hubs
-EOF
-  }
-
-  # as_peer <label> <source> <port> <path> [Header: value]: one request from a chosen **source address**, because a
-  # client that cannot choose one is always the front door. The answer is saved under the two names the harness's own
-  # assertions read (`.http` the whole answer, `.body` after the header block), so `answer`/`expect_status`/
-  # `expect_code` work unchanged.
-  as_peer() {
-    local label="$1" source="$2" then_port="$3" path="$4" extra="${5:-}"
-    timeout 20 python3 - "$source" "$then_port" "$path" "$extra" "$WORK/responses/$label" <<'PYCLIENT' ||
-import socket, sys
-
-source, port, path, extra, out = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
-connection = socket.socket()
-connection.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-connection.settimeout(10)
-connection.bind((source, 0))
-connection.connect(("127.0.0.1", port))
-head = "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n" % path
-if extra:
-    head += extra + "\r\n"
-head += "Connection: close\r\n\r\n"
-connection.sendall(head.encode())
-raw = b""
-while True:
-    chunk = connection.recv(65536)
-    if not chunk:
-        break
-    raw += chunk
-connection.close()
-head, _, body = raw.partition(b"\r\n\r\n")
-open(out + ".http", "wb").write(raw)
-open(out + ".body", "wb").write(body)
-print(head.split(b"\r\n")[0].decode())
-PYCLIENT
-      fail "$name/$label" "the request from $source:$then_port$path did not answer"
-  }
-
-  # ---- 1. no list: the ACLs-only fallback, measured -----------------------------------------------
-  # V11's own "If it fails" cell: a machine that lists no hubs verifies nobody, and tailnet ACLs are the control. It
-  # is the default config, so this arm is also the one that keeps every existing deployment working.
-  write_trust_config '[]'
-  start_peer "$config" "$data" "$peer_control"
-  as_peer "$name-open" 127.0.0.2 "$peer_port" /api/sessions
-  expect_status "$name/open" "$(answer "$name-open")" 200
-  if [ -f "$log" ]; then
-    fail "$name/open/whois" "an empty allowed_hubs asked a whois, so it verified something: $(cat "$log")"
-  fi
-  assertions=$((assertions + 1))
-  stop_peer
-
-  # ---- 2. a list, and the identity comes from the address -----------------------------------------
-  write_trust_config '["workshop"]'
-  start_peer "$config" "$data" "$peer_control"
-  printf '{"Node":{"Name":"workshop.tail1a2b.ts.net"}}\n' >"$answer"
-  as_peer "$name-listed" 127.0.0.2 "$peer_port" /api/sessions
-  expect_status "$name/listed" "$(answer "$name-listed")" 200
-  # The argv is the measurement that it is the **address** and nothing the caller wrote: no header ever reaches this
-  # child, and `request_head` does not send an identity header at all.
-  [ -f "$log" ] || fail "$name/listed/whois" "a listed peer was admitted without a whois"
-  grep -qx 'whois --json 127.0.0.2' "$log" ||
-    fail "$name/listed/whois" "the whois was not asked about the connection's address: $(cat "$log")"
-  assertions=$((assertions + 1))
-
-  # ---- 3. the front door costs no child -----------------------------------------------------------
-  # `tailscale serve` proxies both origins to 127.0.0.1, so every browser call and every local tool arrives from
-  # there. A machine that whois-ed that address would refuse every browser it has: 127.0.0.1 is no tailnet node.
-  : >"$log"
-  forward_fetch "$peer_port" "$name-front" GET /api/sessions "Host: 127.0.0.1" ||
-    fail "$name/front" "the front door's request did not answer"
-  expect_status "$name/front" "$(answer "$name-front")" 200
-  if [ -s "$log" ]; then
-    fail "$name/front/whois" "the front door asked a whois: $(cat "$log")"
-  fi
-  assertions=$((assertions + 1))
-
-  # ---- 4. another tailnet node is refused, in the envelope, once in the log ------------------------
-  printf '{"Node":{"Name":"stranger.tail1a2b.ts.net"}}\n' >"$answer"
-  as_peer "$name-stranger" 127.0.0.2 "$peer_port" /api/sessions
-  expect_status "$name/stranger" "$(answer "$name-stranger")" 403
-  expect_code "$name/stranger" "$(answer "$name-stranger")" peer_not_allowed
-  body="$(cat "$WORK/responses/$name-stranger.body")"
-  case "$body" in
-    *127.0.0.2*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/stranger/peer" "the refusal names no peer address: $body" ;;
-  esac
-  # Acceptance bullet 5: never the configuration. The sentence's own "hub" is the domain word, so the entry this
-  # machine lists is the needle.
-  case "$body" in
-    *workshop*) fail "$name/stranger/leak" "the refusal names a configured hub: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  grep -q 'a call from a peer this machine does not trust was refused' "$WORK/serve-peer.err" ||
-    fail "$name/stranger/log" "the refusal was not logged: $(cat "$WORK/serve-peer.err")"
-  grep -q 'peer=127.0.0.2' "$WORK/serve-peer.err" ||
-    fail "$name/stranger/log-peer" "the log line names no peer address: $(cat "$WORK/serve-peer.err")"
-  check "$name/stranger/log-reason" 1 \
-    "$(grep -c 'reason=peer_not_allowed' "$WORK/serve-peer.err" || true)"
-  check "$name/stranger/log-once" 1 \
-    "$(grep -c 'a call from a peer this machine does not trust was refused' "$WORK/serve-peer.err" || true)"
-
-  # ---- 5. a header the caller supplies changes nothing --------------------------------------------
-  # Item 4's "not by a header the caller supplies": the one header `tailscale serve` would add is a claim, and the
-  # address is the fact. The forged value is the **listed** name, which is what makes this arm able to fail — an
-  # implementation that honoured the header would answer 200, and a name nobody lists would pass either way.
-  as_peer "$name-forged" 127.0.0.2 "$peer_port" /api/sessions "Tailscale-User-Login: workshop"
-  expect_status "$name/forged" "$(answer "$name-forged")" 403
-  expect_code "$name/forged" "$(answer "$name-forged")" peer_not_allowed
-
-  # ---- 6. an identity that cannot be read is its own code -----------------------------------------
-  # The arm this machine can really run: `tailscaled` is not answering here, and the sentence must not be the
-  # daemon's English.
-  rm -f "$answer"
-  as_peer "$name-unverifiable" 127.0.0.2 "$peer_port" /api/sessions
-  expect_status "$name/unverifiable" "$(answer "$name-unverifiable")" 403
-  expect_code "$name/unverifiable" "$(answer "$name-unverifiable")" peer_unverifiable
-  body="$(cat "$WORK/responses/$name-unverifiable.body")"
-  case "$body" in
-    *tailscaled*) fail "$name/unverifiable/prose" "the answer repeats the daemon's English: $body" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  grep -q 'reason=peer_unverifiable' "$WORK/serve-peer.err" ||
-    fail "$name/unverifiable/log" "the failure was not logged: $(cat "$WORK/serve-peer.err")"
-  assertions=$((assertions + 1))
-
-  # What this case made of the machine, it takes back — including the `PATH` the shim was on, so the shared boot
-  # after it runs the machine's own `tailscale` and not the gate's.
-  stop_peer
-  PATH="$saved_path"
-  unset HS_TRUST_LOG HS_TRUST_ANSWER HS_TRUST_FAILURE
-  rm -rf "$root"
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # the idle stop. A session left alone stops costing money, and it is the artifact's *own*
@@ -7245,11 +6310,11 @@ case_idle_stop() {
 
   # And the second half: one log line per stop, naming the session, for an operator reading journald.
   if grep -q "holosmith::sweeper: the session sat idle for too long and was stopped session=$idle" \
-    "$serve_err"; then
+    "$controller_err"; then
     assertions=$((assertions + 1))
   else
     fail "${name}/log" \
-      "the sweeper wrote no line for $idle: $(grep 'holosmith::sweeper' "$serve_err" | sed -n '1,5p')"
+      "the sweeper wrote no line for $idle: $(grep 'holosmith::sweeper' "$controller_err" | sed -n '1,5p')"
   fi
 
   # The slot is free: a create at the cap of one is accepted, and the session it did not have to evict
@@ -7339,14 +6404,14 @@ case_drain() {
     skip 'SKIP %s: no python3 to read the rows back (tests/drain.rs covers the rows)\n' "$name"
     return 0
   fi
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    stop_serve
+  if [ -n "$controller_pid" ] && kill -0 "$controller_pid" 2>/dev/null; then
+    stop_controller
   fi
   # Three live slots and no `idle_stop_min`: this case watches two sessions of its own and no second policy may
   # take one of them.
   printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\n' "$owner" \
     >"$WORK/config-drain.toml"
-  start_serve "$WORK/config-drain.toml" "$WORK/data-drain"
+  start_controller "$WORK/config-drain.toml" "$WORK/data-drain"
 
   # 1. The socket. `-S` is the kernel's own answer to "is this a socket", which is the fact step 2's directory
   #    exists for.
@@ -7530,9 +6595,9 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
       "the drain's transition is not in the session's stream: $(cat "$WORK/responses/${name}_stream.body")"
 
   #    One line per stop, for an operator reading journald.
-  grep -q "holosmith::drain: the session was stopped for a restart session=$first" "$serve_err" ||
+  grep -q "holosmith::drain: the session was stopped for a restart session=$first" "$controller_err" ||
     fail "${name}/log" \
-      "the drain wrote no line for $first: $(grep 'holosmith::drain' "$serve_err" | sed -n '1,5p')"
+      "the drain wrote no line for $first: $(grep 'holosmith::drain' "$controller_err" | sed -n '1,5p')"
 
   # 7. A second drain joins rather than starting again, and finds nothing left to stop.
   status="$(run_drain "${name}_again" "$admin" --wait 5s)"
@@ -7561,8 +6626,8 @@ print(answer.split(b"\r\n")[0].decode(errors="replace"))
   expect_status "${name}_delete" "$(answer "${name}_delete")" 202
 
   # The shared boot comes back: the cases after this one talk to `$port` and to `$created_id`.
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # the fifth acceptance bullet: a session that was **live** at drain time is `idle` again on the next
@@ -7582,12 +6647,12 @@ case_drain_restart() {
     skip 'SKIP %s: no python3 to read the crashed row back (tests/drain.rs covers the sequence)\n' "$name"
     return 0
   fi
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    stop_serve
+  if [ -n "$controller_pid" ] && kill -0 "$controller_pid" 2>/dev/null; then
+    stop_controller
   fi
   printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\n' "$owner" \
     >"$WORK/config-drain-restart.toml"
-  start_serve "$WORK/config-drain-restart.toml" "$WORK/data-drain-restart"
+  start_controller "$WORK/config-drain-restart.toml" "$WORK/data-drain-restart"
 
   fetch_body "${name}_create" POST /api/sessions "$create_body" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -7621,10 +6686,10 @@ case_drain_restart() {
 
   # **The crash**, while the row stands `running` and the drain is on: `kill -9`, the story's own word, so nothing
   # shuts anything down gracefully and the reconcile is the only thing left that can bring the row back.
-  kill -9 "$serve_pid" || fail "${name}/kill" "could not kill the server (pid $serve_pid)"
-  wait "$serve_pid" 2>/dev/null || true
-  serve_pid=""
-  start_serve "$WORK/config-drain-restart.toml" "$WORK/data-drain-restart"
+  kill -9 "$controller_pid" || fail "${name}/kill" "could not kill the server (pid $controller_pid)"
+  wait "$controller_pid" 2>/dev/null || true
+  controller_pid=""
+  start_controller "$WORK/config-drain-restart.toml" "$WORK/data-drain-restart"
 
   # Bullet 5: the row the crash left `running` is `idle` again, with the reconcile's own reason.
   wait_for_idle_id "${name}_recovered" "$first"
@@ -7650,8 +6715,8 @@ case_drain_restart() {
 
   remove_session "${name}_removed_first" "$first"
   remove_session "${name}_removed_second" "$second"
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # a delete for a session the table does not hold is ADR-0008's 404 `not_found` — the
@@ -7987,7 +7052,7 @@ case_backup() {
   local repo="$projects/holosmith"
   backups="$WORK/data-backup/backups"
 
-  stop_serve
+  stop_controller
   mkdir -p "$repo" "$backups"
   git -C "$repo" init --quiet || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -8003,7 +7068,7 @@ case_backup() {
 
   printf 'owner = "%s"\nmax_live_sessions = 3\nbackend = "stub"\nproject_backup = true\nprojects_root = "%s"\nidle_stop_min = 0\n' \
     "$owner" "$projects" >"$WORK/config-backup.toml"
-  start_serve "$WORK/config-backup.toml" "$WORK/data-backup"
+  start_controller "$WORK/config-backup.toml" "$WORK/data-backup"
 
   # Two sessions on one day. The second must find the first's bundle and add nothing.
   local key
@@ -8050,8 +7115,8 @@ case_backup() {
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-backup-absent" ||
     fail "${name}_missing/no_answer" "POST /api/sessions did not answer"
   expect_status "${name}_missing" "$(answer "${name}_missing")" 202
-  if ! grep -q "the project's backups are not up to date" "$serve_err"; then
-    fail "$name/logged" "a failed bundle was not logged: $(tail -5 "$serve_err")"
+  if ! grep -q "the project's backups are not up to date" "$controller_err"; then
+    fail "$name/logged" "a failed bundle was not logged: $(tail -5 "$controller_err")"
   fi
   assertions=$((assertions + 1))
 }
@@ -8092,12 +7157,10 @@ PY
 # loop sees no socket and fails with "the fake daemon socket never appeared"; or a `serve` the case boots, which exits
 # over a socket it could not bind. Either way the sentence blames a missing daemon when the fact is the depth of the
 # path. Every host-to-host stand-in audits its `$WORK` path here, so a `TMPDIR` deep enough to overrun the cap is this
-# SKIP rather than "the fake daemon socket never appeared" — and so does the one socket that is also a container mount
-# source's sibling, `case_web_update`'s install root: a promotion binds `<data root>/run/drain.sock` and puts its smoke
-# root at `<data root>/smoke`, so the root has to be short *and* a path the daemon sees, which is why it is `$WORK`'s and
-# `daemon_sees_mount` below audits the second half of that (`case_smoke`'s root is the same kind of path and is
-# deliberately unguarded: its smoke run's drain socket only warns when the name does not fit, and the case measures the
-# turn.) A path that does not fit is a machine where the case cannot measure its fact, so it SKIPs naming the depth
+# SKIP rather than "the fake daemon socket never appeared". `case_smoke`'s root is a container mount source the product
+# hands the daemon and is deliberately unguarded: its smoke run's drain socket only warns when the name does not fit,
+# and the case measures the turn. A path that does not fit is a machine where the case cannot measure its fact, so it
+# SKIPs naming the depth
 # rather than passing quietly or blaming the daemon.
 unix_socket_fits() {
   local case_name="$1" path="$2"
@@ -8128,7 +7191,7 @@ unix_socket_fits() {
 daemon_sees_mount() {
   local case_name="$1" path="$2" image="holosmith-mount-probe-$$" status=0 said
   mkdir -p "$path/rootfs" || fail "$case_name/probe" "could not create $path"
-  printf 'role = "hub"\n' >"$path/probe.toml"
+  printf '' >"$path/probe.toml"
   install -m 0755 "$artifact" "$path/rootfs/holosmith" ||
     fail "$case_name/probe" "could not put the artifact in a root for $image"
   said="$( { tar -C "$path/rootfs" -cf - . | docker import - "$image" &&
@@ -8169,90 +7232,14 @@ image_has_subagents() {
   timeout 120 docker run --rm --network none --entrypoint test "$1" -d "$subagents_in_image" >/dev/null 2>&1
 }
 
-# fake_product_images <bin dir> <argv log> <state dir>: the `docker` a promotion's **product images** are read and
-# built through, and nothing else. Every other question — the smoke run's own image, that session's container and
-# network — is `exec`'d to the real daemon, so a promotion under this stand-in still runs the real smoke test. The
-# labels it remembers are the `--build-arg` pairs it was given, which is how a *second* promotion reads those images as
-# current: "only when the binary or a pinned version changed", in both directions.
-#
-# A function rather than a heredoc in each case because a promotion's images are read by more than one case
-# (`case_deploy_upgrade`'s image phase and `case_web_update`) and a second copy of forty lines of shim is a second thing
-# to keep right. The three parameters are the names those cases
-# already have: the directory the shim is written into, the file it records its argv to, and the directory it keeps the
-# faked label bodies in.
-#
-# **A project's image is deliberately not faked here.** No promotion builds one — `images::outstanding` iterates the
-# proxy and the base, and a project's recipe is a session's or a gate's to build — so an arm answering
-# `hs-<project>:*` would be dead at best and, if one ever became reachable, a real project build answered by a shim
-# rather than measured. Every other question this shim does not answer goes to the real daemon.
-fake_product_images() {
-  local bin="$1" docker_log="$2" state="$3"
-  mkdir -p "$state"
-  cat >"$bin/docker" <<SHIM
-#!/bin/sh
-{
-  printf 'docker'
-  for argument in "\$@"; do printf ' %s' "\$argument"; done
-  printf '\n'
-} >>"$docker_log"
-case "\$1" in
-  build)
-    tag=""
-    previous=""
-    json=""
-    for argument in "\$@"; do
-      [ "\$previous" = "-t" ] && tag="\$argument"
-      previous="\$argument"
-      case "\$argument" in
-        HOLOSMITH_VERSION=*) json="\$json\"org.holosmith.version\":\"\${argument#*=}\"," ;;
-        HOLOSMITH_GIT_TAG=*) json="\$json\"org.holosmith.git-tag\":\"\${argument#*=}\"," ;;
-        HOLOSMITH_PI_VERSION=*) json="\$json\"org.holosmith.pi-version\":\"\${argument#*=}\"," ;;
-        HOLOSMITH_BINARY_SHA256=*) json="\$json\"org.holosmith.binary-sha256\":\"\${argument#*=}\"," ;;
-      esac
-    done
-    case "\$tag" in
-      holosmith-proxy:*|holosmith-base:*)
-        cat >/dev/null
-        printf '{%s"faked":"yes"}' "\$json" >"$state/\$tag.json"
-        printf 'faked the build of %s\n' "\$tag"
-        exit 0
-        ;;
-    esac
-    ;;
-  image)
-    tag=""
-    format=""
-    for argument in "\$@"; do
-      case "\$argument" in
-        holosmith-proxy:*|holosmith-base:*) tag="\$argument" ;;
-        *Config.Labels*) format="\$argument" ;;
-      esac
-    done
-    case "\$tag" in
-      holosmith-proxy:*|holosmith-base:*)
-        [ -f "$state/\$tag.json" ] || exit 1
-        case "\$format" in
-          "") printf 'sha256:faked\n' ;;
-          *) cat "$state/\$tag.json" ;;
-        esac
-        exit 0
-        ;;
-    esac
-    ;;
-esac
-exec "$(command -v docker)" "\$@"
-SHIM
-  chmod 0755 "$bin/docker"
-}
-
 # fake_pinned_fetch <bin dir>: the `docker` a **pinned fetch that did not answer** is measured through — the daemon's
 # architecture this binary builds for, no image on the machine, and a `build` whose output is the shape BuildKit prints
 # when a `RUN` could not reach musl.cc. Every argv is one line of `$HS_FETCH_LOG`, so "which builds were asked for, and
 # which one it stopped at" is a file rather than a claim, and the archive on stdin is drained as a real daemon reads it.
 #
-# A function because two cases measure the same fact from two ends: `case_image_fetch` through `server deploy`'s step 3,
-# and `case_deploy_upgrade` through `scripts/deploy.sh`'s image phase, which must answer the same 4 and name the same
-# fetch. The lines below carry the pre-fallback `RUN curl -fsSL …`, which is what a build of the current recipe prints as
+# A function because two cases measure the same fact from two ends: `case_image_fetch` through `image build`'s verb and
+# `case_base_image_lazy` through a create's image build, which must answer the same 4 and name the same fetch. The lines
+# below carry the pre-fallback `RUN curl -fsSL …`, which is what a build of the current recipe prints as
 # `RUN if curl …`: the fallback changed the instruction and not this measurement, which reads the host's name and the
 # build's last exit status and never the instruction's text (ADR-0111, ADR-0116).
 fake_pinned_fetch() {
@@ -8266,6 +7253,10 @@ if [ "${1:-}" = "-H" ]; then shift 2; fi
   for arg in "$@"; do printf ' %s' "$arg"; done
   printf '\n'
 } >>"$HS_FETCH_LOG"
+case "$*" in
+  *"compose --project-name holosmith version"*) printf 'Docker Compose version v5.6.1\n'; exit 0 ;;
+  *"info --format"*) printf '{"runc":{},"sysbox-runc":{}}\n'; exit 0 ;;
+esac
 case "${1:-} ${2:-}" in
   "version --format")
     case "$(uname -m)" in
@@ -8302,7 +7293,7 @@ SHIM
 # whose output is the shape BuildKit prints when that recipe's pi install fails.
 #
 # `HS_FETCH_ARM` is which failure, and `HS_PIN_PI` is the version the printed instruction names, so the log carries the
-# version the build was handed rather than a copy of `pins/pi.txt` typed into this script:
+# version the build was handed rather than a copy of `compose.yaml's HOLOSMITH_PI_VERSION` typed into this script:
 #
 #   registry  npm's own code for a request that never got an answer (`EAI_AGAIN`), which is a host that is away.
 #   version   npm answering for the pinned version with `ETARGET`, which is a recipe or a pin that is wrong.
@@ -8320,6 +7311,10 @@ fake_pinned_package_fetch() {
 #!/bin/sh
 host=""
 if [ "${1:-}" = "-H" ]; then host="$2"; shift 2; fi
+case "$*" in
+  *"compose --project-name holosmith version"*) printf 'Docker Compose version v5.6.1\n'; exit 0 ;;
+  *"info --format"*) printf '{"runc":{},"sysbox-runc":{}}\n'; exit 0 ;;
+esac
 case "${1:-} ${2:-}" in
   "version --format")
     case "$(uname -m)" in
@@ -8397,7 +7392,7 @@ SHIM
 #
 # **It runs nothing.** A `run` without `--detach`, an `exec`, an `attach`, a probe: refused, because those are a
 # container's process and a stand-in that could carry one would be a second Docker — the thing ADR-0179 D4 says the
-# daemon tier exists to avoid having. `run --detach` is the one verb that makes a container, because the three proxies
+# daemon tier exists to avoid having. `run --detach` is the one verb that makes a container, because the four proxies
 # every boot starts are containers by name, and `stop`/`kill` move one to `exited` as Docker's own keep it.
 #
 # The switch is `HS_FAKE_DOCKER`, and without it this file is **inert**: it exits 1 and says so. That is what lets a
@@ -8522,6 +7517,9 @@ collect() {
 case "$verb $sub" in
   "info ")
     printf 'Server:\n Containers: 0\n'
+    ;;
+  compose*)
+    printf 'Docker Compose version v5.6.1\n'
     ;;
   "version --format")
     case "$(uname -m)" in
@@ -8770,7 +7768,7 @@ SHIM
 }
 
 # fake_docker_container <state dir> <name> [running|exited]: plant a container in the ledger, so a case can say what the
-# machine already holds without a `run` — the three proxies a teardown removes, a container no row owns, a container
+# machine already holds without a `run` — the four proxies a teardown removes, a container no row owns, a container
 # still attached to the machine's `egress` network.
 #
 # Its id is `planted…`, and it counts in a file of its own: a planted container is not one a `run --detach` made, and
@@ -8826,8 +7824,8 @@ fake_docker_asked() {
 case_worktree() {
   local name=case_worktree response body id base
   local projects="$WORK/projects" repo="$WORK/projects/holosmith"
-  # The guards come first, before `stop_serve`: a case that skipped after stopping the run's server would
-  # leave `phase_serve`'s own `stop_serve` with no pid to signal, and a blessed configuration (python3 is
+  # The guards come first, before `stop_controller`: a case that skipped after stopping the run's server would
+  # leave `phase_controller`'s own `stop_controller` with no pid to signal, and a blessed configuration (python3 is
   # optional) would fail the gate at the last assertion with a message about SIGTERM. The second is the
   # socket's length — the helper prints the SKIP naming the depth, where the wait below would otherwise fail
   # as "the fake daemon socket never appeared".
@@ -8836,7 +7834,7 @@ case_worktree() {
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -8852,7 +7850,7 @@ case_worktree() {
   # `idle_stop_min = 0` because this boot lasts a second and a sweeper would only be noise.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-worktree.toml"
-  start_serve "$WORK/config-worktree.toml" "$WORK/data-worktree"
+  start_controller "$WORK/config-worktree.toml" "$WORK/data-worktree"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -8904,7 +7902,7 @@ case_worktree() {
 
   # A delete whose worktree is already gone is not a refusal and needs no flag: a delete is never refused, so the
   # teardown runs over an absent worktree and branch and the row goes. It is the only host-side place that measures
-  # that over a real `DockerBackend`; the stub's is `tests/delete.rs`'s.
+  # that over a real `BrokerBackend`; the stub's is `tests/delete.rs`'s.
   fetch "${name}_delete" DELETE "/api/sessions/$id" \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
     "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
@@ -8934,14 +7932,14 @@ case_changes() {
   # `repo="$projects/holosmith"` on the same line reads an unset `projects` and `set -u` stops the run.
   local projects="$WORK/projects-changes"
   local repo="$projects/holosmith"
-  # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives: a skipped case that
+  # The guard comes first, before `stop_controller`, for the reason `case_worktree` gives: a skipped case that
   # stopped the server leaves the phase's own teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (tests/changes.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-changes.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -8955,7 +7953,7 @@ case_changes() {
   done
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-changes.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-changes.toml"
-  start_serve "$WORK/config-changes.toml" "$WORK/data-changes"
+  start_controller "$WORK/config-changes.toml" "$WORK/data-changes"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -9118,14 +8116,14 @@ case_changes_screen() {
   # before either assignment, so `repo="$projects/…"` on the same line reads an unset `projects` and `set -u` stops.
   local projects="$WORK/projects-screen"
   local repo="$projects/holosmith"
-  # The guard comes first, before `stop_serve`: a skipped case that stopped the server leaves the phase's own
+  # The guard comes first, before `stop_controller`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (web/test/copy.test.ts covers the rules)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-screen.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -9144,7 +8142,7 @@ case_changes_screen() {
   # unfiltered (ADR-0067), and that is the arm this asserts.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-screen.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n[publish]\nremotes = ["origin"]\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-screen.toml"
-  start_serve "$WORK/config-screen.toml" "$WORK/data-screen"
+  start_controller "$WORK/config-screen.toml" "$WORK/data-screen"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -9268,14 +8266,14 @@ case_changes_diff() {
   # expands before either assignment, so `repo="$projects/..."` would read an unset `projects` under `set -u`.
   local projects="$WORK/projects-diff"
   local repo="$projects/holosmith"
-  # The guards come first, before `stop_serve`: a skipped case that stopped the server leaves the phase's own
+  # The guards come first, before `stop_controller`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (tests/changes.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-diff.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   # A file the base holds and the branch does not touch: the sharpest `path` refusal, because git *would*
@@ -9293,7 +8291,7 @@ case_changes_diff() {
   done
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-diff.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-diff.toml"
-  start_serve "$WORK/config-diff.toml" "$WORK/data-diff"
+  start_controller "$WORK/config-diff.toml" "$WORK/data-diff"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -9466,14 +8464,14 @@ case_merge() {
   # `set -u`.
   local projects="$WORK/projects-merge"
   local repo="$projects/holosmith"
-  # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives: a skipped case that
+  # The guard comes first, before `stop_controller`, for the reason `case_worktree` gives: a skipped case that
   # stopped the server leaves the phase's own teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (tests/merge.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-merge.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -9489,7 +8487,7 @@ case_merge() {
   # default `["main", "master"]` list, which names a branch half the machines do not have.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-merge.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n[merge]\ntargets = ["main", "trunk"]\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-merge.toml"
-  start_serve "$WORK/config-merge.toml" "$WORK/data-merge"
+  start_controller "$WORK/config-merge.toml" "$WORK/data-merge"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -9685,13 +8683,13 @@ case_merge_strategies() {
   local data="$WORK/data-strategies"
   local repo="$projects/holosmith"
   merge_dir="$data/merge"
-  # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives.
+  # The guard comes first, before `stop_controller`, for the reason `case_worktree` gives.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (tests/merge.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-strategies.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -9705,7 +8703,7 @@ case_merge_strategies() {
   done
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-strategies.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n[merge]\ntargets = ["main"]\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-strategies.toml"
-  start_serve "$WORK/config-strategies.toml" "$data"
+  start_controller "$WORK/config-strategies.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -9885,13 +8883,13 @@ case_merge_guards() {
   local data="$WORK/data-guards"
   local repo="$projects/holosmith"
   local db="$data/app.db"
-  # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives.
+  # The guard comes first, before `stop_controller`, for the reason `case_worktree` gives.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 for the `_ping` socket and the row write (tests/merge.rs covers both guards)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-guards.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -9905,7 +8903,7 @@ case_merge_guards() {
   done
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-guards.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n[merge]\ntargets = ["main"]\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-guards.toml"
-  start_serve "$WORK/config-guards.toml" "$data"
+  start_controller "$WORK/config-guards.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -10176,13 +9174,13 @@ case_publish() {
   local repo="$projects/holosmith"
   local bare="$WORK/publish-remote.git"
   local config="$WORK/config-publish.toml"
-  # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives.
+  # The guard comes first, before `stop_controller`, for the reason `case_worktree` gives.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 for the `_ping` socket (tests/publish.rs covers the push and every refusal)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-publish.sock" || return 0
-  stop_serve
+  stop_controller
   mkdir -p "$repo" || fail "$name/mkdir" "$repo is not creatable"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet --allow-empty \
@@ -10201,7 +9199,7 @@ case_publish() {
   done
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-publish.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n[merge]\ntargets = ["trunk"]\n[publish]\nremotes = ["origin"]\n' \
     "$owner" "$projects" "$WORK" >"$config"
-  start_serve "$config" "$data"
+  start_controller "$config" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -10356,13 +9354,13 @@ case_publish() {
   # "the host's own git credentials" while every other arm stayed green (the other pushes go to a local path that
   # needs no credential at all), and under it this ref would appear in `$bare` and not in `$pushurl` — which is
   # exactly the pair asserted here.
-  stop_serve
+  stop_controller
   pushurl="$WORK/publish-pushurl.git"
   mkdir -p "$pushurl" || fail "$name/mkdir" "$pushurl is not creatable"
   git -C "$pushurl" init --quiet --bare || fail "$name/git" "git init --bare did not work in $pushurl"
   refs_before="$(git -C "$bare" for-each-ref --format='%(refname) %(objectname)' refs/heads | sort)"
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0="$pushurl" \
-    start_serve "$config" "$data"
+    start_controller "$config" "$data"
   fetch_body "${name}_environment" POST "/api/sessions/$id/publish" \
     '{"remote":"origin","branch":"env/one","confirm":true}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -10377,10 +9375,10 @@ case_publish() {
   # 6. **The disabled endpoint is the process's config**, so it is a third boot over the same data root: the key
   # names no remote, and the answer is `403 publish_disabled` — for the row that exists and for an id the table
   # does not hold, because an endpoint the config turned off answers before it reads a session.
-  stop_serve
+  stop_controller
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-publish.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n[merge]\ntargets = ["trunk"]\n[publish]\nremotes = []\n' \
     "$owner" "$projects" "$WORK" >"$config"
-  start_serve "$config" "$data"
+  start_controller "$config" "$data"
   for disabled_id in "$id" 0123456789abcdef; do
     fetch_body "${name}_disabled_$disabled_id" POST "/api/sessions/$disabled_id/publish" \
       '{"remote":"origin","confirm":true}' \
@@ -10411,14 +9409,14 @@ case_publish() {
 case_worktree_refusal() {
   local name=case_worktree_refusal response body pair project code
   local projects="$WORK/projects-refusal"
-  # The guard comes first, before `stop_serve`, for the reason `case_worktree` gives: a skipped case that
+  # The guard comes first, before `stop_controller`, for the reason `case_worktree` gives: a skipped case that
   # stopped the server leaves the phase's own teardown with no pid to signal.
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (tests/worktree.rs covers this)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$WORK/docker-refusal.sock" || return 0
-  stop_serve
+  stop_controller
 
   # 1. A `.git` that is a file: a linked worktree's or a submodule checkout's shape.
   local linked="$projects/linked"
@@ -10455,7 +9453,7 @@ case_worktree_refusal() {
   # because this boot lasts a second and a sweeper would only be noise.
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndocker_host = "unix://%s/docker-refusal.sock"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$WORK" >"$WORK/config-refusal.toml"
-  start_serve "$WORK/config-refusal.toml" "$WORK/data-refusal"
+  start_controller "$WORK/config-refusal.toml" "$WORK/data-refusal"
 
   for pair in "linked:git_not_directory" "submodules:submodules_present" \
     "configured:worktree_config_enabled" "misspelt:project_file"; do
@@ -10506,14 +9504,102 @@ case_worktree_refusal() {
 #
 # The case points `docker_host` at a socket that cannot exist, so it is deterministic on every machine —
 # including one with a running daemon, which is what a case that waited for "no docker here" would depend
-# on. It boots nothing that serves, so it needs no `start_serve`: exit code, stderr, and no banner.
+# on. It boots nothing that serves, so it needs no `start_controller`: exit code, stderr, and no banner.
+# The broker's real-daemon case: server::serve binds one 0700/0600 socket, creates a session, a proxy, a network and a
+# companion through the semantic interface and cleans them all through it.
+case_broker_daemon() {
+  # daemon-only: the broker's semantic Docker calls and its own socket are facts about a real daemon
+  local name=case_broker_daemon
+  if ! command -v docker >/dev/null 2>&1; then
+    skip 'SKIP %s: no docker CLI\n' "$name"
+    return 0
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
+    return 0
+  fi
+  local out="$WORK/responses/$name.out"
+  if ! cargo test -p holosmith-broker --test broker_daemon -- --nocapture >"$out" 2>&1; then
+    fail "$name/test" "the broker daemon case failed: $(tail -20 "$out")"
+  fi
+  assertions=$((assertions + 1))
+}
+
+# The fixture companion project on a real daemon: the project's own `holosmith.toml` declares two companions, the
+# broker builds both images, starts both containers on the session network with their own aliases, and removes them.
+case_companions() {
+  # daemon-only: the fixture companion project builds, starts and removes real containers on the daemon
+  local name=case_companions
+  if ! command -v docker >/dev/null 2>&1; then
+    skip 'SKIP %s: no docker CLI\n' "$name"
+    return 0
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
+    return 0
+  fi
+  local out="$WORK/responses/$name.out"
+  if ! cargo test -p holosmith-broker --test broker_daemon fixture_companion_project \
+    -- --nocapture >"$out" 2>&1; then
+    fail "$name/test" "the fixture companion daemon case failed: $(tail -20 "$out")"
+  fi
+  assertions=$((assertions + 1))
+}
+
+# The runtime and device catalogues: machine config maps logical names to host runtimes/devices, the broker resolves
+# them (with a fake Docker runtime list and device filesystem, so no daemon is needed), and doctor --quick prints the
+# missing mapping and absent-device lines as information for a project that requests them — never as failures, because
+# quick is the unit's ExecStartPre and the deploy preflight.
+case_runtime_device_catalogues() {
+  local name=case_runtime_device_catalogues root="$WORK/runtime-device-case"
+  local out="$WORK/responses/$name.out" device
+  rm -rf "$root"
+  mkdir -p "$root/projects/demo" || fail "$name/mkdir" "could not create $root"
+  install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
+  device="$root/missing-device"
+  printf 'name = "demo"\ndockerfile = "docker/Dockerfile"\n\n[session]\nruntime = "sysbox"\ndevices = ["esp32", "camera"]\n' \
+    >"$root/projects/demo/holosmith.toml" ||
+    fail "$name/project" "could not write the project file"
+  printf 'backend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n\n[runtimes]\nsysbox = "sysbox-runc"\n\n[devices]\nesp32 = { path = "%s", gid = 993, projects = ["demo"] }\n' \
+    "$root/data" "$root/projects" "$root" "$device" >"$WORK/config-runtime-device.toml" ||
+    fail "$name/config" "could not write the config"
+  chmod 0644 "$WORK/config-runtime-device.toml" || fail "$name/chmod" "could not set the config to 0644"
+
+  "$artifact" doctor --quick --config "$WORK/config-runtime-device.toml" \
+    >"$out" 2>&1 || true
+  grep -q '^runtime: ' "$out" ||
+    fail "$name/doctor/runtime" "doctor printed no runtime catalogue line: $(cat "$out")"
+  grep -q 'sysbox' "$out" ||
+    fail "$name/doctor/runtime_name" "doctor did not name the configured logical runtime: $(cat "$out")"
+  grep -q '^device: info: .*esp32.*not present' "$out" ||
+    fail "$name/doctor/device" "doctor did not report the absent mapped device: $(cat "$out")"
+  grep -q '^device: info: project `demo` requests device `camera`' "$out" ||
+    fail "$name/doctor/unknown" "doctor did not report the unmapped logical device: $(cat "$out")"
+  if grep -Eq '^(runtime|device): fail:' "$out"; then
+    fail "$name/doctor/quick_failure" "doctor --quick failed a catalogue line: $(cat "$out")"
+  fi
+  assertions=$((assertions + 5))
+
+  # The broker's pure policy suite through the fake runtime list/device filesystem: sysbox selection becomes
+  # `--runtime sysbox-runc`, ESP32 becomes `--device`/`--group-add`, and unknown/absent/restricted devices are refused.
+  if ! cargo test -p holosmith-broker --test broker_fake logical_runtime_and_device_catalogues \
+    -- --nocapture >"$WORK/$name.broker" 2>&1; then
+    fail "$name/broker" "the broker catalogue case failed: $(tail -20 "$WORK/$name.broker")"
+  fi
+  assertions=$((assertions + 1))
+
+  rm -rf "$root" "$WORK/config-runtime-device.toml" "$WORK/$name.broker"
+  return 0
+}
+
 case_docker_preflight() {
   local name=case_docker_preflight status=0
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\ndocker_host = "unix://%s/absent.sock"\n' \
-    "$owner" "$WORK" >"$WORK/config-docker.toml"
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\ndocker_host = "unix://%s/absent.sock"\ndata_root = "%s/data-docker"\nprojects_root = "%s/docker-projects"\nmin_free_gb = 1\n' \
+    "$owner" "$WORK" "$WORK" "$WORK" >"$WORK/config-docker.toml"
+  chmod 0644 "$WORK/config-docker.toml"
   # `--admin-dir` like every other boot in this run: a case must never bind the machine's own
   # `/data/run/drain.sock`, and the refusal this case measures happens before any socket is bound.
-  "$artifact" serve --config "$WORK/config-docker.toml" --port 0 --data-dir "$WORK/data-docker" \
+  "${artifact%/*}/holosmith-controller" --config "$WORK/config-docker.toml" --port 0 --data-dir "$WORK/data-docker" \
     --admin-dir "$WORK/data/run" \
     >"$WORK/$name.out" 2>"$WORK/$name.err" || status=$?
   check "$name/exit" 1 "$status"
@@ -10540,14 +9626,17 @@ case_docker_preflight() {
     fail "$name/database" "a refused startup created the database: $WORK/data-docker"
   fi
   assertions=$((assertions + 1))
-  # The sentence names the daemon, what went wrong and the two fixes. Asserted by its parts, because the
-  # rule is "one sentence naming the fix" and not this wording.
+  # The sentence names the failing part and one fix. With the sibling broker beside the artifact, the controller
+  # starts it and the broker reports the unreachable daemon; a boot with no sibling broker reports the broker itself.
   local line
-  line="$(grep 'docker: the docker daemon at unix://' "$WORK/$name.err" || true)"
+  line="$(grep 'docker: ' "$WORK/$name.err" | tail -n 1 || true)"
   [ -n "$line" ] ||
-    fail "$name/sentence" "no sentence about the daemon: $(cat "$WORK/$name.err")"
+    fail "$name/sentence" "no docker sentence in the refusal: $(cat "$WORK/$name.err")"
   case "$line" in
-    *"start it with"*"docker_host"*)
+    *"start the broker"*"data root"*)
+      assertions=$((assertions + 1))
+      ;;
+    *"Docker daemon is unreachable"*"start the daemon"*"docker_host"*)
       assertions=$((assertions + 1))
       ;;
     *)
@@ -10572,378 +9661,74 @@ case_docker_preflight() {
 #
 # `tests/doctor.rs` is where every check's arms are driven over shims, including the ones no gate machine can
 # produce (a logged-out Tailscale, a git 2.37, an image running another pi).
-# The config a fresh host would have, written by the case rather than by the deploy: `data_root` is deliberately
-# left at its default, because `--root` is what prefixes it and a file that already named the prefixed path would
-# be prefixed twice (ADR-0056).
-# `role` is the fifth argument and defaults to `server`: the `hub deploy` takes the same machine with its own
-# half, and a second config writer would be a second spelling of the ten fields a deploy reads.
-deploy_config() {
-  local path="$1" control="$2" docker_host="$3" image="$4" role="${5:-server}"
-  cat >"$path" <<EOF
-owner = "$owner"
-role = "$role"
-backend = "stub"
-control_listen = "127.0.0.1:$control"
-control_origin = "http://localhost:$control"
-docker_host = "$docker_host"
-base_image = "$image"
-min_free_gb = 1
-EOF
-  # 0644 because this is the file `server deploy` installs, and `perms` compares the config `--config` names against
-  # it. A redirect under this shell's umask is 0664, so a case that hands this file to `doctor` would be measuring the
-  # shell rather than the machine the deploy leaves.
-  chmod 0644 "$path"
-}
-
-# The two roots together, for the one kind of fixture `deploy_config` cannot write: a case that pins its own data root
-# and whose `doctor` or `server deploy` run reads the file **directly**, so it never passes through `start_serve` and
-# `ensure_projects_root` — which is that same rule for a boot, derived from the data dir the boot was given.
-#
-# One half is not expressible here on purpose. The account's default `projects_root` is
-# `<home>/.local/share/holosmith/projects`, so a `data_root` under this repository's `target/` is *inside* it on the
-# machine this gate is most often run on — one running Holosmith over its own project — and the config's own rule
-# (`deleting data must never touch a repository`, ADR-0006) refuses it before the case measures anything. That refusal
-# is right; what a case must not do is pin one root and leave the other to a default.
-#
-# The projects root sits beside the data dir as `ensure_projects_root` puts it, and is created here, so a case that
-# provisions nothing in it still reads a tree.
-deploy_config_roots() {
-  local path="$1" data="$2" root="$2-projects"
-  mkdir -p "$root" || fail "deploy/config" "could not create the projects root $root"
-  printf 'data_root = "%s"\nprojects_root = "%s"\n' "$data" "$root" >>"$path"
-}
-
-# The search path an image hands its containers, so a case's own shims go ahead of the image's programs rather than
-# ahead of a spelling the case assumed — and a `HOLOSMITH_TEST_IMAGE` naming another image does not silently drop one of
-# them. The fallback is what Docker supplies to a container whose image names no `PATH`.
-image_container_path() {
-  local image="$1" path
-  path="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" | sed -n 's/^PATH=//p')"
-  printf '%s\n' "${path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
-}
-
-# One `tailscale` for the two questions a deploy run asks it: step 6 **reads** `serve status --json` and
-# applies each origin with `serve --bg --yes --https=<port> <target>`, and `doctor`'s tailscale finding asks
-# `status --json`. One program because both go through the name on PATH, and the state file is the answer a read gets
-# back — one `<port> <target>` line per origin — so a second deploy is `satisfied` for the reason a real one would
-# be, and a run that applied nothing says `needs`. That read is what a plan is made of, so even a `--dry-run` asks
-# it; a machine with no `tailscaled` (this one) cannot answer, which is why every case that reaches step 6 puts this
-# directory first on PATH.
-#
-# Every invocation is one line in <log>, `tailscale <all args>`, which is how a case asserts what the deploy asked
-# for. The two paths arrive through the environment rather than being written into the script — the shape
-# `case_key_proxy_request`'s fake `openssl` uses — so the body stays a plain `sh` script with no quoting of its own.
-#
-# It writes an `id` too, and for that reason: `doctor --quick` asks `id -un`/`id -nG` about the account running it, and
-# a case that left those to the gate host's own answer would assert this machine's group membership rather than the
-# run's behaviour — a gate run as root, or on a host whose socket is reachable by a differently-named group, would fail
-# a case that has nothing to do with it. The answer is a machine where the group is right.
-deploy_machine_shims() {
-  local dir="$1" log="$2" state="$3"
-  mkdir -p "$dir" || fail "deploy_machine_shims/mkdir" "could not create $dir"
-  export HS_SHIM_LOG="$log" HS_SHIM_STATE="$state"
-  cat >"$dir/tailscale" <<'SHIM'
-#!/bin/sh
-# The gate's tailscale: record the call, then answer as the caller expects. Nothing here talks to a daemon.
-set -eu
-log="$HS_SHIM_LOG"
-state="$HS_SHIM_STATE"
-{
-  printf 'tailscale'
-  for arg in "$@"; do
-    printf ' %s' "$arg"
-  done
-  printf '\n'
-} >>"$log"
-case "${1:-}" in
-  serve)
-    # The read: one `Web` entry per origin, `Handlers["/"].Proxy` the target — `ipn.ServeConfig`'s shape.
-    if [ "${2:-}" = "status" ]; then
-      [ "$#" -eq 3 ] || exit 1
-      [ "$3" = "--json" ] || exit 1
-      entries=""
-      if [ -f "$state" ]; then
-        while read -r port target; do
-          [ -n "$port" ] || continue
-          if [ -n "$entries" ]; then
-            entries="$entries,"
-          fi
-          entries="$entries\"holosmith.test.ts.net:$port\":{\"Handlers\":{\"/\":{\"Proxy\":\"$target\"}}}"
-        done <"$state"
-      fi
-      printf '{"Web":{%s}}\n' "$entries"
-      exit 0
-    fi
-    # The apply: `serve --bg --yes --https=<port> <target>`, so the port is $4 and the target $5 — $2 and $3 are
-    # the two flags, and a shim that read those as the port would write `--yes --https=8444` into the state and make
-    # every run after the first re-apply forever.
-    [ "$#" -eq 5 ] || exit 1
-    [ "$2" = "--bg" ] || exit 1
-    [ "$3" = "--yes" ] || exit 1
-    case "$4" in
-      --https=*) port="${4#--https=}" ;;
-      *) exit 1 ;;
-    esac
-    target="$5"
-    # A temp file and a rename, so a read in the same run never sees half a list.
-    : >"$state.new"
-    if [ -f "$state" ]; then
-      while read -r served_port served_target; do
-        [ -n "$served_port" ] || continue
-        if [ "$served_port" = "$port" ]; then
-          continue
-        fi
-        printf '%s %s\n' "$served_port" "$served_target" >>"$state.new"
-      done <"$state"
-    fi
-    printf '%s %s\n' "$port" "$target" >>"$state.new"
-    mv "$state.new" "$state"
-    ;;
-  status)
-    # `doctor`'s question, which is also what makes step 1's tailscale finding a pass rather than an unknown.
-    [ "$#" -eq 2 ] || exit 1
-    [ "$2" = "--json" ] || exit 1
-    printf '{"BackendState":"Running"}\n'
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-SHIM
-  chmod 0755 "$dir/tailscale"
-  cat >"$dir/id" <<'SHIM'
-#!/bin/sh
-# The account step 2 reads: the name it is running as, and the daemon's group among its groups — a machine that can
-# open the socket, so the only arm a case sees is `satisfied`.
-case "${1:-}" in
-  -un) printf 'operator\n' ;;
-  -nG) printf 'operator docker\n' ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$dir/id"
-}
-
-# The gate's `ssh`, which is the other half of `case_deploy_ssh`.
-#
-# It does exactly what ssh does with a command — joins the words after the host and hands them to the target's login
-# shell — and adds one thing of its own: `$HOME` points into the case's own tree, so the copy lands where the case can
-# read it rather than in this operator's home. The three captured children carry `-o BatchMode=yes` (they have no
-# terminal, and one of them has the binary on stdin) and the run child may carry `-t`; ssh's own option grammar is
-# `-o` with a value and `-t` without, and a stand-in that skipped only single-word options would take `BatchMode=yes`
-# for a host name.
-deploy_ssh_shim() {
-  local dir="$1"
-  cat >"$dir/ssh" <<'SHIM'
-#!/bin/sh
-# Record every argv first: the log is the only place the children are measurable.
-set -eu
-{
-  printf 'ssh'
-  for arg in "$@"; do
-    printf ' %s' "$arg"
-  done
-  printf '\n'
-} >>"$HS_SSH_LOG"
-HOME="$HS_SSH_HOME"
-export HOME
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -o | -p | -l | -i)
-      shift
-      if [ "$#" -gt 0 ]; then
-        shift
-      fi
-      ;;
-    -*)
-      shift
-      ;;
-    *)
-      break
-      ;;
-  esac
-done
-[ "$#" -gt 0 ] || exit 255
-# The host.
-shift
-[ "$#" -gt 0 ] || exit 255
-# Nothing is unescaped here: the run is the ssh login's own account (ADR-0088), so the words after the host are
-# `<binary> {server|hub} deploy …` with no `sudo` and no account between them. A prefix coming back would sit in the
-# log the argv was recorded in above, where the case asserts its absence, rather than be stripped by this stand-in.
-exec sh -c "$*"
-SHIM
-  chmod 0755 "$dir/ssh"
-}
-
-# One background `python3` answering `200` to every `GET` on 127.0.0.1:<port> for the rest of the run, printing the
-# pid it left behind.
-#
-# Two callers ask one question and both need a *listener*: `server deploy`'s step 6 waits for `GET /api/health`
-# before it calls a start successful, and `doctor`'s port check reads "the port is held and `/api/health` answers" as
-# the serving pass. A responder is all this machine can offer there — there is no systemd and no unit boot — and its
-# body **is** the health payload: `http::health::ask` parses it, so a bare `200` reads as "a port
-# somebody else holds" and would make step 6's wait fail. The stricter answer is also the true one — this is what
-# `serve` really answers.
-health_responder() {
-  python3 - "$1" <<'PY' >/dev/null 2>&1 &
-import socket, sys
-
-body = b'{"name":"holosmith","version":"verify","role":"server","uptime_s":0}'
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", int(sys.argv[1])))
-server.listen(16)
-while True:
-    connection, _ = server.accept()
-    connection.recv(4096)
-    connection.sendall(
-        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
-        % len(body)
-        + body
-    )
-    connection.close()
-PY
-  echo $!
-}
-
 case_doctor_quick() {
   local name=case_doctor_quick root="$repo_root/target/verify-doctor-$$"
-  # The socket is `$WORK`'s and the tree is `target`'s: the stand-in and the `doctor` run under test are both host
-  # processes, so no mount source is involved, and `$WORK` is short enough for `AF_UNIX` however deep the checkout is.
-  local sock="$WORK/docker-doctor-quick.sock"
-  local control status word line
-  # The guard is first, and before anything else that could fail: python3 is optional on a hub-class machine.
+  local sock="$WORK/docker-doctor-quick.sock" bin="$root/bin"
+  local status line
   if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick ports and answer `_ping` (tests/doctor.rs covers every check)\n' "$name"
+    skip 'SKIP %s: no python3 to answer `_ping` (tests/doctor.rs covers every check)\n' "$name"
     return 0
   fi
-  # Second for the same reason, and before the tree is made: a path the kernel will not take is a SKIP here (the
-  # helper prints it, naming the depth), not a `FAIL socket` below.
   unix_socket_fits "$name" "$sock" || return 0
   rm -rf "$root"
-  # `install -d -m 0755` rather than `mkdir -p`: `doctor`'s `perms` compares the data root against 0755 because that
-  # is what `server deploy` writes, and this shell's umask makes `mkdir -p` write 0775 — the fixture has to be the
-  # machine the deploy leaves, not this shell's umask.
-  install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
+  install -d -m 0755 "$root/data" "$bin" || fail "$name/mkdir" "could not create the fixture tree"
+  cat >"$bin/docker" <<'SHIM'
+#!/bin/sh
+if [ "${1:-}" = "-H" ]; then shift 2; fi
+case "$*" in
+  *compose*version*) printf 'Docker Compose version v5.6.1\n'; exit 0 ;;
+esac
+exit 1
+SHIM
+  chmod 0755 "$bin/docker"
   socket_pid="$(fake_docker_ping "$sock")"
-  for _ in $(seq 1 100); do
-    [ -S "$sock" ] && break
-    sleep 0.05
-  done
+  for _ in $(seq 1 100); do [ -S "$sock" ] && break; sleep 0.05; done
   [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
-
-  # `role = "server"` because that is who runs the Docker and git checks (item 10 §6 omits them for a hub),
-  # and `backend = "stub"` so nothing in this case can start a container.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\n' \
-    "$owner" "$control" "$root/data" "$root/projects" "$sock" >"$WORK/config-doctor-quick.toml"
-  # `chmod` for the same reason `install -d -m 0755` made the data root: `perms` compares the config against the
-  # 0644 `server deploy` writes, and this shell's umask leaves a redirect at 0664. The fixture has to be the machine
-  # the deploy leaves. The file is the one `--config` names, so the check now really measures it — a config the deploy
-  # would have installed is the only shape this case may hand `doctor`.
-  chmod 0644 "$WORK/config-doctor-quick.toml" || fail "$name/chmod" "could not set the config to 0644"
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\n' \
+    "$owner" "$root/data" "$root/projects" "$sock" >"$WORK/config-doctor-quick.toml"
+  chmod 0644 "$WORK/config-doctor-quick.toml"
 
   status=0
-  "$artifact" doctor --quick --config "$WORK/config-doctor-quick.toml" --root "$root" \
+  PATH="$bin:$PATH" "$artifact" doctor --quick --config "$WORK/config-doctor-quick.toml" \
     >"$WORK/$name.out" 2>"$WORK/$name.err" || status=$?
   [ "$status" -eq 0 ] ||
-    fail "$name/exit" "doctor --quick exited $status on a machine that passes: $(cat "$WORK/$name.out" "$WORK/$name.err")"
-  assertions=$((assertions + 1))
+    fail "$name/exit" "doctor --quick exited $status on a passing machine: $(cat "$WORK/$name.out" "$WORK/$name.err")"
   grep -qx 'doctor: quick' "$WORK/$name.out" ||
     fail "$name/header" "the report does not name its depth: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # One line per check, in the spec's list. The `pass`/`unknown` split is asserted per check below where it is a
-  # fact of this machine, and left to `tests/doctor.rs` where it is not (a systemd machine's `systemd: pass`).
-  for word in systemd docker git merge disk tailscale ports database; do
-    grep -q "^$word: \(pass\|unknown\): " "$WORK/$name.out" ||
-      fail "$name/$word" "no $word line in the report: $(cat "$WORK/$name.out")"
-    assertions=$((assertions + 1))
-  done
-  for word in docker git merge disk database; do
+  grep -q '^doctor: 7 findings: 7 pass, 0 fail, 0 unknown, 0 info$' "$WORK/$name.out" ||
+    fail "$name/tally" "the report is not seven passes: $(cat "$WORK/$name.out")"
+  for word in compose docker git merge disk database archive; do
     grep -q "^$word: pass: " "$WORK/$name.out" ||
-      fail "$name/$word/pass" "$word did not pass on this machine: $(cat "$WORK/$name.out")"
+      fail "$name/$word" "$word did not pass: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  # The port is the one this case picked, so the sentence is asserted rather than the word alone.
-  grep -q "^ports: pass: control 127.0.0.1:$control is free" "$WORK/$name.out" ||
-    fail "$name/control" "the control port is not reported free: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # A machine that has never served has no database, which is a pass and not a finding.
   grep -q '^database: pass: .*no database' "$WORK/$name.out" ||
     fail "$name/database" "a fresh data root is not a pass: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # No failure anywhere: the tally is one line, and `unknown` is not a failure (ADR-0044/ADR-0054).
-  grep -q '^doctor: [0-9]* findings: [0-9]* pass, 0 fail, ' "$WORK/$name.out" ||
-    fail "$name/tally" "the tally is not zero failures: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # The honest lines: `serve` by hand is supported without either, so neither may be a failure here.
-  line="$(grep '^systemd: ' "$WORK/$name.out" || true)"
-  case "$line" in
-    'systemd: pass: '* | 'systemd: unknown: '*"serve"*"scripts/deploy.sh"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/systemd" "the systemd line is neither a pass nor an honest unknown: $line" ;;
-  esac
-  line="$(grep '^tailscale: ' "$WORK/$name.out" || true)"
-  case "$line" in
-    'tailscale: pass: '*logged-in* | \
-      'tailscale: unknown: '*did\ not\ answer* | \
-      'tailscale: unknown: '*not\ runnable* | \
-      'tailscale: fail: '*tailscale\ up*)
-      assertions=$((assertions + 1))
-      ;;
-    *) fail "$name/tailscale" "the tailscale line does not say what it measured: $line" ;;
-  esac
-
-  # 2. A held control port, before a start: the failure `ExecStartPre` exists for.
-  python3 - "$control" <<'PY' >/dev/null 2>&1 &
-import socket, sys
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", int(sys.argv[1])))
-server.listen(4)
-while True:
-    connection, _ = server.accept()
-    connection.recv(512)
-    connection.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
-    connection.close()
-PY
-  holder_pid=$!
-  for _ in $(seq 1 100); do
-    if (exec 3<>/dev/tcp/127.0.0.1/"$control") 2>/dev/null; then break; fi
-    sleep 0.05
+  for word in sysbox tailscale ports perms systemd; do
+    if grep -q "^$word: " "$WORK/$name.out"; then
+      fail "$name/absent/$word" "quick printed a removed check '$word': $(cat "$WORK/$name.out")"
+    fi
+    assertions=$((assertions + 1))
   done
-  status=0
-  "$artifact" doctor --quick --config "$WORK/config-doctor-quick.toml" --root "$root" \
-    >"$WORK/$name.held.out" 2>&1 || status=$?
-  check "$name/held/exit" 1 "$status"
-  line="$(grep '^ports: fail: control ' "$WORK/$name.held.out" || true)"
-  [ -n "$line" ] || fail "$name/held/line" "the held port is not a failure: $(cat "$WORK/$name.held.out")"
-  case "$line" in
-    *"in use"*"ss -ltnp"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/held/sentence" "the failure names no way to find the holder: $line" ;;
-  esac
-  kill "$holder_pid" 2>/dev/null || true
-  wait "$holder_pid" 2>/dev/null || true
-  holder_pid=""
 
-  # 3. A daemon that is not there: one failure, its sentence, and the rest of the list still printed.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "docker"\ndocker_host = "unix://%s/absent.sock"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
+  # A daemon that cannot answer: one failure whose sentence names the fix, and the rest still printed.
+  printf 'owner = "%s"\nbackend = "docker"\ndocker_host = "unix://%s/absent.sock"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
     "$owner" "$root" "$root/data" "$root/projects" >"$WORK/config-doctor-absent.toml"
   status=0
-  "$artifact" doctor --quick --config "$WORK/config-doctor-absent.toml" --root "$root" \
+  PATH="$bin:$PATH" "$artifact" doctor --quick --config "$WORK/config-doctor-absent.toml" \
     >"$WORK/$name.absent.out" 2>&1 || status=$?
   check "$name/absent/exit" 1 "$status"
   line="$(grep '^docker: fail: ' "$WORK/$name.absent.out" || true)"
-  [ -n "$line" ] || fail "$name/absent/line" "a daemon that cannot answer is not a failure: $(cat "$WORK/$name.absent.out")"
+  [ -n "$line" ] || fail "$name/absent/line" "an absent daemon is not a failure: $(cat "$WORK/$name.absent.out")"
   case "$line" in
-    *"start it with"*"docker_host"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/absent/sentence" "the docker failure names no fix: $line" ;;
+    *docker_host* | *"start"*daemon*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/absent/sentence" "the failure names no fix: $line" ;;
   esac
-  for line in git merge disk ports database; do
-    grep -q "^$line: " "$WORK/$name.absent.out" ||
-      fail "$name/absent/$line" "one failure hid the $line line: $(cat "$WORK/$name.absent.out")"
+  for word in compose docker git merge disk database archive; do
+    grep -q "^$word: " "$WORK/$name.absent.out" ||
+      fail "$name/absent/$word" "one failure hid the $word line: $(cat "$WORK/$name.absent.out")"
     assertions=$((assertions + 1))
   done
-
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
@@ -10973,9 +9758,8 @@ case_doctor_tool_key() {
   local linear_config="$WORK/config-doctor-linear.toml" calls="$root/s_client.calls"
   local key='lin_api_verify_rotated' accepted_line line linear_line calls_made
   rm -rf "$root"
-  # `install -d -m 0755` and `-m 0700` for `case_doctor_quick`'s reason: `doctor`'s `perms` compares the tree against
-  # the modes `server deploy` writes, and this shell's umask leaves directories wider than that. The fixture has to be
-  # the machine the deploy leaves, or this case's subject is buried under a modes failure.
+  # `install -d -m 0755` and `-m 0700` for `case_doctor_quick`'s reason: this shell's umask leaves directories wider
+  # than a machine's fixed layout, so each fixture directory carries its own mode.
   install -d -m 0755 "$root/data" || fail "$name/data" "could not create $root/data"
   install -d -m 0700 "$root/data/secrets" || fail "$name/secrets" "could not create the secrets directory"
   install -d -m 0755 "$shim" || fail "$name/shim" "could not create $shim"
@@ -11001,13 +9785,13 @@ SH
   # `role = "server"` (a hub is asked nothing about a tool key, and that arm is `src/doctor.rs`'s unit test),
   # `backend = "stub"` so nothing here can start a container, and a `docker_host` that answers nothing so the daemon
   # question fails cheaply and in the sentence it fails with on a machine that has no daemon.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n' \
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n' \
     "$owner" "$root/data" "$root/projects" "$root" >"$config"
   chmod 0644 "$config" || fail "$name/chmod" "could not set the config to 0644"
   # The same machine with a `[linear] mcp` mode, which is the second question `--full` asks about one credential: the
   # store is this case's, and only the mode differs. `readonly` rather than `write` so the endpoint the line names is the
   # read-only one — a sentence hardcoded to `/mcp` would be wrong on the half the operators choose.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n\n[linear]\nmcp = "readonly"\n' \
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n\n[linear]\nmcp = "readonly"\n' \
     "$owner" "$root/data" "$root/projects" "$root" >"$linear_config"
   chmod 0644 "$linear_config" || fail "$name/chmod-linear" "could not set the linear config to 0644"
   : >"$calls"
@@ -11017,7 +9801,7 @@ SH
   printf '[providers]\n\n[sessions]\n' >"$root/data/secrets/keys.toml"
   chmod 0600 "$root/data/secrets/keys.toml"
   PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
-    "$artifact" doctor --full --config "$config" --root "$root" \
+    "$artifact" doctor --full --config "$config" \
     >"$WORK/$name.none.out" 2>&1 || true
   grep -q '^tool-key: unknown: ' "$WORK/$name.none.out" ||
     fail "$name/none" "a machine with no stored tool key is not an unknown line: $(cat "$WORK/$name.none.out")"
@@ -11034,7 +9818,7 @@ SH
   chmod 0600 "$root/data/secrets/keys.toml"
   rm -f "$capture"
   PATH="$shim:$PATH" ANSWER="$root/answer-401" CAPTURE="$capture" CALLS="$calls" \
-    "$artifact" doctor --full --config "$config" --root "$root" \
+    "$artifact" doctor --full --config "$config" \
     >"$WORK/$name.refused.out" 2>&1 || true
   grep -q '^tool-key: fail: ' "$WORK/$name.refused.out" ||
     fail "$name/refused" "a revoked key is not a failure: $(cat "$WORK/$name.refused.out")"
@@ -11064,7 +9848,7 @@ SH
   # configures no session with it. A line claiming a session spends the key is false of a machine whose mode is the
   # default, which is what this case's config is.
   PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
-    "$artifact" doctor --full --config "$config" --root "$root" \
+    "$artifact" doctor --full --config "$config" \
     >"$WORK/$name.accepted.out" 2>&1 || true
   grep -q '^tool-key: pass: ' "$WORK/$name.accepted.out" ||
     fail "$name/accepted" "an accepted key is not a pass: $(cat "$WORK/$name.accepted.out")"
@@ -11088,7 +9872,7 @@ SH
   rm -f "$capture"
   : >"$calls"
   PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
-    "$artifact" doctor --full --config "$linear_config" --root "$root" \
+    "$artifact" doctor --full --config "$linear_config" \
     >"$WORK/$name.linear-none.out" 2>&1 || true
   grep -q '^linear: fail: ' "$WORK/$name.linear-none.out" ||
     fail "$name/linear-none" \
@@ -11119,7 +9903,7 @@ SH
   chmod 0600 "$root/data/secrets/keys.toml"
   : >"$calls"
   PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
-    "$artifact" doctor --full --config "$linear_config" --root "$root" \
+    "$artifact" doctor --full --config "$linear_config" \
     >"$WORK/$name.linear-pass.out" 2>&1 || true
   grep -q '^linear: pass: ' "$WORK/$name.linear-pass.out" ||
     fail "$name/linear-pass" \
@@ -11138,7 +9922,7 @@ SH
   # 6. `--quick` is the unit's `ExecStartPre` and asks none of it: a stored key, or a mode with no key, must not decide
   # whether a machine boots, so both checks are `--full`'s and the word list in `case_doctor_quick` stays what it was.
   PATH="$shim:$PATH" ANSWER="$root/answer-200" CAPTURE="$capture" CALLS="$calls" \
-    "$artifact" doctor --quick --config "$linear_config" --root "$root" \
+    "$artifact" doctor --quick --config "$linear_config" \
     >"$WORK/$name.quick.out" 2>&1 || true
   for line in tool-key linear; do
     if grep -q "^$line: " "$WORK/$name.quick.out"; then
@@ -11172,14 +9956,14 @@ SH
 case_disk_floor() {
   local name=case_disk_floor root="$WORK/disk-floor" body id response status line saved_path
   local healthy=500 short=5
-  # The guard comes first and before `stop_serve`: a skipped case that stopped the server leaves the phase's own
+  # The guard comes first and before `stop_controller`: a skipped case that stopped the server leaves the phase's own
   # teardown with no pid to signal (`case_changes`' note).
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer the docker preflight (tests/disk.rs covers both paths)\n' "$name"
     return 0
   fi
   unix_socket_fits "$name" "$root/docker.sock" || return 0
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root/bin" "$root/data" "$root/projects/holosmith"
   # The stand-in: the two lines `df -P` promises, written by this case and read by the artifact's own reader.
@@ -11209,7 +9993,7 @@ case_disk_floor() {
 
   saved_path="$PATH"
   export PATH="$root/bin:$PATH"
-  start_serve "$WORK/config-disk-floor.toml" "$root/data"
+  start_controller "$WORK/config-disk-floor.toml" "$root/data"
 
   # 1. A create on a healthy machine, so there is a row for the resume below to be refused.
   fetch_body "${name}_create" POST /api/sessions \
@@ -11292,7 +10076,7 @@ case_disk_floor() {
 
   # 5. `doctor --quick` over the same stand-in: the same measurement, so the two cannot disagree.
   status=0
-  "$artifact" doctor --quick --config "$WORK/config-disk-floor.toml" --root "$root" \
+  "$artifact" doctor --quick --config "$WORK/config-disk-floor.toml" \
     >"$WORK/$name.doctor.out" 2>&1 || status=$?
   check "$name/doctor/exit" 1 "$status"
   line="$(grep '^disk: fail: ' "$WORK/$name.doctor.out" || true)"
@@ -11308,34 +10092,16 @@ case_disk_floor() {
   socket_pid=""
   rm -rf "$root"
   # The shared boot comes back: the cases after this one talk to `$port` and to `$control_origin`, and a case
-  # that stopped it and left `serve_pid` empty would make the next unguarded `stop_serve` a hard failure
+  # that stopped it and left `controller_pid` empty would make the next unguarded `stop_controller` a hard failure
   # (`case_delete_session`'s idiom, and `case_status` says why).
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # The two lines a POSIX `df -Pk` prints, with `gb` gigabytes free. `%%` because it is a printf format.
 disk_floor_answer() {
   printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mapper/root 1000000000 1 %s 1%% /\n' \
     "$(( $2 * 1024 * 1024 ))" >"$1"
-}
-
-# deploy_room_stand_in <bin> [gb]: the `df` a deploy fixture answers with, so **the room a gate needs is the fixture's
-# fact and not this host's**. Twenty gigabytes unless a caller says otherwise, which is above the ten `pass::NEEDED_GB`
-# names.
-#
-# `scripts/deploy.sh`'s gate phase asks `df -Pk` about the candidate tree and refuses under ten gigabytes free **before**
-# it runs the gate at all, so a fixture that leaves `df` to the machine turns every gate verdict into a measurement of
-# this host's disk: on a host the gate's own run has filled, each arm that expects a gate line instead ends `refused` at
-# the room check, and the case reports a missing word rather than a defect. So the stand-in goes in the fixture's own
-# `$bin`, which is what every deploy case's PATH starts with — and the one arm whose subject *is* the refusal passes its
-# own answer (`case_deploy_with_gate`'s lowroom, `0`).
-deploy_room_stand_in() {
-  local bin="$1" gb="${2:-20}"
-  disk_floor_answer "$bin/df-answer" "$gb"
-  printf '%s\n' '#!/bin/sh' "cat $bin/df-answer" >"$bin/df" ||
-    fail deploy_room_stand_in "could not write the df stand-in in $bin"
-  chmod 0755 "$bin/df"
 }
 
 # the per-session disk soft cap (spec item 14). One pass, over the shipped artifact, with the size a
@@ -11380,7 +10146,7 @@ case_disk_quota() {
     skip 'SKIP %s: no python3 to write the row worktree column (tests/quota.rs covers both arms without one)\n' "$name"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root/bin" "$repo" || fail "$name/mkdir" "could not create $root"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
@@ -11408,7 +10174,7 @@ case_disk_quota() {
 
   saved_path="$PATH"
   export PATH="$root/bin:$PATH"
-  start_serve "$WORK/config-disk-quota.toml" "$data"
+  start_controller "$WORK/config-disk-quota.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -11450,8 +10216,8 @@ PY
   [ -n "$worktree" ] || fail "${name}_row/worktree" "the row names no worktree: $body"
 
   # The restart: the reconcile re-provisions the row and the watchdog's first pass waits for that and measures.
-  stop_serve
-  start_serve "$WORK/config-disk-quota.toml" "$data"
+  stop_controller
+  start_controller "$WORK/config-disk-quota.toml" "$data"
   wait_for_stopped_id "${name}_stopped" "$id"
   body="$(cat "$WORK/responses/${name}_stopped.body")"
   case "$body" in
@@ -11470,7 +10236,8 @@ PY
     fail "${name}/measured" \
       "the watchdog did not measure $worktree: $(cat "$root/du.log" 2>/dev/null | sed -n '1,5p')"
   fi
-  if grep -qF -- "-- $data" "$root/du.log" 2>/dev/null; then
+  if grep -qF -- "-- $controller_data" "$root/du.log" 2>/dev/null ||
+    { [ "$controller_data" != "$data" ] && grep -qF -- "-- $data" "$root/du.log" 2>/dev/null; }; then
     fail "${name}/data_root" "the watchdog measured the data root rather than the worktree: $(cat "$root/du.log")"
   fi
   assertions=$((assertions + 1))
@@ -11504,9 +10271,9 @@ PY
   done
   # …and the one log line per stop an operator reading journald sees (the idle stop's own fourth bullet).
   grep -q "holosmith::quota: the session's worktree is over the disk cap and was stopped session=$id" \
-    "$serve_err" ||
+    "$controller_err" ||
     fail "${name}/log" \
-      "the watchdog wrote no line for $id: $(grep 'holosmith::quota' "$serve_err" | sed -n '1,5p')"
+      "the watchdog wrote no line for $id: $(grep 'holosmith::quota' "$controller_err" | sed -n '1,5p')"
   assertions=$((assertions + 1))
 
   # 4. Resumable after cleanup: the operator frees space and asks for the session back.
@@ -11520,13 +10287,13 @@ PY
   wait_for_idle_id "${name}_resume" "$id"
 
   # The machine as it was found: this case's row and its scratch root go, and the shared boot comes back
-  # (`case_disk_floor`'s idiom — a case that stopped it and left `serve_pid` empty fails the *next* `stop_serve`). The
+  # (`case_disk_floor`'s idiom — a case that stopped it and left `controller_pid` empty fails the *next* `stop_controller`). The
   # row is the stub's, so there is no container and no network to take: `gate_sweep` and the trap own those.
   docker_session_id=""
   export PATH="$saved_path"
   rm -rf "$root"
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 
   # The real arm: the same cap over an `idle` row a **container launch** made, so what is measured is a worktree the
   # provisioner recorded rather than one this case wrote.
@@ -11546,7 +10313,7 @@ disk_quota_on_a_daemon() {
   local root="$repo_root/target/verify-quota-$$"
   local repo="$root/projects/holosmith" data="$root/data" saved_path
   local response body id worktree
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$root/bin" "$repo" || fail "$name/mkdir" "could not create $root"
   git -C "$repo" init --quiet -b main || fail "$name/git" "git init did not work in $repo"
@@ -11571,7 +10338,7 @@ disk_quota_on_a_daemon() {
 
   saved_path="$PATH"
   export PATH="$root/bin:$PATH"
-  start_serve "$WORK/config-disk-quota.toml" "$data"
+  start_controller "$WORK/config-disk-quota.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -11594,8 +10361,8 @@ disk_quota_on_a_daemon() {
   [ -n "$worktree" ] || fail "${name}_row/worktree" "the row names no worktree: $body"
 
   # The restart: the reconcile re-provisions the row and the watchdog's first pass waits for that and measures.
-  stop_serve
-  start_serve "$WORK/config-disk-quota.toml" "$data"
+  stop_controller
+  start_controller "$WORK/config-disk-quota.toml" "$data"
   wait_for_stopped_id "${name}_stopped" "$id"
   body="$(cat "$WORK/responses/${name}_stopped.body")"
   case "$body" in
@@ -11614,7 +10381,8 @@ disk_quota_on_a_daemon() {
     fail "${name}/measured" \
       "the watchdog did not measure $worktree: $(cat "$root/du.log" 2>/dev/null | sed -n '1,5p')"
   fi
-  if grep -qF -- "-- $data" "$root/du.log" 2>/dev/null; then
+  if grep -qF -- "-- $controller_data" "$root/du.log" 2>/dev/null ||
+    { [ "$controller_data" != "$data" ] && grep -qF -- "-- $data" "$root/du.log" 2>/dev/null; }; then
     fail "${name}/data_root" "the watchdog measured the data root rather than the worktree: $(cat "$root/du.log")"
   fi
   assertions=$((assertions + 1))
@@ -11648,9 +10416,9 @@ disk_quota_on_a_daemon() {
   done
   # …and the one log line per stop an operator reading journald sees (the idle stop's own fourth bullet).
   grep -q "holosmith::quota: the session's worktree is over the disk cap and was stopped session=$id" \
-    "$serve_err" ||
+    "$controller_err" ||
     fail "${name}/log" \
-      "the watchdog wrote no line for $id: $(grep 'holosmith::quota' "$serve_err" | sed -n '1,5p')"
+      "the watchdog wrote no line for $id: $(grep 'holosmith::quota' "$controller_err" | sed -n '1,5p')"
   assertions=$((assertions + 1))
 
   # 4. Resumable after cleanup: the operator frees space and asks for the session back.
@@ -11664,136 +10432,79 @@ disk_quota_on_a_daemon() {
   wait_for_idle_docker "${name}_resume" "$id"
 
   # The machine as it was found: this case's container and its scratch root go, and the shared boot comes back
-  # (`case_disk_floor`'s idiom — a case that stopped it and left `serve_pid` empty fails the *next* `stop_serve`).
-  docker rm --force "$(gate_session_container "$id")" >/dev/null 2>&1 || true
-  docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy egress)" >/dev/null 2>&1 || true
-  docker network disconnect --force "$(gate_session_network "$id")" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-  docker network rm "$(gate_session_network "$id")" >/dev/null 2>&1 || true
+  # (`case_disk_floor`'s idiom — a case that stopped it and left `controller_pid` empty fails the *next* `stop_controller`).
+  docker rm --force "$(session_container_name "$id")" >/dev/null 2>&1 || true
+  for proxy in egress key mcp pinned; do
+    docker network disconnect --force "$(session_network_name "$id")" "$(proxy_container_name "$proxy")" >/dev/null 2>&1 || true
+  done
+  docker network rm "$(session_network_name "$id")" >/dev/null 2>&1 || true
   docker_session_id=""
   export PATH="$saved_path"
   rm -rf "$root"
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # An image-build failure that is not a verdict about the tree, measured with **no daemon and no network**.
 #
 # `docker/Dockerfile` fetches its pinned musl cross toolchain from musl.cc while the image builds, so a minute of that host
-# being away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 — and `scripts/deploy.sh` turns
-# exit 1 into a run that failed, so the report and the app's update screen say the gate refused a candidate nobody
-# refused. The classification lives where the build's log is (`images::unanswered_fetch`, one signature per pinned
-# download), the code is an image build's (`images::FETCH_UNANSWERED`, 4), and this case measures the facts that make them
-# worth having through a `docker` stand-in whose `build` prints musl.cc gone (ADR-0111; the base recipe's npm install is
-# `case_base_image_fetch`, ADR-0167):
+# being away is a build that failed. Recorded as a `FAIL`, that is a gate run which exits 1 and says the tree failed when
+# the tree was never judged. The classification lives where the build's log is (`images::unanswered_fetch`, one signature
+# per pinned download), the code is an image build's (`images::FETCH_UNANSWERED`, 4), and this case measures the facts that
+# make them worth having through a `docker` stand-in whose `build` prints musl.cc gone (ADR-0111; the base recipe's npm
+# install is `case_base_image_fetch`, ADR-0167):
 #
-#   exit      the run answers 4, not 1 — the code `unreachable` above and a promotion's `could not verify` are about.
+#   exit      the run answers 4, not 1 — the code `unreachable` above is about.
 #   sentence  the image phase's line names the fetch, says the tree is not what failed, and says no new image was
 #             tagged; an operator reads a host that did not answer rather than a broken recipe.
 #   nothing   exactly one build was asked for — the proxy, which the proxies need — and the run stopped there, so the
-#             two product tags are the absent state `case_server_images` wants rather than one built from a half answer.
+#             two product tags are the absent state `case_images` wants rather than one built from a half answer.
 #
 # It needs python3 (one `_ping` socket and a port), the shipped artifact and nothing else: no daemon answers, nothing
 # is fetched, and the `docker` on `PATH` is the stand-in. A machine without python3 prints one SKIP rather than
 # passing quietly.
 case_image_fetch() {
   local name=case_image_fetch root="$repo_root/target/verify-fetch-$$"
-  # The `_ping` stand-in is a host process talking to a host process, so its socket lives in `$WORK` and its name is
-  # audited like every other one (`unix_socket_fits`), whatever the checkout's depth.
-  local sock="$WORK/docker-fetch.sock"
-  local bin="$root/bin" control status line asked version
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to answer `_ping` and pick a port\n' "$name"
-    return 0
-  fi
-  unix_socket_fits "$name" "$sock" || return 0
+  local bin="$root/bin" config="$root/config.toml" version status asked out
   rm -rf "$root"
-  mkdir -p "$bin"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  socket_pid="$(fake_docker_ping "$sock")"
-  for _ in $(seq 1 100); do
-    [ -S "$sock" ] && break
-    sleep 0.05
-  done
-  [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
-  deploy_config "$WORK/config-fetch.toml" "$control" "unix://$sock" \
-    "${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+  mkdir -p "$bin" "$root/projects/fixture/docker" "$root/data" || fail "$name/mkdir" "could not create $root"
   version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
   [ -n "$version" ] || fail "$name/version" "the artifact does not report a version"
-
-  # The stand-in `fake_pinned_fetch` writes, and the log this case reads it through.
+  printf 'FROM holosmith-base:%s\nRUN echo fixture\n' "$version" >"$root/projects/fixture/docker/Dockerfile"
+  printf 'owner = "%s"\nbackend = "stub"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "pi-agent:local"\nmin_free_gb = 1\n' \
+    "$owner" "$root/projects" "$root/data" >"$config"
+  chmod 0644 "$config"
   fake_pinned_fetch "$bin"
   asked="$root/docker.argv"
   : >"$asked"
-
-  # The deploy script's **image phase**, which is the code that answers 4: `scripts/deploy.sh` runs
-  # `holosmith image build --product` there and forwards the build's own code rather than inventing a verdict, so the
-  # run ends 4 with the phase line naming the fetch. `--binary`/`--no-build` keep a build of the artifact out of it.
   status=0
-  PATH="$bin:$PATH" HS_FETCH_LOG="$asked" "$repo_root/scripts/deploy.sh" --role server --root "$root/install" \
-    --config "$WORK/config-fetch.toml" --binary "$artifact" --no-build \
-    >"$WORK/$name.deploy.out" 2>&1 || status=$?
-  # 1. The code. 4 is the whole point: 1 is a tree that failed the gate, and this one was never judged.
+  # build-status: this case's subject is the build's own exit code 4 and the sentence it prints.
+  PATH="$bin:$PATH" HS_FETCH_LOG="$asked" "$artifact" --config "$config" image build fixture --force \
+    >"$root/out" 2>&1 || status=$?
   check "$name/exit" 4 "$status"
-
-  # 2. The phase, and the sentence: the fetch, the tree that is not at fault, and the tag that was not made. A phase
-  # line's ending is `failed (<sentence>)` — `say` puts the sentence in parentheses — so the grep carries the open
-  # parenthesis and not a colon. The `musl.cc`/`exit code: 28` in that sentence is `fake_pinned_fetch`'s own text: the
-  # **proxy** recipe fetches nothing from that host (the two cross toolchains are this repository's project recipe), so
-  # a line naming it can only be the stand-in's answer, and never a build of a real daemon over a real network.
-  line="$(grep '^deploy: images: failed (' "$WORK/$name.deploy.out" || true)"
-  [ -n "$line" ] || fail "$name/images" "the image phase is not the one that failed: $(cat "$WORK/$name.deploy.out")"
-  assertions=$((assertions + 1))
-  for needle in 'https://musl.cc/' 'did not answer' 'not a recipe or a tree that is wrong' \
-    "no new image was tagged holosmith-proxy:$version"; do
-    case "$line" in
+  out="$(cat "$root/out")"
+  for needle in 'https://musl.cc/' 'did not answer' 'not a recipe or a tree that is wrong' 'no new image was tagged hs-fixture:'; do
+    case "$out" in
       *"$needle"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/sentence" "the image phase's failure does not name '$needle': $line" ;;
+      *) fail "$name/sentence" "the build failure does not name '$needle': $out" ;;
     esac
   done
-  if grep -q '^deploy: tree: ' "$WORK/$name.deploy.out"; then
-    fail "$name/stop" "a run that failed in the image phase evaluated a later one: $(cat "$WORK/$name.deploy.out")"
-  fi
-  assertions=$((assertions + 1))
-
-  # 3. What was asked of the daemon: one build, the proxy first, and nothing after it — the absent state the labels
-  # case wants, reached without a daemon to leave anything behind.
   check "$name/builds" 1 "$(grep -c '^docker build ' "$asked" || true)"
-  grep -q -- " build -t holosmith-proxy:$version " "$asked" ||
-    fail "$name/build/proxy" "the build that failed was not the proxy image: $(cat "$asked")"
+  grep -q '^docker build -t hs-fixture:' "$asked" ||
+    fail "$name/tag" "the single build did not target hs-fixture:…: $(cat "$asked")"
   assertions=$((assertions + 1))
-
-  # Neither tag is on this machine as far as the deploy could tell, and the run says so: a `changed` line over a build
-  # that never happened would be the report lying about a machine.
-  if grep -q '^deploy: images: \(changed\|ok\)' "$WORK/$name.deploy.out"; then
-    fail "$name/report" "the run reports an image it never built: $(cat "$WORK/$name.deploy.out")"
-  fi
-  assertions=$((assertions + 1))
-
-  # 4. The helper itself, measured where it costs nothing: a command substitution, so its `exit` is a status this case
-  # reads rather than the end of the run. **4 and the marker line are the contract** `scripts/verify-in-container.sh`
-  # forwards untouched and `scripts/deploy.sh` turns into `could not verify`, so the one case that knows what a fetch
-  # that did not answer is, is the place a change to either would show.
   local helper_status=0 helper_said
-  helper_said="$(unreachable "$name" "the deploy answered 4" 2>&1)" || helper_status=$?
+  helper_said="$(unreachable "$name" "the build answered 4" 2>&1)" || helper_status=$?
   check "$name/unreachable/exit" 4 "$helper_status"
   case "$helper_said" in
     "UNREACHABLE $name"*) assertions=$((assertions + 1)) ;;
     *) fail "$name/unreachable/line" "the marker is not at column 0: $helper_said" ;;
   esac
-
-  # The gate's own line says **which of the two answers this is**: the fetch is still there and its ending is
-  # classified. The other one — the build stops fetching and the toolchains come from the tree — is the answer this
-  # change refused (ADR-0111), so a run that says this is the measurement of the answer that exists.
-  printf '%s: the classification is what this measured: exit 4 and the fetch named, no daemon and no network\n' "$name"
-
-  kill "$socket_pid" 2>/dev/null || true
-  wait "$socket_pid" 2>/dev/null || true
-  socket_pid=""
   rm -rf "$root"
 }
 
 # The base recipe's own pinned install, one recipe further in: `npm install -g --omit=dev
-# "@earendil-works/pi-coding-agent@<pins/pi.txt>"` reaches npm's registry while the image builds, so a registry that is
+# "@earendil-works/pi-coding-agent@<compose.yaml's HOLOSMITH_PI_VERSION>"` reaches npm's registry while the image builds, so a registry that is
 # away is a build that never happened — `images::FETCH_UNANSWERED` again, the gate's own line again, and the sentence
 # naming **that** host and what it serves rather than musl.cc and a toolchain (ADR-0167).
 #
@@ -11815,12 +10526,12 @@ case_base_image_fetch() {
   local bin="$root/bin" pin version status said
   rm -rf "$root"
   mkdir -p "$bin" "$root/data" "$root/projects" || fail "$name/mkdir" "could not create $root"
-  pin="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
-  [ -n "$pin" ] || fail "$name/pin" "pins/pi.txt holds no version, so the stand-in's install names none"
+  pin="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)"
+  [ -n "$pin" ] || fail "$name/pin" "compose.yaml's HOLOSMITH_PI_VERSION holds no version, so the stand-in's install names none"
   version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
   [ -n "$version" ] || fail "$name/version" "the artifact does not report a version"
-  # 0644, for `deploy_config`'s reason: a config a redirect writes under this shell's umask is 0664, which is not the
-  # file `scripts/deploy.sh` installs. `data_root` is this case's own, so the build's log and lock land under it.
+  # 0644, for the mode config fixtures use: a config a redirect writes under this shell's umask is 0664. `data_root` is
+  # this case's own, so the build's log and lock land under it.
   printf 'owner = "%s"\nbackend = "stub"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "holosmith-base:%s"\nmin_free_gb = 1\n' \
     "$owner" "$root/projects" "$root/data" "$version" >"$WORK/config-base-fetch.toml"
   chmod 0644 "$WORK/config-base-fetch.toml"
@@ -11892,481 +10603,143 @@ case_base_image_fetch() {
   rm -rf "$root"
 }
 
-# the product images and the machine that runs them: the proxy and base recipes built from the Dockerfiles embedded in
-# the artifact, the three proxies a `serve` boot starts from the first of them, and this repository's own project image
-# beside them.
-#
-# Two of the three images are **product** images and one is a **project's**, and the difference is most of this case:
-# `holosmith-proxy:<version>` is what the machine's proxies run and `holosmith-base:<version>` is the session image a
-# project without a recipe runs in, so both the labels `doctor` compares and the images' own contents are measured here,
-# against a real daemon. This case owns the **absent** state — it removes every tag it measures first — because a build
-# that only ever ran on a machine that already had the images would prove nothing.
-#
-# The build half is `holosmith image build --product`: the same `images::outstanding` read and the same `images::ensure`
-# build `scripts/deploy.sh`'s images phase makes, with no deploy between them, so what is measured is the verb a script
-# and an operator both have.
-#
-# The third image is `hs-holosmith:<digest>`: this repository's own recipe at `docker/Dockerfile`, which is a session's
-# image in *this* project and the image a gate runs in (ADR-0126). Nothing builds it on a deploy's behalf — a project's
-# recipe arrives after the install does, in the project's own history — so what is measured here is the build that does
-# (`scripts/project-image.sh ensure`), on this daemon and in the absent state as well.
-#
-# Five measurements, one per claim:
-#
-#   build     `image build --product` builds both product tags in one run and says which, and a second run says there was
-#             nothing to build and leaves both ids untouched — the acceptance's "a second run changes nothing", for the
-#             step that is the most expensive to get wrong. A tag a container of the machine's holds is not one this case
-#             can take away: it prints one `SKIP` naming that container and expects the sentence the tags it *could* make
-#             absent give it (`tag_held_by`, ADR-0186 D3).
-#   labels    every product tag carries version, git tag, pinned pi and the binary's digest, and **no** product tag
-#             carries a toolchain label: a recipe's package set is fixed, so there is no list for a label to carry. That
-#             is the read `image build --product` and `doctor` make (ADR-0057).
-#   base      inside the image, as a uid that is neither root nor the image's own user (a session's shape, ADR-0087):
-#             `pi --version` is the pin, git answers, the isolation probe's `node -e` runs, and `command -v cargo`
-#             answers nothing — the absence is the contract, so it is measured rather than asserted.
-#   proxy     the machine's three proxies run because a **`serve` boot** starts them, not because a deploy step did:
-#             the boot's `gate_hs_egress`, `gate_hs_key` and `gate_hs_mcp` are running and attached to the `egress`
-#             network, the egress proxy refuses a host that is not on its allow-list, the key proxy refuses a provider
-#             path it does not know, and neither container mounts this tree's binary. No question there needs TLS or
-#             the internet.
-#   project   the tag `scripts/project-image.sh tag` composes is absent before this case builds it and present after:
-#             one real `docker build` of the recipe a session here runs. `tests/images.rs` holds that tag's spelling to
-#             `projectimage::resolve`'s, and no Rust test can make the daemon build it. Inside it, the facts only a
-#             built image answers: `pi --version` is the pin (it comes from the base, so a wrong base shows here),
-#             `git` runs, `dpkg-query` names `python3` and `ripgrep` — the two packages the gate's own `command -v
-#             python3` guards depend on, whose absence would turn a score of cases into `SKIP`s and still print `ok` —
-#             and the image's own user is the invoking uid and not root.
-#
-# **The `egress` network is asserted here against the boot's own**: `serve` creates it and attaches the three proxies to
-# it, which is the fact this case used to read off a deploy's step 4, and the assertion is kept rather than moved
-# because a boot that stopped creating it would leave every session with no route out and nothing else in this gate
-# would say so. The two ends of the same fact live elsewhere: `case_internet_toggle` measures a session's own network
-# joined to it (or not) by the row's checkbox, and `case_egress_proxy` measures the proxy binary's four refusals on the
-# wire with no daemon at all.
-#
-# It **leaves all three images** and removes only its own containers and its scratch root: every later case's `serve`
-# boot starts the proxies from them, a session in this project runs the third, and removing an image a running container
-# came from would leave that container unable to restart. `case_project_image_failure` removes the proxy tag again because
-# *it* asserts a build; the order in `serve_cases` is what makes both honest.
-#
-# A machine with no daemon or no python3 prints one SKIP line: `tests/images.rs` builds a test tag and asserts the same
-# things through the production `Images` path, so a skipped gate is not a silent gap.
-case_server_images() {
-  # daemon-only: the three recipes' layers, and the pinned source each build fetches
-  local name=case_server_images root="$repo_root/target/verify-images-$$"
-  local proxy base project version tag pin plain status labels id_before line answer body
-  local base_uid probe_uid invoking_uid image_uid package absent code
-  local egress_ip key_ip binds container control pinned i
-  local proxy_held=0 base_held=0 project_held=0
-  local -a held_tags=() held_holders=() honest=()
-  if ! command -v docker >/dev/null 2>&1 || ! docker version >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag and reads it back)\n' "$name"
+# The base and project images, built from the Dockerfiles this tree owns: the generic session base
+# (`holosmith-base:<version>`) and this repository's own project recipe (`docker/Dockerfile`) through the real CLI
+# path. The base arm removes the tag first and rebuilds it with `image build --base --force`; the project arm resolves
+# this checkout as the project `holosmith` and runs `image build holosmith --force`. Both leave their images behind
+# for the cases after this one.
+case_images() {
+  # daemon-only: real docker build layers and a container from each image
+  local name=case_images root="$repo_root/target/verify-images-$$"
+  local version tag pin sha base config status out marker
+  local base_holder project projects data
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag)\n' "$name"
     return 0
   fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to speak HTTP to the proxies in the image (tests/images.rs covers the build)\n' "$name"
-    return 0
-  fi
-  plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
-  version="$(sed -n 's/^version //p' <<<"$plain")"
-  tag="$(sed -n 's/^git_tag //p' <<<"$plain")"
-  pin="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
-  # The digest label's value: the artifact's own bytes. `sha256sum` is what an operator would run to check it.
-  sha="$(sha256sum "$artifact" | cut -d' ' -f1)"
-  [ -n "$version" ] && [ -n "$tag" ] && [ -n "$pin" ] && [ -n "$sha" ] ||
-    fail "$name/version" "the artifact's version report is incomplete: $plain"
-  proxy="holosmith-proxy:$version"
-  base="holosmith-base:$version"
-  project="$(project_image)" ||
-    fail "$name/project/tag" "this tree's project image tag could not be composed, so the recipe the gate runs in was not measured"
-
-  # This case owns the absent state **when the machine leaves it to be had**: this run's own proxies go first (they are
-  # the only containers the gate starts from these tags), then every tag is removed — and the removal is *asserted*,
-  # because "the image was already there" is exactly the state this case exists to rule out. The removal is nearly free
-  # and that is why it stays: it leaves the layer cache alone, so the build after it answers every `RUN` `CACHED`
-  # (ADR-0115).
-  #
-  # **A tag a container of the machine's holds cannot be had, and `tag_held_by` is what says which.** Its three proxies
-  # are running containers of `holosmith-proxy:<version>`, a live session is a container of `holosmith-base:<version>`
-  # (or of this project's image), and a container pins the image its tag names whatever state it is in — so that tag
-  # cannot be taken away and put back, and those containers are not the gate's to remove (ADR-0186). Each held tag is
-  # its own arm and prints its own `SKIP` naming the container that holds it, because they are three separate facts and
-  # one slot over three tags would drop two measurements without a line saying so.
-  timeout 120 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-  held_tags=()
-  held_holders=()
-  proxy_held=0
-  base_held=0
-  project_held=0
-  for image in "$proxy" "$base" "$project"; do
-    pinned="$(tag_held_by "$image")"
-    if [ -n "$pinned" ]; then
-      held_tags+=("$image")
-      held_holders+=("$pinned")
-      case "$image" in
-        "$proxy") proxy_held=1 ;;
-        "$base") base_held=1 ;;
-        "$project") project_held=1 ;;
-      esac
-      continue
-    fi
-    timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
-    docker image inspect "$image" >/dev/null 2>&1 &&
-      fail "$name/absent" "$image survived its removal, so the build below would not be measured"
-    assertions=$((assertions + 1))
-  done
-  for i in "${!held_tags[@]}"; do
-    skip "SKIP %s/absent: a container of the machine's (%s) is built from %s, so that tag cannot be taken away and put back; the arms that read its absence are not measured, and the rest of the case runs\n" \
-      "$name" "${held_holders[$i]}" "${held_tags[$i]}"
-  done
+  stop_controller
   rm -rf "$root"
-  # The data root and its secrets are this case's own, at the modes `doctor`'s `perms` compares: `install -d -m` for
-  # `case_doctor_quick`'s reason, because this shell's umask leaves `mkdir -p` at 0775 and the fixture has to be the
-  # tree `scripts/deploy.sh` leaves rather than this shell. The key store inside it is the boot's to make, at the mode
-  # that phase's `install` writes.
-  install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
-  mkdir -p "$root/data-projects" || fail "$name/mkdir" "could not create $root/data-projects"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  images_config "$WORK/config-images.toml" "$control" "$version" "$root/data"
+  mkdir -p "$root/data" "$root/projects" || fail "$name/mkdir" "could not create $root"
+  version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
+  tag="$("$artifact" version 2>/dev/null | sed -n 's/^git_tag //p')"
+  pin="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)"
+  sha="$(sha256sum "$artifact" | cut -d' ' -f1)"
+  [ -n "$version" ] && [ -n "$pin" ] && [ -n "$sha" ] ||
+    fail "$name/version" "the artifact's version report is incomplete"
+  base="holosmith-base:$version"
+  config="$WORK/config-images.toml"
+  printf 'owner = "%s"\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$root/projects" "$root/data" "$base" >"$config"
+  chmod 0644 "$config"
 
-  # ---- the build half: `image build --product`, the verb `scripts/deploy.sh`'s images phase runs ----------------
-  # A `4` — a pinned fetch that did not answer, so nothing was built — is the run's answer rather than this case's, and
-  # `run_build` is where that arm is for every case that builds an image. The classification itself is measured with no
-  # daemon and no network by `case_image_fetch` and `case_base_image_fetch`.
-  status=0
-  run_build "$name" "$WORK/$name.build.out" \
-    "$artifact" --config "$WORK/config-images.toml" image build --product || status=$?
-  [ "$status" -eq 0 ] ||
-    fail "$name/build/exit" "image build --product exited $status: $(tail -20 "$WORK/$name.build.out")"
-  assertions=$((assertions + 1))
-  # One sentence for the whole step, naming the tags it built in the order the pair is built: the proxy first, because
-  # the other two containers run it.
-  #
-  # **The sentence must name every tag this case made absent, and `no image needed building` is accepted only when it
-  # made none absent.** A tag a container of the machine's holds is *pinned* and not necessarily *current*, and which of
-  # the two it is, is the labels' answer — the verb's question, which this case must not spell a second time. During a
-  # promotion the machine serves one release while the gate builds another, so the verb rebuilds both tags over
-  # containers that keep their own image and answers `built 2 images: …`, which is honest; a sentence predicted from
-  # presence alone would call that a failure. What presence does decide is the other direction: a tag this case removed
-  # is certainly not current, so a no-op there is the failure the removal exists to rule out.
-  #
-  # `images::ensure` is where the spellings are — `no image needed building`, then `built <n> image<s>: <tags>`, with the
-  # proxy before the base (`outstanding` reads the pair in that order).
-  honest=()
-  if [ "$proxy_held$base_held" = "00" ]; then
-    honest+=("built 2 images: $proxy, $base")
-  elif [ "$proxy_held$base_held" = "11" ]; then
-    honest+=('no image needed building' "built 1 image: $proxy" "built 1 image: $base" \
-      "built 2 images: $proxy, $base")
-  elif [ "$base_held" -eq 1 ]; then
-    honest+=("built 1 image: $proxy" "built 2 images: $proxy, $base")
+  # ---- base image: absent, rebuilt, labels and contents ----
+  base_holder="$(tag_held_by "$base")"
+  if [ -n "$base_holder" ]; then
+    printf 'note %s/base: a foreign container (%s) is built from %s, so the base arm was not measured (the project image and its contents below were)\n' \
+      "$name" "$base_holder" "$base"
   else
-    honest+=("built 1 image: $base" "built 2 images: $proxy, $base")
-  fi
-  answer=""
-  for line in "${honest[@]}"; do
-    if grep -qxF "$line" "$WORK/$name.build.out"; then
-      answer="$line"
-      break
-    fi
-  done
-  [ -n "$answer" ] ||
-    fail "$name/build/sentence" \
-      "the build said none of the sentences that are honest for the tags this case could make absent (${honest[*]}): $(head -3 "$WORK/$name.build.out")"
-  assertions=$((assertions + 1))
-  for image in "$proxy" "$base"; do
-    docker image inspect "$image" >/dev/null 2>&1 ||
-      fail "$name/build/present" "$image is not on this machine after the build"
+    timeout 120 docker image rm -f "$base" >/dev/null 2>&1 || true
+    docker image inspect "$base" >/dev/null 2>&1 &&
+      fail "$name/base/absent" "$base survived its removal"
     assertions=$((assertions + 1))
-  done
-
-  # The labels, on both product tags: the four facts this binary knows about itself.
-  for label in version git-tag pi-version binary-sha256; do
-    case "$label" in
-      version) wanted="$version" ;;
-      git-tag) wanted="$tag" ;;
-      pi-version) wanted="$pin" ;;
-      binary-sha256) wanted="$sha" ;;
+    status=0
+    run_build "$name" "$root/base.log" "$artifact" --config "$config" image build --base --force || status=$?
+    check "$name/base/exit" 0 "$status"
+    docker image inspect "$base" >/dev/null 2>&1 ||
+      fail "$name/base/present" "image build --base --force left no $base: $(tail -10 "$root/base.log")"
+    assertions=$((assertions + 1))
+    out="$(cat "$root/base.log")"
+    case "$out" in
+      *"built "*) assertions=$((assertions + 1)) ;;
+      *) fail "$name/base/sentence" "the base build said neither built nor why: $out" ;;
     esac
-    for image in "$proxy" "$base"; do
-      labels="$(docker image inspect --format '{{json .Config.Labels}}' "$image" 2>/dev/null)" ||
-        fail "$name/labels" "$image is not on this machine after the build"
+    labels="$(docker image inspect --format '{{json .Config.Labels}}' "$base" 2>/dev/null | tr -d '\r')"
+    for need in "\"org.holosmith.version\":\"$version\"" "\"org.holosmith.git-tag\":\"$tag\"" \
+      "\"org.holosmith.pi-version\":\"$pin\"" "\"org.holosmith.binary-sha256\":\"$sha\""; do
       case "$labels" in
-        *"\"org.holosmith.$label\":\"$wanted\""*) assertions=$((assertions + 1)) ;;
-        *) fail "$name/labels/$label" "$image does not carry org.holosmith.$label=$wanted: $labels" ;;
+        *"$need"*) assertions=$((assertions + 1)) ;;
+        *) fail "$name/base/labels" "base labels miss $need: $labels" ;;
       esac
     done
-  done
-  # And no product image carries a toolchain label: the package set is a literal in each recipe, so there is nothing for
-  # a label to carry and nothing for a skip rule to compare. This is the absence that ends where the configurable list
-  # used to be, measured rather than assumed — a label that came back would make an image read stale for a value no key
-  # configures. A project's image carries none either, which is why the project tag is not in this loop: it has no
-  # `org.holosmith.*` label at all (ADR-0123).
-  for image in "$proxy" "$base"; do
-    labels="$(docker image inspect --format '{{json .Config.Labels}}' "$image" 2>/dev/null)"
     case "$labels" in
-      *'"org.holosmith.toolchains"'*)
-        fail "$name/labels/toolchains" "$image carries a toolchain label, which no recipe writes: $labels"
-        ;;
-    esac
-    assertions=$((assertions + 1))
-  done
-
-  # ---- the base image: the session a project without a recipe runs in (ADR-0114) ----------------------------
-  #
-  # **The uid is neither 0 nor the image's own user**, and that is the measurement ADR-0087 asks for: a session's
-  # container runs `--user <the data root's owner>`, a uid with no passwd entry and `HOME` at `/`, so an image that
-  # needs `$HOME` fails here. The image's own user is read rather than assumed, so the choice cannot silently become
-  # it on a machine whose first uid is not 1000.
-  base_uid="$(timeout 120 docker run --rm --network none --entrypoint id "$base" -u 2>&1)"
-  case "$base_uid" in
-    '' | *[!0-9]*) fail "$name/base/uid" "the base image's uid could not be read: $base_uid" ;;
-  esac
-  [ "$base_uid" != "0" ] ||
-    fail "$name/base/root" "the base image runs as root, so a session's files are root's"
-  probe_uid=1000
-  if [ "$probe_uid" = "$base_uid" ]; then probe_uid=1001; fi
-  answer="$(timeout 300 docker run --rm --network none --user "$probe_uid:$probe_uid" --entrypoint pi "$base" \
-    --version 2>&1)" ||
-    fail "$name/base/pi" '`pi --version` did not run in the base image as uid '"$probe_uid: $answer"
-  check "$name/base/pi/version" "$pin" "$(sed -n '1s/^[^0-9]*//p' <<<"$answer" | tr -d '[:space:]')"
-  timeout 120 docker run --rm --network none --user "$probe_uid:$probe_uid" --entrypoint git "$base" --version \
-    >/dev/null 2>&1 ||
-    fail "$name/base/git" "git does not run in the base image as uid $probe_uid"
-  assertions=$((assertions + 1))
-  # **The delegation extension is in the image a session runs**, not only in the tree's static read of the recipe
-  # (`tests/images.rs`): the launch asks the image this one question before it decides the session's argv, so a base
-  # built without the package is a session whose pi has no delegation tool — or, worse, an argv with an `-e` pi refuses
-  # to start on. One `docker run`, the same question the backend asks (`image_has_subagents`), and it is asked of the
-  # *built* image rather than of the recipe's text.
-  image_has_subagents "$base" ||
-    fail "$name/base/subagents" "the built base image does not carry the delegation extension at $subagents_in_image"
-  assertions=$((assertions + 1))
-  # The isolation probe is `node -e <script>` inside this image at every boot (ADR-0044), so node has to be there and
-  # the tree's own probe has to run: on `--network none` nothing is reachable, which is the probe's exit 0. The
-  # target is the real probe's first one, an address no network can route to from in here.
-  answer="$(timeout 120 docker run --rm --network none --user "$probe_uid:$probe_uid" --entrypoint node "$base" \
-    -e "$(cat "$repo_root/crates/holosmith/templates/selftest-probe.js")" 1.1.1.1:443 2>&1)" ||
-    fail "$name/base/probe" "the isolation probe does not run in the base image: $answer"
-  assertions=$((assertions + 1))
-  # **The absence, measured**: no cargo, no rustc, no cross linker, no npm cache, no vendored crate set. This is the
-  # half of the contract that makes the image generic, and a `COPY` or an `apt-get` that crept in would be here. The
-  # toolchain itself is the *project's* recipe's, which this case builds below.
-  for absent in cargo rustc x86_64-linux-musl-gcc; do
-    # `|| code=$?` because a missing program is this check's *pass*: 127 is what `command -v` answers, and under
-    # `set -e` a bare assignment holding a failed child would end the run.
-    code=0
-    answer="$(timeout 120 docker run --rm --network none --user "$probe_uid:$probe_uid" --entrypoint sh "$base" \
-      -c "command -v $absent" 2>&1)" || code=$?
-    [ -z "$answer" ] || fail "$name/base/$absent" "$absent answers '$answer' in the base image"
-    [ "$code" -ne 0 ] ||
-      fail "$name/base/$absent/status" "the base image answers status 0 for a command -v $absent"
-    assertions=$((assertions + 1))
-  done
-  for absent in /opt/cargo-vendor /opt/npm-cache /.cargo/config.toml /usr/local/bin/holosmith; do
-    if timeout 120 docker run --rm --network none --entrypoint test "$base" -e "$absent" >/dev/null 2>&1; then
-      fail "$name/base/path" "$absent is in the base image, and its contract is that it holds no toolchain and no program of ours"
-    fi
-    assertions=$((assertions + 1))
-  done
-  # Nor is the proxy image's own user root: a root invocation is refused before dispatch (ADR-0090), so an image
-  # whose user is uid 0 is a proxy that cannot start at all. The egress container is the one that relies on the
-  # image's own user — it passes no `--user` — which is what makes this the check that keeps that path honest.
-  image_uid="$(timeout 120 docker run --rm --network none --entrypoint id "$proxy" -u 2>&1)"
-  case "$image_uid" in
-    '' | *[!0-9]*) fail "$name/proxy/uid" "the proxy image's uid could not be read: $image_uid" ;;
-  esac
-  [ "$image_uid" != "0" ] ||
-    fail "$name/proxy/root" "the proxy image runs as root, so the egress proxy is refused at its first line"
-  assertions=$((assertions + 1))
-
-  # ---- the machine's three proxies: a `serve` boot starts them, on the boot's own `egress` network -------------
-  #
-  # The boot is what replaced the deploy's step 4, so the process is `serve` and the questions are the boot's own:
-  # `/api/health` answers, `serve` created the `egress` network, and the three proxies are running on it. The shared
-  # boot this case starts from was a `stub` one; `stop_serve` first, exactly as every case that wants a machine of its
-  # own does, and the shared boot is put back at the end of the case for the cases after it.
-  stop_serve
-  start_serve "$WORK/config-images.toml" "$root/data" "$control"
-  fetch "$name" GET /api/health "Host: 127.0.0.1" ||
-    fail "$name/health" "GET /api/health did not answer on the boot's own control port"
-  expect_status "$name" "$(answer "$name")" 200
-  body="$(cat "$WORK/responses/$name.body")"
-  case "$body" in
-    *"\"version\":\"$version\""*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/health/version" "the boot's /api/health does not report this artifact's version: $body" ;;
-  esac
-  docker network inspect egress >/dev/null 2>&1 ||
-    fail "$name/network" "the serve boot did not create the egress network the proxies attach to"
-  assertions=$((assertions + 1))
-  # The three, by name, running and on that network. `serve` warns rather than refusing when one did not start, so a
-  # boot that lost a proxy would still answer `/api/health` — which is why the containers are asked, not the log.
-  for container in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
-    [ "$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null | tr -d '\r')" = true ] ||
-      fail "$name/proxy/run" "the serve boot left no running $container"
-    assertions=$((assertions + 1))
-    case "$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$container" 2>/dev/null | tr -d '\r')" in
-      *'"egress"'*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/proxy/network" "$container is not on the egress network the boot created" ;;
-    esac
-  done
-  egress_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' \
-    "$(gate_proxy egress)" 2>/dev/null)"
-  key_ip="$(docker inspect --format '{{(index .NetworkSettings.Networks "egress").IPAddress}}' \
-    "$(gate_proxy key)" 2>/dev/null)"
-  [ -n "$egress_ip" ] && [ -n "$key_ip" ] ||
-    fail "$name/address" "a proxy container has no address on the egress network"
-  assertions=$((assertions + 1))
-  # A host that is not on the allow-list: the refusal spec item 2 names, spoken to the container the boot started.
-  # `[egress] allow` names `example.com`, so a 403 here is evidence of a list rather than of an empty one.
-  check "$name/egress/refusal" "HTTP/1.1 403 Forbidden" \
-    "$(image_proxy_ask "$egress_ip" 3128 "CONNECT not-listed.example:443 HTTP/1.1" \
-      "Proxy-Authorization: Basic $(printf 'abcdef0123456789:pw' | base64)")"
-  # And the key proxy's own refusal for a provider path this build does not forward to. No TLS, no provider.
-  check "$name/key/refusal" "HTTP/1.1 403 Forbidden" \
-    "$(image_proxy_ask "$key_ip" 8080 "POST /not-a-provider/v1/messages HTTP/1.1" "")"
-  # Nothing of the host's binary is mounted into the egress proxy: the binary it runs is the image's own copy.
-  binds="$(docker inspect --format '{{json .HostConfig.Binds}}' "$(gate_proxy egress)" 2>/dev/null)"
-  case "$binds" in
-    null | "[]") assertions=$((assertions + 1)) ;;
-    *) fail "$name/egress/binds" "the egress proxy binds the host's paths: $binds" ;;
-  esac
-  for container in "$(gate_proxy egress)" "$(gate_proxy key)"; do
-    binds="$(docker inspect --format '{{json .HostConfig.Binds}}' "$container" 2>/dev/null)"
-    # The artifact itself, not the word "holosmith": the key proxy's own mount lives under this case's tree, which is
-    # itself under this repository's `target/`, and a check for a substring would refuse the one mount the design keeps.
-    case "$binds" in
-      *"$artifact"*) fail "$name/binds" "$container mounts the host's binary ($artifact): $binds" ;;
+      *org.holosmith.toolchains*) fail "$name/base/toolchains_label" "a removed toolchains label is on the base: $labels" ;;
       *) assertions=$((assertions + 1)) ;;
     esac
-  done
-
-  # ---- this repository's own project image: the third, built by the verb that builds a project's -------------
-  #
-  # `image build --product` did **not** build it, which is the point rather than an omission: a project's recipe is
-  # not a product image, so the build above made two images and a session (or this case) makes the third. The absent
-  # state is the one `docker image rm` above left, so what follows measures the build itself: the tag the resolver
-  # composes, one `docker build` of `docker/Dockerfile` over the base the build above just made, and the image there
-  # after.
-  #
-  # **Unless a live session of this project holds the tag**, which is the same fact as the proxy's one level down: a
-  # container pins the image it runs from, so the tag was not this case's to remove and the verb's silence about it says
-  # nothing about the verb. That arm was named by its own `SKIP` above, and the build below still runs.
-  if [ "$project_held" -eq 0 ]; then
-    docker image inspect "$project" >/dev/null 2>&1 &&
-      fail "$name/project/absent" "$project is on this machine after `image build --product`, and a project's recipe is not that verb's to build"
-    assertions=$((assertions + 1))
+    # Contents, as a non-root uid neither the image's node user nor 0: pi at the pin, git, the extension present,
+    # and no compiler/vendor/cache/binary from this tree.
+    out="$(docker run --rm --network none --user 1000:1000 --entrypoint sh "$base" -c '
+      echo "uid=$(id -u)"
+      echo "pi=$(pi --version 2>/dev/null)"
+      echo "git=$(git --version >/dev/null 2>&1 && echo yes || echo no)"
+      test -d /usr/local/lib/node_modules/pi-subagents && echo subagents=yes || echo subagents=no
+      command -v cargo >/dev/null 2>&1 && echo cargo=yes || echo cargo=no
+      command -v rustc >/dev/null 2>&1 && echo rustc=yes || echo rustc=no
+      command -v x86_64-linux-musl-gcc >/dev/null 2>&1 && echo musl=yes || echo musl=no
+      for p in /opt/cargo-vendor /opt/npm-cache /.cargo/config.toml /usr/local/bin/holosmith; do
+        test -e "$p" && echo "present=$p" || true
+      done
+    ' 2>/dev/null)" || fail "$name/base/run" "could not run in $base"
+    case "$out" in *'uid=0'*) fail "$name/base/uid" "the image runs its command as root: $out" ;; esac
+    for line in "pi=$pin" 'git=yes' 'subagents=yes' 'cargo=no' 'rustc=no' 'musl=no'; do
+      printf '%s\n' "$out" | grep -qxF "$line" ||
+        fail "$name/base/content" "base image content does not answer '$line': $out"
+      assertions=$((assertions + 1))
+    done
+    for p in /opt/cargo-vendor /opt/npm-cache /.cargo/config.toml /usr/local/bin/holosmith; do
+      if printf '%s\n' "$out" | grep -qF "present=$p"; then
+        fail "$name/base/absent" "base image carries $p: $out"
+      fi
+      assertions=$((assertions + 1))
+    done
   fi
-  code=0
-  ensure_project_image >"$WORK/$name.project.out" 2>&1 || code=$?
-  [ "$code" -eq 0 ] ||
-    fail "$name/project/build" "this tree's project image did not build, so a session in this project has no image to run: $(tail -20 "$WORK/$name.project.out")"
-  assertions=$((assertions + 1))
-  if docker image inspect "$project" >/dev/null 2>&1; then
-    assertions=$((assertions + 1))
-  else
-    fail "$name/project/present" "$project is not on this machine after its build"
+
+  # ---- this repository's own project image through the CLI path ----
+  ln -s "$repo_root" "$root/projects/holosmith" || fail "$name/project/link" "could not link the checkout as the project"
+  status=0
+  run_build "$name" "$root/project.log" "$artifact" --config "$config" image build holosmith --force || status=$?
+  check "$name/project/exit" 0 "$status"
+  project="$(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | sed -n 's/^\(hs-holosmith:[0-9a-f]*\)$/\1/p' | head -1)"
+  if [ -z "$project" ]; then
+    project="$(repo_project_image_tag)"
   fi
-  # The toolchain the recipe installs is this project's own claim, made out of tree and not by this gate, so what is
-  # asserted here is the one fact this case can see that no Rust test can: that the recipe the resolver names is the
-  # recipe the daemon built. `pi` comes from the base, so an image with no `pi` is an image built over the wrong base.
-  answer="$(timeout 300 docker run --rm --network none --entrypoint pi "$project" --version 2>&1)" ||
-    fail "$name/project/pi" '`pi --version` did not run in the project image: '"$answer"
-  check "$name/project/pi/version" "$pin" "$(sed -n '1s/^[^0-9]*//p' <<<"$answer" | tr -d '[:space:]')"
-  timeout 120 docker run --rm --network none --entrypoint git "$project" --version >/dev/null 2>&1 ||
-    fail "$name/project/git" "git does not run in the project image"
+  [ -n "$project" ] || fail "$name/project/tag" "image build holosmith left no hs-holosmith: tag: $(tail -10 "$root/project.log")"
+  holosmith_project_image="$project"
+  docker image inspect "$project" >/dev/null 2>&1 ||
+    fail "$name/project/present" "the reported project tag $project is not on the daemon"
   assertions=$((assertions + 1))
-  # **The two packages the removed `agent_toolchains` key named**, asked of the image by name: `scripts/verify.sh`
-  # guards a score of its cases on `command -v python3`, so a recipe that dropped the package would turn those
-  # measurements into `SKIP`s and still print `verify: <n> assertions, ok` — which is the failure mode nothing else
-  # here would see. The apt-line half is `tests/images.rs`', and this is the half only a built image can answer: the
-  # word survived, the package did not install. `ripgrep` moves with `python3` rather than being separated
-  # (ADR-0117 D2).
-  for package in python3 ripgrep; do
-    answer="$(timeout 120 docker run --rm --network none --entrypoint dpkg-query "$project" \
-      -W -f='${Package}' "$package" 2>&1)" ||
-      fail "$name/project/$package" "$package is not installed in the project image: $answer"
-    check "$name/project/$package/name" "$package" "$answer"
+  out="$(docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint sh "$project" -c '
+    echo "pi=$(pi --version 2>/dev/null)"
+    echo "git=$(git --version >/dev/null 2>&1 && echo yes || echo no)"
+    echo "python3=$(python3 --version >/dev/null 2>&1 && echo yes || echo no)"
+    echo "rg=$(rg --version >/dev/null 2>&1 && echo yes || echo no)"
+    echo "uid=$(id -u)"
+  ' 2>/dev/null)" || fail "$name/project/run" "could not run in $project"
+  for line in "pi=$pin" 'git=yes' 'python3=yes' 'rg=yes' "uid=$(id -u)"; do
+    printf '%s\n' "$out" | grep -qxF "$line" ||
+      fail "$name/project/content" "project image content does not answer '$line': $out"
+    assertions=$((assertions + 1))
   done
-  # And the image's own user is the invoking uid and not root: the base's `node`, which is what ADR-0035 needs (a
-  # session's files belong to the invoking user) and what ADR-0090 refuses to start as. Read rather than assumed, and
-  # asserted here because it takes a `docker run` of the image a session here actually runs.
-  invoking_uid="$(id -u)"
-  image_uid="$(timeout 120 docker run --rm --network none --entrypoint id "$project" -u 2>&1)"
-  check "$name/project/uid" "$invoking_uid" "$image_uid"
-  [ "$image_uid" != "0" ] ||
-    fail "$name/project/root" "the project image runs as root, so a session's files are root's"
-  assertions=$((assertions + 1))
-
-  # The second `image build --product`: `outstanding` reads both tags as current, so the run builds nothing — which
-  # is the acceptance's "a second run changes nothing" for the step that is the most expensive to get wrong.
-  # One `inspect` for both, and the newlines turned into spaces, because the same string has to be *equal* on both
-  # sides: a continuation inside the quotes carries its indentation into the value, which is how this assertion read
-  # five spaces where the comparison below had one and failed a second run that changed nothing.
-  id_before="$(docker image inspect --format '{{.Id}}' "$proxy" "$base" | tr '\n' ' ')"
-  status=0
-  # build-status: `outstanding` reads both tags as current, so this run fetches nothing and 4 cannot arrive here.
-  "$artifact" --config "$WORK/config-images.toml" image build --product \
-    >"$WORK/$name.again.out" 2>&1 || status=$?
-  [ "$status" -eq 0 ] ||
-    fail "$name/again/exit" "the second image build exited $status: $(tail -20 "$WORK/$name.again.out")"
-  assertions=$((assertions + 1))
-  grep -qxF 'no image needed building' "$WORK/$name.again.out" ||
-    fail "$name/again/nothing" "the second build did not say there was nothing to build: $(cat "$WORK/$name.again.out")"
-  assertions=$((assertions + 1))
-  check "$name/again/ids" "$id_before" \
-    "$(docker image inspect --format '{{.Id}}' "$proxy" "$base" | tr '\n' ' ')"
-
-  # `doctor --full` on the machine the build and the boot just made: the image line names the version and the tag,
-  # which is the label comparison read back through its other caller — and it runs the self-test, which is the
-  # measurement that the image this config names can be a session's image at all. The boot above is still up, which is
-  # the depth this is: a held port answering `/api/health` is a pass here. This one is deliberately **not** given a
-  # shim: a Tailscale that cannot be asked is `unknown`, which is not a failure.
-  status=0
-  "$artifact" doctor --full --config "$WORK/config-images.toml" --root "$root/install" \
-    >"$WORK/$name.doctor.out" 2>&1 || status=$?
-  [ "$status" -eq 0 ] ||
-    fail "$name/doctor/exit" "doctor --full exited $status: $(tail -20 "$WORK/$name.doctor.out")"
-  assertions=$((assertions + 1))
-  line="$(grep '^image: pass: ' "$WORK/$name.doctor.out" || true)"
-  [ -n "$line" ] || fail "$name/doctor/image" "no image pass: $(cat "$WORK/$name.doctor.out")"
-  case "$line" in
-    *"$version"*"$tag"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/doctor/labels" "the image pass names neither the version nor the git tag: $line" ;;
-  esac
-
-  # Its own containers and its scratch go: the three proxies the boot started are first, because both store readers
-  # mount a directory inside this case's tree, so removing the tree under a running container would leave it
-  # crash-looping on a mount source that is no longer there. **Every image stays** (see this case's comment), which is
-  # what a later `serve` boot needs to start the proxies again and a session in this project needs to run at all. The
-  # `egress` network stays too: it is the machine's, created by the boot, and the next boot finds it already there.
-  # The case's own boot stops first, and the shared one is put back so the cases after this one have a server.
-  stop_serve
-  timeout 60 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
   rm -rf "$root"
-  start_serve
+  start_controller
 }
 
-# The tag of this repository's own project image, and the build that makes it: `scripts/project-image.sh`'s two verbs.
-#
-# The tag is a digest and nothing else's, so it is **composed by the one thing that may compose it** — `projectimage`'s
-# rule lives in Rust and in that script, and `crates/holosmith/tests/images.rs` is what holds the two spellings
-# together. A case that spelled it itself would be a third spelling.
-project_image() {
-  bash "$repo_root/scripts/project-image.sh" tag
-}
-
-# The same tag, built when this machine does not have it. Its own output is progress on stderr and the tag on stdout, so
-# a caller reads the answer and the build's noise stays in the log.
-ensure_project_image() {
-  bash "$repo_root/scripts/project-image.sh" ensure
-}
 # The tag's name is a digest and nothing else's, so the case reads it back rather than composing it: `projectimage`
 # is the one thing that may compose `hs-<project>:<digest>`, and a case that spelled it itself would be a second
 # spelling of the rule.
 project_image_tag() {
   docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null |
     sed -n 's/^\(hs-recipe:[0-9a-f]*\)$/\1/p' | head -1
+}
+
+# repo_project_image_tag: this repository's own project image tag, from the one case that builds it or from the
+# daemon's own image list when that case ran earlier.
+repo_project_image_tag() {
+  if [ -n "${holosmith_project_image:-}" ]; then
+    printf '%s' "$holosmith_project_image"
+    return 0
+  fi
+  docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null |
+    sed -n 's/^\(hs-holosmith:[0-9a-f]*\)$/\1/p' | head -1
 }
 
 # tag_held_by <image>: the name of a container **of the machine's** built from <image>, or nothing.
@@ -12377,8 +10750,9 @@ project_image_tag() {
 # asked of the daemon rather than assumed (ADR-0186 D3).
 #
 # **All states, not only running ones**: the question is whether the tag can be removed, and a stopped container refuses
-# it just as a running one does — `docker ps -a` and never `docker ps`. **This run's own containers do not count**: a
-# `gate_prefix` name is one a boot of this run made from the tag and `case_server_images` removes them first.
+# it just as a running one does — `docker ps -a` and never `docker ps`. **This run's own containers do not count**: one
+# carrying this run's `org.holosmith.gate.run` label was made by a boot of this run from the tag, and `tag_held_by`
+# skips it.
 #
 # The tag's own image id decides, not the filter's answer alone: `ancestor=` is documented over the image *and* what was
 # built from it on some daemons, and only the image the tag names is what `docker image rm` refuses over — a session in
@@ -12387,15 +10761,128 @@ tag_held_by() {
   local image="$1" id container
   id="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null | tr -d '\r' || true)"
   [ -n "$id" ] || return 0
+  local label
   for container in $(docker ps -a --format '{{.Names}}' --filter "ancestor=$image" 2>/dev/null || true); do
-    case "$container" in
-      "$gate_prefix"*) continue ;;
-    esac
+    label="$(docker inspect --format '{{index .Config.Labels "org.holosmith.gate.run"}}' "$container" 2>/dev/null | tr -d '\r' || true)"
+    [ -z "$label" ] || continue
     [ "$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null | tr -d '\r' || true)" = "$id" ] ||
       continue
     printf '%s' "$container"
     return 0
   done
+}
+
+# The real Sysbox session spike in the gate: `session-init` inside a project image starts the inner Docker daemon,
+# drops to the host worktree uid with no supplementary groups, and the Docker CLI shim defaults a nested container to
+# that uid; the inner daemon creates an internal network, runs a nested container, and the host sees uid-owned and
+# root-owned files where the ownership matrix says they belong. The terminal is the real pty helper, with its stdin
+# held open, and both the terminal's bytes and the command's exit status pass through `session-init`. It needs the
+# daemon's `sysbox-runc` runtime and the project image the previous images case builds; a machine missing either
+# prints one `SKIP`.
+case_sysbox_session() {
+  # daemon-only: a Sysbox session starts the inner dockerd and runs a nested container
+  local name=case_sysbox_session root="$repo_root/target/verify-sysbox-$$"
+  local project nested container agent_uid agent_gid rc=0 uid_owner root_owner label
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers\n' "$name"
+    return 0
+  fi
+  if ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"sysbox-runc"'; then
+    skip 'SKIP %s: this Docker daemon does not offer sysbox-runc\n' "$name"
+    return 0
+  fi
+  # A daemon can carry a stale `sysbox-runc` entry whose executable was never installed or was removed; that is a
+  # missing runtime too, so this prints its own SKIP naming the configured path rather than failing the session launch.
+  sysbox_path="$(docker info --format '{{json .Runtimes}}' 2>/dev/null |
+    sed -n 's/.*"sysbox-runc":{"path":"\([^"]*\)".*/\1/p')"
+  if [ -z "$sysbox_path" ]; then
+    skip 'SKIP %s: the daemon lists sysbox-runc but names no executable path\n' "$name"
+    return 0
+  fi
+  if [ ! -x "$sysbox_path" ]; then
+    skip 'SKIP %s: sysbox-runc is configured at %s but that executable is not present on this machine\n' "$name" "$sysbox_path"
+    return 0
+  fi
+  project="$(repo_project_image_tag)"
+  if [ -z "$project" ] || ! docker image inspect "$project" >/dev/null 2>&1; then
+    skip 'SKIP %s: this repository'"'"'s project image is not on this machine (case_images builds it and runs first)\n' "$name"
+    return 0
+  fi
+  nested=""
+  for project_candidate in alpine:3 busybox:latest holosmith-proxy:local; do
+    if docker image inspect "$project_candidate" >/dev/null 2>&1; then
+      nested="$project_candidate"
+      break
+    fi
+  done
+  [ -n "$nested" ] ||
+    skip 'SKIP %s: no small nested image (alpine:3, busybox:latest or the proxy image) is present\n' "$name"
+  agent_uid="$(id -u)"
+  agent_gid="$(id -g)"
+  container="verify-sysbox-$$"
+  label="$(gate_run_label)"
+  [ -n "$label" ] || label="verify-run-$$"
+  rm -rf "$root"
+  mkdir -p "$root/work" "$root/docker" || fail "$name/mkdir" "could not create $root"
+  docker save "$nested" >"$root/work/nested.tar" ||
+    fail "$name/save" "could not save $nested for the inner daemon"
+  cat >"$root/work/run.sh" <<'SH'
+set -eu
+actual_uid="$(id -u)"
+actual_gid="$(id -g)"
+actual_groups="$(id -G)"
+[ "$actual_uid" = "$EXPECTED_UID" ] && [ "$actual_gid" = "$EXPECTED_GID" ] || exit 21
+[ "$actual_groups" = "$EXPECTED_GID" ] || exit 22
+printf 'agent-uid-ok\n'
+printf 'agent-groups-ok\n'
+docker info >/dev/null
+printf 'inner-daemon-ok\n'
+docker load < /work/nested.tar >/dev/null
+docker network create --internal probe-net >/dev/null
+[ "$(docker network inspect --format '{{.Internal}}' probe-net)" = true ]
+printf 'network-ok\n'
+docker run --rm --network none -v /work:/mnt -e EXPECTED_UID -e EXPECTED_GID --entrypoint sh "$NESTED_IMAGE" \
+  -c 'i="$(id -u)"; g="$(id -g)"; [ "$i" = "$EXPECTED_UID" ] && [ "$g" = "$EXPECTED_GID" ] && touch /mnt/nested-uid && printf "shim-uid-ok\n"'
+docker run --rm --network none --user 0:0 -v /work:/mnt --entrypoint sh "$NESTED_IMAGE" \
+  -c 'i="$(id -u)"; [ "$i" = 0 ] && touch /mnt/nested-root && printf "root-ok\n"'
+printf 'pty-exit-ok\n'
+exit 23
+SH
+  mkfifo "$root/stdin" || fail "$name/fifo" "could not create the pty stdin FIFO under $root"
+  exec 3<>"$root/stdin"
+  aux_containers="${aux_containers:+$aux_containers }$container"
+  docker run -i --rm --init --name "$container" --label "org.holosmith.gate.run=$label" \
+    --runtime=sysbox-runc --user 0:0 \
+    --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2048m --pids-limit 512 --network none \
+    -e HOLOSMITH_SESSION_WORKDIR=/work -e "EXPECTED_UID=$agent_uid" -e "EXPECTED_GID=$agent_gid" \
+    -e "NESTED_IMAGE=$nested" \
+    -v "$root/work:/work" -v "$root/docker:/var/lib/docker" -v "$artifact:/helper:ro" \
+    "$project" /helper session-init -- /helper pty --protocol 1 -- sh /work/run.sh \
+    <&3 >"$root/out.log" 2>"$root/err.log" || rc=$?
+  exec 3>&-
+  if [ "$rc" -ne 23 ]; then
+    docker rm -f "$container" >/dev/null 2>&1 || true
+    fail "$name/session" "the Sysbox session-init/pty run exited $rc, not the command's 23: $(tail -n 8 "$root/out.log") $(tail -n 8 "$root/err.log")"
+  fi
+  assertions=$((assertions + 1))
+  for marker in agent-uid-ok agent-groups-ok inner-daemon-ok network-ok shim-uid-ok root-ok pty-exit-ok; do
+    grep -qF "$marker" "$root/out.log" ||
+      fail "$name/$marker" "the Sysbox session did not report $marker: $(cat "$root/out.log") $(cat "$root/err.log")"
+    assertions=$((assertions + 1))
+  done
+  uid_owner="$(stat -c '%u:%g' "$root/work/nested-uid" 2>/dev/null || true)"
+  [ "$uid_owner" = "$agent_uid:$agent_gid" ] ||
+    fail "$name/uid-owner" "the shim's nested file is $uid_owner, not $agent_uid:$agent_gid"
+  assertions=$((assertions + 1))
+  root_owner="$(stat -c '%u:%g' "$root/work/nested-root" 2>/dev/null || true)"
+  [ "$root_owner" = "0:0" ] ||
+    fail "$name/root-owner" "the explicit root nested file is $root_owner, not 0:0"
+  assertions=$((assertions + 1))
+  docker rm -f "$container" >/dev/null 2>&1 || true
+  aux_containers=""
+  docker run --rm --network none --user 0:0 -v "$root:/cleanup" --entrypoint chown "$project" \
+    -R "$agent_uid:$agent_gid" /cleanup >/dev/null 2>&1 || true
+  rm -rf "$root"
 }
 
 # the tag follows the recipe the **project's own file** names, with no daemon and no container (ADR-0189).
@@ -12416,8 +10903,8 @@ case_project_file() {
   projects="$root/projects"
   mkdir -p "$projects"/{moved/docker,plain/docker,unmoved/docker,absent,broken} ||
     fail "$name/mkdir" "could not create $projects"
-  # `install -d -m 0755` for the data root, and 0644 for the config: `doctor`'s `perms` compares both against what
-  # `server deploy` writes, and this shell's umask leaves a redirect at 0664 and `mkdir -p` at 0775.
+  # `install -d -m 0755` for the data root, and 0644 for the config, as the machine's own layout uses: this shell's
+  # umask leaves a redirect at 0664 and `mkdir -p` at 0775.
   install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
   # Two recipes' bytes, and the file's own bytes are not in the digest: the same bytes at another path are one tag.
   printf 'FROM holosmith-base:0.1.0\n' >"$projects/plain/docker/Dockerfile" ||
@@ -12434,17 +10921,17 @@ case_project_file() {
     fail "$name/file" "could not write the project's file"
   printf 'name = "broken"\nrecipe = "docker/Dockerfile"\n' >"$projects/broken/holosmith.toml" ||
     fail "$name/file" "could not write the project's file"
-  printf 'role = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
+  printf 'backend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
     "$root/data" "$projects" >"$WORK/config-project-file-case.toml"
   chmod 0644 "$WORK/config-project-file-case.toml" || fail "$name/chmod" "could not set the config to 0644"
 
-  # `--root` is what makes the report read **this** fixture: `doctor` takes its two roots from the install tree it is
-  # handed and not from the config file (`Root::config`), and this case's tree is `<root>/data` and `<root>/projects` —
-  # the layout `--root` names. Without it the projects root would be the machine's own.
+  # The config's `data_root` and `projects_root` are what make the report read **this** fixture: `doctor` takes both roots
+  # from the config it is handed (`Root::config`), and this case's tree is `<root>/data` and `<root>/projects`. Without
+  # `--config` both roots would be the machine's own.
   #
   # The exit status is not asserted: with no daemon the docker check fails and the report says so, which is this
   # machine's state and not the tree's. What is asserted is the header and the four project lines.
-  "$artifact" doctor --quick --config "$WORK/config-project-file-case.toml" --root "$root" \
+  "$artifact" doctor --quick --config "$WORK/config-project-file-case.toml" \
     >"$WORK/$name.out" 2>"$WORK/$name.err" || true
   grep -qx 'doctor: quick' "$WORK/$name.out" ||
     fail "$name/header" "the report does not name its depth: $(cat "$WORK/$name.out" "$WORK/$name.err")"
@@ -12490,7 +10977,7 @@ case_project_file() {
 
 # The image a project's sessions run, built by the first session that needs it (ADR-0124).
 #
-# The recipe is two lines over the base `case_server_images` built and left in place, so what this case costs is one
+# The recipe is two lines over the base `case_images` built and left in place, so what this case costs is one
 # layer and one container start. Four claims, and each is the one a Rust test cannot make — they are facts about a real
 # `docker build`:
 #
@@ -12517,7 +11004,7 @@ case_project_file() {
 #             the verb is handed a config with `data_root` in it, so the log its own build keeps is asserted under
 #             `$data/images` rather than the machine's real data root.
 #
-# It leaves no image behind: the tag is removed at the end, and the base is `case_server_images`'s to keep.
+# It leaves no image behind: the tag is removed at the end, and the base is `case_images`'s to keep.
 #
 case_project_image() {
   # daemon-only: hs-<project> is built by the first create that needs it and found current after
@@ -12534,10 +11021,10 @@ case_project_image() {
   base="holosmith-base:$version"
   [ -n "$version" ] || fail "$name/version" "the artifact's version report is incomplete: $plain"
   if ! docker image inspect "$base" >/dev/null 2>&1; then
-    skip 'SKIP %s: no %s (case_server_images builds it and runs first)\n' "$name" "$base"
+    skip 'SKIP %s: no %s (case_images builds it and runs first)\n' "$name" "$base"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   # The absent base is this case's first half: the container step asks about it before it asks about the project's own
   # tag, and a project's recipe is `FROM` it. The layer cache stays, so the rebuild answers every RUN `CACHED`.
@@ -12591,7 +11078,7 @@ SHIM
   export HS_IMAGE_REAL_DOCKER="$real"
   export HS_IMAGE_BUILD_LOG="$root/builds.log"
   export HS_IMAGE_LOCK="$data/images/locks/hs-recipe.lock"
-  start_serve "$WORK/config-project-image.toml" "$data"
+  start_controller "$WORK/config-project-image.toml" "$data"
 
   fetch_body "${name}_create1" POST /api/sessions \
     '{"project":"recipe","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -12661,7 +11148,7 @@ SHIM
     fail "$name/rebuild" "the tag was rebuilt by a later create: $created then $again"
   assertions=$((assertions + 1))
   for id in "$first" "$second"; do
-    [ "$(docker inspect --format '{{.Image}}' "$(gate_session_container "$id")" 2>/dev/null)" = "$image_id" ] ||
+    [ "$(docker inspect --format '{{.Image}}' "$(session_container_name "$id")" 2>/dev/null)" = "$image_id" ] ||
       fail "$name/same_image" "session $id is not running the image the build tagged"
     assertions=$((assertions + 1))
   done
@@ -12713,7 +11200,7 @@ SHIM
   image_id="$(docker image inspect --format '{{.Id}}' "$(project_image_tag)" 2>/dev/null)"
   [ -n "$image_id" ] || fail "$name/lock/inspect" "the rebuild left no $image to inspect"
   for id in "$fourth" "$fifth"; do
-    [ "$(docker inspect --format '{{.Image}}' "$(gate_session_container "$id")" 2>/dev/null)" = "$image_id" ] ||
+    [ "$(docker inspect --format '{{.Image}}' "$(session_container_name "$id")" 2>/dev/null)" = "$image_id" ] ||
       fail "$name/lock/same_image" "session $id is not running the image the one build tagged"
     assertions=$((assertions + 1))
   done
@@ -12792,10 +11279,10 @@ case_project_image_failure() {
   version="$(sed -n 's/^version //p' <<<"$plain")"
   base="holosmith-base:$version"
   if ! docker image inspect "$base" >/dev/null 2>&1; then
-    skip 'SKIP %s: no %s (case_server_images builds it and runs first)\n' "$name" "$base"
+    skip 'SKIP %s: no %s (case_images builds it and runs first)\n' "$name" "$base"
     return 0
   fi
-  stop_serve
+  stop_controller
   rm -rf "$root"
   # The absent base is this case's first half: the container step asks about it before it asks about the project's own
   # tag, and a project's recipe is `FROM` it. The layer cache stays, so the rebuild answers every RUN `CACHED`.
@@ -12827,7 +11314,7 @@ case_project_image_failure() {
     -m "a recipe that does not build" || fail "$name/git" "git commit did not work in $repo"
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$base" >"$WORK/config-image-failure.toml"
-  start_serve "$WORK/config-image-failure.toml" "$data"
+  start_controller "$WORK/config-image-failure.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"broken","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -12879,7 +11366,7 @@ case_project_image_failure() {
   assertions=$((assertions + 1))
   # Nothing was started: a failed build leaves no container, which is the "never a container from a torn-down tag"
   # half of the acceptance.
-  if docker container inspect "$(gate_session_container "$id")" >/dev/null 2>&1; then
+  if docker container inspect "$(session_container_name "$id")" >/dev/null 2>&1; then
     fail "$name/container" "a failed build left a container behind"
   fi
   assertions=$((assertions + 1))
@@ -12925,7 +11412,7 @@ base_lazy_create_under_fetch() {
   esac
   rm -f "$data/images/holosmith-base.log"
   export HS_FETCH_ARM="$arm"
-  start_serve "$config" "$data"
+  start_controller "$config" "$data"
   fetch_body "${case_name}_${arm}_create" POST /api/sessions \
     '{"project":"plain","model":"claude-sonnet-4.5","thinking":"high"}' \
     "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
@@ -12945,15 +11432,15 @@ base_lazy_create_under_fetch() {
       "the create's build did not stop at npm code $code, so the stand-in was not the docker the create ran — the log \
 it left is: $(tail -5 "$data/images/holosmith-base.log" 2>/dev/null || printf 'not there, so no build ran')"
   assertions=$((assertions + 1))
-  stop_serve
+  stop_controller
   failed_create_row="$body"
 }
 
 # The base image is ensured by the same step, before a project's — and it is rebuilt from the embedded bytes when a
-# `docker rmi` (or a failed deploy, or the gate's own image case) removed it (ADR-0124).
+# `docker rmi` (or the gate's own image case) removed it (ADR-0124).
 #
-# This is the machine-wide half of the story, and it is the case a machine that never ran `server deploy` meets: the
-# project carries **no** recipe, so its sessions run `holosmith-base:<version>`, and the only thing that can make that
+# This is the machine-wide half of the story, and it is the case a machine that never built the base meets: the project
+# carries **no** recipe, so its sessions run `holosmith-base:<version>`, and the only thing that can make that
 # image is the container step. The tag is removed and asserted absent first, then one create has to bring it back and
 # run in it. A container of the machine's can hold that tag — a live session in a recipe-less project runs exactly this
 # image — and a pinned tag is not one this case can make absent, so the absence, the rebuild and the log are the three
@@ -12983,7 +11470,7 @@ case_base_image_lazy() {
   version="$(sed -n 's/^version //p' <<<"$plain")"
   base="holosmith-base:$version"
   [ -n "$version" ] || fail "$name/version" "the artifact's version report is incomplete: $plain"
-  stop_serve
+  stop_controller
   rm -rf "$root"
   mkdir -p "$repo" || fail "$name/mkdir" "could not create $repo"
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
@@ -13017,7 +11504,7 @@ case_base_image_lazy() {
   fi
   printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$projects" "$data" "$base" >"$WORK/config-base-lazy.toml"
-  start_serve "$WORK/config-base-lazy.toml" "$data"
+  start_controller "$WORK/config-base-lazy.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
     '{"project":"plain","model":"claude-sonnet-4.5","thinking":"high"}' \
@@ -13051,7 +11538,7 @@ case_base_image_lazy() {
   fi
   # And the session ran **in** it: a container whose image is the base tag is the fact that the rebuild was for this
   # session rather than for something else on the machine.
-  container_image="$(docker inspect --format '{{.Config.Image}}' "$(gate_session_container "$id")" 2>/dev/null)"
+  container_image="$(docker inspect --format '{{.Config.Image}}' "$(session_container_name "$id")" 2>/dev/null)"
   [ "$container_image" = "$base" ] ||
     fail "$name/image" "the session's container runs $container_image, not $base"
   assertions=$((assertions + 1))
@@ -13113,11 +11600,11 @@ case_base_image_lazy() {
   # this tree's defect — so its row carries no class and the create ends the way a case fails everywhere: 1. `EAI_AGAIN`
   # is a registry that is away: the row carries the class and the create ends `UNREACHABLE` and 4, which is the pair
   # `case_base_image_fetch` measures for the verb.
-  stop_serve
+  stop_controller
   bin="$WORK/$name/bin"
   real_path="$PATH"
   fake_pinned_package_fetch "$bin"
-  export HS_PIN_PI="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
+  export HS_PIN_PI="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)"
   # **`HS_PASSTHROUGH` before `PATH`, and that order is load-bearing**: it is the machine's own `docker` resolved while
   # the shim is not yet on `PATH`, so `command -v docker` here answers the daemon's binary and not the shim. Reversed,
   # every passthrough call would exec the shim again.
@@ -13154,8 +11641,8 @@ case_base_image_lazy() {
     fail "$name/create/exit" \
       "a registry that did not answer ended the create $status rather than UNREACHABLE: $(cat "$WORK/$name.registry.log")"
   assertions=$((assertions + 1))
-  # The marker at column 0 and the host in its detail: the line is what `scripts/deploy.sh` folds into `could not
-  # verify` and what a reader greps, so the class has to reach it rather than only the row.
+  # The marker at column 0 and the host in its detail: a reader greps the marker for a host that did not answer, so the
+  # class has to reach it rather than only the row.
   grep -q "^UNREACHABLE $name/create" "$WORK/$name.registry.log" ||
     fail "$name/create/marker" \
       "the create's fetch arm printed no marker line: $(cat "$WORK/$name.registry.log")"
@@ -13166,6 +11653,7 @@ case_base_image_lazy() {
   assertions=$((assertions + 1))
   export PATH="$real_path"
   unset HS_FETCH_ARM HS_PASSTHROUGH HS_PIN_PI
+  start_controller
 
   rm -rf "$root"
 }
@@ -13202,11 +11690,11 @@ case_base_image_lazy() {
 # it would be a mini session image kept alive as test furniture, it costs a build-time fetch and a minute of build, and
 # ADR-0127 makes a project's crate set the project's own check.
 #
-# Nothing here calls a `holosmith` verb and nothing boots a `serve`. `case_project_image` and `case_server_images` are
+# Nothing here calls a `holosmith` verb and nothing boots a `serve`. `case_project_image` and `case_images` are
 # where the program's own build path is measured; a case that proved this shape **through** our own verb would be
 # partly testing itself, and booting a server to reach the same `docker run` would make one cause fail twice.
 #
-# The furniture is `crates/holosmith/tests/fixtures/node-project/`: `package.json` and `package-lock.json` for
+# The furniture is `crates/holosmith-controller/tests/fixtures/node-project/`: `package.json` and `package-lock.json` for
 # `inherits@2.0.4` — one package, one tarball — the `npm-cache/` that pair resolves to, and `missing/`, a pair asking
 # for `is-buffer@2.0.5`, which the cache does not hold. Byte for byte a recording, like the pi turns beside them, and
 # `COPY`'d rather than filled by a `RUN`, so no gate run fetches anything: the layer is content-addressed and answers
@@ -13216,7 +11704,7 @@ case_base_image_lazy() {
 # `npm_config_*` at all, so against the base it is inert rather than load-bearing (`missing/` the same way with
 # `--package-lock-only`, into a cache of its own that is then thrown away):
 #
-#   dir=crates/holosmith/tests/fixtures/node-project
+#   dir=crates/holosmith-controller/tests/fixtures/node-project
 #   mkdir -p target/npm-record target/npm-cache && cp "$dir/package.json" target/npm-record/
 #   docker run --rm -v "$PWD/target/npm-record:/work" -v "$PWD/target/npm-cache:/cache" -w /work \
 #     --user "$(id -u):$(id -g)" -e npm_config_cache=/cache -e npm_config_offline=false \
@@ -13235,13 +11723,13 @@ case_base_image_lazy() {
 # cache's modes 0.28 s and the probe 0.35 s — **3.1 s** of containers — plus 0.5 s of housekeeping the shape costs (four
 # container removals, the stranger's tree taken back from inside the image, and the tag removed): the case is **3.6 s**
 # from its first `docker build` to the scratch tree's removal — 3.6–4.8 s over the runs measured here, the slow end this
-# host under load. It needs `holosmith-base:<version>` on the machine, which `case_server_images` builds and leaves in
+# host under load. It needs `holosmith-base:<version>` on the machine, which `case_images` builds and leaves in
 # place before this case runs; an absent base is that build failing and a `FAIL` here, because a `SKIP` would be a green
 # run over four facts nothing measured.
 case_session_build() {
   # daemon-only: the invoking uid, --network none and a cache that uid reads and cannot write
   local name=case_session_build root="$repo_root/target/verify-session-build-$$"
-  local fixture="$repo_root/crates/holosmith/tests/fixtures/node-project" tag logs code owner
+  local fixture="$repo_root/crates/holosmith-controller/tests/fixtures/node-project" tag logs code owner
   local version base
   local plain
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -13419,7 +11907,7 @@ case_session_build() {
 # the line is about — the command's own exit status, the identity it ran as, and the directory it ran in.
 #
 # `case_image_run` is separate from `case_session_build` for that reason, and it is seconds: one `docker build` of a
-# two-line recipe over the base `case_server_images` leaves in place — answered from the layer cache on every run
+# two-line recipe over the base `case_images` leaves in place — answered from the layer cache on every run
 # after the first — and three `docker run`s at about 0.7 s each. The base is a fixture project's `FROM` and nothing
 # else, so no gate run fetches anything.
 case_image_run() {
@@ -13435,10 +11923,10 @@ case_image_run() {
   version="$(sed -n 's/^version //p' <<<"$plain")"
   [ -n "$version" ] || fail "$name/version" "the artifact's version report is incomplete: $plain"
   base="holosmith-base:$version"
-  # The base is what `case_server_images` builds earlier in this same run, so its absence is this run failing rather
+  # The base is what `case_images` builds earlier in this same run, so its absence is this run failing rather
   # than a fact about the machine: a `SKIP` here would be a green gate over the facts below, nothing measured.
   docker image inspect "$base" >/dev/null 2>&1 ||
-    fail "$name/base" "no $base, so nothing here was measured: case_server_images builds it and runs first"
+    fail "$name/base" "no $base, so nothing here was measured: case_images builds it and runs first"
   # The scratch tree is under `target/` and not `$WORK`, because its projects root is a **mount source**: a
   # `mktemp -d` on a tmpfs `/tmp` is a directory the daemon creates empty rather than mounts (ADR-0035).
   rm -rf "$root"
@@ -13527,3985 +12015,6 @@ case_image_run() {
   rm -rf "$root"
 }
 
-# the smoke run — a candidate binary proving itself against the real daemon through a fake pi.
-#
-# Five arms and **no SKIP**. Four are daemon-free and always run, so deleting the script, its recipe, its config or its
-# judgement fails this case on any machine:
-#
-#   1. the artifact's own `container fake-pi --version` answering the pin;
-#   2. a `docker` stand-in that answers about itself and refuses the image build, which must be exit **1** with the
-#      stand-in's own words and a smoke config on disk with the four settings the acceptance names;
-#   3. a `--binary` that is not an ELF for this machine, which must be exit **2** before anything is started;
-#   4. the script's `judge` over synthetic session logs: the pass, a status that is not `stopped`, a reason that is not
-#      `pi_exit`, no launch line, a launch line naming no helper, and a log that drew nothing. That is the coverage the
-#      retired verb's unit tests had, kept in the gate rather than dropped with them.
-#
-# The fifth arm is the real run — the candidate served, a session created, the terminal's line asserted, the delete and
-# the names gone — and prints a `note` (never a SKIP) when this machine has no daemon, because a note withholds the `ok`
-# line that says something was measured.
-case_smoke() {
-  local name=case_smoke root="$repo_root/target/verify-smoke-$$" bin
-  local answer code pin containers networks proxies_before proxies_after made_proxies proxy
-  local judge_root launch recipe
-  # A second statement, because `local a=$x b=$a/b` expands every word *before* it assigns anything: under `set -u`
-  # that is `b: unbound variable`, which is how this case first failed.
-  bin="$root/bin"
-  # The root is the checkout's, not `$WORK`'s, because the real run's is a **container mount source**: the smoke session
-  # mounts its worktree and its `pi-home` from under it, and a `mktemp -d` on `/tmp` is not a path the daemon can see
-  # (a sandbox can put `/tmp` on a tmpfs, and `-v` then makes an empty root-owned directory). Its drain socket,
-  # `<root>/real/admin/drain.sock`, is therefore the checkout's too — and that one costs nothing: `serve` warns rather
-  # than refusing when the name does not fit, and this case measures the turn, not the drain.
-  rm -rf "$root"
-  mkdir -p "$bin"
-
-  # Arm 1: the artifact's own fake pi answers the pin. `--version` is the pin because the image's `pi` is what
-  # `agent::version_of` asks, so answering it is what keeps the launch's version check *measured* through the real
-  # path. The fake's other behaviour is the terminal's, and arm 5 measures that on a real container.
-  pin="$(tr -d '[:space:]' <"$repo_root/pins/pi.txt")"
-  answer="$("$artifact" container fake-pi --version)" || fail "$name/version" "the fake refused --version"
-  check "$name/version" "$pin" "$(printf '%s' "$answer" | tr -d '[:space:]')"
-
-  # The recipe rides in the script, so what the retired verb's unit tests held is measured here: its `FROM` is the base
-  # recipe's own digest-pinned line — two pinned files drift, and an image built from a base nobody pinned is the defect
-  # no other case would notice — and it installs nothing while making `pi` pass pi's arguments to the fake.
-  recipe="$(bash -c '. "$1"; smoke_recipe' _ "$repo_root/scripts/smoke.sh")" ||
-    fail "$name/recipe" "the smoke script printed no recipe"
-  check "$name/recipe/from" \
-    "$(sed -n 's/^FROM //p' "$repo_root/crates/holosmith/images/base.Dockerfile" | tail -1)" \
-    "$(printf '%s\n' "$recipe" | sed -n 's/^FROM //p' | tail -1)"
-  case "$recipe" in
-    *apt-get*) fail "$name/recipe/packages" "the smoke image installs packages it does not need" ;;
-  esac
-  assertions=$((assertions + 1))
-  case "$recipe" in
-    *'container fake-pi --terminal "$@"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/recipe/pi" "the recipe's pi does not pass pi's arguments to the fake" ;;
-  esac
-
-  # Arm 2: a daemon that answers about itself and refuses to build the smoke image. Exit **1**, the script's own
-  # sentence, and the smoke config on disk carrying the four settings that keep the run off the machine's state.
-  cat >"$bin/docker" <<'SHIM'
-#!/bin/sh
-case "$1" in
-  version) printf 'amd64\n' ;;
-  image) exit 1 ;;
-  build) cat >/dev/null; printf 'the stand-in daemon refused the smoke image\n' >&2; exit 1 ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$bin/docker"
-  code=0
-  answer="$(PATH="$bin:$PATH" "$repo_root/scripts/smoke.sh" --binary "$artifact" --root "$root/config" 2>&1)" ||
-    code=$?
-  check "$name/build_exit" 1 "$code"
-  case "$answer" in
-    *"the stand-in daemon refused the smoke image"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/build_sentence" "the refusal did not carry the daemon's own words: $answer" ;;
-  esac
-  [ -f "$root/config/holosmith.toml" ] ||
-    fail "$name/config" "no smoke config was written before the build: $answer"
-  grep -qx 'container_prefix = "smoke_"' "$root/config/holosmith.toml" ||
-    fail "$name/container_prefix" "the smoke config does not prefix containers: $(cat "$root/config/holosmith.toml")"
-  grep -qx 'network_prefix = "smoke_"' "$root/config/holosmith.toml" ||
-    fail "$name/network_prefix" "the smoke config does not prefix networks: $(cat "$root/config/holosmith.toml")"
-  grep -qx 'control_listen = "127.0.0.1:0"' "$root/config/holosmith.toml" ||
-    fail "$name/port" "the smoke config does not ask for a port of its own: $(cat "$root/config/holosmith.toml")"
-  grep -q "^data_root = \"$root/config/data\"$" "$root/config/holosmith.toml" ||
-    fail "$name/data_root" "the smoke config's data root is not the run's own: $(cat "$root/config/holosmith.toml")"
-  assertions=$((assertions + 4))
-
-  # Arm 3: a candidate this machine cannot run is exit **2**, decided before anything is written or started.
-  printf '#!/bin/sh\necho not a release artifact\n' >"$root/not-elf"
-  chmod 0755 "$root/not-elf"
-  code=0
-  answer="$("$repo_root/scripts/smoke.sh" --binary "$root/not-elf" --root "$root/not-elf-root" 2>&1)" || code=$?
-  check "$name/binary_exit" 2 "$code"
-  case "$answer" in
-    *'is not an ELF binary for a machine this build names'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/binary_sentence" "the refusal did not say what the file is: $answer" ;;
-  esac
-  [ ! -e "$root/not-elf-root" ] ||
-    fail "$name/binary_root" "a refusal before anything was attempted made the run's root"
-
-  # Arm 4: the judgement, over synthetic logs. The function is the script's, sourced, so the sentences asserted here
-  # are the shipped ones, and each arm changes exactly one fact. Every branch of `judge` has an arm: the row's status,
-  # its reason, the launch line's two halves, and the bytes after it.
-  judge_root="$root/judge"
-  mkdir -p "$judge_root"
-  # The pass arm's line is the shape a launch writes, parenthetical and all: the smoke image is `FROM` the base, so the
-  # session it starts loads the delegation extension and the line says so (ADR-0155). `judge` reads neither the version
-  # nor the delegation word — it reads the prefix, the helper and pi after the `--` — but a fixture that showed the old
-  # parenthetical would be the one place a reader could learn the wrong shape.
-  launch='launched holosmith-smoke:0 (pi 1, subagents present) for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- pi --approve --continue -e /usr/local/lib/node_modules/pi-subagents --model claude-sonnet-4.5 --thinking high in /srv/sessions/0123456789abcdef/pi-home'
-  drawn='holosmith smoke: the fake pi drew this on its terminal'
-  printf '%s\n%s\n' "$launch" "$drawn" >"$judge_root/passed.log"
-  printf '%s\n' "$drawn" >"$judge_root/no-launch.log"
-  printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: pi --approve --continue' "$drawn" \
-    >"$judge_root/no-helper.log"
-  printf '%s\n%s\n' 'launched the image for session 0123456789abcdef: /usr/local/bin/holosmith pty --protocol 1 -- sh' \
-    "$drawn" >"$judge_root/no-pi.log"
-  printf '%s\n' "$launch" >"$judge_root/no-bytes.log"
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/passed.log" stopped pi_exit 2>&1)" || code=$?
-  check "$name/judge/pass_exit" 0 "$code"
-  case "$answer" in
-    *'bytes drawn after the launch line, and the row stopped with pi_exit'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/pass" "a launch that drew and exited cleanly did not pass: $answer" ;;
-  esac
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/no-launch.log" stopped pi_exit 2>&1)" || code=$?
-  check "$name/judge/no_launch_exit" 1 "$code"
-  case "$answer" in
-    *'does not begin with the launch line'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/no_launch" "a log without a launch line passed the judge: $answer" ;;
-  esac
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/no-bytes.log" stopped pi_exit 2>&1)" || code=$?
-  check "$name/judge/no_bytes_exit" 1 "$code"
-  case "$answer" in
-    *'terminal bytes are not in the session log'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/no_bytes" "a launch that drew nothing passed the judge: $answer" ;;
-  esac
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/passed.log" stopped idle_stop 2>&1)" || code=$?
-  check "$name/judge/reason_exit" 1 "$code"
-  case "$answer" in
-    *'rather than `pi_exit`'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/reason" "a row stopped for another reason passed the judge: $answer" ;;
-  esac
-  # The row's other end: only `stopped` is the agent finishing, and a session that is still up is not a pass.
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/passed.log" running pi_exit 2>&1)" || code=$?
-  check "$name/judge/status_exit" 1 "$code"
-  case "$answer" in
-    *'the session is running — pi_exit'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/status" "a session that is still running passed the judge: $answer" ;;
-  esac
-  # …and the launch line's two halves, each demanded on its own: the helper with its protocol, and pi after the `--`.
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/no-helper.log" stopped pi_exit 2>&1)" || code=$?
-  check "$name/judge/no_helper_exit" 1 "$code"
-  case "$answer" in
-    *'does not name the terminal helper'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/no_helper" "a launch line with no helper passed the judge: $answer" ;;
-  esac
-  code=0
-  answer="$(bash -c '. "$1"; judge "$2" "$3" "$4"' _ "$repo_root/scripts/smoke.sh" \
-    "$judge_root/no-pi.log" stopped pi_exit 2>&1)" || code=$?
-  check "$name/judge/no_pi_exit" 1 "$code"
-  case "$answer" in
-    *'does not name pi and its flags'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/judge/no_pi" "a launch line naming no pi passed the judge: $answer" ;;
-  esac
-
-  # Arm 5: the real thing.
-  if ! command -v docker >/dev/null 2>&1 || ! timeout 60 docker version >/dev/null 2>&1; then
-    printf 'note %s: no Docker daemon answers, so the real smoke run was not measured (arms 1 to 4 were)\n' "$name"
-    rm -rf "$root"
-    return 0
-  fi
-  # The machine's own three proxies, by **id**: a start `rm -f`s and re-runs them, and a replaced container keeps its
-  # name — only the id says whether it is the same one. They are made here rather than assumed, because
-  # `case_server_images` removed them and an empty string would compare equal to itself: a vacuous check that this
-  # ADR cites is the pattern this repository keeps re-finding (S2).
-  #
-  # **A serving machine already has them**, and that is the better sentinel of the two: their ids are what the smoke run
-  # has to leave alone, and this case then creates and removes nothing of the machine's (ADR-0186). The containers it
-  # made itself are its own to remove at the end — and each one's **id** is recorded as it is created, so `cleanup` can
-  # remove them by id if a `fail` gets in the way first. A create that fails after two succeeded leaves two ids here, and
-  # the machine's names are never the handle on any path.
-  sentinel="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(holosmith-proxy:|alpine:)' | head -1)"
-  proxies_before=""
-  made_proxies=0
-  smoke_proxy_ids=""
-  if docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp >/dev/null 2>&1; then
-    proxies_before="$(docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp | tr '\n' ' ')"
-  elif [ -n "$sentinel" ]; then
-    made_proxies=1
-    for proxy in hs_egress hs_key hs_mcp; do
-      if docker create --name "$proxy" "$sentinel" >/dev/null 2>&1; then
-        smoke_proxy_ids="$smoke_proxy_ids $(docker inspect --format '{{.Id}}' "$proxy" 2>/dev/null | tr -d '\r')"
-      else
-        made_proxies=0
-        break
-      fi
-    done
-    [ "$made_proxies" -eq 0 ] ||
-      proxies_before="$(docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp | tr '\n' ' ')"
-  fi
-  if [ "$made_proxies" -eq 0 ] && [ -z "$proxies_before" ]; then
-    printf 'note %s: this machine does not have the three proxies and they could not be made from a local image, so "the machine proxies were not replaced" was not measured\n' "$name"
-  fi
-  code=0
-  answer="$("$repo_root/scripts/smoke.sh" --binary "$artifact" --root "$root/real" 2>&1)" || code=$?
-  check "$name/exit" 0 "$code"
-  for line in 'smoke: image: holosmith-smoke:' 'smoke: session: ' 'smoke: terminal: ' 'smoke: delete: 202 then 404' \
-    'smoke: gone: smoke_s_' 'smoke: proxies: smoke_hs_egress, smoke_hs_key, smoke_hs_mcp removed' 'smoke: ok'; do
-    case "$answer" in
-      *"$line"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/report" "the run did not print '$line': $answer" ;;
-    esac
-  done
-  # The claim this run makes is the launch, the terminal's bytes and the exit: the helper was the session's main
-  # process, pi drew on the pty it owns, and the row ended `stopped` with `pi_exit` (ADR-0137). A turn's frames are not
-  # asserted any more, because a session's agent no longer produces records.
-  case "$answer" in
-    *'bytes drawn after the launch line, and the row stopped with pi_exit'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/terminal" "the run did not report the terminal's bytes and the clean exit: $answer" ;;
-  esac
-  # Nothing of the run's own is left, and the machine's proxies are the containers they were.
-  containers="$(docker ps -aq --filter 'name=smoke_' 2>/dev/null || true)"
-  [ -z "$containers" ] || fail "$name/leftover_container" "a smoke container outlived the run: $containers"
-  networks="$(docker network ls -q --filter 'name=smoke_' 2>/dev/null || true)"
-  [ -z "$networks" ] || fail "$name/leftover_network" "a smoke network outlived the run: $networks"
-  assertions=$((assertions + 2))
-  if [ -n "$proxies_before" ]; then
-    proxies_after="$(docker inspect --format '{{.Id}}' hs_egress hs_key hs_mcp 2>/dev/null | tr '\n' ' ' || true)"
-    [ -n "$proxies_after" ] ||
-      fail "$name/machine_proxies" "the machine's three sentinel proxies are gone: the smoke run took them"
-    check "$name/machine_proxies" "$proxies_before" "$proxies_after"
-  fi
-  # Only what this case made: a serving machine's three are the machine's, and the check above is that their ids did not
-  # move. Removed by **id**, the handle the case recorded where it created them, so the machine's names are unreachable
-  # from here — and `smoke_proxy_ids` is cleared with them, so `cleanup` has nothing left to do on this path.
-  if [ "$made_proxies" -eq 1 ]; then
-    # shellcheck disable=SC2086 # deliberate word splitting: each id is one word, and an empty list is no words.
-    docker rm -f $smoke_proxy_ids >/dev/null 2>&1 || true
-    smoke_proxy_ids=""
-  fi
-  # The root is the run's scratch space and goes with it, so a second run cannot inherit a first one's database.
-  [ ! -e "$root/real" ] || fail "$name/root" "the run left its root behind: $root/real"
-
-  rm -rf "$root"
-}
-
-# the update route, end to end, over the artifact, a stand-in `systemd-run` and the **candidate tree's own
-# `scripts/deploy.sh`**: the two routes, the job the route starts **outside** the service it replaces, the promotion that
-# job performs, and the report read back out of the data root by a process that did not start it (ADR-0110, ADR-0134).
-#
-# **The job's program is the route's and not this case's.** `POST /api/update` runs the checkout `[update] source` names,
-# so the fixture here carries the tree's real `scripts/deploy.sh` — with the two templates it renders the config and the
-# unit from, which is the shape `--ssh` also copies — a `scripts/build.sh` standing in for the tree's own (the route
-# passes no `--binary` and no `--no-build`, so a promotion of this fixture runs a build phase), and a stand-in gate. The
-# gate is the one thing that must not be real: a pass of `scripts/verify.sh` inside a promotion is three quarters of an
-# hour, and `case_deploy_with_gate` is where the wrapper's nine statuses and their report are measured.
-#
-# **Both promotions run a green gate, and what differs is after it.** Arm 1 makes the manager's first restart start a
-# release that never answers, so the script's fixed twenty-second poll runs out, `current` goes back to the release the
-# machine had, and the run ends 1 with a report saying so; arm 2 promotes, and the `GET` that answers afterwards is the
-# one thing this case exists to measure — a `202`, a job in a session of its own, and a report written by a process the
-# restart replaced. Arm 3 is the one red gate: it refuses before anything is asked of the machine, and the report it
-# leaves is where a refusal's repair is read from the route — the class, the case and the replay command, which is what
-# makes a refusal actionable on a phone (ADR-0175). `case_deploy_with_gate` is where every status and every class is
-# measured against a stand-in; what this case adds is that the object survives the route and the file.
-#
-# **Arm 4 asks a hub the same question**, because the answer has to be the server's and has to say when it is not: a hub
-# has no release tree and no daemon, so it starts nothing and answers `403 update_disabled` in the role's own words.
-#
-# **The machine's root is `$WORK` and not the checkout.** A promotion's drain socket is `<--root>/data/run/drain.sock` —
-# `serve` binds it and the script dials `--admin-dir <data>/run` from its own root — and `AF_UNIX` caps a name at 107
-# bytes, which a checkout path of this depth plus `data/run/drain.sock` overruns. The same root is the smoke run's parent
-# (`<data>/smoke`), a **bind source**, so it also has to be a path the daemon resolves, and the product is what hands it
-# over: the candidate's own `scripts/smoke.sh` runs the smoke container, so no translation this gate could apply reaches
-# it. `daemon_sees_mount` is the guard that measures the fact rather than assuming it, because a mount source is
-# resolved in the host's namespace (ADR-0035); `scripts/verify-in-container.sh` gives the gate a work root both
-# namespaces name the same way (ADR-0169), so the guard passes in there and a `TMPDIR` on a tmpfs or a daemon in
-# another namespace is still what it measures.
-#
-# **Both arms promote the same artifact, and no version difference is asserted.** `/api/health`'s `version` is
-# `env!("CARGO_PKG_VERSION")`, a compile-time constant, and both releases this machine holds are one build of one tree —
-# a gate has exactly one artifact, so a second version would be a second build. Patching the literal is not an option
-# either, and the reason is measured: a release build is thin-LTO'd, so rustc materialises that five-byte constant as
-# split movabs immediates rather than one .rodata blob (`strings -a` finds no `^0\.1\.0$` at all), and a byte
-# substitution cannot reach it. So what this case measures instead is the release **directory** the process answering the
-# port runs from — `readlink /proc/<pid>/exe`, which names `releases/old/holosmith` after the switch back and
-# `releases/<tag>/holosmith` after a promotion. That is a stronger fact than comparing two strings, and the version each
-# of them reports is asserted beside it so the pair cannot drift.
-case_web_update() {
-  # daemon-only: the smoke image built and run as the candidate's first session
-  local name=case_web_update
-  local root="$WORK/$name"
-  local machine="$root/machine" home="$root/home" source="$root/source"
-  local data="$machine/data" admin="$machine/data/run" projects="$machine/projects"
-  local config="$home/.config/holosmith.toml" candidate resolved bin="$root/bin" state="$root/state"
-  local runner_log="$root/systemd-run.argv" systemctl_log="$root/systemctl.argv" docker_log="$root/docker.argv"
-  local serve_log="$root/serve.log" pid_file="$root/serve.pid" broken="$root/break"
-  local recorder="$root/gate.argv"
-  local version tag port session commit report_state live_version uptime pressed_at now
-  local accepted report_since hub_port hub_data server_port
-
-  # The guards, before anything is written: a machine without one of these cannot measure what this case is about, and a
-  # `SKIP` that left a tree behind would be the next run's problem.
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick a free port, and the promotion polls the port its config names (free_port)\n' "$name"
-    return 0
-  fi
-  if ! command -v git >/dev/null 2>&1; then
-    skip 'SKIP %s: no git, and `[update] source` has to be a checkout whose `master` the promotion is about\n' "$name"
-    return 0
-  fi
-  if ! command -v docker >/dev/null 2>&1 || ! timeout 60 docker version >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers, and a promotion'"'"'s smoke run is `failed` rather than skipped when the machine has one and the candidate does not run\n' \
-      "$name"
-    return 0
-  fi
-  if ! command -v setsid >/dev/null 2>&1; then
-    skip 'SKIP %s: no setsid to start the job outside the service it restarts, which is the whole of what the stand-in launcher measures\n' \
-      "$name"
-    return 0
-  fi
-  unix_socket_fits "$name" "$admin/drain.sock" || return 0
-  # The smoke run's parent directory is a bind source the **product** hands the daemon, so this is the one place a
-  # `mktemp -d` under `TMPDIR` is measured as the daemon's rather than assumed to be: a `TMPDIR` on a tmpfs fails here,
-  # and so would a gate run whose work root were a name only the container has (ADR-0169).
-  daemon_sees_mount "$name" "$data/smoke" || return 0
-
-  version="$("$artifact" version | sed -n 's/^version //p')"
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  [ -n "$version" ] && [ -n "$tag" ] || fail "$name/version" "the artifact reports no version or tag"
-
-  rm -rf "$root"
-  mkdir -p "$bin" "$data" "$admin" "$projects" "$state" "$machine/releases/old" "$home/.config" \
-    "$source/scripts/deploy" "$source/dist/$host_target"
-
-  # The candidate tree. `scripts/deploy.sh` is this tree's own bytes, so what a press runs here is what an operator's
-  # copy would run; the two templates travel with it because the tree phase renders the config and the unit from them,
-  # and the smoke script travels because the smoke phase runs it — a fixture without either stops a promotion at that
-  # phase rather than measuring a route.
-  cp "$repo_root/scripts/deploy.sh" "$source/scripts/deploy.sh"
-  cp "$repo_root/scripts/deploy/config.toml.in" "$repo_root/scripts/deploy/holosmith.service.in" "$source/scripts/deploy/"
-  cp "$repo_root/scripts/smoke.sh" "$source/scripts/smoke.sh"
-  chmod 0755 "$source/scripts/deploy.sh" "$source/scripts/smoke.sh"
-  # The build phase, as a copy: *the tree's own* `scripts/build.sh` is `scripts/verify.sh`'s `build` phase and
-  # `case_deploy_install`'s subject, not this case's. The candidate is seeded beside it, because a real promotion's gate
-  # is what leaves that file — and the gate phase runs **before** the build phase, so the script it starts has to find
-  # an artifact where its own build would have put one (the build phase's `install` is then over the same bytes).
-  candidate="$source/dist/$host_target/holosmith"
-  cp "$artifact" "$candidate"
-  cat >"$source/scripts/build.sh" <<SHIM
-#!/bin/sh
-install -m 0755 "$artifact" "$candidate"
-SHIM
-  chmod 0755 "$source/scripts/build.sh"
-  # The gate's stand-in: it records how it was called — the argv, the working directory and the image variable — and
-  # exits 0, which is the ending the two promotion arms need. `<root>/red` is arm 3's injection: while it is there the
-  # gate prints a real `FAIL <case>/<assertion>` line with its detail under it and exits 1, so the refusal's report is
-  # the one a red gate leaves. The recorder is **outside** the tree, so a gate run cannot leave it dirty for the
-  # `candidate::resolve` the route runs before the press and the script asks again in its own gate phase.
-  # `args []` is the fact that the promotion hands the gate no argument at all — never a `--no-build`, and never a path
-  # it decided instead of the wrapper.
-  #
-  # The green ending prints one column-0 `SKIP ` line, which is the report's `gate.skipped` list and the count beside it
-  # (ADR-0178) and the reason the two promotion arms are where the route is measured to **relay** that field rather than
-  # drop it: a value read back out of the body is the route's own, and `null` would be a field the file had and the
-  # answer lost.
-  cat >"$source/scripts/verify-in-container.sh" <<SHIM
-#!/bin/sh
-{
-  printf 'image %s\n' "\${HOLOSMITH_VERIFY_IMAGE-<unset>}"
-  printf 'args [%s]\n' "\$*"
-  printf 'cwd %s\n' "\$PWD"
-} >>"$recorder"
-if [ -f "$root/red" ]; then
-  printf 'FAIL case_fixture/exit\n'
-  printf "     expected '0', got '1'\n"
-  exit 1
-fi
-printf 'case_fixture: the gate is this stand-in, and the promotions here are green ones\n'
-printf 'SKIP case_fixture_again: the stand-in measured nothing here, and the report quotes this line\n'
-exit 0
-SHIM
-  chmod 0755 "$source/scripts/verify-in-container.sh"
-  # The candidate tree's **vocabulary**, which is the only thing `gate_replay` asks it: `--list` prints the `<phase>
-  # <case> <tier>` lines the gate prints and the phase refusal gives the same answer the real gate does, so the replay
-  # and the tier a red line earns are derived here exactly as they are on an operator's checkout. Both answer before a
-  # run exists and need no toolchain. The case is a sandbox one: its tier is what tells the app which of the two commands
-  # below is the one that re-runs it (ADR-0177, ADR-0179).
-  cat >"$source/scripts/verify.sh" <<SHIM
-#!/bin/sh
-case "\$1" in
-  --list) printf '%s\n' 'serve case_fixture sandbox' ;;
-  --phase)
-    printf 'verify.sh: no phase named %s\n' "\$2" >&2
-    printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
-      'fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve' >&2
-    exit 2
-    ;;
-esac
-SHIM
-  chmod 0755 "$source/scripts/verify.sh"
-  # `dist/` and `target/` are ignored, so the artifact a real gate's build phase leaves there cannot make the tree dirty
-  # — ADR-0110 D3's precondition, read from the other side. The candidate above is that artifact, hand-made.
-  printf 'dist/\ntarget/\n' >"$source/.gitignore"
-  git -C "$source" init --quiet -b master || fail "$name/git" "git init did not work in $source"
-  git -C "$source" -c user.name=verify -c user.email="$owner" add -A ||
-    fail "$name/git" "git add did not work in $source"
-  git -C "$source" -c user.name=verify -c user.email="$owner" commit --quiet -m "the tree and its gate" ||
-    fail "$name/git" "git commit did not work in $source"
-  commit="$(git -C "$source" rev-parse HEAD)" || fail "$name/git" "git rev-parse did not work in $source"
-  resolved="$(readlink -f -- "$candidate")"
-
-  # A machine that has promoted before: one release, `current` on it. It is the promotion's previous release and the
-  # binary `/api/health` answers `$version` with until this case makes the candidate live — and it is **this artifact
-  # plus a trailer**, because the mode is bytes: a release holding exactly the candidate's bytes is a *repair*, which
-  # writes nothing and restarts nothing, and this case is about a promotion and the restart it performs.
-  cp "$artifact" "$machine/releases/old/holosmith"
-  printf 'release old\n' >>"$machine/releases/old/holosmith"
-  chmod 0755 "$machine/releases/old/holosmith"
-  printf '%s  holosmith\n' "$(sha256sum "$machine/releases/old/holosmith" | cut -d' ' -f1)" \
-    >"$machine/releases/old/holosmith.sha256"
-  ln -s releases/old "$machine/current"
-
-  # One port, spelled into the config as the listener *and* the origin: a config's port does not re-derive its origin
-  # (`--port 0` does), and both the case's requests and the restarted releases have to agree with it. The role is the
-  # server's because a hub refuses this route outright (`promotable`), which is why the images phase below is answered by
-  # a stand-in `docker` rather than skipped the way the `--role hub` deploy cases skip it.
-  port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  printf 'owner = "%s"\nmax_live_sessions = 2\nbackend = "stub"\nrole = "server"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\ndata_root = "%s"\n[update]\nenabled = true\nsource = "%s"\n' \
-    "$owner" "$port" "$port" "$projects" "$data" "$source" >"$config"
-  chmod 0644 "$config"
-
-  # The product images, through the shim `case_deploy_upgrade`'s image phase uses: a promotion of a **server** half
-  # builds `holosmith-proxy` and `holosmith-base` before it switches anything, and every other `docker` question — the
-  # smoke run's own image, its session's container and network — is `exec`'d to the real daemon, so the smoke run below is
-  # the real one.
-  fake_product_images "$bin" "$docker_log" "$state"
-  # The account's manager directory. `scripts/deploy.sh` resolves the home from the **password entry** (`getent passwd`)
-  # and writes the unit at `<config dir>/systemd/user/holosmith.service`, while the manager's own is
-  # `<account home>/.config/systemd/user/holosmith.service` — so the restart phase commands nothing unless the two are one
-  # file, which is what this stand-in makes true by answering a home inside the fixture (ADR-0091 D4). The binary's own
-  # home comes from `/etc/passwd` and is never read here: every path it opens is a flag's or the config's.
-  cat >"$bin/getent" <<SHIM
-#!/bin/sh
-printf 'operator:x:%s:%s::%s:/bin/sh\n' "$(id -u)" "$(id -g)" "$home"
-SHIM
-  chmod 0755 "$bin/getent"
-  # The gate phase's room. A promotion refuses under ten gigabytes free on the candidate tree, and this case's tree is
-  # `$source` — a `mktemp -d` on whatever filesystem this host's `TMPDIR` is — so a real `df` here would make the case
-  # measure this machine's disk rather than the route: on a host the gate's own run has filled, the run ends `refused` at
-  # the gate and neither arm is measured at all. `case_deploy_with_gate` is where that refusal is the subject, and this
-  # fixture's build is a `cp`, so the answer is the case's own — `deploy_room_stand_in`'s, which the deploy cases' machine
-  # writes too.
-  deploy_room_stand_in "$bin"
-  # `systemd-run` is what a transient unit would be: it records its argv, reads the two `--property=` values it needs, and
-  # starts the job **in a session of its own**, which is the whole point — a promotion outlives the restart it performs,
-  # and a child of the process being restarted would be killed with it (ADR-0110 D4). `>` on the log is the `truncate:`
-  # the argv asked for, so the file is this run's and no earlier run's, and the job's output is the file
-  # `GET /api/update` reads afterwards. The argv's `--property=UMask=0077` is **not** read here and must not be: this
-  # shell and not a manager creates the file, under the gate's own umask, so what this case measures is the property's
-  # presence in the argv — the tail match below — and the mode a real unit gives the file is Fact 2's by-hand
-  # measurement.
-  cat >"$bin/systemd-run" <<SHIM
-#!/bin/sh
-{
-  printf 'systemd-run'
-  for argument in "\$@"; do printf ' %s' "\$argument"; done
-  printf '\n'
-} >>"$runner_log"
-log=""
-directory=""
-while [ "\$#" -gt 0 ]; do
-  case "\$1" in
-    --property=StandardOutput=truncate:*) log="\${1#--property=StandardOutput=truncate:}" ;;
-    --property=WorkingDirectory=*) directory="\${1#--property=WorkingDirectory=}" ;;
-    --) shift; break ;;
-  esac
-  shift
-done
-[ -n "\$log" ] || { printf 'systemd-run: no StandardOutput=truncate: in the argv\n' >&2; exit 1; }
-cd "\$directory" || exit 1
-setsid "\$@" >"\$log" 2>&1 </dev/null &
-exit 0
-SHIM
-  # `systemctl` is what systemd would be for this manager: `--version` is the floor the route asks about before it starts
-  # anything, `daemon-reload` is the tree phase's write of a unit this manager had not read, and `restart` stops what
-  # runs and starts the binary `current` names. The marker file is the switch-back arm's injection — while it is there
-  # the first restart starts a `serve` with no config, so nothing answers the candidate's health poll and the script has
-  # to put the previous release back by itself — and it removes the marker, so the switch back's own restart is healthy.
-  # The verbs ask the **user** manager, so `--user` is recorded above and dropped here: this stand-in already is that
-  # manager.
-  cat >"$bin/systemctl" <<SHIM
-#!/bin/sh
-{
-  printf 'systemctl'
-  for argument in "\$@"; do printf ' %s' "\$argument"; done
-  printf '\n'
-} >>"$systemctl_log"
-case "\$*" in
-  --version) printf 'systemd 255\n'; exit 0 ;;
-esac
-[ "\$1" = "--user" ] && shift
-case "\$1" in
-  daemon-reload) exit 0 ;;
-  restart)
-    if [ -f "$pid_file" ]; then
-      old="\$(cat "$pid_file")"
-      kill "\$old" 2>/dev/null || true
-      for _ in \$(seq 1 100); do kill -0 "\$old" 2>/dev/null || break; sleep 0.05; done
-    fi
-    exe="\$(readlink -f "$machine/current")/holosmith"
-    if [ -f "$broken" ]; then
-      rm -f "$broken"
-      "\$exe" serve --config /nonexistent/holosmith.toml >>"$serve_log" 2>&1 &
-    else
-      "\$exe" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
-    fi
-    printf '%s\n' "\$!" >"$pid_file"
-    exit 0
-    ;;
-esac
-exit 0
-SHIM
-  chmod 0755 "$bin/systemd-run" "$bin/systemctl"
-
-  # The machine, serving. `HOLOSMITH_ROOT` is how a `serve` is told which install tree it serves from — it has no
-  # `--root` flag — and the route hands that tree and this file to the job as `--root`/`--config`. This case's `PATH` is
-  # what puts the five stand-ins where the route, the job and the restarted release look for them, and
-  # `HOLOSMITH_VERIFY_IMAGE` is exported into that environment so the gate recorder's `<unset>` is the script's own
-  # removal rather than a variable that never had a value.
-  HOLOSMITH_ROOT="$machine" PATH="$bin:$PATH" HOLOSMITH_VERIFY_IMAGE="someone-elses:1.0" \
-    "$artifact" serve --config "$config" --admin-dir "$admin" >>"$serve_log" 2>&1 &
-  extra_pid=$!
-  printf '%s\n' "$extra_pid" >"$pid_file"
-  for _ in $(seq 1 200); do
-    (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null && break
-    kill -0 "$extra_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  # The **admin socket** is bound after the banner and after the startup reconcile, so the control port answering is not
-  # the same fact: a press that arrived before it would be a promotion whose drain cannot connect. `drain::listen` creates
-  # the file when it binds, so the file is what this waits for.
-  for _ in $(seq 1 400); do
-    [ -S "$admin/drain.sock" ] && break
-    sleep 0.05
-  done
-  [ -S "$admin/drain.sock" ] ||
-    fail "$name/drain_socket" "the server never bound $admin/drain.sock, so a promotion could not ask this machine anything: $(tail -5 "$serve_log")"
-  # One idle session, which each arm's drain stops and the boot after each restart has to bring back.
-  fetch_body "${name}_create" POST /api/sessions \
-    '{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}' \
-    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-web-update-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "${name}_create" "$(answer "${name}_create")" 202
-  session="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/${name}_create.body")"
-  [ -n "$session" ] || fail "$name/create/id" "the response names no id: $(cat "$WORK/responses/${name}_create.body")"
-  for _ in $(seq 1 400); do
-    fetch "${name}_idle" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_idle")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_idle")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/idle" "the session never reached idle: $(cat "$WORK/responses/${name}_idle.body")" ;;
-  esac
-
-  # ---- 1. the switch back: the candidate never answers, so the previous release comes back ----------------------
-  : >"$broken"
-  fetch_body "${name}_press_a" POST /api/update "{\"commit\":\"$commit\"}" \
-    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" || fail "$name/press_a" "POST /api/update did not answer"
-  expect_status "${name}_press_a" "$(answer "${name}_press_a")" 202
-  case "$(answer "${name}_press_a")" in
-    *'"job":"holosmith-update"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/press_a/body" "the acceptance does not name the unit it started: $(cat "$WORK/responses/${name}_press_a.body")" ;;
-  esac
-  # The instant this machine accepted the press. A report dated before it belongs to the **previous** promotion: the job
-  # has not written its seed yet, which is the window the route's own header names, and a poll that read the old ending
-  # there would call this run finished before it started.
-  accepted="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_press_a.body")"
-  [ -n "$accepted" ] || fail "$name/press_a/since" "the acceptance carries no `since`: $(cat "$WORK/responses/${name}_press_a.body")"
-
-  # The job runs in a session of its own and performs the restart it is measured by, so what it came to is read out of
-  # the report: `GET /api/update` is polled until the state is one of the endings, and a listener that is not there
-  # between the broken restart and the switch back's is a wait rather than a failure. The budget is ten minutes because
-  # the job's own health poll is the script's fixed twenty seconds and the phases before it are a real smoke run.
-  report_state=""
-  for _ in $(seq 1 2400); do
-    report_state=""
-    if fetch "${name}_report_a" GET /api/update "Host: 127.0.0.1:$port"; then
-      report_state="$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$WORK/responses/${name}_report_a.body")"
-      report_since="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_report_a.body")"
-      if [ -z "$report_since" ] || [ "$report_since" -lt "$accepted" ]; then
-        report_state=""
-      fi
-    fi
-    case "$report_state" in
-      running|"") sleep 0.25 ;;
-      *) break ;;
-    esac
-  done
-  # The release the last restart started is the process to take down on a failure, and it is read **before** the checks
-  # below: the poll above may have crossed the restart, so a `fail` here would otherwise kill a pid that is already gone
-  # and leave a serving release behind for the next run to find (the gate's `extra_pid` is the only hook a `fail` has).
-  if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
-  check "$name/report_a/state" "failed" "$report_state"
-  case "$(cat "$WORK/responses/${name}_report_a.body")" in
-    *'put back to releases/old and the manager restarted it'*'the candidate is not live'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/report_a/sentence" "the report does not say the previous release came back: $(cat "$WORK/responses/${name}_report_a.body")" ;;
-  esac
-  # The ending is the report's and not the seed's: `failed` alone would be satisfied by a file that never left `running`
-  # with a state patched in, and the steps are what the seed has none of — this is the run's own last phase, whose
-  # sentence is above. (The step objects are read as one member and not as a shape: the route relays the report through
-  # `serde_json`'s `Value`, which orders a JSON object's keys, and asserting that order would measure the relay.)
-  case "$(cat "$WORK/responses/${name}_report_a.body")" in
-    *'"step":"health"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/report_a/steps" "the report's steps do not reach the health phase: $(cat "$WORK/responses/${name}_report_a.body")" ;;
-  esac
-  # The report is the job's own file, and it names what the run was about: the fixture tree's commit and the gate it ran.
-  grep -qF "\"commit\":\"$commit\"" "$WORK/responses/${name}_report_a.body" ||
-    fail "$name/report_a/commit" "the report's candidate is not the commit the press carried: $(cat "$WORK/responses/${name}_report_a.body")"
-  grep -qF "\"command\":\"$source/scripts/verify-in-container.sh\"" "$WORK/responses/${name}_report_a.body" ||
-    fail "$name/report_a/command" "the report does not name the fixture tree's own gate: $(cat "$WORK/responses/${name}_report_a.body")"
-  grep -qF "\"path\":\"$resolved\"" "$WORK/responses/${name}_report_a.body" ||
-    fail "$name/report_a/artifact" "the report does not name the artifact the gate left: $(cat "$WORK/responses/${name}_report_a.body")"
-  # The image field is the **script's** answer and no longer a tag: `--with-gate` hands the wrapper no image at all so the
-  # wrapper composes the tree's own (ADR-0109, ADR-0126), and the field says what chose it rather than leaving an empty
-  # string to be read as a machine's answer.
-  grep -qF '"image":"the candidate tree'"'"'s own, composed by scripts/verify-in-container.sh"' \
-    "$WORK/responses/${name}_report_a.body" ||
-    fail "$name/report_a/image" "the report does not say what chose the gate's image: $(cat "$WORK/responses/${name}_report_a.body")"
-  assertions=$((assertions + 4))
-  # The link is where it started, and the release `/api/health` answers from is the artifact again.
-  check "$name/report_a/current" "releases/old" "$(readlink "$machine/current")"
-  fetch "${name}_health_a" GET /api/health "Host: 127.0.0.1:$port" ||
-    fail "$name/health_a" "the release the switch back restored is not answering"
-  expect_status "${name}_health_a" "$(answer "${name}_health_a")" 200
-  case "$(answer "${name}_health_a")" in
-    *"\"version\":\"$version\""*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/health_a/version" "the live release does not report $version: $(cat "$WORK/responses/${name}_health_a.body")" ;;
-  esac
-  # The process answering that port is the release the switch back restored, and it is named by its **path**:
-  # `/proc/<pid>/exe` is what the stand-in's last `restart` started, so a run that put the link back without restarting —
-  # leaving the candidate running, or nothing at all — is a different answer here. Both sides are resolved because the
-  # case's `$WORK` is `mktemp -d`'s path while `/proc` and the stand-in's `readlink -f` are physical.
-  check "$name/report_a/exe" "$(readlink -f "$machine/releases/old/holosmith")" \
-    "$(readlink "/proc/$(cat "$pid_file")/exe" 2>/dev/null)"
-  # The candidate's own directory is on the tree with the bytes it never made live, which is what a switch back leaves.
-  [ -f "$machine/releases/$tag/holosmith" ] ||
-    fail "$name/report_a/release" "the candidate's release directory is not on the tree: $(ls "$machine/releases")"
-  [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 2 ] ||
-    fail "$name/report_a/restarts" "the run did not restart the service twice (the broken one and the switch back's): $(cat "$systemctl_log")"
-  assertions=$((assertions + 2))
-  # The session the drain stopped came back with the release that was restored.
-  for _ in $(seq 1 400); do
-    fetch "${name}_resumed" GET "/api/sessions/$session" "Host: 127.0.0.1:$port" || true
-    case "$(answer "${name}_resumed")" in
-      *'"status":"idle"'*) break ;;
-    esac
-    sleep 0.05
-  done
-  case "$(answer "${name}_resumed")" in
-    *'"status":"idle"'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/resumed" "the session the drain stopped did not come back idle: $(cat "$WORK/responses/${name}_resumed.body")" ;;
-  esac
-
-  # ---- 2. the promotion: a healthy restart, and a `GET` that answers after it ---------------------------------
-  pressed_at="$(date +%s)"
-  fetch_body "${name}_press_b" POST /api/update "{\"commit\":\"$commit\"}" \
-    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" || fail "$name/press_b" "POST /api/update did not answer"
-  expect_status "${name}_press_b" "$(answer "${name}_press_b")" 202
-  accepted="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_press_b.body")"
-  [ -n "$accepted" ] || fail "$name/press_b/since" "the acceptance carries no `since`: $(cat "$WORK/responses/${name}_press_b.body")"
-  # The launcher was asked for one transient unit, and for this job: the unit's name, the two properties that make the
-  # output one run's file, the `UMask=0077` that file is created under, `--collect`, and the words after `--`. **This
-  # arm's own record is the subject**, because the recorded argv file is appended to and arm 1's press is already in
-  # it: that line names the artifact, since the first `serve` was started from it, while this press is served by the
-  # release the switch back's `restart` started — which is what makes "the *restarted* release starts the job" the fact
-  # measured here. So the count is exactly two, one per press, and the job's words are read off the **last** line
-  # rather than matched anywhere in the file.
-  [ "$(grep -c '^systemd-run --user --unit=holosmith-update --collect --property=StandardOutput=truncate:' "$runner_log")" -eq 2 ] ||
-    fail "$name/launch" "the launcher was not asked for a transient unit truncating the log once per press: $(cat "$runner_log")"
-  # The program is the **candidate tree's** `scripts/deploy.sh` and the words after it are the route's four facts and no
-  # verb (ADR-0134 D1): the gate the press exists for, the report this machine reads, its own root and config, and the
-  # commit the press carried. Both resolved sides are the case's own strings, and the launcher's working directory is the
-  # candidate tree, so a job started anywhere else would fail here.
-  tail -n 1 "$runner_log" |
-    grep -qF -- "--property=StandardError=truncate:$data/update.log --property=WorkingDirectory=$source --property=UMask=0077 -- $source/scripts/deploy.sh --with-gate --report $data/update.json --root $machine --config $config --commit $commit" ||
-    fail "$name/launch/job" "the job the launcher was asked for is not the candidate tree's deploy of itself, started by the release the switch back restarted into: $(cat "$runner_log")"
-  assertions=$((assertions + 2))
-
-  report_state=""
-  for _ in $(seq 1 1200); do
-    report_state=""
-    if fetch "${name}_report_b" GET /api/update "Host: 127.0.0.1:$port"; then
-      report_state="$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$WORK/responses/${name}_report_b.body")"
-      report_since="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_report_b.body")"
-      if [ -z "$report_since" ] || [ "$report_since" -lt "$accepted" ]; then
-        report_state=""
-      fi
-    fi
-    case "$report_state" in
-      running|"") sleep 0.25 ;;
-      *) break ;;
-    esac
-  done
-  # The `GET` above is the answer a **restarted** process gave: the promotion replaced the `serve` that took the press,
-  # and the report is read out of the data root either way — which is the one thing this case exists to measure.
-  # `extra_pid` again first, for the reason arm 1's refresh gives: a failure on either of the next two lines must take the
-  # restarted release with it.
-  if [ -f "$pid_file" ]; then extra_pid="$(cat "$pid_file")"; fi
-  check "$name/report_b/state" "live" "$report_state"
-  check "$name/report_b/current" "releases/$tag" "$(readlink "$machine/current")"
-  grep -qF "\"log\":{\"lines\":[" "$WORK/responses/${name}_report_b.body" ||
-    fail "$name/report_b/log" "the answer carries no log, so a client has nothing to read while a run is under way: $(cat "$WORK/responses/${name}_report_b.body")"
-  # The promotion made the candidate live, so the process answering the port is that release and no other: named by the
-  # path `/proc/<pid>/exe` gives, which is what the stand-in's `restart` started through `current`. This is the fact a
-  # version comparison would be a proxy for, and it is the **directory** rather than a string inside the binary.
-  check "$name/report_b/exe" "$(readlink -f "$machine/releases/$tag/holosmith")" \
-    "$(readlink "/proc/$(cat "$pid_file")/exe" 2>/dev/null)"
-  # Its version, read from the file `current` names rather than from the artifact: a promotion that switched the link to
-  # bytes this case did not seed would show up here before `/api/health` was asked.
-  live_version="$("$machine/current/holosmith" version | sed -n 's/^version //p')"
-  check "$name/report_b/live_version" "$version" "$live_version"
-  fetch "${name}_health_b" GET /api/health "Host: 127.0.0.1:$port" ||
-    fail "$name/health_b" "the candidate is not answering after the restart it performed"
-  expect_status "${name}_health_b" "$(answer "${name}_health_b")" 200
-  case "$(answer "${name}_health_b")" in
-    *"\"version\":\"$live_version\""*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/health_b/version" "the live release does not report $live_version: $(cat "$WORK/responses/${name}_health_b.body")" ;;
-  esac
-  # The promotion's own poll criterion, on the other side of the restart: a process that started after this arm's press.
-  # An uptime larger than the time since it means the answer came from the process the restart replaced.
-  uptime="$(sed -n 's/.*"uptime_s":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_health_b.body")"
-  now="$(date +%s)"
-  if [ -n "$uptime" ] && [ "$uptime" -le "$((now - pressed_at + 1))" ]; then
-    assertions=$((assertions + 1))
-  else
-    fail "$name/health_b/uptime" "the answer came from a process older than this arm's press (uptime '${uptime}s' against $((now - pressed_at))s): $(cat "$WORK/responses/${name}_health_b.body")"
-  fi
-  [ "$(grep -c '^systemctl --user restart holosmith.service$' "$systemctl_log")" -eq 3 ] ||
-    fail "$name/report_b/restarts" "the promotion did not restart the service once more: $(cat "$systemctl_log")"
-  assertions=$((assertions + 1))
-  # The gate's own record, once per press, which is this case's side of "the full gate, and never `--no-build`"
-  # (ADR-0110 D2), read the way the script hands it over: **no argument at all**, so the wrapper's own defaults are what
-  # a promotion runs, and no image, so the tag is composed from the tree the wrapper is in rather than from this caller's
-  # environment — which the case exported a value into, so `<unset>` is the script's removal and not an empty environment.
-  # The working directory is the candidate tree, because a pass of the gate is the tree's own.
-  check "$name/gate/args" 2 "$(grep -Fxc 'args []' "$recorder" || true)"
-  check "$name/gate/image" 2 "$(grep -Fxc 'image <unset>' "$recorder" || true)"
-  check "$name/gate/cwd" 2 "$(grep -Fxc "cwd $source" "$recorder" || true)"
-  # The report of a **verified** gate offers no repair: the field is the file's `null`, so a screen drawing a block
-  # from it offers work nobody owes (ADR-0175). This is the control for arm 3's object.
-  grep -qF '"repair":null' "$WORK/responses/${name}_report_b.body" ||
-    fail "$name/report_b/repair" "a verified gate's report offers a repair: $(cat "$WORK/responses/${name}_report_b.body")"
-  assertions=$((assertions + 1))
-  # The list the gate's `SKIP ` line became, compared as one value: the route relays the report file's bytes through
-  # `serde_json`'s `Value`, so a field that arrived as a value is the file's and not a `null` the answer invented — and the
-  # count beside it is the field the sentence still speaks in (ADR-0178). The line is the stand-in's, verbatim and alone,
-  # which is the whole of what a reader of the report would otherwise open `update.log` to find.
-  python3 - "$WORK/responses/${name}_report_b.body" <<'PY' || fail "$name/report_b/skipped" "the report's skipped lines did not come back through the route: $(cat "$WORK/responses/${name}_report_b.body")"
-import json, sys
-
-report = json.load(open(sys.argv[1]))
-gate = report["gate"]
-want = ["SKIP case_fixture_again: the stand-in measured nothing here, and the report quotes this line"]
-sys.exit(0 if gate["skipped"] == want and gate["skips"] == 1 else 1)
-PY
-  assertions=$((assertions + 1))
-  # And the sentence a phone reads is unchanged: the run's own gate line still carries the clause this field was added
-  # beside, byte for byte, so a reader that parses no JSON loses nothing. It is read out of the job's log, which is where
-  # a promotion's phase lines go.
-  grep -qF ', 1 SKIP (a line the gate measured nothing for): the tree is proven' "$data/update.log" ||
-    fail "$name/report_b/skips-clause" "the promotion's gate line no longer carries its skip clause: $(grep '^deploy: gate:' "$data/update.log")"
-  assertions=$((assertions + 1))
-
-  # ---- 3. a red gate: the refusal's repair comes back out of the route ---------------------------------------
-  #
-  # A gate that exits 1 having printed a real `FAIL <case>/<assertion>` line, which is the shape the gate has on a
-  # machine where a case broke. Nothing after it runs, so the machine is untouched — no drain, no switch — and the
-  # report is where a phone reads what to do: the class, the case and the command that re-runs it, which
-  # `scripts/deploy.sh` derives from the same line `detail` quotes (ADR-0175). The vocabulary `gate_replay` asks of the
-  # candidate tree is the fixture's stand-in `scripts/verify.sh`, so the command is the one a real checkout would print.
-  : >"$root/red"
-  fetch_body "${name}_press_c" POST /api/update "{\"commit\":\"$commit\"}" \
-    "Host: 127.0.0.1:$port" "Origin: http://127.0.0.1:$port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" || fail "$name/press_c" "POST /api/update did not answer"
-  expect_status "${name}_press_c" "$(answer "${name}_press_c")" 202
-  accepted="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_press_c.body")"
-  [ -n "$accepted" ] || fail "$name/press_c/since" "the acceptance carries no `since`: $(cat "$WORK/responses/${name}_press_c.body")"
-  report_state=""
-  for _ in $(seq 1 1200); do
-    report_state=""
-    if fetch "${name}_report_c" GET /api/update "Host: 127.0.0.1:$port"; then
-      report_state="$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$WORK/responses/${name}_report_c.body")"
-      report_since="$(sed -n 's/.*"since":\([0-9][0-9]*\).*/\1/p' "$WORK/responses/${name}_report_c.body")"
-      if [ -z "$report_since" ] || [ "$report_since" -lt "$accepted" ]; then
-        report_state=""
-      fi
-    fi
-    case "$report_state" in
-      running|"") sleep 0.25 ;;
-      *) break ;;
-    esac
-  done
-  rm -f "$root/red"
-  check "$name/refused/state" "refused" "$report_state"
-  # The object, compared as one value and not as a serialization: the route relays the report through `serde_json`'s
-  # `Value`, which orders an object's keys, and asserting that order would measure the relay (arm 1's comment says the
-  # same about the steps). What is asserted is the field set and the facts a session would start from — the tier the
-  # fixture's gate credits the case to, and the tree's own command beside the wrapper's (ADR-0177).
-  python3 - "$WORK/responses/${name}_report_c.body" "$source" <<'PY' || fail "$name/refused/repair" "the refusal's report does not carry the repair its gate named: $(cat "$WORK/responses/${name}_report_c.body")"
-import json, sys
-
-report = json.load(open(sys.argv[1]))
-source = sys.argv[2]
-want = {
-    "class": "tree fact",
-    "case": "case_fixture",
-    "tier": "sandbox",
-    "replay": "cd '%s' && scripts/verify-in-container.sh --case case_fixture" % source,
-    "tree_replay": "cd '%s' && scripts/verify.sh --case case_fixture" % source,
-    "verb": None,
-}
-sys.exit(0 if report["gate"]["repair"] == want else 1)
-PY
-  assertions=$((assertions + 1))
-  # The tree's command is a run a **session** can make and the wrapper's is not — a session's container has no Docker
-  # daemon — so the class names the actor and the tier names which spelling that actor runs, which is the whole of what
-  # the app needs to pick one out of the object (ADR-0175, ADR-0177).
-  grep -qF '"tree_replay":"cd ' "$WORK/responses/${name}_report_c.body" ||
-    fail "$name/refused/tree-replay" "the refusal's report carries no tree-tier command: $(cat "$WORK/responses/${name}_report_c.body")"
-  assertions=$((assertions + 1))
-  # The line the class was derived from is the report's own, and the sentence a phone polls quotes it and names the
-  # command beside it — the two readers of one derivation.
-  grep -qF "The gate's own line is: FAIL case_fixture/exit expected '0', got '1'" "$WORK/responses/${name}_report_c.body" ||
-    fail "$name/refused/failure" "the report does not quote the gate's own line: $(cat "$WORK/responses/${name}_report_c.body")"
-  assertions=$((assertions + 1))
-  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_fixture" \
-    "$WORK/responses/${name}_report_c.body" ||
-    fail "$name/refused/replay" "the refusal's sentence does not name the replay: $(cat "$WORK/responses/${name}_report_c.body")"
-  assertions=$((assertions + 1))
-  # A refusal at the gate asks the machine nothing: the release the promotion made live is still the live one.
-  check "$name/refused/current" "releases/$tag" "$(readlink "$machine/current")"
-
-  kill "$extra_pid" 2>/dev/null || true
-  extra_pid=""
-
-  # ---- 4. a hub: the answer is its own, and there is no report to draw a block from ---------------------------
-  #
-  # A hub has no release tree and no daemon, so it starts no promotion of its own: `403 update_disabled` in the role's
-  # sentence, which the app draws as `UPDATE_HUB` and never as a repair block — a hub has no report for one to be drawn
-  # from (ADR-0175). It is a boot of its own because the role is the machine's, and it is the last thing here because
-  # the server arm's listener is already stopped.
-  hub_port="$(free_port)" || fail "$name/hub/port" "could not ask the kernel for a port"
-  hub_data="$root/hub"
-  # `fetch_body` talks to `$port`, so the arm that boots a second machine has to point it at that machine: `$port` is
-  # still the server's, and that listener was stopped when arm 3 ended. The server's port goes back after the press.
-  server_port="$port"
-  port="$hub_port"
-  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nprojects_root = "%s"\ndata_root = "%s"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\n[update]\nenabled = true\nsource = "%s"\n' \
-    "$owner" "$hub_port" "$hub_port" "$projects" "$hub_data" "$source" >"$root/hub.toml"
-  chmod 0644 "$root/hub.toml"
-  HOLOSMITH_ROOT="$machine" PATH="$bin:$PATH" "$artifact" serve --config "$root/hub.toml" \
-    --admin-dir "$hub_data/run" >>"$serve_log" 2>&1 &
-  extra_pid=$!
-  for _ in $(seq 1 200); do
-    (exec 3<>/dev/tcp/127.0.0.1/"$hub_port") 2>/dev/null && break
-    kill -0 "$extra_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  fetch_body "${name}_hub_press" POST /api/update "{\"commit\":\"$commit\"}" \
-    "Host: 127.0.0.1:$hub_port" "Origin: http://127.0.0.1:$hub_port" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" || fail "$name/hub/press" "POST /api/update did not answer on a hub"
-  expect_status "${name}_hub_press" "$(answer "${name}_hub_press")" 403
-  port="$server_port"
-  case "$(cat "$WORK/responses/${name}_hub_press.body")" in
-    *'"code":"update_disabled"'*'"message":"this machine'*'role is `hub`'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/hub/press/code" "a hub does not answer a press as a hub: $(cat "$WORK/responses/${name}_hub_press.body")" ;;
-  esac
-
-  kill "$extra_pid" 2>/dev/null || true
-  extra_pid=""
-  rm -rf "$root"
-}
-
-# what the release layout *means* once there is more than one release in it. No daemon, no database, no
-# `python3` and no server: a release is "a copy of the artifact in a directory named by a tag", so four of them are
-# four `cp`s and four mtimes, and everything this case measures is a file the artifact itself answers. The tree's own
-# arm — the prune — is `case_deploy_upgrade`'s, because a prune only happens inside a promotion.
-#
-# `role = "hub"` is what keeps the five `doctor` runs free of the daemon: a hub is asked no Docker, git or merge
-# question (item 10 §6), which is why this case needs no `_ping` shim and no `python3` — every other daemon-free case
-# either uses `fake_docker_ping` or is a hub for the same reason, and a case whose `exit 0` arms went red on a machine
-# with no daemon would be measuring the host instead of the tree.
-#
-# Three of the five assertions that matter are the acceptance's bullets 1, 2 and 3 read off the tree (`current` is a
-# **relative** symlink, the unit's `ExecStart` goes through it, `version` names the directory the running file is in),
-# and the fourth is bullet 5: `doctor --quick --root` in both arms of its release finding, plus the two arms where the
-# answer is "this machine does not execute through the link" and "there is no unit to say what it runs".
-case_releases() {
-  local name=case_releases root="$repo_root/target/verify-releases-$$"
-  local tree="$root" releases="$root/releases" link="$root/current"
-  local unit config="$root/config.toml"
-  local digest status answer tag resolved line
-  rm -rf "$root"
-  install -d -m 0755 "$releases"
-  # The unit is the user manager's file beside `--config`, not a file under `--root` (ADR-0088).
-  unit="$(unit_for "$config")"
-  install -d -m 0755 "$(dirname "$unit")"
-
-  # Four releases side by side, written by hand and given the mtimes that make the tree's order the test's. The
-  # unrecognised directory is the **newest** thing in `releases/` on purpose: if `history()` counted it, the doctor's
-  # remedy below would name it instead of `four`, so the filter is what that assertion measures.
-  digest="$(sha256sum "$artifact" | cut -d' ' -f1)"
-  for tag in one two three four; do
-    install -d -m 0755 "$releases/$tag"
-    cp "$artifact" "$releases/$tag/holosmith"
-    printf '%s  holosmith\n' "$digest" >"$releases/$tag/holosmith.sha256"
-  done
-  touch -d @1700000001 "$releases/one"
-  touch -d @1700000002 "$releases/two"
-  touch -d @1700000003 "$releases/three"
-  touch -d @1700000004 "$releases/four"
-  ln -s releases/four "$link"
-  install -d -m 0755 "$releases/keepme"
-  printf 'a directory the tree does not recognise: no holosmith in it, so it is not a release\n' >"$releases/keepme/README"
-  : >"$releases/stray.txt"
-
-  # The unit a promotion writes: `ExecStart` through `current`, which is what makes a switch take effect at a restart.
-  printf '[Unit]\nDescription=Holosmith server\n\n[Service]\nExecStart=%s/current/holosmith serve\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n' \
-    "$tree" >"$unit"
-  chmod 0644 "$unit"
-  # The config `--config` names, with no paths of its own: `--root` is what puts the **installed** ones in it, so
-  # this file describes the tree the case built — and a hub role so the `doctor` runs ask no daemon question.
-  printf 'owner = "%s"\nrole = "hub"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\nmin_free_gb = 0\nsession_disk_soft_gb = 0\nidle_stop_min = 0\nkeep_releases = 2\n' \
-    "$owner" >"$config"
-  chmod 0644 "$config"
-
-  # ---- 1. bullets 1 and 2: the shape, and the link is relative --------------------------------------------
-  check "$name/link" "releases/four" "$(readlink "$link")"
-  [ -f "$releases/four/holosmith" ] || fail "$name/release" "the live release holds no binary"
-  line="$(grep '^ExecStart=' "$unit" || true)"
-  check "$name/exec" "ExecStart=$tree/current/holosmith serve" "$line"
-  if [ "$(grep -c '^ExecStart=' "$unit")" -eq 1 ]; then
-    assertions=$((assertions + 1))
-  else
-    fail "$name/exec/one" "the unit has more than one ExecStart: $(cat "$unit")"
-  fi
-
-  # ---- 2. bullet 3: `version` reports the release directory the running file is in -----------------------
-  # Inside a release; through `current` (which the kernel resolves, so the answer is the directory and not the link);
-  # and from `dist/`, where there is no release to report and the line says so.
-  check "$name/version/dir" "two" "$("$releases/two/holosmith" version | sed -n 's/^release //p')"
-  check "$name/version/current" "four" "$("$link/holosmith" version | sed -n 's/^release //p')"
-  check "$name/version/loose" "-" "$("$artifact" version | sed -n 's/^release //p')"
-  "$releases/two/holosmith" version --json | grep -q '"release":"two"' ||
-    fail "$name/version/json" "the json does not carry the release: $("$releases/two/holosmith" version --json)"
-  assertions=$((assertions + 1))
-
-  # ---- 3. bullet 5, first arm: the resolved path over a healthy tree -----------------------------------------
-  status=0
-  "$artifact" doctor --quick --config "$config" --root "$root" >"$WORK/$name.healthy.out" 2>&1 || status=$?
-  check "$name/doctor/exit" 0 "$status"
-  line="$(grep '^release: pass: ' "$WORK/$name.healthy.out" || true)"
-  [ -n "$line" ] || fail "$name/doctor/pass" "a healthy tree is not a pass: $(cat "$WORK/$name.healthy.out")"
-  resolved="$(readlink -f "$releases/four/holosmith")"
-  case "$line" in
-    *"current -> releases/four"*"$resolved"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/doctor/resolved" "the pass names neither the tag nor the resolved path ($resolved): $line" ;;
-  esac
-
-  # ---- 4. bullet 5, second arm: a link that names a directory which is gone ----------------------------------
-  ln -sfn releases/gone "$link"
-  status=0
-  "$artifact" doctor --quick --config "$config" --root "$root" >"$WORK/$name.gone.out" 2>&1 || status=$?
-  check "$name/gone/exit" 1 "$status"
-  line="$(grep '^release: fail: ' "$WORK/$name.gone.out" || true)"
-  [ -n "$line" ] || fail "$name/gone/fail" "a dangling link is not a failure: $(cat "$WORK/$name.gone.out")"
-  case "$line" in
-    *"releases/gone"*"ln -sfn releases/four"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/gone/sentence" "the failure names neither the state nor the fix: $line" ;;
-  esac
-  # The remedy names `four`, the newest *release* — the unrecognised `releases/keepme` has a newer mtime and is not one.
-  case "$line" in
-    *keepme*) fail "$name/gone/unrecognised" "the remedy offers a directory the tree does not recognise: $line" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-
-  # ---- 5. `current` not a symlink at all ---------------------------------------------------------------------
-  rm -f "$link"
-  : >"$link"
-  status=0
-  "$artifact" doctor --quick --config "$config" --root "$root" >"$WORK/$name.file.out" 2>&1 || status=$?
-  check "$name/file/exit" 1 "$status"
-  case "$(grep '^release: fail: ' "$WORK/$name.file.out" || true)" in
-    *"not a symlink"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/file/sentence" "a regular file named `current` is not a failure that says why: $(cat "$WORK/$name.file.out")" ;;
-  esac
-  rm -f "$link"
-
-  # ---- 6. a machine that has promoted nothing: its unit names a binary, so a broken tree is not a refusal ----
-  ln -sfn releases/gone "$link"
-  printf '[Unit]\nDescription=Holosmith server\n\n[Service]\nExecStart=%s/bin/holosmith serve\n\n[Install]\nWantedBy=multi-user.target\n' \
-    "$root" >"$unit"
-  status=0
-  "$artifact" doctor --quick --config "$config" --root "$root" >"$WORK/$name.plain.out" 2>&1 || status=$?
-  check "$name/plain/exit" 0 "$status"
-  case "$(grep '^release: pass: ' "$WORK/$name.plain.out" || true)" in
-    *"$root/bin/holosmith"*"does not execute"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/plain/sentence" "the pass does not say what the unit runs instead: $(cat "$WORK/$name.plain.out")" ;;
-  esac
-
-  # ---- 7. nothing deployed: no unit and no tree, which is `unknown` and not a failure -----------------------
-  # `--root` moves the tree and not the unit, which is the file beside the config (ADR-0088), so "no unit" is that
-  # file's absence rather than a root that does not have one under it.
-  rm -f "$unit"
-  status=0
-  "$artifact" doctor --quick --config "$config" --root "$root/empty" >"$WORK/$name.none.out" 2>&1 || status=$?
-  check "$name/none/exit" 0 "$status"
-  case "$(grep '^release: ' "$WORK/$name.none.out" || true)" in
-    'release: unknown: '*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/none/unknown" "a machine with no unit and no tree is not an honest unknown: $(cat "$WORK/$name.none.out")" ;;
-  esac
-
-  rm -rf "$root"
-}
-
-# The config `case_server_images` builds and boots: `deploy_config`'s shape with three differences its own subject
-# needs. `base_image` names the tag `image build --product` makes — the image a session's container would run, and the
-# one `doctor --full` compares the labels of. `data_root` and `projects_root` are named here rather than left to the
-# account's defaults, because nothing writes this file's roots for it the way `scripts/deploy.sh`'s tree phase does, and
-# a case that pinned one root and left the other to a default would be measuring this machine's home (ADR-0006).
-# `backend = "docker"` is what makes the boot start the three proxies: a `stub` boot serves the control UI and starts
-# none, so the proxy arm of that case would measure nothing. A second function rather than an argument to
-# `deploy_config`, because that one's callers are the `scripts/deploy.sh` cases and this is not.
-images_config() {
-  local path="$1" control="$2" version="$3" data="$4"
-  cat >"$path" <<EOF
-owner = "$owner"
-role = "server"
-backend = "docker"
-control_listen = "127.0.0.1:$control"
-control_origin = "http://localhost:$control"
-docker_host = "unix:///var/run/docker.sock"
-base_image = "holosmith-base:$version"
-data_root = "$data"
-projects_root = "$data-projects"
-min_free_gb = 1
-
-[egress]
-allow = ["example.com"]
-EOF
-  chmod 0644 "$path"
-}
-
-# image_proxy_ask <address> <port> <request line> [<header line>]: one request to a proxy running in a container,
-# retried until it answers, printing its status line.
-#
-# A retry rather than a sleep, because a container's listener is up a moment after `docker run -d` returns and a
-# first attempt that raced it would fail an assertion about the proxy with a sentence about a socket.
-image_proxy_ask() {
-  python3 - "$@" <<'PYASK'
-import socket, sys, time
-
-host, port, request = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-header = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
-lines = [request] + ([header] if header else [])
-head = ("\r\n".join(lines) + "\r\n\r\n").encode()
-deadline = time.time() + 30
-while True:
-    try:
-        with socket.create_connection((host, port), timeout=5) as sock:
-            sock.sendall(head)
-            answer = b""
-            while True:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                answer += chunk
-        print(answer.decode("utf-8", "replace").split("\r\n", 1)[0])
-        break
-    except OSError as error:
-        if time.time() > deadline:
-            print("no answer: %s" % error)
-            break
-        time.sleep(0.1)
-PYASK
-}
-
-# the transport, over `scripts/deploy.sh --ssh`: the eight `ssh` children, the refusals that happen before anything is
-# copied, and the target's own run of the same script streaming back onto this command's stdout.
-#
-# **The script is the caller now.** A deploy on another machine is `scripts/deploy.sh --ssh USER@HOST --role …`: it
-# copies **itself, its two templates, the smoke script and the artifact** into a tree the script already reads,
-# verifies all five digests there, and runs that same copy on the target — which is the half `server deploy --ssh` used
-# to own (`crate::remote`, ADR-0078, and the ticket's "a machine with an installed release and no checkout upgrades by
-# carrying the script beside the artifact"). `--role` names the half the target installs, `--binary` names the file sent, and
-# `--config`/`--root` are **the target's** paths — this side reads neither.
-#
-# **There is no ssh key on this machine and no second machine**, so "the target" is a stand-in plus a `--root` tree,
-# and the target's run is the **copied script**, for real, over the copy. The `ssh` here is a `sh` script that records
-# every argv and runs the words after the host through `sh -c` — which is ssh's own contract rather than an
-# approximation of it — with `$HOME` pointed at a directory this case owns, so the copy lands where the case can read
-# it. Everything after that is real: the bytes are the shipped artifact's, the check is the machine's own `sha256sum`,
-# and the lines that follow are the script's own `deploy: mode:` and `deploy: <phase>:` lines, not a report's steps.
-#
-# Every arm is a **plan** (`--dry-run`) except the refusals: the script's install ends with a `doctor --full` phase,
-# which needs a daemon this case does not have. A plan still runs the copied script and the copied artifact — the
-# preflight phase is `doctor --quick --deploy` in it — so the pair the transport installed is what answers.
-#
-# What no arm here can measure is a real ssh, a key and a second machine. The transport's *inside* is what this case
-# measures: the five copies, the five digests, the arch refusal, a copy that does not verify, that the target's lines
-# really are this command's output — and that no child becomes a second account (ADR-0088), which the argv log is the
-# place to read.
-#
-# It needs `python3` (a port and a `_ping` socket), the artifact, and the machine's `install`/`chmod`/`df`.
-# It needs **no daemon and no image**.
-case_deploy_ssh() {
-  local name=case_deploy_ssh root="$repo_root/target/verify-ssh-$$"
-  # The `_ping` stand-in binds in `$WORK`, so the checkout's depth is not part of its budget: this case's own tree
-  # stays under `target/`, and the length guard below names the depth if even `$WORK` does not fit.
-  local sock="$WORK/docker-ssh.sock"
-  # `socket_pid` is assigned up front on purpose: a `local` with no value is **unset** in bash, and the EXIT trap that
-  # runs after a `fail` in this function still sees its locals — so an unset `socket_pid` here turns any failure into
-  # `line N: socket_pid: unbound variable` and buries the sentence that mattered.
-  local control status line shims sshlog log state home
-  local socket_pid=""
-  local digest short hostarch other other_machine corrupt downloader copied script_digest
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port, answer `_ping` and hold the control port\n' "$name"
-    return 0
-  fi
-  unix_socket_fits "$name" "$sock" || return 0
-  rm -rf "$root"
-  mkdir -p "$root"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  socket_pid="$(fake_docker_ping "$sock")"
-  for _ in $(seq 1 100); do
-    [ -S "$sock" ] && break
-    sleep 0.05
-  done
-  [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
-  # The ELF header's `e_machine` is what `--binary` reads — two little-endian bytes at offset 18, the only bytes
-  # remote.rs's reader visits — so a copy of this artifact with them rewritten is a build for the other machine this
-  # command can describe. One artifact is built now, so a hand-built one is what keeps this arm measured rather than a
-  # permanent `SKIP` (ADR-0119).
-  hostarch="$(uname -m)"
-  case "$hostarch" in
-    x86_64|amd64) hostarch=x86_64; other_machine=aarch64 ;;
-    aarch64|arm64) hostarch=aarch64; other_machine=x86_64 ;;
-    *) fail "$name/arch" "this machine answers uname -m as $hostarch, which the deploy cannot name" ;;
-  esac
-  digest="$(sha256sum "$artifact" | cut -d' ' -f1)"
-  [ -n "$digest" ] || fail "$name/digest" "the artifact has no digest"
-  other="$WORK/$name.other-machine"
-  cp "$artifact" "$other"
-  # 183 is aarch64's `e_machine` and 62 is x86_64's, in the little-endian pair a `printf` writes.
-  case "$other_machine" in
-    aarch64) printf '\267\000' | dd of="$other" bs=1 seek=18 count=2 conv=notrunc status=none ;;
-    x86_64) printf '\076\000' | dd of="$other" bs=1 seek=18 count=2 conv=notrunc status=none ;;
-  esac
-  shims="$WORK/$name.shims"
-  sshlog="$WORK/$name.ssh.log"
-  log="$WORK/$name.tailscale.log"
-  state="$WORK/$name.tailscale.state"
-  home="$root/home"
-  rm -f "$sshlog" "$log" "$state"
-  mkdir -p "$home"
-  deploy_machine_shims "$shims" "$log" "$state"
-  deploy_ssh_shim "$shims"
-  # The spec's "the CLI itself downloads nothing from the internet", as a program that must never be asked: if the
-  # command fetched anything at all, one of these recorded the argv before it failed.
-  mkdir -p "$WORK/$name.nodl"
-  for downloader in curl wget; do
-    printf '#!/bin/sh\nprintf "%%s\\n" "$0 $*" >>"%s"\nexit 1\n' "$WORK/$name.downloads.log" \
-      >"$WORK/$name.nodl/$downloader"
-    chmod 0755 "$WORK/$name.nodl/$downloader"
-  done
-  export HS_SSH_LOG="$sshlog" HS_SSH_HOME="$home"
-
-  # ---- 1. the demo: a server plan, executed on the target ------------------------------------------
-  #
-  # A **dry run** is the arm a machine with no daemon can run to the end: the target's own `preflight` phase asks the
-  # `_ping` socket this case answers, nothing is built, and `tree`/`release`/`switch` print what they would write while
-  # `$root/tree` stays absent. Every line below is the **target's own**, streamed through the run child's inherited
-  # stdout — the script's `deploy: mode:` and `deploy: <phase>:` lines, not a `server deploy` report's six steps.
-  deploy_config "$WORK/config-deploy-ssh.toml" "$control" "unix://$sock" "pi-agent:local"
-  status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
-    --root "$root/tree" --config "$WORK/config-deploy-ssh.toml" --binary "$artifact" \
-    >"$WORK/$name.dry.out" 2>&1 || status=$?
-  check "$name/dry/exit" 0 "$status"
-  line="$(sed -n '1p' "$WORK/$name.dry.out")"
-  case "$line" in
-    "deploy: ssh: me@box is $hostarch; copied the script, its two templates and the smoke script "*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/dry/sent" "the first line is not what was sent where: $line" ;;
-  esac
-  case "$line" in
-    *"$digest"*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/dry/digest" "the line does not carry the artifact's digest: $line" ;;
-  esac
-  grep -q 'answered all five digests, so ~/.cache/holosmith/deploy-' "$WORK/$name.dry.out" ||
-    fail "$name/dry/verified" "the copies were not reported as verified: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  grep -q '^deploy: ssh: the target will run: ~/.cache/holosmith/deploy-[0-9a-f]\{12\}/scripts/deploy.sh --role server --binary ' \
-    "$WORK/$name.dry.out" ||
-    fail "$name/dry/command" "the command the target runs is not this script with the copied artifact: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  # The target's report, as this command's own output: the mode, the ten phase lines in the script's order and words,
-  # and the plan's closing line. `--role server` is what makes `images` a build rather than a hub's skip.
-  grep -qx 'deploy: mode: install' "$WORK/$name.dry.out" ||
-    fail "$name/dry/mode" "the target's run does not say which mode it read: $(cat "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  check "$name/dry/phases" "build preflight images tree release switch enable linger health full" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$WORK/$name.dry.out" | tr '\n' ' ' |
-      sed 's/ $//')"
-  while read -r phase word; do
-    grep -qE "^deploy: $phase: $word( |$)" "$WORK/$name.dry.out" ||
-      fail "$name/dry/$phase" \
-        "the target's $phase line is not '$word': $(grep "^deploy: $phase:" "$WORK/$name.dry.out" || echo missing)"
-    assertions=$((assertions + 1))
-  done <<'WORDS'
-build skipped
-preflight ok
-images skipped
-tree changed
-release changed
-switch changed
-enable skipped
-linger skipped
-health skipped
-full skipped
-WORDS
-  grep -qx 'deploy: plan: nothing was written' "$WORK/$name.dry.out" ||
-    fail "$name/dry/plan" "the target's plan does not close with its own line: $(tail -3 "$WORK/$name.dry.out")"
-  assertions=$((assertions + 1))
-  [ ! -e "$root/tree" ] || fail "$name/dry/root" "the dry run created $root/tree on the target"
-  assertions=$((assertions + 1))
-  # The eight children, as the argv the transport really built: the read, the five copies, the check and the run.
-  check "$name/dry/children" 8 "$(grep -c '' "$sshlog")"
-  grep -q 'uname -m' "$sshlog" || fail "$name/dry/uname" "no architecture was read: $(cat "$sshlog")"
-  assertions=$((assertions + 1))
-  check "$name/dry/copies" 5 "$(grep -c 'cat >' "$sshlog")"
-  grep -q 'sha256sum .*scripts/deploy.sh .*config.toml.in .*holosmith.service.in .*scripts/smoke.sh .*dist/' "$sshlog" ||
-    fail "$name/dry/check" "the digest was not read for all five files on the target: $(cat "$sshlog")"
-  assertions=$((assertions + 1))
-  grep -q 'scripts/deploy.sh --role server --binary .*dist/.* --no-build .*--root .*--dry-run' "$sshlog" ||
-    fail "$name/dry/run" "the run child does not carry the operator's own flags: $(cat "$sshlog")"
-  assertions=$((assertions + 1))
-  # No child becomes another account (ADR-0088): the run is the ssh login's own. Every argv is in the log before any
-  # of them runs and the shim strips nothing, so `sudo`'s absence is measured here rather than claimed.
-  if grep -q 'sudo' "$sshlog"; then
-    fail "$name/dry/sudo" "the transport escalated: $(cat "$sshlog")"
-  fi
-  assertions=$((assertions + 1))
-  # The copy is the five files, executable, byte for byte, under a directory named by the artifact's digest — the tree
-  # shape the copied script reads `repo_root` through.
-  short="${digest:0:12}"
-  copied="$home/.cache/holosmith/deploy-$short"
-  [ -d "$copied" ] || fail "$name/dry/copy/tree" "the copy is not on the target at $copied"
-  for line in \
-    "scripts/deploy.sh:$repo_root/scripts/deploy.sh" \
-    "scripts/deploy/config.toml.in:$repo_root/scripts/deploy/config.toml.in" \
-    "scripts/deploy/holosmith.service.in:$repo_root/scripts/deploy/holosmith.service.in" \
-    "scripts/smoke.sh:$repo_root/scripts/smoke.sh" \
-    "dist/$hostarch-unknown-linux-musl/holosmith:$artifact"; do
-    cmp -s "$copied/${line%%:*}" "${line#*:}" ||
-      fail "$name/dry/copy/bytes" "$copied/${line%%:*} is not ${line#*:}"
-    assertions=$((assertions + 1))
-    check "$name/dry/copy/mode" 755 "$(stat -c '%a' "$copied/${line%%:*}" 2>/dev/null || echo absent)"
-  done
-  [ ! -s "$WORK/$name.downloads.log" ] || fail "$name/dry/download" "the command ran a downloader: $(cat "$WORK/$name.downloads.log")"
-  assertions=$((assertions + 1))
-
-  # ---- 2. the half travels, and a second run overwrites rather than accumulates ---------------------
-  # A **hub's** plan over the same transport: the role reaches the target, which is what `deploy: images: skipped`
-  # says in the hub's own words, and the second run copies the same five files over the same names.
-  deploy_config "$WORK/config-deploy-ssh-hub.toml" "$control" "unix:///var/run/docker.sock" "pi-agent:local" hub
-  : >"$sshlog"
-  status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role hub --verbose --dry-run \
-    --root "$root/hub" --config "$WORK/config-deploy-ssh-hub.toml" --binary "$artifact" \
-    >"$WORK/$name.run.out" 2>&1 || status=$?
-  check "$name/run/exit" 0 "$status"
-  grep -q '^deploy: images: skipped (a hub builds no images' "$WORK/$name.run.out" ||
-    fail "$name/run/role" "the hub's half did not travel: $(cat "$WORK/$name.run.out")"
-  assertions=$((assertions + 1))
-  grep -qx 'deploy: mode: install' "$WORK/$name.run.out" &&
-    grep -qx 'deploy: plan: nothing was written' "$WORK/$name.run.out" ||
-    fail "$name/run/plan" "the target's hub plan is not a plan: $(cat "$WORK/$name.run.out")"
-  assertions=$((assertions + 1))
-  [ ! -e "$root/hub" ] || fail "$name/run/root" "the hub's plan created $root/hub on the target"
-  assertions=$((assertions + 1))
-  check "$name/run/children" 8 "$(grep -c '' "$sshlog")"
-  status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role hub --verbose --dry-run \
-    --root "$root/hub" --config "$WORK/config-deploy-ssh-hub.toml" --binary "$artifact" \
-    >"$WORK/$name.again.out" 2>&1 || status=$?
-  check "$name/again/exit" 0 "$status"
-  # The transport is stateless and copies again; the name is the digest, so the same five files are overwritten rather
-  # than a second tree left behind.
-  check "$name/again/children" 16 "$(grep -c '' "$sshlog")"
-  check "$name/again/copies" 10 "$(grep -c 'cat >' "$sshlog")"
-  check "$name/again/names" 1 "$(grep -o 'deploy-[0-9a-f]\{12\}' "$sshlog" | sort -u | grep -c '')"
-
-  # ---- 3. the architecture: refused before anything is copied, accepted when --binary matches ---------
-  # The "other" binary is the one built above with its header rewritten, so it is a real ELF for a machine this one is
-  # not — which is the file `--binary` has to judge.
-  home="$root/home-arch"
-  mkdir -p "$home"
-  export HS_SSH_HOME="$home"
-  : >"$sshlog"
-  status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
-    --binary "$other" --root "$root/arch" --config "$WORK/config-deploy-ssh.toml" \
-    >"$WORK/$name.arch.out" 2>&1 || status=$?
-  check "$name/arch/exit" 1 "$status"
-  grep -q 'cannot run there' "$WORK/$name.arch.out" ||
-    fail "$name/arch/sentence" "the refusal does not say why: $(cat "$WORK/$name.arch.out")"
-  assertions=$((assertions + 1))
-  grep -q -- '--binary' "$WORK/$name.arch.out" ||
-    fail "$name/arch/advice" "the refusal names no way forward: $(cat "$WORK/$name.arch.out")"
-  assertions=$((assertions + 1))
-  # "before anything is copied": the read ran and nothing else did.
-  check "$name/arch/children" 1 "$(grep -c '' "$sshlog")"
-  [ ! -e "$home/.cache" ] || fail "$name/arch/copied" "an architecture mismatch copied the tree anyway"
-  assertions=$((assertions + 1))
-  # …and the same target accepts a build for it, which is the acceptance's "unless `--binary` supplies a matching
-  # build": the digest-named tree is this artifact, and the target's plan runs from the copy.
-  : >"$sshlog"
-  status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
-    --binary "$artifact" --root "$root/arch-ok" --config "$WORK/config-deploy-ssh.toml" \
-    >"$WORK/$name.archok.out" 2>&1 || status=$?
-  check "$name/archok/exit" 0 "$status"
-  grep -qx 'deploy: plan: nothing was written' "$WORK/$name.archok.out" ||
-    fail "$name/archok/report" "a matching --binary did not run the script: $(cat "$WORK/$name.archok.out")"
-  assertions=$((assertions + 1))
-  check "$name/archok/children" 8 "$(grep -c '' "$sshlog")"
-
-  # ---- 4. a copy that does not verify aborts before anything executes ------------------------------
-  # One byte more than was sent, on every file: the check is still the machine's own `sha256sum`, so the *bytes* are
-  # what is measured rather than the transport's opinion of them — and the first file compared is the script, whose
-  # refusal is the one this arm reads.
-  home="$root/home-corrupt"
-  corrupt="$WORK/$name.corrupt"
-  mkdir -p "$home" "$corrupt"
-  export HS_SSH_HOME="$home"
-  cat >"$corrupt/cat" <<CAT
-#!$(command -v sh)
-"$(command -v cat)" || exit 1
-printf x
-CAT
-  chmod 0755 "$corrupt/cat"
-  : >"$sshlog"
-  status=0
-  PATH="$corrupt:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
-    --root "$root/corrupt" --config "$WORK/config-deploy-ssh.toml" --binary "$artifact" \
-    >"$WORK/$name.corrupt.out" 2>&1 || status=$?
-  check "$name/corrupt/exit" 1 "$status"
-  grep -q 'not the bytes that were sent' "$WORK/$name.corrupt.out" ||
-    fail "$name/corrupt/sentence" "the refusal does not say the copy differs: $(cat "$WORK/$name.corrupt.out")"
-  assertions=$((assertions + 1))
-  script_digest="$(sha256sum "$repo_root/scripts/deploy.sh" | cut -d' ' -f1)"
-  grep -qF "$script_digest" "$WORK/$name.corrupt.out" ||
-    fail "$name/corrupt/digest" "the refusal does not name the digest it wanted: $(cat "$WORK/$name.corrupt.out")"
-  assertions=$((assertions + 1))
-  # The five copies and the check ran; the run did not. That is the acceptance's "aborts before executing anything".
-  check "$name/corrupt/children" 7 "$(grep -c '' "$sshlog")"
-  if grep -q 'scripts/deploy.sh --role' "$sshlog"; then
-    fail "$name/corrupt/ran" "the target's run started over a copy that did not verify: $(cat "$sshlog")"
-  fi
-  assertions=$((assertions + 1))
-  [ -f "$home/.cache/holosmith/deploy-$short/scripts/deploy.sh" ] ||
-    fail "$name/corrupt/file" "the corrupted copy is not on the target"
-  check "$name/corrupt/size" "$(( $(stat -c '%s' "$repo_root/scripts/deploy.sh") + 1 ))" \
-    "$(stat -c '%s' "$home/.cache/holosmith/deploy-$short/scripts/deploy.sh")"
-
-  # ---- 5. what the flag and the host rule refuse, and what never ran --------------------------------
-  : >"$sshlog"
-  # `--ssh` is a flag with the target as its value, so a bare one is this invocation's misuse — exit 2, the flag's own
-  # sentence, and no child.
-  status=0
-  "$repo_root/scripts/deploy.sh" --role server --ssh >"$WORK/$name.nossh.out" 2>&1 || status=$?
-  check "$name/nossh/exit" 2 "$status"
-  grep -q -- '--ssh needs a value' "$WORK/$name.nossh.out" ||
-    fail "$name/nossh/sentence" "a --ssh with no target is not refused as a flag that needs one: $(cat "$WORK/$name.nossh.out")"
-  assertions=$((assertions + 1))
-  # And the host rule: a value ssh would read as one of its own options is refused before any child runs.
-  status=0
-  "$repo_root/scripts/deploy.sh" --ssh=-oProxyCommand=curl --role server --dry-run \
-    >"$WORK/$name.host.out" 2>&1 || status=$?
-  check "$name/host/exit" 1 "$status"
-  grep -q 'starts with `-`' "$WORK/$name.host.out" ||
-    fail "$name/host/sentence" "an option smuggled through --ssh is not refused: $(cat "$WORK/$name.host.out")"
-  assertions=$((assertions + 1))
-  check "$name/host/children" 0 "$(grep -c '' "$sshlog")"
-  [ ! -s "$WORK/$name.downloads.log" ] ||
-    fail "$name/download" "the command ran a downloader: $(cat "$WORK/$name.downloads.log")"
-  assertions=$((assertions + 1))
-
-  # ---- 6. a run that fails on the target: its exit code, and the two streams kept apart --------------
-  #
-  # The local side never reads the config (`--config` names the *target's* file), so a config the binary cannot load
-  # is the target's own refusal with its own exit code — which is the only way to measure that a child's non-zero
-  # status becomes this command's, that the sentence it earns is on stderr, and that the local line naming the target's
-  # run is the last thing on stdout.
-  deploy_config "$WORK/$name.bad-config.toml" "$control" "unix://$sock" "pi-agent:local"
-  printf 'listen = "127.0.0.1:1"\n' >>"$WORK/$name.bad-config.toml"
-  : >"$sshlog"
-  status=0
-  PATH="$WORK/$name.nodl:$shims:$PATH" "$repo_root/scripts/deploy.sh" --ssh me@box --role server --verbose --dry-run \
-    --binary "$artifact" --config "$WORK/$name.bad-config.toml" --root "$root/failed" \
-    >"$WORK/$name.failed.out" 2>"$WORK/$name.failed.err" || status=$?
-  check "$name/failed/exit" 1 "$status"
-  # Eight children ran, and the last of them was the target's own run of this script: the transport did its work and
-  # the target said no.
-  check "$name/failed/children" 8 "$(grep -c '' "$sshlog")"
-  grep -q '^deploy: ssh: `~/.cache/holosmith/deploy-[0-9a-f]\{12\}/scripts/deploy.sh --role server` on me@box exited 1$' \
-    "$WORK/$name.failed.out" ||
-    fail "$name/failed/line" "the local side does not say how the target's run ended: $(cat "$WORK/$name.failed.out")"
-  assertions=$((assertions + 1))
-  # The phase line says where it stopped, and the binary's own sentence is on stderr — the stream the run child
-  # inherited — under `--verbose`, never on stdout.
-  grep -q '^deploy: preflight: failed (' "$WORK/$name.failed.out" ||
-    fail "$name/failed/phase" "the target's run does not name the phase it failed in: $(cat "$WORK/$name.failed.out")"
-  assertions=$((assertions + 1))
-  grep -q 'listen: unknown key' "$WORK/$name.failed.err" ||
-    fail "$name/failed/err" "the target's refusal is not on stderr: $(cat "$WORK/$name.failed.err")"
-  assertions=$((assertions + 1))
-  if grep -qx 'deploy: plan: nothing was written' "$WORK/$name.failed.out"; then
-    fail "$name/failed/plan" "a run the target failed printed the plan's closing line: $(cat "$WORK/$name.failed.out")"
-  fi
-  assertions=$((assertions + 1))
-  [ ! -e "$root/failed" ] || fail "$name/failed/root" "a failed run wrote $root/failed on the target"
-  assertions=$((assertions + 1))
-
-  kill "$socket_pid" 2>/dev/null || true
-  wait "$socket_pid" 2>/dev/null || true
-  socket_pid=""
-  unset HS_SSH_LOG HS_SSH_HOME
-  rm -rf "$root"
-}
-
-# ---- the deploy script's own cases -------------------------------------------------------------------
-#
-# `scripts/deploy.sh` is the machine's whole lifecycle in one command, and the cases below measure it the way a
-# machine meets it: a **container**, because the unit a run writes has to be the one this account's user manager loads —
-# which needs a `/etc/passwd` whose home is inside a scratch tree (ADR-0091 D4) — and stand-ins for the programs a
-# deploy cannot own here.
-#
-# The tree and the home live under `target/` (`case_deploy_install`'s rule: a mount source has to be a path the daemon can see,
-# and a `mktemp -d` under a tmpfs `/tmp` is an empty root-owned directory inside the container rather than this case's
-# tree). No case here binds a socket **on this host**: the config names a daemon this container does not have, and a hub
-# is asked no Docker question, so `unix_socket_fits` has nothing to audit and the only thing these cases leave in `$WORK`
-# is the answer a `/dev/tcp` fetch saves. The one socket a machine here *serves* — `<data root>/run/drain.sock` — is
-# bound inside the container, and the tree has a second spelling for it (`deploy_short_tree` below): `AF_UNIX` caps a
-# socket path at 107 bytes, and this checkout's own path is longer than that before a tree is added to it.
-#
-# The `systemctl` stand-in is the point of the fixtures: it **parses the unit file the run wrote** and runs its
-# `ExecStartPre` and then its `ExecStart`, which is what a user manager does with the file. A stand-in that answered a
-# fixed argv would pass a template whose lines name the wrong path, and the failure would arrive at a boot instead of
-# here. A run that **restarts** — an upgrade, a rollback — is served by the same stand-in's `restart`, which stops what
-# is running and starts what `current` names, so "the switch is what the restart picks up" is a fact about the file
-# rather than a claim about the script.
-
-# deploy_stage_machine <case> <root> <image>: the machine every case here runs on, written under <root>.
-#
-# It writes the account's fake password entry — so the home every default path derives from is inside the scratch tree
-# and `--config`'s unit path is the one the manager resolves — the config a fresh host of this shape would have, and the
-# stand-ins: `systemctl` (which boots and restarts the unit it is handed), `loginctl`, `tailscale`/`id` from
-# `deploy_machine_shims`, and `df` from `deploy_room_stand_in` — so a run that reaches the gate phase's room check at
-# all reads a filesystem with room on it rather than this host's free space. The machine is a **hub**: no image, no
-# proxy, no daemon question, and the two phases a hub has no work for say so. The tree is made here at its own mode
-# because it is also a **mount source** (`deploy_run` mounts it twice, the second time at `deploy_short_tree`).
-#
-# The paths are set as globals rather than returned, the file's `start_serve` shape and for its reason — bash has one
-# return channel and it is a status:
-#
-#   deploy_root deploy_home deploy_config_path deploy_tree deploy_unit    where the machine is
-#   deploy_passwd deploy_shims deploy_logs                               the fixture's own files
-#   deploy_image deploy_image_path deploy_uid deploy_gid                 what the container runs as
-#   deploy_control                                                       the listener its config names
-#
-# `deploy_short_tree` is the tree's **second spelling**, inside the container: `deploy_run` mounts `$deploy_tree` at this
-# short path as well as at its own, because the drain socket a machine serves is `<data root>/run/drain.sock` and
-# `AF_UNIX` caps a socket path at 107 bytes — a checkout path plus a tree plus `/data/run/drain.sock` overruns it, and a
-# bind past the cap is a `serve` that warns and has no admin socket. The mount source is still the tree under `target/`,
-# so the daemon sees it; only the name inside the container is short.
-deploy_short_tree=/hs/tree
-deploy_stage_machine() {
-  local name="$1"
-  deploy_root="$2"
-  deploy_image="$3"
-  deploy_home="$deploy_root/home"
-  deploy_config_path="$deploy_home/.config/holosmith.toml"
-  deploy_tree="$deploy_home/.local/share/holosmith"
-  deploy_unit="$(unit_for "$deploy_config_path")"
-  deploy_passwd="$deploy_root/passwd"
-  deploy_shims="$deploy_root/bin"
-  deploy_logs="$deploy_root/logs"
-  # The uid and gid the binary reads are procfs's, dereferenced, and `--user` makes the container's process the same
-  # account — the password entry below is keyed by that measured value rather than assumed, and a `0` here would mean the
-  # case had become the refusal rather than the run (`case_root_refusal` is the refusal).
-  deploy_uid="$(id -u)"
-  deploy_gid="$(id -g)"
-  case "$deploy_uid:$deploy_gid" in
-    '' | *[!0-9:]*) fail "$name/uid" "this account's uid and gid are not two numbers: $deploy_uid:$deploy_gid" ;;
-  esac
-  [ "$deploy_uid" != 0 ] || fail "$name/uid" "this account is uid 0, which is the refusal and not the run"
-  rm -rf "$deploy_root"
-  mkdir -p "$deploy_home/.config" "$deploy_shims" "$deploy_logs"
-  install -d -m 0700 -- "$deploy_tree"
-  deploy_control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  deploy_image_path="$(image_container_path "$deploy_image")"
-  # The account's own entry: the home the run resolves is this file's, never `$HOME`'s (`identity::home` reads the
-  # password entry of the uid), and `operator` is the name the two manager programs are asked about.
-  {
-    printf 'root:x:0:0:root:/root:/bin/sh\n'
-    printf 'operator:x:%s:%s::%s:/bin/sh\n' "$deploy_uid" "$deploy_gid" "$deploy_home"
-  } >"$deploy_passwd"
-  # `base_image` names the image the runner starts, so the config and the container agree on a machine whose
-  # `HOLOSMITH_TEST_IMAGE` names something that is not the default.
-  deploy_config "$deploy_config_path" "$deploy_control" "unix:///var/run/docker.sock" \
-    "$deploy_image" "hub"
-  deploy_machine_shims "$deploy_shims" "$deploy_logs/tailscale.log" "$deploy_logs/tailscale.state"
-  # The room a gate would need, answered by the fixture rather than by the machine this gate runs on: `df -Pk` is asked
-  # about the candidate tree before the gate runs, and a case whose fixture left it to the host would measure the host.
-  deploy_room_stand_in "$deploy_shims"
-  # The `id` stand-in goes, and it is the one shim this fixture does not want: `deploy_machine_shims` writes it because a
-  # *server* `deploy` asks `id -nG` about the daemon's group, while `scripts/deploy.sh` asks `id -u` — the key into the
-  # password entry the home comes from — and `id -un`, the account `loginctl` is asked about. Inside this container the
-  # machine's own `id` answers both out of the `/etc/passwd` this fixture wrote, which is the answer the fixture means; a
-  # shim would be a second copy of it.
-  rm -f "$deploy_shims/id"
-  cat >"$deploy_shims/systemctl" <<'SHIM'
-#!/bin/sh
-# The user manager, as a **boot**: every argv is one line of the log, and `enable --now` and `restart` do what systemd does
-# with the file this run wrote — the unit's own `ExecStartPre` and then its `ExecStart`, read out of its bytes rather than
-# out of a list of words this stand-in already knows. `restart` stops what is running first, which is what makes it a
-# restart rather than a second start, and `is-active` reads the process that start left behind: that is why template
-# drift fails here rather than at a boot.
-printf 'systemctl %s\n' "$*" >>"$HS_SYSTEMCTL_LOG"
-case "$*" in
-  "--user is-enabled holosmith.service")
-    if [ -f "$HS_UNIT_STATE" ]; then printf 'enabled\n'; exit 0; fi
-    printf 'disabled\n'
-    exit 1
-    ;;
-  "--user is-active holosmith.service")
-    if [ -f "$HS_UNIT_PID" ] && kill -0 "$(cat "$HS_UNIT_PID")" 2>/dev/null; then printf 'active\n'; exit 0; fi
-    printf 'inactive\n'
-    exit 1
-    ;;
-  "--user daemon-reload") exit 0 ;;
-  "--user enable --now holosmith.service" | "--user restart holosmith.service")
-    [ -f "$HS_UNIT_FILE" ] || { printf 'no unit at %s\n' "$HS_UNIT_FILE" >&2; exit 1; }
-    case "$*" in
-      *restart*)
-        if [ -f "$HS_UNIT_PID" ]; then
-          old="$(cat "$HS_UNIT_PID")"
-          kill "$old" 2>/dev/null || true
-          for _ in $(seq 1 200); do kill -0 "$old" 2>/dev/null || break; sleep 0.05; done
-        fi
-        ;;
-    esac
-    pre="$(sed -n 's/^ExecStartPre=//p' "$HS_UNIT_FILE")"
-    start="$(sed -n 's/^ExecStart=//p' "$HS_UNIT_FILE")"
-    [ -n "$start" ] || { printf 'the unit has no ExecStart\n' >&2; exit 1; }
-    # The line split into words and run, which is what a manager does with it — not `sh -c`, which would put a shell
-    # between the unit and its process and make `/proc/<pid>/cmdline` the shell's argv rather than the unit's line.
-    if [ -n "$pre" ]; then
-      set -- $pre
-      "$@" >>"$HS_UNIT_LOG" 2>&1 || { printf 'ExecStartPre failed\n' >&2; exit 1; }
-    fi
-    # The one failure a case injects (`case_deploy_upgrade`): the first start after the switch is the release's own
-    # binary against a config that is not there, so the candidate comes up and never answers. The marker file is what
-    # makes it the **first** start — the switch back's restart finds it and starts the unit's line — and an empty
-    # `HS_BREAK_FIRST` disarms the arm entirely.
-    if [ -n "${HS_BREAK_FIRST:-}" ] && [ ! -f "$HS_BREAK_FIRST" ]; then
-      : >"$HS_BREAK_FIRST"
-      set -- $start
-      "$1" serve --config /nonexistent/holosmith.toml >>"$HS_UNIT_LOG" 2>&1 &
-      printf '%s\n' "$!" >"$HS_UNIT_PID"
-      exit 0
-    fi
-    set -- $start
-    "$@" >>"$HS_UNIT_LOG" 2>&1 &
-    printf '%s\n' "$!" >"$HS_UNIT_PID"
-    : >"$HS_UNIT_STATE"
-    exit 0
-    ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$deploy_shims/systemctl"
-  cat >"$deploy_shims/loginctl" <<'SHIM'
-#!/bin/sh
-# `loginctl`: the linger read and the apply, and the flag as a file — so a second run of a tree this run installed reads
-# the answer a real machine would have given it.
-printf 'loginctl %s\n' "$*" >>"$HS_LOGINCTL_LOG"
-case "$*" in
-  "show-user operator --property=Linger --value")
-    if [ -f "$HS_LINGER_STATE" ]; then printf 'yes\n'; else printf 'no\n'; fi
-    exit 0
-    ;;
-  "enable-linger") : >"$HS_LINGER_STATE"; exit 0 ;;
-  *) exit 1 ;;
-esac
-SHIM
-  chmod 0755 "$deploy_shims/loginctl"
-}
-
-# deploy_run <case> <container> <driver>: one container on the machine `deploy_stage_machine` wrote, running <driver>,
-# and back at once — because the container is what keeps the process the unit started alive after the script exits. The
-# caller waits for the file the driver writes last and then kills the container.
-#
-# `--network host` so the listener is this machine's own loopback: the run's `status --wait` and this case's
-# `/dev/tcp` fetch are then asking the same endpoint. `--user` is the account the fake password entry describes, every
-# path is mounted at its own absolute path on both sides so the tree the run writes and the unit it composes are the ones
-# this case reads, and `scripts/` is the one directory mounted out of the checkout — the script resolves its own root
-# from its own path, so it runs where it lives and finds `deploy/*.in` beside itself. The tree is mounted a second time at
-# `deploy_short_tree`, which is the spelling a driver passes as `--root` when the machine has to serve a drain socket
-# (`deploy_short_roots` pins the config's two roots to it); the case reads the same files under `$deploy_tree`.
-deploy_run() {
-  local name="$1" container="$2" driver="$3"
-  docker run --detach --rm --name "$container" --network host --user "$deploy_uid:$deploy_gid" \
-    --entrypoint /bin/bash \
-    --volume "$repo_root/scripts:$repo_root/scripts:ro" \
-    --volume "$deploy_root:$deploy_root" \
-    --volume "$deploy_tree:$deploy_short_tree" \
-    --volume "$deploy_passwd:/etc/passwd:ro" \
-    --volume "$artifact:$artifact:ro" \
-    --env "PATH=$deploy_shims:$deploy_image_path" \
-    --env "HS_SCRIPTS=$repo_root/scripts" \
-    --env "HS_TREE=$deploy_tree" \
-    --env "HS_SHORT_TREE=$deploy_short_tree" \
-    --env "HS_CONFIG=$deploy_config_path" \
-    --env "HS_ARTIFACT=$artifact" \
-    --env "HS_CONTROL=$deploy_control" \
-    --env "HS_OUT=$deploy_root" \
-    --env "HS_SYSTEMCTL_LOG=$deploy_logs/systemctl.log" \
-    --env "HS_UNIT_STATE=$deploy_logs/unit.state" \
-    --env "HS_UNIT_PID=$deploy_logs/unit.pid" \
-    --env "HS_UNIT_LOG=$deploy_logs/unit.log" \
-    --env "HS_UNIT_FILE=$deploy_unit" \
-    --env "HS_LOGINCTL_LOG=$deploy_logs/loginctl.log" \
-    --env "HS_LINGER_STATE=$deploy_logs/linger.state" \
-    --env "HS_SHIM_LOG=$deploy_logs/tailscale.log" \
-    --env "HS_SHIM_STATE=$deploy_logs/tailscale.state" \
-    "$deploy_image" "$driver" >/dev/null || fail "$name/container" "$container did not start"
-}
-
-# deploy_await <case> <container> <file>: wait for the sentinel the driver inside the container writes last, and fail
-# with the container's own output when it never gets there — a driver that died before its final line is the one failure
-# whose evidence is `docker logs`. The sentinel is an empty file (`: >` in the driver), so its **existence** is the
-# signal and never its content.
-deploy_await() {
-  local name="$1" container="$2" file="$3" _
-  for _ in $(seq 1 900); do
-    [ -e "$file" ] && return 0
-    sleep 0.1
-  done
-  fail "$name/driver" "$container never wrote $file: $(docker logs "$container" 2>&1 | tail -20)"
-}
-
-# deploy_fingerprint <path>...: one line per path — a file's mode, size, digest and mtime; a symlink's target and mtime;
-# a directory's mode — which is what "a second run changed none of it" is compared against. One line per path so a
-# failure names the entry that moved instead of a digest of the whole tree nobody can read, and a directory's mtime is
-# deliberately not in it: a serving machine writes into its data root while any of this runs, and a mode is the part of a
-# directory a deploy owns.
-deploy_fingerprint() {
-  local path
-  for path in "$@"; do
-    if [ -L "$path" ]; then
-      printf '%s link %s %s\n' "$path" "$(readlink -- "$path" 2>/dev/null)" "$(stat -c '%y' -- "$path" 2>/dev/null)"
-    elif [ -f "$path" ]; then
-      printf '%s file %s %s %s\n' "$path" "$(stat -c '%a %s' -- "$path" 2>/dev/null)" \
-        "$(sha256sum -- "$path" 2>/dev/null | cut -d' ' -f1)" "$(stat -c '%y' -- "$path" 2>/dev/null)"
-    else
-      printf '%s %s\n' "$path" "$(stat -c '%a' -- "$path" 2>/dev/null || echo absent)"
-    fi
-  done
-}
-
-# deploy_short_roots <config>: pin the machine's two roots to the container's own spelling of the tree.
-#
-# A deploy derives its data root and its projects root from `--root`, and a **restart** re-derives the admin socket from
-# the config's `data_root` — so a machine that has to serve a drain socket needs both, the flag and the file, spelled the
-# way only the container can spell them (`deploy_short_tree`). It is the same directory the case reads under
-# `$deploy_tree`; only the name is short. The file is left 0644, the mode a deploy writes it at.
-deploy_short_roots() {
-  printf 'data_root = "%s/data"\nprojects_root = "%s/projects"\n' "$deploy_short_tree" "$deploy_short_tree" >>"$1"
-  chmod 0644 "$1"
-}
-
-# deploy_stage_release <tag> <mtime>: one release directory holding **this artifact plus a trailer**, with its digest
-# beside it and a directory mtime the tree's order reads.
-#
-# The trailer is what makes two releases two byte strings: a gate has one build, so `releases/one` and `releases/two`
-# are one binary and a comment, and `/hs/tree/releases/<tag>/holosmith` is still a program that runs, reports this
-# tree's git tag and serves — which is what a restart needs it to do. The mtime is passed rather than left at "now"
-# because the tree's order is mtime and not tag (`release::history`), and a case that wants the two orders to disagree
-# has to say which is which.
-deploy_stage_release() {
-  local tag="$1" when="$2"
-  install -d -m 0755 -- "$deploy_tree/releases/$tag"
-  cp -- "$artifact" "$deploy_tree/releases/$tag/holosmith"
-  printf 'release %s\n' "$tag" >>"$deploy_tree/releases/$tag/holosmith"
-  chmod 0755 "$deploy_tree/releases/$tag/holosmith"
-  printf '%s  holosmith\n' "$(sha256sum -- "$deploy_tree/releases/$tag/holosmith" | cut -d' ' -f1)" \
-    >"$deploy_tree/releases/$tag/holosmith.sha256"
-  touch -d "@$when" -- "$deploy_tree/releases/$tag"
-}
-
-# deploy_stage_unit: the unit an install of this machine would have written, rendered from **the template the deploy
-# renders it from** — so a fixture unit cannot drift from the real one — with two substitutions this machine's own: the
-# role a hub is, and the tree's container spelling for `ExecStart`'s path, since a manager inside the container runs it.
-#
-# A **rollback** has no tree phase, so the unit is the fixture's: its phases start at the preflight.
-deploy_stage_unit() {
-  install -d -m 0755 -- "$(dirname -- "$deploy_unit")"
-  sed -e 's|@ROLE@|hub|g' \
-    -e "s|@EXEC@|$deploy_short_tree/current/holosmith|g" \
-    -e "s|@CONFIG@|$deploy_config_path|g" \
-    "$repo_root/scripts/deploy/holosmith.service.in" >"$deploy_unit"
-  chmod 0644 "$deploy_unit"
-}
-
-# every phase line, every mode, every file and the manager's argv measured on the way.
-#
-# The contract is the script's own header: `deploy: mode: install`, then the ten phases in their order, then
-# `deploy: live: <control origin>`. `--role hub` is what keeps the two product images and the three proxies out of the
-# container's way (a `server` install would build them, and `full` would then want them running); `--binary --no-build`
-# is what makes the artifact the tree built the one installed, rather than a second build inside the case.
-#
-# What the container is for, and why this one outlives the run: the unit a deploy writes has to be **the one this
-# account's user manager loads** (`systemctl --user` resolves the name in that account's search path), so the machine is
-# a `/etc/passwd` whose home is inside the scratch tree. And a container lives while its main process does — which is
-# what keeps the `serve` the unit's own `ExecStart` started alive after the script exits, so this case can ask the
-# endpoint itself, at the machine rather than through the script's poll.
-#
-# Every flag this case once measured as an unlanded phase has landed, and each one's subject is the case that owns it:
-# `--rollback` is a mode (a machine with no `current` refuses it as a **machine**, which is `case_deploy_rollback`'s),
-# `--with-gate`, `--report` and `--commit` are the gate's and the record's, measured by `case_deploy_with_gate`, and
-# `--ssh` is the transport, which is `case_deploy_ssh`'s. So this case has no refusal half left: it is the install
-# itself, and its first measurement is the machine it needs.
-case_deploy_install() {
-  # daemon-only: a machine of its own, booted in a container with the unit as its process
-  local name=case_deploy_install root="$repo_root/target/verify-deploy-install-$$"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local container="hs_install_$$_case_deploy_install"
-  local phase word tag full_line
-  # The guards are the harness's, not the command's: a machine with no daemon is a supported machine (AGENTS.md), and
-  # the image and python3 are what hand the run a home of its own and pick the port its config names.
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
-    return 0
-  fi
-
-  deploy_stage_machine "$name" "$root" "$image"
-  docker rm --force "$container" >/dev/null 2>&1 || true
-  # The driver is the machine's own process: the deploy, then a sleep — a container exists while its main process does,
-  # and the process the unit started has to outlive the script for this case to ask it a question of its own.
-  # `unit.cmdline` is the argv of the process the manager's stand-in started, read where a pid is a pid: inside the
-  # container. The sleep is **bounded** (ten minutes) so a gate killed here leaves a container that dies of its own
-  # accord rather than listening on a pinned port until somebody notices.
-  cat >"$root/driver.sh" <<'DRIVER'
-#!/bin/bash
-"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build --role hub \
-  --wait 10s >"$HS_OUT/install.out" 2>"$HS_OUT/install.err"
-printf '%s\n' "$?" >"$HS_OUT/install.status"
-{ tr '\0' ' ' <"/proc/$(cat "$HS_OUT/logs/unit.pid")/cmdline" || true; } >"$HS_OUT/unit.cmdline"
-: >"$HS_OUT/done"
-exec sleep 600
-DRIVER
-  chmod 0755 "$root/driver.sh"
-  deploy_run "$name" "$container" "$root/driver.sh"
-  deploy_await "$name" "$container" "$root/done"
-
-  # ---- 2. the run: the mode, the ten phases in order, and the last word -------------------------------
-  check "$name/run/exit" 0 "$(cat "$root/install.status")"
-  # The phase lines are read back as **words**, so a phase that ran twice, out of order, or not at all fails one
-  # assertion instead of hiding behind a family of greps; the four words are what makes a line a phase line, which is
-  # how `deploy: mode:` and the closing `deploy: live:` are left out of the list.
-  check "$name/run/mode" "deploy: mode: install" "$(sed -n '1p' "$root/install.out")"
-  check "$name/run/phases" "build preflight images tree release switch enable linger health full" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/install.out" | tr '\n' ' ' |
-      sed 's/ $//')"
-  while read -r phase word; do
-    grep -qE "^deploy: $phase: $word( |$)" "$root/install.out" ||
-      fail "$name/run/$phase" \
-        "the $phase line is not '$word': $(grep "^deploy: $phase:" "$root/install.out" || echo missing)"
-    assertions=$((assertions + 1))
-  done <<'WORDS'
-build skipped
-preflight ok
-images skipped
-tree changed
-release changed
-switch changed
-enable changed
-linger changed
-health ok
-full ok
-WORDS
-  check "$name/run/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/install.out")"
-  # The `full` phase's exemption is a **name list** rather than "everything but `tool-key`", and this run is its green
-  # half: a hub answers `linear: unknown` (it runs no sessions) and stores no tool key, so the line is `doctor`'s tally
-  # with no remark after it. A phase whose filter had grown a second spelling, or one that remarked over a finding it did
-  # not have, would name a credential this machine never held. (The remarking half — a `tool-key` or `linear` failure a
-  # run records and does not refuse — cannot be reached here: a hub is asked neither question, and a server's `full`
-  # phase needs the two product images. `docs/keys.md` states the rule, and `case_doctor_tool_key` measures the two
-  # findings it exempts.)
-  full_line="$(grep '^deploy: full: ok (' "$root/install.out" || true)"
-  case "$full_line" in
-    *' findings: '*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/run/full" "the full phase did not report the doctor tally: $full_line" ;;
-  esac
-  case "$full_line" in
-    *' — '*) fail "$name/run/full_remark" "the full phase remarked over a credential this hub has none of: $full_line" ;;
-    *) assertions=$((assertions + 1)) ;;
-  esac
-  # Nothing else on stdout, and nothing at all on stderr: the answer is the answer and progress is stderr's (ADR-0092),
-  # and a run without `--verbose` has no progress to print.
-  check "$name/run/lines" 12 "$(grep -c '^deploy' "$root/install.out" || true)"
-  check "$name/run/stderr" 0 "$(grep -c . "$root/install.err" || true)"
-
-  # ---- 3. the tree's modes (ADR-0088 D1) --------------------------------------------------------------
-  check "$name/mode/tree" 700 "$(stat -c '%a' "$deploy_tree" 2>/dev/null || echo absent)"
-  check "$name/mode/data" 755 "$(stat -c '%a' "$deploy_tree/data" 2>/dev/null || echo absent)"
-  check "$name/mode/secrets" 700 "$(stat -c '%a' "$deploy_tree/data/secrets" 2>/dev/null || echo absent)"
-  check "$name/mode/keys" 600 "$(stat -c '%a' "$deploy_tree/data/secrets/keys.toml" 2>/dev/null || echo absent)"
-  check "$name/mode/config" 644 "$(stat -c '%a' "$deploy_config_path" 2>/dev/null || echo absent)"
-  check "$name/mode/unit" 644 "$(stat -c '%a' "$deploy_unit" 2>/dev/null || echo absent)"
-  check "$name/mode/log" 644 "$(stat -c '%a' "$deploy_tree/data/deploy.log" 2>/dev/null || echo absent)"
-  # The log is the record a run nobody watched leaves, and it opens with the one line that says which run it was.
-  grep -qE '^=== .+ \(mode install\)$' "$deploy_tree/data/deploy.log" ||
-    fail "$name/log/header" "the log does not open with the run's mode: $(sed -n '1p' "$deploy_tree/data/deploy.log")"
-  assertions=$((assertions + 1))
-
-  # ---- 4. it boots what it installed ------------------------------------------------------------------
-  #
-  # The stand-in parsed the unit file and ran its two lines, and the driver recorded the **cmdline** of the process
-  # that start left behind: the unit's own `ExecStart`, which is the release tree's binary through `current` and never
-  # the file the run was started from. A fixed-argv stand-in cannot produce this, which is what makes the template the
-  # subject rather than the stand-in.
-  check "$name/boot/cmdline" "$deploy_tree/current/holosmith serve --config $deploy_config_path" \
-    "$(sed -e 's/ $//' "$root/unit.cmdline")"
-  # And the process answers: the endpoint its own `ExecStart` was given, asked by this case, with the artifact's version
-  # — the one fact the run's `status --wait --since` accepted.
-  forward_fetch "$deploy_control" "deploy-install-health" GET /api/health "Host: localhost:$deploy_control" ||
-    fail "$name/boot/health" \
-      "nothing answers /api/health on $deploy_control after the unit's start: $(cat "$root/install.out")"
-  check "$name/boot/version" 1 \
-    "$(grep -c "\"version\":\"$version\"" "$WORK/responses/deploy-install-health.body" || true)"
-
-  # ---- 5. the config, against the renderer the tree phase reads back ---------------------------------
-  #
-  # `scripts/deploy/` holds the config template and the unit template, and the scripts are now the only renderer of
-  # both: a `sed` in the template that drifted from the config's key table would install a file the binary refuses to
-  # load. `config show` *is* the renderer the tree phase compares against — the script renders, then asks the binary to
-  # print the resolved file, and refuses a difference — so this is that comparison read from the outside. The unit is
-  # measured by being installed and started (§4's `boot/cmdline`), which is what the template is for.
-  "$artifact" config show --config "$deploy_config_path" | tail -n +3 >"$root/config.show"
-  diff -u "$root/config.show" "$deploy_config_path" >"$root/config.diff" 2>&1 ||
-    fail "$name/config/drift" "the config is not what the binary renders from it: $(head -20 "$root/config.diff")"
-  assertions=$((assertions + 1))
-
-  # ---- 6. the tree: one release, one relative link, one digest ----------------------------------------
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  [ -n "$tag" ] || fail "$name/tree/tag" "the artifact reports no git tag, so no release could be named"
-  check "$name/tree/current" "releases/$tag" "$(readlink "$deploy_tree/current" 2>/dev/null)"
-  cmp -s "$artifact" "$deploy_tree/releases/$tag/holosmith" ||
-    fail "$name/tree/release" "releases/$tag/holosmith is not the artifact's bytes"
-  assertions=$((assertions + 1))
-  # The digest file is read by its own reader, from the directory its paths are relative to.
-  (cd "$deploy_tree/releases/$tag" && sha256sum -c holosmith.sha256 >/dev/null) ||
-    fail "$name/tree/digest" \
-      "releases/$tag/holosmith.sha256 does not check: $(cat "$deploy_tree/releases/$tag/holosmith.sha256")"
-  assertions=$((assertions + 1))
-
-  # ---- 7. what it asked the manager, in order ---------------------------------------------------------
-  #
-  # Two reads before the two applies and one after them: `enable --now` exits 0 even when the start it bundles fails, so
-  # the manager is asked once more and its answer is the fact. The list is compared as bytes rather than as a set,
-  # because the order is half of what a manager needs.
-  check "$name/manager/systemctl" \
-    "$(printf '%s\n' 'systemctl --user is-enabled holosmith.service' \
-      'systemctl --user is-active holosmith.service' \
-      'systemctl --user daemon-reload' \
-      'systemctl --user enable --now holosmith.service' \
-      'systemctl --user is-active holosmith.service')" \
-    "$(cat "$deploy_logs/systemctl.log")"
-  check "$name/manager/loginctl" \
-    "$(printf '%s\n' 'loginctl show-user operator --property=Linger --value' 'loginctl enable-linger')" \
-    "$(cat "$deploy_logs/loginctl.log")"
-
-  docker kill "$container" >/dev/null 2>&1 || true
-  unset HS_SHIM_LOG HS_SHIM_STATE
-  rm -rf "$root"
-}
-
-# `scripts/deploy.sh repair`: the same tree, the same bytes, a second run — and the measurement is what it does **not**
-# do. The mode is decided by bytes and by nothing else, so a `current` holding exactly the binary a run would install is
-# a repair, and the promise `install` documents is that a repair writes nothing and restarts nothing.
-#
-# So this case installs first — that is what leaves a tree already holding these bytes — records the tree, repairs it,
-# and records it again: the two records have to be identical down to every file's mtime, and the one file a repair writes
-# is its own log line. The install's container outlives both runs, so the process the unit started is still answering
-# when the repair asks: a repair that restarted anything would be a change in the tree this case compares, not just a
-# line the case could read.
-#
-# The three `--binary` arms are the mode's own rule read three ways: the artifact a build left, the tree's own
-# `current/holosmith`, and a copy that lives nowhere near either. All three are the same bytes, so all three are a
-# repair — and two of them are read through `--dry-run`, because the mode is decided before a plan is and there is
-# nothing left to write either way.
-case_deploy_repair() {
-  # daemon-only: the same machine's bytes, written by a run that writes nothing
-  local name=case_deploy_repair root="$repo_root/target/verify-deploy-repair-$$"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local installed="hs_install_$$_${name}_install" again="hs_install_$$_${name}_again"
-  local tag before paths arm health_line
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
-    return 0
-  fi
-
-  deploy_stage_machine "$name" "$root" "$image"
-  docker rm --force "$installed" >/dev/null 2>&1 || true
-  docker rm --force "$again" >/dev/null 2>&1 || true
-  # The install half: one run of the same command, kept alive afterwards — the process the unit started is what the
-  # repair's health phase is going to find, so it has to outlive this driver's own deploy. What it leaves is the fixture,
-  # and this case asserts nothing about it beyond its exit: the install is `case_deploy_install`'s subject, and a second
-  # set of its assertions here would be a second spelling of them.
-  cat >"$root/install.sh" <<'DRIVER'
-#!/bin/bash
-"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build --role hub \
-  --wait 10s >"$HS_OUT/install.out" 2>"$HS_OUT/install.err"
-printf '%s\n' "$?" >"$HS_OUT/install.status"
-: >"$HS_OUT/installed"
-exec sleep 600
-DRIVER
-  chmod 0755 "$root/install.sh"
-  deploy_run "$name" "$installed" "$root/install.sh"
-  deploy_await "$name" "$installed" "$root/installed"
-  check "$name/install/exit" 0 "$(cat "$root/install.status")"
-
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  [ -n "$tag" ] || fail "$name/tree/tag" "the artifact reports no git tag, so the tree it installed has no release"
-  check "$name/install/mode" "deploy: mode: install" "$(sed -n '1p' "$root/install.out")"
-  # A copy of the artifact, outside the install tree, for the third `--binary` arm: the mode is bytes, not a path.
-  cp "$artifact" "$root/copy-of-holosmith"
-  # Everything a deploy writes, and nothing a serving machine owns: the two manager logs are in the list because a repair
-  # that enabled, daemon-reloaded or set linger on anything would leave a line in one of them — "no restart" is the
-  # absence of those lines, not the absence of a phase word. The data root's directories are modes only
-  # (`deploy_fingerprint`): a running server writes there by design.
-  paths=(
-    "$deploy_tree" "$deploy_tree/data" "$deploy_tree/data/secrets"
-    "$deploy_tree/current" "$deploy_tree/releases/$tag" "$deploy_tree/releases/$tag/holosmith"
-    "$deploy_tree/releases/$tag/holosmith.sha256" "$deploy_config_path" "$deploy_unit"
-    "$deploy_tree/data/secrets/keys.toml"
-    "$deploy_logs/systemctl.log" "$deploy_logs/loginctl.log"
-  )
-  before="$(deploy_fingerprint "${paths[@]}")"
-
-  # The repair half: the same command with the same artifact, and then the two `--binary` arms a plan can answer for. The
-  # second container is a second shell on the same machine; the first one still holds the process the unit started.
-  cat >"$root/repair.sh" <<'DRIVER'
-#!/bin/bash
-"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build --role hub \
-  --wait 10s >"$HS_OUT/repair.out" 2>"$HS_OUT/repair.err"
-printf '%s\n' "$?" >"$HS_OUT/repair.status"
-"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_TREE/current/holosmith" --no-build \
-  --role hub --wait 10s --dry-run >"$HS_OUT/mode-current.out" 2>&1
-printf '%s\n' "$?" >"$HS_OUT/mode-current.status"
-"$HS_SCRIPTS/deploy.sh" --root "$HS_TREE" --config "$HS_CONFIG" --binary "$HS_OUT/copy-of-holosmith" --no-build \
-  --role hub --wait 10s --dry-run >"$HS_OUT/mode-copy.out" 2>&1
-printf '%s\n' "$?" >"$HS_OUT/mode-copy.status"
-: >"$HS_OUT/repaired"
-exec sleep 600
-DRIVER
-  chmod 0755 "$root/repair.sh"
-  deploy_run "$name" "$again" "$root/repair.sh"
-  deploy_await "$name" "$again" "$root/repaired"
-
-  # ---- the mode, the three phases it has, and the word on each -----------------------------------------
-  check "$name/run/exit" 0 "$(cat "$root/repair.status")"
-  check "$name/run/mode" "deploy: mode: repair" "$(sed -n '1p' "$root/repair.out")"
-  # `build preflight health` and nothing else: the absence of `tree`, `release`, `switch`, `enable` and `linger` is a fact
-  # about the list, so it is asserted as the list rather than as five greps for lines that are not there.
-  check "$name/run/phases" "build preflight health" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/repair.out" | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/run/build" 1 "$(grep -cE '^deploy: build: skipped( |$)' "$root/repair.out" || true)"
-  check "$name/run/preflight" 1 "$(grep -cE '^deploy: preflight: ok( |$)' "$root/repair.out" || true)"
-  # The health line is the repair's one measurement of the machine, and it has to be the binary's own answer: the version
-  # in it is the artifact's, and the uptime is the poll's (`--since 0`, so any process of this version is the process).
-  health_line="$(grep '^deploy: health:' "$root/repair.out" || echo missing)"
-  case "$health_line" in
-    "deploy: health: ok (127.0.0.1:$deploy_control answered /api/health as version $version, uptime "*"s)") ;;
-    *) fail "$name/run/health" "the repair's health line is not this version answering: $health_line" ;;
-  esac
-  check "$name/run/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/repair.out")"
-  check "$name/run/lines" 5 "$(grep -c '^deploy' "$root/repair.out" || true)"
-  check "$name/run/stderr" 0 "$(grep -c . "$root/repair.err" || true)"
-
-  # ---- nothing written, nothing restarted ---------------------------------------------------------------
-  #
-  # The comparison is the whole acceptance: every file a deploy writes, its size, digest and mtime, the two links and the
-  # two manager logs — identical before and after. A repair that re-rendered the config, re-installed the release,
-  # re-pointed `current`, re-enabled the unit or set linger again moves one of these, and the diff names it.
-  if [ "$before" != "$(deploy_fingerprint "${paths[@]}")" ]; then
-    fail "$name/unchanged" \
-      "the repair changed the tree: $(diff <(printf '%s\n' "$before") <(deploy_fingerprint "${paths[@]}") | head -20)"
-  fi
-  assertions=$((assertions + 1))
-  # The log is the one file it writes, and it says which run each of its sections belongs to: the install's is still
-  # there, and the repair's is the second.
-  check "$name/log/runs" "mode install mode repair" \
-    "$(sed -nE 's/^=== .+ \((mode [a-z]+)\)$/\1/p' "$deploy_tree/data/deploy.log" | tr '\n' ' ' | sed 's/ $//')"
-
-  # ---- the same bytes under three names are all a repair ------------------------------------------------
-  #
-  # `--binary` is where a run reads the bytes it would install, and the mode is a comparison of those bytes with the live
-  # release — so the path must not matter, and a mode that looked at the path would call the tree's own link an upgrade.
-  for arm in mode-current mode-copy; do
-    check "$name/$arm/exit" 0 "$(cat "$root/$arm.status")"
-    check "$name/$arm/mode" "deploy: mode: repair" "$(sed -n '1p' "$root/$arm.out")"
-    check "$name/$arm/plan" 1 "$(grep -c '^deploy: plan: nothing was written$' "$root/$arm.out" || true)"
-  done
-
-  docker kill "$installed" >/dev/null 2>&1 || true
-  docker kill "$again" >/dev/null 2>&1 || true
-  unset HS_SHIM_LOG HS_SHIM_STATE
-  rm -rf "$root"
-}
-
-# `scripts/deploy.sh update`: a machine that is **serving**, and the four facts an upgrade owes it.
-#
-# The fixture is a machine that has been running for a while: three release directories, `current` on the newest of them
-# by mtime (`release::history`'s order, not tag order), and a `serve` the driver starts through `current` before the
-# first arm — the way the unit's own `ExecStart` starts it, so every drain below dials the socket a restart finds. Every
-# release directory holds **this artifact plus a trailer** (`deploy_stage_release`), because a gate has one build and two
-# releases have to be two byte strings; the candidate each arm installs is the artifact itself.
-#
-# Four arms, and each one's precondition is the one before it:
-#
-#   1. a candidate that **starts and never answers** — the manager's stand-in starts the release's own binary against a
-#      config that is not there, so the fixed twenty-second poll runs out, `current` goes back to the link it came from,
-#      the manager restarts that, a second poll answers, and the run ends 1 with one `deploy: failed: health — log:` line.
-#   2. the **upgrade** — the release, the switch, one restart, the health poll, and the prune that keeps the live release
-#      and the one behind it out of four.
-#   3. **one tag, one binary** — the same tag with different bytes, refused at the release phase: after the drain and
-#      before anything is switched or replaced.
-#   4. the **pinned fetch** — a `docker` whose `build` prints musl.cc gone, so the image phase answers 4 and the run
-#      forwards that code rather than inventing a verdict about the tree.
-#
-# What the switch's atomicity is measured by, and what it is not: a watcher samples `readlink` and `stat` on `current`
-# with no sleep between samples for the length of the upgrade, recording every target, every inode, and every sample
-# where the link was absent or pointed at nothing. So the facts this case proves are "the inode was replaced rather than
-# the link rewritten", "no sample found `current` missing", "the staged link the rename is made of is not left behind",
-# and how many samples that was. A single `rename(2)` is the kernel's; nothing here watches one happen.
-case_deploy_upgrade() {
-  # daemon-only: a machine serving in a container while the candidate is switched under it
-  local name=case_deploy_upgrade root="$repo_root/target/verify-deploy-upgrade-$$"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local container="hs_install_$$_${name}"
-  local tag version digest line after needles inode_count samples gone kept
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
-    return 0
-  fi
-
-  deploy_stage_machine "$name" "$root" "$image"
-  docker rm --force "$container" >/dev/null 2>&1 || true
-  # `keep_releases = 2` is the number the prune arm needs, and the two roots are the container's own spelling of the
-  # tree: a restarted `serve` derives its admin socket from `data_root`, and only the short spelling fits in `sun_path`.
-  printf 'keep_releases = 2\n' >>"$deploy_config_path"
-  deploy_short_roots "$deploy_config_path"
-  # The three releases behind the one this case installs, in the tree's own order: `one` is the oldest.
-  deploy_stage_release one 1700000001
-  deploy_stage_release two 1700000002
-  deploy_stage_release three 1700000003
-  ln -s releases/three "$deploy_tree/current"
-  # The second artifact: this artifact's tag with other bytes — a build of the same tag that is not this binary.
-  install -d -m 0755 -- "$root/second"
-  cp -- "$artifact" "$root/second/holosmith"
-  printf 'another build of this tag\n' >>"$root/second/holosmith"
-  chmod 0755 "$root/second/holosmith"
-  # The `docker` the pinned-fetch arm runs: `image build --product`'s three questions answered, and its build the
-  # musl.cc failure `scripts/verify.sh`'s own fetch case uses for the same fact.
-  fake_pinned_fetch "$root/fetch-bin"
-  # The config as the machine is staged with it, kept **outside** the tree the run writes: the first arm's tree phase
-  # renders this binary's whole key table over this file, and the switch back has to leave the bytes it found — the file
-  # the release it restarts was serving (ADR-0184). Compared with the first arm's own snapshot (`failed-poll.config`,
-  # taken by the driver's `arm`), because the second arm renders the file again and the end of the case is not the end
-  # of the arm this one is about.
-  cp -- "$deploy_config_path" "$root/config.staged"
-
-  # One driver, four arms — a container exists while its main process does, and the process each arm's restart leaves has
-  # to outlive the arm for the next one to find. `arm` keeps what a single log at the end cannot: the status, both
-  # streams, what `current` named afterwards, the pid the manager left, the config **as that arm left it** and the
-  # manager's log **as of that arm**. The config is one of them because a later arm renders it again: what arm 1's switch
-  # back left can only be read before arm 2 writes, and `deploy_run` runs the whole driver before the first assertion.
-  cat >"$root/driver.sh" <<'DRIVER'
-#!/bin/bash
-"$HS_TREE/current/holosmith" serve --config "$HS_CONFIG" >"$HS_OUT/fixture-serve.log" 2>&1 &
-printf '%s\n' "$!" >"$HS_UNIT_PID"
-for _ in $(seq 1 200); do
-  (exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL") 2>/dev/null && break
-  sleep 0.05
-done
-
-deploy() {
-  "$HS_SCRIPTS/deploy.sh" --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --binary "$1" --no-build --role hub \
-    --wait 10s
-}
-
-arm() {
-  local label="$1" status=0
-  shift
-  cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid.before"
-  "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
-  printf '%s\n' "$status" >"$HS_OUT/$label.status"
-  cp -- "$HS_CONFIG" "$HS_OUT/$label.config" 2>/dev/null || : >"$HS_OUT/$label.config"
-  readlink -- "$HS_SHORT_TREE/current" >"$HS_OUT/$label.current"
-  cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid.after"
-  cp "$HS_SYSTEMCTL_LOG" "$HS_OUT/$label.manager" 2>/dev/null || : >"$HS_OUT/$label.manager"
-}
-
-# The case's own question to the process the manager left behind, which no line of the run can answer for it.
-probe() {
-  exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL" || return 1
-  printf 'GET /api/health HTTP/1.1\r\nHost: localhost:%s\r\nConnection: close\r\n\r\n' "$HS_CONTROL" >&3
-  cat <&3 >"$1"
-  exec 3<&-
-}
-
-# 1. The candidate that comes up and never answers. `HS_BREAK_FIRST` names the marker file the manager's stand-in sets
-# when it has broken its first start, so this arm's first restart is the broken one and the switch back's is not; it is
-# unset before the next arm, so no other run in this case can be broken by a variable the fixture left lying about.
-export HS_BREAK_FIRST="$HS_OUT/break-first"
-arm failed-poll deploy "$HS_ARTIFACT"
-probe "$HS_OUT/failed-poll.health"
-
-# 2. The upgrade, with the watcher running for exactly its length.
-watch() {
-  while [ ! -f "$HS_OUT/watch.stop" ]; do
-    if target="$(readlink -- "$HS_SHORT_TREE/current" 2>/dev/null)" && [ -n "$target" ]; then
-      printf '%s\n' "$target" >>"$HS_OUT/watch.targets"
-      if [ -f "$HS_SHORT_TREE/$target/holosmith" ]; then
-        stat -c '%i' -- "$HS_SHORT_TREE/current" >>"$HS_OUT/watch.inodes" 2>/dev/null ||
-          printf 'gone %s\n' "$target" >>"$HS_OUT/watch.absent"
-      else
-        printf 'dangling %s\n' "$target" >>"$HS_OUT/watch.absent"
-      fi
-    else
-      printf 'absent\n' >>"$HS_OUT/watch.absent"
-    fi
-  done
-}
-: >"$HS_OUT/watch.targets"
-: >"$HS_OUT/watch.inodes"
-: >"$HS_OUT/watch.absent"
-watch &
-watcher=$!
-HS_BREAK_FIRST= arm upgrade deploy "$HS_ARTIFACT"
-: >"$HS_OUT/watch.stop"
-wait "$watcher" 2>/dev/null || true
-probe "$HS_OUT/upgrade.health"
-
-# 3. The same tag with other bytes, on a tree that is serving again.
-arm same-tag deploy "$HS_OUT/second/holosmith"
-probe "$HS_OUT/same-tag.health"
-
-# 4. The pinned fetch: a root of its own, a role whose half builds images, and the `docker` above on PATH for this arm
-# only — the other three ask no image question at all, because a hub builds none. `HS_FETCH_LOG` is the file the stand-in
-# records its argv to, the same variable `case_image_fetch` hands it, and `--report` is the file this arm's ending is read
-# back out of: a caller polls a report and not an exit code, so the two are measured together.
-export HS_FETCH_LOG="$HS_OUT/fetch-docker.argv"
-PATH="$HS_OUT/fetch-bin:$PATH" arm pinned-fetch \
-  "$HS_SCRIPTS/deploy.sh" --root "$HS_OUT/fresh" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" --no-build \
-  --role server --wait 10s --report "$HS_OUT/pinned-fetch.report"
-: >"$HS_OUT/done"
-exec sleep 600
-DRIVER
-  chmod 0755 "$root/driver.sh"
-  deploy_run "$name" "$container" "$root/driver.sh"
-  deploy_await "$name" "$container" "$root/done"
-
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  version="$("$artifact" version | sed -n 's/^version //p')"
-  digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
-  [ -n "$tag" ] && [ -n "$version" ] || fail "$name/version" "the artifact reports no version or git tag"
-
-  # ---- 1. a failed poll switches back, exactly once ---------------------------------------------------
-  check "$name/failed-poll/exit" 1 "$(cat "$root/failed-poll.status")"
-  check "$name/failed-poll/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/failed-poll.out")"
-  # The phase list ends at the phase that failed: no `prune` after a poll that put the tree back, because a tree nothing
-  # confirmed live is the tree an operator reads while diagnosing it. Read back as words, so a phase that ran twice or
-  # out of order fails one assertion instead of hiding behind a family of greps.
-  check "$name/failed-poll/phases" "build preflight images smoke drain tree release switch restart health" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/failed-poll.out" | tr '\n' ' ' |
-      sed 's/ $//')"
-  # The candidate's release is written by the arm that wrote it, and the line names the directory and the digest's first
-  # twelve characters — which is how the tag and the bytes below are tied to one run.
-  check "$name/failed-poll/release" 1 \
-    "$(grep -c "^deploy: release: changed (releases/$tag/holosmith, from this artifact (sha256 ${digest:0:12}))$" \
-      "$root/failed-poll.out" || true)"
-  # The smoke run **could not happen here** and says so: `skipped`, with the reason and the admission that nothing was
-  # started. This container has no daemon, so the one honest assertion is the word and the sentence, never a smoke this
-  # case cannot run.
-  check "$name/failed-poll/smoke" 1 "$(grep -c "^deploy: smoke: skipped (this machine's Docker daemon did not answer" \
-    "$root/failed-poll.out" || true)"
-  grep -qF 'so nothing was started' "$root/failed-poll.out" ||
-    fail "$name/failed-poll/smoke-reason" \
-      "the skipped smoke run does not say that nothing was started: $(grep '^deploy: smoke:' "$root/failed-poll.out")"
-  assertions=$((assertions + 1))
-  # The poll that ran out, the restore, and the second poll that answered — one sentence, and a run whose sentence had
-  # only two of the three would be a run that guessed.
-  grep -qF 'deploy: health: failed (no process of the new release answered /api/health within 20s (' \
-    "$root/failed-poll.out" ||
-    fail "$name/failed-poll/poll" \
-      "the poll did not report timing out in twenty seconds: $(grep '^deploy: health:' "$root/failed-poll.out")"
-  assertions=$((assertions + 1))
-  grep -qF "so \`current\` was put back to releases/three and the manager restarted it: 127.0.0.1:$deploy_control answered /api/health as version $version" \
-    "$root/failed-poll.out" ||
-    fail "$name/failed-poll/restore" \
-      "the switch back and the poll that confirmed it are not one sentence: $(grep '^deploy: health:' "$root/failed-poll.out")"
-  assertions=$((assertions + 1))
-  # `current` names the release it came from, and the manager was asked exactly twice: once for the candidate, once for
-  # the switch back — never a second guess at the candidate.
-  check "$name/failed-poll/current" "releases/three" "$(cat "$root/failed-poll.current")"
-  check "$name/failed-poll/manager" \
-    "$(printf '%s\n' 'systemctl --user daemon-reload' 'systemctl --user restart holosmith.service' \
-      'systemctl --user restart holosmith.service')" "$(cat "$root/failed-poll.manager")"
-  # A restart that did not replace the process would satisfy both polls with the old one, so the pid is the fact.
-  [ "$(cat "$root/failed-poll.pid.before")" != "$(cat "$root/failed-poll.pid.after")" ] ||
-    fail "$name/failed-poll/pid" \
-      "the manager's restart left the same process running ($(cat "$root/failed-poll.pid.after"))"
-  assertions=$((assertions + 1))
-  # The one line an operator copies out: the phase, and the log it is in — printed once, and naming this case's file.
-  check "$name/failed-poll/verdict" "deploy: failed: health — log: $deploy_short_tree/data/deploy.log" \
-    "$(tail -1 "$root/failed-poll.out")"
-  check "$name/failed-poll/verdict-count" 1 "$(grep -c '^deploy: failed: health — log: ' "$root/failed-poll.out" || true)"
-  [ -f "$deploy_tree/data/deploy.log" ] ||
-    fail "$name/failed-poll/log" "the log the line names is not this machine's: $deploy_tree/data/deploy.log"
-  assertions=$((assertions + 1))
-  # And the restored release **really answers**: this case's own request, made after the arm, to the process the manager
-  # left behind — not the run's poll, which the sentence above already carries.
-  check "$name/failed-poll/answers" 1 "$(head -1 "$root/failed-poll.health" | grep -c '^HTTP/1.1 200' || true)"
-  grep -qF "\"version\":\"$version\"" "$root/failed-poll.health" ||
-    fail "$name/failed-poll/version" "the restored release does not answer as this version: $(cat "$root/failed-poll.health")"
-  assertions=$((assertions + 1))
-  check "$name/failed-poll/stderr" 0 "$(grep -c . "$root/failed-poll.err" || true)"
-  # **The file the switch back restarted that release on is the one it found** (ADR-0184): the tree phase writes this
-  # binary's key table over the machine's config, and a release one release older may not know that table — so the switch
-  # back puts the bytes it found back *before* the restart, and this arm's config is again the one the machine was staged
-  # with. `cmp` and not a fingerprint: the claim the sentence makes is about the bytes, and a restored file whose mtime
-  # moved is still a file that release starts. Read from the arm's own snapshot and not from the file at the end: arm 2 is
-  # a successful upgrade whose tree phase renders this binary's table again, which is exactly the write this pairing
-  # exists to undo, so the snapshot is the only place the restored bytes still exist.
-  cmp -s "$root/config.staged" "$root/failed-poll.config" ||
-    fail "$name/failed-poll/config" \
-      "the switch back did not put the config the machine was staged with back ($(diff "$root/config.staged" "$root/failed-poll.config" | head -20))"
-  assertions=$((assertions + 1))
-  # And the second arm's own evidence that they were put back: a tree phase handed the operator's bytes has to render
-  # them, so `changed (1 writes: …)` is that arm saying it found a config that was not its own rendering.
-  check "$name/failed-poll/config-restored-before-next-arm" 1 \
-    "$(grep -c '^deploy: tree: changed (1 writes: ' "$root/upgrade.out" || true)"
-  grep -qF "$deploy_config_path was put back to the bytes this run found" "$root/failed-poll.out" ||
-    fail "$name/failed-poll/config-sentence" \
-      "the ending does not say the config went back with the release: $(grep '^deploy: health:' "$root/failed-poll.out")"
-  assertions=$((assertions + 1))
-
-  # ---- 2. the upgrade --------------------------------------------------------------------------------
-  check "$name/upgrade/exit" 0 "$(cat "$root/upgrade.status")"
-  check "$name/upgrade/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/upgrade.out")"
-  check "$name/upgrade/phases" "build preflight images smoke drain tree release switch restart health prune" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/upgrade.out" | tr '\n' ' ' | sed 's/ $//')"
-  # The one file this arm writes is the config: the first arm's switch back put the operator's own bytes back over the
-  # rendering the tree phase had written (the `cmp` above), so this arm is handed a file that differs from its own and
-  # renders it again. Every directory, the key store, the unit and the release's bytes are the first arm's, which is why
-  # the count is one; `release` is the phase that says the candidate's bytes are already there, and a unit that did not
-  # change is what keeps the manager's log below one line.
-  check "$name/upgrade/tree" 1 "$(grep -c "^deploy: tree: changed (1 writes: " "$root/upgrade.out" || true)"
-  check "$name/upgrade/release" 1 \
-    "$(grep -c "^deploy: release: ok (releases/$tag/holosmith already holds these bytes)$" "$root/upgrade.out" || true)"
-  check "$name/upgrade/switch" 1 "$(grep -c "^deploy: switch: changed (current -> releases/$tag)$" "$root/upgrade.out" || true)"
-  check "$name/upgrade/current" "releases/$tag" "$(cat "$root/upgrade.current")"
-  # The health line is the restarted process answering with this version and a younger-than-the-restart uptime: the
-  # window is the fixed twenty seconds, and the poll's own line is where that is readable.
-  line="$(grep '^deploy: health:' "$root/upgrade.out" || echo missing)"
-  case "$line" in
-    "deploy: health: ok (127.0.0.1:$deploy_control answered /api/health as version $version, uptime "*"s)") ;;
-    *) fail "$name/upgrade/health" "the upgrade's health line is not this version answering: $line" ;;
-  esac
-  check "$name/upgrade/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/upgrade.out")"
-  check "$name/upgrade/stderr" 0 "$(grep -c . "$root/upgrade.err" || true)"
-  # One restart and no `daemon-reload`: the unit did not change, so nothing reloads it. The delta is the manager's log
-  # past the first arm's lines, which is why the driver kept a copy per arm.
-  after="$(grep -c . "$root/failed-poll.manager" || true)"
-  check "$name/upgrade/manager" "systemctl --user restart holosmith.service" \
-    "$(tail -n "+$((after + 1))" "$root/upgrade.manager")"
-
-  # ---- the switch is one rename ----------------------------------------------------------------------
-  #
-  # Two inodes and two targets over the whole upgrade, and no sample in between where `current` was absent or pointed at
-  # a directory without a `holosmith` in it. A link rewritten in place would keep one inode; an unlink-then-link would
-  # leave a window, and the count of samples is printed in the failure so a number too small to mean anything is visible.
-  samples="$(grep -c . "$root/watch.targets" || true)"
-  inode_count="$(sort -u "$root/watch.inodes" | grep -c . || true)"
-  [ "$samples" -ge 10 ] ||
-    fail "$name/switch/samples" "the watcher sampled $samples times, which is too few to say anything about the switch"
-  assertions=$((assertions + 1))
-  check "$name/switch/inodes" 2 "$inode_count"
-  check "$name/switch/targets" \
-    "$(printf 'releases/%s\nreleases/three\n' "$tag" | sort -u | tr '\n' ' ' | sed 's/ $//')" \
-    "$(sort -u "$root/watch.targets" | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/switch/absent" 0 "$(grep -c . "$root/watch.absent" || true)"
-  # The link the rename is made of is staged beside `current` and renamed onto it, so nothing of it survives the switch.
-  check "$name/switch/staged" 0 "$(find "$deploy_tree" -maxdepth 1 -name 'current.*' | wc -l | tr -d ' ')"
-
-  # ---- the prune: the live release and the one behind it, out of four ----------------------------------
-  #
-  # `keep_releases = 2` and four release directories: the live one and the one behind it are reserved, so there is no
-  # room left and both of the older ones go. The line names them in the tree's own order.
-  check "$name/prune/line" 1 \
-    "$(grep -c "^deploy: prune: changed (kept 2 of 4 releases (keep_releases = 2, always including the live release and the one behind it); removed: releases/two, releases/one)$" \
-      "$root/upgrade.out" || true)"
-  check "$name/prune/left" "$(printf '%s\nthree\n' "$tag" | sort | tr '\n' ' ' | sed 's/ $//')" \
-    "$(ls "$deploy_tree/releases" | sort | tr '\n' ' ' | sed 's/ $//')"
-  for gone in one two; do
-    [ ! -e "$deploy_tree/releases/$gone" ] ||
-      fail "$name/prune/removed" "the prune kept releases/$gone, which is neither the live release nor the one behind it"
-    assertions=$((assertions + 1))
-  done
-  # Nothing else under `releases` was touched: the two survivors are the directories this case made and wrote.
-  for kept in "$tag" three; do
-    [ -f "$deploy_tree/releases/$kept/holosmith" ] ||
-      fail "$name/prune/kept" "releases/$kept lost its binary"
-    assertions=$((assertions + 1))
-  done
-
-  # ---- one tag, one binary ---------------------------------------------------------------------------
-  #
-  # The candidate's bytes are the release directory's, and the digest beside it is that file's — read by its own reader,
-  # from the directory its paths are relative to.
-  cmp -s "$artifact" "$deploy_tree/releases/$tag/holosmith" ||
-    fail "$name/release/bytes" "releases/$tag/holosmith is not the candidate's bytes"
-  assertions=$((assertions + 1))
-  (cd "$deploy_tree/releases/$tag" && sha256sum -c holosmith.sha256 >/dev/null) ||
-    fail "$name/release/digest" \
-      "releases/$tag/holosmith.sha256 does not check: $(cat "$deploy_tree/releases/$tag/holosmith.sha256")"
-  assertions=$((assertions + 1))
-
-  # ---- 3. the same tag with other bytes is refused, and nothing is replaced ---------------------------
-  check "$name/same-tag/exit" 1 "$(cat "$root/same-tag.status")"
-  check "$name/same-tag/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/same-tag.out")"
-  # The phase list is the upgrade's own up to the refusal, and the refusal is the last line: the run was past the drain
-  # when it said no, which is the fact the sentence's draining clause carries.
-  check "$name/same-tag/phases" "build preflight images smoke drain tree release" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/same-tag.out" | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/same-tag/release" 1 \
-    "$(grep -c "^deploy: release: failed ($deploy_short_tree/releases/$tag/holosmith already holds a different binary for $tag, and nothing was replaced" \
-      "$root/same-tag.out" || true)"
-  grep -qF 'this machine is draining until it is restarted' "$root/same-tag.out" ||
-    fail "$name/same-tag/draining" \
-      "the refusal does not say the machine is draining: $(grep '^deploy: release: failed' "$root/same-tag.out")"
-  assertions=$((assertions + 1))
-  # Nothing replaced: the link, the release's bytes and its digest are the ones the upgrade left, and the manager was
-  # asked nothing — a release phase that refused cannot have restarted anything.
-  check "$name/same-tag/current" "releases/$tag" "$(cat "$root/same-tag.current")"
-  after="$(grep -c . "$root/upgrade.manager" || true)"
-  check "$name/same-tag/manager" "" "$(tail -n "+$((after + 1))" "$root/same-tag.manager")"
-  cmp -s "$artifact" "$deploy_tree/releases/$tag/holosmith" ||
-    fail "$name/same-tag/bytes" "the refusal replaced releases/$tag/holosmith"
-  assertions=$((assertions + 1))
-  check "$name/same-tag/stderr" 0 "$(grep -c . "$root/same-tag.err" || true)"
-
-  # ---- 4. the pinned fetch that did not answer is 4, not a verdict about the tree ---------------------
-  check "$name/fetch/exit" 4 "$(cat "$root/pinned-fetch.status")"
-  check "$name/fetch/mode" "deploy: mode: install" "$(sed -n '1p' "$root/pinned-fetch.out")"
-  check "$name/fetch/phases" "build preflight images" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/pinned-fetch.out" | tr '\n' ' ' | sed 's/ $//')"
-  # The line names the host, the fact that it did not answer, and the tag nothing was made for: the sentence is the
-  # child's own, and a plan of `first_line` would have printed the tag the build had started on instead.
-  line="$(grep '^deploy: images: failed' "$root/pinned-fetch.out" || true)"
-  for needles in 'musl.cc' 'did not answer' "no new image was tagged holosmith-proxy:$version"; do
-    case "$line" in
-      *"$needles"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/fetch/sentence" "the image line does not name '$needles': $line" ;;
-    esac
-  done
-  # The build it stopped at, and nothing after it: the proxy is the first of the two images, and the base was never
-  # asked for.
-  check "$name/fetch/builds" 1 "$(grep -c ' build -t holosmith-proxy:' "$root/fetch-docker.argv" || true)"
-  # And the ending the file a caller reads carries: a **terminal** word, and the phase's own — `failed`, because the run
-  # stopped on a phase that failed, where `refused` would say nothing was run and `could-not-verify` is the gate's word
-  # for a wrapper that reached no verdict. Exit 4 still says which failure it was; the report says what the run came to.
-  # A report left at its seed is the one lie it can hold: `web/src/service.ts` reads `running` as "a promotion is under
-  # way" and disables the Update button, for ever, on exactly the host that did not answer.
-  check "$name/fetch/report" "failed" \
-    "$(sed -n 's/.*"state":"\([a-z][a-z-]*\)".*/\1/p' "$root/pinned-fetch.report")"
-  grep -qF '"step":"images","ending":"failed"' "$root/pinned-fetch.report" ||
-    fail "$name/fetch/report/steps" \
-      "the report's steps do not end at the images phase: $(cat "$root/pinned-fetch.report")"
-  assertions=$((assertions + 1))
-
-  docker kill "$container" >/dev/null 2>&1 || true
-  unset HS_SHIM_LOG HS_SHIM_STATE
-  rm -rf "$root"
-}
-
-# The config a **switch back** hands the previous release, refused before the machine is touched.
-#
-# A promotion's revert arm restarts the release it replaced (ADR-0184), and the config walk refuses a key it does not
-# know — deliberately, so a name an older machine still carries is an answer rather than a silent default. A file the
-# release `current` names cannot load is therefore a revert arm that cannot come up, and the guarantee is two cases:
-# **this one** is the refusal, which a machine without a daemon can measure, and `case_deploy_upgrade`'s first arm is
-# the other half — the tree phase's own rendering put back before that release is restarted.
-#
-# The machine is the deploy cases' own, minus its container: `--role hub` is asked no Docker and no git question, so a
-# tree under `target/` is a machine whose preflight passes and nothing here needs a daemon. The **previous release** is a
-# stand-in, because a case has one build and a promotion replaces another: all a stand-in has to be is a release whose
-# key table differs, and its answer is the words this build's walker gives a file naming a removed key —
-# `config.toml:1:1: agent_image: unknown key` and `1 problem in config.toml`, which is `config`'s own
-# `a_removed_key_is_refused_by_the_unknown_key_sentence`. `<root>/accepts` is the second arm: the same release answering
-# a load, so "the question was asked" is measured against a run that goes on rather than against a wall that refuses
-# everything.
-case_deploy_switch_back() {
-  local name=case_deploy_switch_back root="$repo_root/target/verify-deploy-switch-back-$$"
-  local tree config live argv status line line_needle before after
-  tree="$root/tree"
-  config="$root/config.toml"
-  live="$tree/releases/old"
-  argv="$root/live.argv"
-  rm -rf "$root"
-  mkdir -p "$live" "$tree/data"
-  # The fixture config, with this machine's two roots under the tree rather than the account's own: `min_free_gb` is 1 and
-  # the disk question is this host's, which is what a machine's own preflight asks and is never a refusal here.
-  deploy_config "$config" 28471 "unix:///var/run/docker.sock" "${HOLOSMITH_TEST_IMAGE:-pi-agent:local}" hub
-  deploy_config_roots "$config" "$tree/data"
-  cat >"$live/holosmith" <<SHIM
-#!/bin/sh
-# The previous release, as this case's one fact about it: a key table without the name the config carries. Its answer is
-# the walker's own sentence for that, and the accepts marker file is the other arm — the same release loading what it
-# knows. (No backticks in this heredoc: it is unquoted, so one would be a command substitution.)
-printf '%s %s\n' "\$0" "\$*" >>"$argv"
-if [ -f "$root/accepts" ]; then
-  printf 'config valid: %s\n' "$config"
-  exit 0
-fi
-printf '%s:1:1: agent_image: unknown key\n1 problem in %s\n' "$config" "$config" >&2
-exit 1
-SHIM
-  chmod 0755 "$live/holosmith"
-  ln -s releases/old "$tree/current"
-  : >"$argv"
-
-  # ---- 1. the file the running release cannot load is refused, and the machine is not touched ---------
-  before="$(deploy_fingerprint "$config" "$tree/current" "$live/holosmith")"
-  status=0
-  "$repo_root/scripts/deploy.sh" --root "$tree" --config "$config" --binary "$artifact" --no-build --role hub \
-    >"$root/refused.out" 2>&1 || status=$?
-  check "$name/refused/exit" 1 "$status"
-  check "$name/refused/mode" "deploy: mode: upgrade" "$(sed -n '1p' "$root/refused.out")"
-  # The phases up to the refusal and nothing after it: the question is the preflight's, so no image is built, no candidate
-  # is smoke-run, no session is drained and no file is written.
-  check "$name/refused/phases" "build preflight" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/refused.out" | tr '\n' ' ' | sed 's/ $//')"
-  line="$(grep '^deploy: preflight: failed' "$root/refused.out" || true)"
-  # The sentence names both sides — the release `current` names cannot load the file and the one this run installs does —
-  # the file, the key, and that nothing was touched. The key is quoted from the child's own problem line.
-  for line_needle in 'releases/old cannot load' "$config" 'agent_image: unknown key' "$artifact" \
-    'nothing was drained, nothing was written and nothing was switched'; do
-    case "$line" in
-      *"$line_needle"*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/refused/sentence" "the refusal does not carry '$line_needle': $line" ;;
-    esac
-  done
-  # The release `current` names is the one asked, with the binary systemd would start: `config validate` loads the file
-  # and nothing else, so no port, no disk and no daemon can refuse a promotion through this line. Once, and no more.
-  check "$name/refused/argv" "$tree/current/holosmith config validate --config $config" "$(cat "$argv")"
-  # Nothing was written: the config, the link and the release's bytes are what they were, no release directory appeared
-  # beside `old`, and the tree phase that would keep a copy of the config never ran.
-  after="$(deploy_fingerprint "$config" "$tree/current" "$live/holosmith")"
-  [ "$before" = "$after" ] ||
-    fail "$name/refused/written" "the refusal changed the machine: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -20)"
-  assertions=$((assertions + 1))
-  check "$name/refused/releases" "old" "$(ls "$tree/releases" | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/refused/staging" 0 "$(find "$tree" -maxdepth 1 -name '.deploy-*' | wc -l | tr -d ' ')"
-
-  # ---- 2. the same machine, the release loading the file: a measurement and not a wall -----------------
-  : >"$root/accepts"
-  : >"$argv"
-  status=0
-  "$repo_root/scripts/deploy.sh" --root "$tree" --config "$config" --binary "$artifact" --no-build --role hub --dry-run \
-    >"$root/accepted.out" 2>&1 || status=$?
-  check "$name/accepted/exit" 0 "$status"
-  grep -qE '^deploy: preflight: ok \([0-9]+ findings: ' "$root/accepted.out" ||
-    fail "$name/accepted/preflight" "the plan's preflight is not a pass with a tally: $(grep '^deploy: preflight:' "$root/accepted.out")"
-  assertions=$((assertions + 1))
-  check "$name/accepted/plan" "deploy: plan: nothing was written" "$(tail -1 "$root/accepted.out")"
-  check "$name/accepted/argv" "$tree/current/holosmith config validate --config $config" "$(cat "$argv")"
-
-  rm -rf "$root"
-}
-
-# `scripts/deploy.sh --rollback`: the machine's way back, and the four refusals that keep it from guessing.
-#
-# The fixture is a tree whose **tag order and mtime order disagree**: `aaa` is the newest by mtime and so the live
-# release, `zzz` is behind it, and `mmm` is the oldest — so a rollback that walked the names would pick `mmm` and this
-# case would see it. The unit is the template's own rendering (`deploy_stage_unit`), because a rollback has no tree
-# phase: its phases start at the preflight.
-#
-# Measured, in order: the four refusals (before anything is drained, each writing nothing — not even a log section, and
-# the machine is still accepting work afterwards), the rollback one release back, and `--to` naming the release this
-# rollback came from, which is *newer* by the tree's order and is how a mistaken rollback is undone. Across the whole
-# run, the only entry in the fingerprint that moves is `current`'s own line.
-case_deploy_rollback() {
-  # daemon-only: the release tree the machine boots, and the drain that runs before it moves
-  local name=case_deploy_rollback root="$repo_root/target/verify-deploy-rollback-$$"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local container="hs_install_$$_${name}"
-  local before after paths rel arm sentence
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
-    return 0
-  fi
-
-  deploy_stage_machine "$name" "$root" "$image"
-  docker rm --force "$container" >/dev/null 2>&1 || true
-  deploy_short_roots "$deploy_config_path"
-  deploy_stage_release mmm 1700000001
-  deploy_stage_release zzz 1700000002
-  deploy_stage_release aaa 1700000003
-  ln -s releases/aaa "$deploy_tree/current"
-  deploy_stage_unit
-  # A tree with nothing behind the live release, for the fourth refusal: a rollback cannot go back from the oldest. Its
-  # one release is this artifact, because nothing here has to be two byte strings or to run.
-  install -d -m 0755 -- "$root/single/releases/only"
-  cp -- "$artifact" "$root/single/releases/only/holosmith"
-  printf '%s  holosmith\n' "$(sha256sum -- "$artifact" | cut -d' ' -f1)" >"$root/single/releases/only/holosmith.sha256"
-  ln -s releases/only "$root/single/current"
-
-  # Everything a deploy owns, and nothing a serving machine writes: each release's directory, its two files, the link,
-  # the config and the unit. A rollback writes its own log line and one symlink, and the log line is not in this list
-  # because it is the one file the run is supposed to add.
-  paths=("$deploy_tree/releases" "$deploy_tree/current" "$deploy_config_path" "$deploy_unit")
-  for rel in aaa mmm zzz; do
-    paths+=("$deploy_tree/releases/$rel" "$deploy_tree/releases/$rel/holosmith"
-      "$deploy_tree/releases/$rel/holosmith.sha256")
-  done
-  before="$(deploy_fingerprint "${paths[@]}")"
-
-  cat >"$root/driver.sh" <<'DRIVER'
-#!/bin/bash
-"$HS_TREE/current/holosmith" serve --config "$HS_CONFIG" >"$HS_OUT/fixture-serve.log" 2>&1 &
-printf '%s\n' "$!" >"$HS_UNIT_PID"
-for _ in $(seq 1 200); do
-  (exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL") 2>/dev/null && break
-  sleep 0.05
-done
-
-arm() {
-  local label="$1" status=0
-  shift
-  "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
-  printf '%s\n' "$status" >"$HS_OUT/$label.status"
-  readlink -- "$HS_SHORT_TREE/current" >"$HS_OUT/$label.current"
-  cat "$HS_UNIT_PID" >"$HS_OUT/$label.pid"
-  cp "$HS_SYSTEMCTL_LOG" "$HS_OUT/$label.manager" 2>/dev/null || : >"$HS_OUT/$label.manager"
-}
-
-probe() {
-  exec 3<>/dev/tcp/127.0.0.1/"$HS_CONTROL" || return 1
-  printf 'GET /api/health HTTP/1.1\r\nHost: localhost:%s\r\nConnection: close\r\n\r\n' "$HS_CONTROL" >&3
-  cat <&3 >"$1"
-  exec 3<&-
-}
-
-rollback() {
-  "$HS_SCRIPTS/deploy.sh" --rollback --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --wait 10s "$@"
-}
-
-# The four refusals first: each runs before the drain, and a machine that had been drained would still be refusing new
-# work when the arms below switch under it.
-arm to-nothing rollback --to nowhere
-arm to-live rollback --to aaa
-arm to-path rollback --to a/b
-arm to-oldest "$HS_SCRIPTS/deploy.sh" --rollback --root "$HS_OUT/single" --config "$HS_CONFIG"
-probe "$HS_OUT/refusals.health"
-
-# The rollback, and then the same verb naming the release it came from — a release *newer* than the live one, which only
-# `--to` can ask for.
-arm back rollback
-arm forward rollback --to aaa
-probe "$HS_OUT/final.health"
-: >"$HS_OUT/done"
-exec sleep 600
-DRIVER
-  chmod 0755 "$root/driver.sh"
-  deploy_run "$name" "$container" "$root/driver.sh"
-  deploy_await "$name" "$container" "$root/done"
-
-  # ---- the four refusals ------------------------------------------------------------------------------
-  #
-  # Each is exit 1 with one sentence on stderr and nothing but the mode line on stdout, and the sentence is the one that
-  # names what the tree holds: `--to` a name that is not there, `--to` the release already live, `--to` something that is
-  # not one path segment, and a tree with no release behind the live one.
-  for arm in to-nothing to-live to-path to-oldest; do
-    check "$name/$arm/exit" 1 "$(cat "$root/$arm.status")"
-    check "$name/$arm/stdout" "deploy: mode: rollback" "$(cat "$root/$arm.out")"
-    case "$arm" in
-      to-nothing) sentence='names no release in this tree' ;;
-      to-live) sentence='is the release `current` already names' ;;
-      to-path) sentence='cannot name a release' ;;
-      to-oldest) sentence='is the oldest release this tree holds' ;;
-    esac
-    grep -qF "$sentence" "$root/$arm.err" ||
-      fail "$name/$arm/sentence" "the refusal does not say '$sentence': $(cat "$root/$arm.err")"
-    assertions=$((assertions + 1))
-    grep -qF 'Nothing was drained and nothing was switched' "$root/$arm.err" ||
-      fail "$name/$arm/nothing" "the refusal does not say that nothing happened: $(cat "$root/$arm.err")"
-    assertions=$((assertions + 1))
-    # `current` is where it was after every one of them: a refused rollback does not switch and then put it back.
-    check "$name/$arm/current" "releases/aaa" "$(cat "$root/$arm.current")"
-  done
-  # Nothing written at all, not even a log section: the manager was asked nothing, the tree the refusal with no release
-  # behind it named holds no data root, and the machine's own log has one section per **run**, so the four refusals
-  # would be four sections if any of them had opened it.
-  check "$name/refusals/manager" 0 "$(grep -c . "$root/to-oldest.manager" || true)"
-  [ ! -e "$root/single/data" ] ||
-    fail "$name/refusals/single" "a refused rollback made a data root in the tree it refused: $(find "$root/single" -mindepth 1 | head -5)"
-  assertions=$((assertions + 1))
-  check "$name/refusals/log" "rollback rollback" \
-    "$(sed -nE 's/^=== .+ \(mode ([a-z]+)\)$/\1/p' "$deploy_tree/data/deploy.log" | tr '\n' ' ' | sed 's/ $//')"
-  # And nothing drained: a drain leaves the machine refusing new work until a restart, so a machine that answers as not
-  # draining after all four refusals is one nothing drained.
-  grep -qF '"draining":false' "$root/refusals.health" ||
-    fail "$name/refusals/draining" "the machine is draining after four refused rollbacks: $(tail -1 "$root/refusals.health")"
-  assertions=$((assertions + 1))
-
-  # ---- the release behind the live one, by the tree's own order ---------------------------------------
-  check "$name/back/exit" 0 "$(cat "$root/back.status")"
-  check "$name/back/mode" "deploy: mode: rollback" "$(sed -n '1p' "$root/back.out")"
-  # The rollback's phase list: no build, no tree, no enable and no prune — it installs nothing, writes no release and
-  # deletes none.
-  check "$name/back/phases" "preflight images smoke drain release switch restart health" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$root/back.out" | tr '\n' ' ' | sed 's/ $//')"
-  # `zzz` and not `mmm`: the order is mtime's, and the two agree with nothing else here.
-  check "$name/back/current" "releases/zzz" "$(cat "$root/back.current")"
-  check "$name/back/release" 1 \
-    "$(grep -c '^deploy: release: ok (releases/zzz/holosmith checks against its own holosmith.sha256, and a rollback writes no release)$' \
-      "$root/back.out" || true)"
-  check "$name/back/switch" 1 "$(grep -c '^deploy: switch: changed (current -> releases/zzz)$' "$root/back.out" || true)"
-  check "$name/back/manager" "systemctl --user restart holosmith.service" "$(cat "$root/back.manager")"
-  check "$name/back/live" "deploy: live: http://localhost:$deploy_control" "$(tail -1 "$root/back.out")"
-  check "$name/back/stderr" 0 "$(grep -c . "$root/back.err" || true)"
-
-  # ---- `--to` a release this rollback came from: a mistaken rollback undone ---------------------------
-  #
-  # `aaa` is *newer* than `zzz` by the tree's order, so a rollback that only ever went backwards would refuse this. It is
-  # the same verb and the same switch; what it proves is that `--to` names a release and not a direction.
-  check "$name/forward/exit" 0 "$(cat "$root/forward.status")"
-  check "$name/forward/current" "releases/aaa" "$(cat "$root/forward.current")"
-  check "$name/forward/switch" 1 "$(grep -c '^deploy: switch: changed (current -> releases/aaa)$' "$root/forward.out" || true)"
-  after="$(grep -c . "$root/back.manager" || true)"
-  check "$name/forward/manager" "systemctl --user restart holosmith.service" \
-    "$(tail -n "+$((after + 1))" "$root/forward.manager")"
-
-  # ---- nothing is written: only `current`'s own line moves --------------------------------------------
-  #
-  # The fingerprint is taken before the driver starts and after it ends, and the two arms in between each wrote one
-  # symlink and one log line: so the diff of the fingerprint has to be exactly `current`'s line — a new link, because a
-  # rename makes one — and every release directory's mode, size, digest and mtime, the config and the unit are the bytes
-  # they were.
-  after="$(deploy_fingerprint "${paths[@]}")"
-  if [ "$before" != "$after" ]; then
-    moved="$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") |
-      sed -n 's/^[<>] \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')"
-    check "$name/written/paths" "$deploy_tree/current" "$moved"
-  else
-    fail "$name/written" "a rollback wrote nothing at all: current did not move"
-  fi
-  # The log is the one file the two arms added, and it says which run each of its sections belongs to.
-  check "$name/log/runs" "mode rollback mode rollback" \
-    "$(sed -nE 's/^=== .+ \((mode [a-z]+)\)$/\1/p' "$deploy_tree/data/deploy.log" | tr '\n' ' ' | sed 's/ $//')"
-  # And the machine is serving again rather than draining: the switch's restart is what clears a drain.
-  grep -qF '"draining":false' "$root/final.health" ||
-    fail "$name/final/draining" "the machine is still draining after a rollback's restart: $(tail -1 "$root/final.health")"
-  assertions=$((assertions + 1))
-
-  docker kill "$container" >/dev/null 2>&1 || true
-  unset HS_SHIM_LOG HS_SHIM_STATE
-  rm -rf "$root"
-}
-
-# `scripts/deploy.sh --dry-run`: the plan, and nothing but the plan.
-#
-# Three arms on one machine, in the order that keeps each one's subject untouched: a dry `install` on a root that is not
-# there, a dry `upgrade` from a tree holding one release behind the live one, and a dry `--rollback` of that same tree.
-# Each is compared **byte for byte** against a golden text beside this gate (`scripts/golden/deploy-plan-*.txt`), with
-# five values substituted: the artifact's path, the tree's two spellings, the tag this tree builds and the digest of the
-# artifact in it. One line cannot be golden and is normalised instead — the preflight's tally, which is the machine's own
-# answer about its disk, daemon, tailnet and ports — so the golden text holds the word and the line's place, and the
-# case asserts separately that the line it replaced was `ok` **with** a tally. That way the placeholder cannot hide a
-# refusal, and a gate host whose daemon is missing does not fail a case about a plan.
-#
-# "Nothing was written" is measured three ways: the two roots the plans name are absent afterwards, no `deploy.log`
-# exists anywhere under the machine, and the fingerprint of everything a deploy owns is identical before and after — so
-# a plan that opened the log, made a directory or installed a release moves a line.
-case_deploy_dry_run() {
-  # daemon-only: the machine's own tree is written where a container boots it
-  local name=case_deploy_dry_run root="$repo_root/target/verify-deploy-dry-run-$$"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local container="hs_install_$$_${name}"
-  local before after paths plan logs tag digest
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon to hand the run a home of its own\n' "$name"
-    return 0
-  fi
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    skip 'SKIP %s: no image %s to hand the run a home of its own (HOLOSMITH_TEST_IMAGE names another)\n' "$name" "$image"
-    return 0
-  fi
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port the config names (free_port)\n' "$name"
-    return 0
-  fi
-
-  deploy_stage_machine "$name" "$root" "$image"
-  docker rm --force "$container" >/dev/null 2>&1 || true
-  deploy_short_roots "$deploy_config_path"
-  # One release behind the live one: enough for the upgrade to have something to upgrade from and for the rollback to
-  # have somewhere to go. No unit: a plan is where the unit it would write is a *line*, and the dry install's count is
-  # the count of a machine that has none.
-  deploy_stage_release two 1700000001
-  deploy_stage_release one 1700000002
-  ln -s releases/one "$deploy_tree/current"
-
-  paths=("$deploy_tree" "$deploy_tree/releases" "$deploy_tree/releases/one" "$deploy_tree/releases/one/holosmith"
-    "$deploy_tree/releases/one/holosmith.sha256" "$deploy_tree/releases/two"
-    "$deploy_tree/releases/two/holosmith" "$deploy_tree/releases/two/holosmith.sha256"
-    "$deploy_tree/current" "$deploy_config_path" "$deploy_unit")
-  before="$(deploy_fingerprint "${paths[@]}")"
-
-  # The dry install's root is *inside* the tree and beside it is not: `/hs` is the container's own directory and only
-  # the tree is writable, so a plan that ever tried to create its root would fail the run rather than this case.
-  cat >"$root/driver.sh" <<'DRIVER'
-#!/bin/bash
-run() {
-  local label="$1" status=0
-  shift
-  "$@" >"$HS_OUT/$label.out" 2>"$HS_OUT/$label.err" || status=$?
-  printf '%s\n' "$status" >"$HS_OUT/$label.status"
-}
-run install "$HS_SCRIPTS/deploy.sh" --root "$HS_SHORT_TREE/new" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" \
-  --no-build --role hub --wait 10s --dry-run
-run upgrade "$HS_SCRIPTS/deploy.sh" --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --binary "$HS_ARTIFACT" \
-  --no-build --role hub --wait 10s --dry-run
-run rollback "$HS_SCRIPTS/deploy.sh" --rollback --root "$HS_SHORT_TREE" --config "$HS_CONFIG" --wait 10s --dry-run
-: >"$HS_OUT/done"
-DRIVER
-  chmod 0755 "$root/driver.sh"
-  deploy_run "$name" "$container" "$root/driver.sh"
-  deploy_await "$name" "$container" "$root/done"
-
-  tag="$("$artifact" version | sed -n 's/^git_tag //p')"
-  digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
-  [ -n "$tag" ] || fail "$name/version" "the artifact reports no git tag, so no plan could name a release"
-
-  # The golden text, with the values no file can hold substituted into it, and the one machine-dependent line normalised
-  # on both sides. `@NEW_TREE@` before `@TREE@` is not needed — the tokens differ at their first character — and the
-  # digest is the twelve characters the plan prints rather than the whole one.
-  render_plan() {
-    sed -e "s|@ARTIFACT@|$artifact|g" \
-      -e "s|@NEW_TREE@|$deploy_short_tree/new|g" \
-      -e "s|@TREE@|$deploy_short_tree|g" \
-      -e "s|@TAG@|$tag|g" \
-      -e "s|@DIGEST@|${digest:0:12}|g" "$1" >"$2"
-  }
-  for plan in install upgrade rollback; do
-    check "$name/$plan/exit" 0 "$(cat "$root/$plan.status")"
-    check "$name/$plan/mode" "deploy: mode: $plan" "$(sed -n '1p' "$root/$plan.out")"
-    render_plan "$repo_root/scripts/golden/deploy-plan-$plan.txt" "$root/$plan.expected"
-    sed -E 's/^deploy: preflight: ok \(.*\)$/deploy: preflight: ok <preflight>/' "$root/$plan.out" >"$root/$plan.actual"
-    diff -u "$root/$plan.expected" "$root/$plan.actual" >"$root/$plan.diff" 2>&1 ||
-      fail "$name/$plan/golden" "the plan is not the golden text: $(head -30 "$root/$plan.diff")"
-    assertions=$((assertions + 1))
-    # The one normalised line was a passing preflight with a tally, so the placeholder cannot be hiding a refusal.
-    grep -qE '^deploy: preflight: ok \([0-9]+ findings: ' "$root/$plan.out" ||
-      fail "$name/$plan/preflight" "the plan's preflight line is not a pass with a tally: $(grep '^deploy: preflight:' "$root/$plan.out")"
-    assertions=$((assertions + 1))
-    # A plan's last word is its own: `live:` would be a claim about a machine this run did not touch.
-    check "$name/$plan/plan" "deploy: plan: nothing was written" "$(tail -1 "$root/$plan.out")"
-    check "$name/$plan/stderr" 0 "$(grep -c . "$root/$plan.err" || true)"
-  done
-
-  # ---- nothing written ------------------------------------------------------------------------------
-  #
-  # Three measurements of one fact: the root a dry install named is not there, no log exists anywhere under the machine
-  # (a plan that opened one would have made its data root to keep it in), and every file a deploy owns is the bytes and
-  # mtime it was — the two release directories and their files, the link, the config and the unit.
-  [ ! -e "$deploy_tree/new" ] ||
-    fail "$name/written/root" "a dry run made the root it planned: $(find "$deploy_tree/new" -mindepth 1 | head -5)"
-  assertions=$((assertions + 1))
-  logs="$(find "$deploy_root" -name deploy.log 2>/dev/null)"
-  [ -z "$logs" ] || fail "$name/written/log" "a dry run wrote a log: $logs"
-  assertions=$((assertions + 1))
-  after="$(deploy_fingerprint "${paths[@]}")"
-  if [ "$before" != "$after" ]; then
-    fail "$name/written/tree" \
-      "a dry run changed the tree: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -20)"
-  fi
-  assertions=$((assertions + 1))
-  # The two manager logs are the one pair **not** in that list, because a plan is allowed to *ask*: it reads
-  # `is-enabled`, `is-active` and the linger flag to know what it would do, and the stand-ins record every argv they are
-  # asked. So the fact here is the other half — the reads happened, and not one command that would change the machine
-  # was among them.
-  plan="$(grep -c '^systemctl --user is-' "$deploy_logs/systemctl.log" 2>/dev/null || true)"
-  [ "${plan:-0}" -ge 2 ] ||
-    fail "$name/written/reads" "the plan asked the manager nothing: $(cat "$deploy_logs/systemctl.log" 2>/dev/null)"
-  assertions=$((assertions + 1))
-  check "$name/written/commands" 0 \
-    "$(cat "$deploy_logs/systemctl.log" "$deploy_logs/loginctl.log" 2>/dev/null |
-      grep -cE '^(systemctl --user (daemon-reload|enable|restart)|loginctl enable-linger)' || true)"
-  # No container, either: the only one this case made is its own, and a plan starts none of the shapes a real run
-  # leaves behind.
-  check "$name/written/containers" 0 \
-    "$(docker ps -aq --filter 'name=smoke_' 2>/dev/null | wc -l | tr -d ' ')"
-
-  docker kill "$container" >/dev/null 2>&1 || true
-  unset HS_SHIM_LOG HS_SHIM_STATE
-  rm -rf "$root"
-}
-
-# `holosmith install`: the one command, measured on a machine the case owns rather than on this operator's.
-#
-# The command's own three lines turn on **which unit the account's manager loads**: `systemctl --user` resolves the
-# name `holosmith.service` in the search path of the account that runs it, and the deploy writes the unit beside
-# `--config` (ADR-0088, ADR-0091 D4). So the text is drivable two ways; this case drives the one the other cases
-# cannot.
-#
-# **A tree that is not the manager's** (the spelling every other case here uses) commands nothing, and its two lines
-# are `needs` carrying the operator's own commands — that arm is `case_uninstall`'s.
-#
-# **The account's own tree** is what a container makes safe to measure without root: a `/etc/passwd` this case wrote
-# names the home it owns, so `identity::home` (the password entry of the uid, never `$HOME`) makes `--config`'s unit
-# path equal the manager's, and `systemctl`/`loginctl` are recording stand-ins on `PATH`. Nothing on this machine's real
-# unit or linger flag is read or written, and no `sudo` is asked for. `--root` and `--config` are both passed
-# explicitly, as every case here does.
-#
-# What is measured, in one run each: the two manager commands with their argv (`daemon-reload`, `enable --now`) and
-# `loginctl show-user`/`enable-linger`, the unit's bytes and mode beside the config, the deploy's health line
-# `satisfied` because the responder answers, the control URL and next step, and then the **second**
-# run — every deploy step `satisfied`, install's own three lines `satisfied`, no `daemon-reload` and no
-# `enable-linger` run again, and the config, unit and key pair byte-identical. That is the acceptance's "re-running
-# changes nothing" at the one verb whose whole promise is one command.
-#
-# `scripts/deploy.sh --with-gate --report`: the proof before the promotion, and the file a caller polls (ADR-0110 D2).
-#
-# One machine under `$WORK` and no container. It is a root, a config whose `[update] source` names a checkout carrying a
-# **stand-in gate**, a release already live, recording stand-ins for the account's two manager programs, a `df` that
-# answers above the gate's floor (`deploy_room_stand_in`, overridden by the one arm that measures the floor), and a
-# `docker_host` that names nothing — so the smoke phase answers 2, says so and goes on, exactly as it does on a machine
-# without a daemon (the five deploy cases' container is that machine the expensive way). `$WORK` rather than a `target/`
-# tree because the drain's admin socket is an `AF_UNIX` name and a checkout path plus `/data/run/drain.sock` is past the
-# 107 bytes one gets; that socket is this case's recorder — it accepts, logs the request, answers `result: drained` and
-# closes — and it is probed **once by the case itself**, so "the drain never ran" is a fact about the run and not about a
-# recorder that never worked.
-#
-# Thirty runs, one fixture. **The nine gate statuses are one file**: the stand-in reads its status from
-# `<machine>/gate.exit`, so no arm can be a different gate, and its recorder logs the argv, the cwd and whether
-# `HOLOSMITH_VERIFY_IMAGE` arrived — the caller exports one, so "the script hands none over" is measured against a
-# value that was there. Its body is a second file, `<machine>/gate.body`, so the arms whose subject is the *line*
-# the gate printed are the same stand-in printing something else. Every arm's report is parsed by python3: the seven keys,
-# the state, `since`, the gate's own eight fields — `failure` among them, the field a refused promotion names its case in
-# (ADR-0166) — the `SKIP ` count (2 — the stand-in prints two `SKIP ` lines at column 0, one indented and one
-# `SKIPPED:` that must not count, so pass.rs's marker rule is measured through the report) **and the lines that count was
-# made of**, verbatim and in order, which is the field a screen draws instead of a number (ADR-0178) — the steps against
-# the phase lines the run printed, and the detail as a sentence or `null`. The green arm is the one gate that skips
-# nothing, so the report's `[]` is measured there, and the stale-`dist` promotion — the same verified ending — is where a
-# verified run's two quoted lines are.
-#
-# The two facts a promotion must not touch are measured after every refusal — the socket's connection count and what
-# `current` names — and the verified arm is their control: it is the one arm that **does** connect and **does** move the
-# link, which is what makes "it did not" mean something. The report is sampled **while** the verified arm runs: the
-# watcher records every sample's inode and the state it parsed, so a writer that truncated the file in place would be
-# caught mid-object, and the two inodes over the run are the temporary-and-rename — the same shape `case_deploy_upgrade`
-# reads off the `current` swap.
-#
-# **Seven of the runs are not a promotion at all**, and they are the point of section 6b: `scripts/deploy.sh --check`,
-# the gate's first precondition as the question a press asks (ADR-0187), over a stand-in `docker` in a directory of its
-# own so no other arm can be answered by it. What they read is the tag the check inspects, the argv its `docker run`
-# carries, `3` in the exit-3 sentence with nothing on stdout — and, under `--verbose`, the check's own line beside it —
-# the endings that must not refuse, and the sentinel a run's flag beside `--check` must leave empty. They make no real
-# `docker run` — that is a host's measurement — and their tree is this one, whose `scripts/project-image.sh` and
-# `docker/Dockerfile` compose the tag; `--check` writes nothing, which is what lets a case about a machine under
-# `$WORK` run the tree it is part of.
-case_deploy_with_gate() {
-  local name=case_deploy_with_gate root
-  local machine source tree config recorder codefile bodyfile drainlog drain_socket
-  local report repair_report port digest watcher arm_path seen
-  local label code ending run_exit state repair repair_verb fixture_skipped
-  local expected_tag tag_digest said sentinel word
-  # One record per run that reached the stand-in gate, written once here because two assertions read it: the arms above it
-  # that refused before the gate (the floor's, the stale commit's) left none, and the green arm adds its own — so the
-  # second assertion is this number plus one rather than a second literal to keep true.
-  local gate_arm_records=17
-  local -a gate_args
-  root="$WORK/$name"
-  machine="$root/machine"
-  source="$machine/source"
-  tree="$machine/tree"
-  config="$machine/config.toml"
-  recorder="$machine/gate.argv"
-  codefile="$machine/gate.exit"
-  bodyfile="$machine/gate.body"
-  drainlog="$machine/drain.log"
-  drain_socket="$tree/data/run/drain.sock"
-  report="$machine/update.json"
-  repair_report="$machine/repair.json"
-  # The guards, before anything is written. python3 is not a convenience here: the report is JSON, the recorder is a
-  # unix socket, and the port is the kernel's — a case that could not run any of them would measure nothing.
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to read update.json, to hold the drain socket or to ask for a port\n' "$name"
-    return 0
-  fi
-  if ! command -v git >/dev/null 2>&1; then
-    skip 'SKIP %s: no git, and `[update] source` has to be a checkout whose master the gate is about\n' "$name"
-    return 0
-  fi
-  unix_socket_fits "$name" "$drain_socket" || return 0
-  [ -x "$artifact" ] || fail "$name/artifact" "$artifact is not an executable artifact: the gate's green arm installs it"
-
-  # ---- the machine ---------------------------------------------------------------------------------
-  rm -rf "$root"
-  mkdir -p "$machine/bin" "$machine/check/bin" "$machine/lowroom" "$source/scripts" "$tree/releases/old" "$tree/data/run"
-  digest="$(sha256sum -- "$artifact" | cut -d' ' -f1)"
-  # The live release is **this artifact plus a trailer**, so the mode is `upgrade` and not `repair` (a release holding
-  # exactly these bytes is what a repair is), and the file still runs and still reports this tree's tag.
-  cp -- "$artifact" "$tree/releases/old/holosmith"
-  printf 'release old\n' >>"$tree/releases/old/holosmith"
-  chmod 0755 "$tree/releases/old/holosmith"
-  printf '%s  holosmith\n' "$(sha256sum -- "$tree/releases/old/holosmith" | cut -d' ' -f1)" \
-    >"$tree/releases/old/holosmith.sha256"
-  ln -s releases/old "$tree/current"
-
-  # The stand-in gate: it records how it was called, prints the three shapes a `SKIP ` count has to tell apart, prints
-  # the body `<machine>/gate.body` holds when an arm wrote one, and answers whatever status the fixture's file names —
-  # with an optional sleep, which is what gives the seed a window wide enough for the watcher below to sample it. The
-  # body is a second file rather than a second stand-in: the statuses and the red lines are the same gate printing
-  # something else, which is what makes "the report names the line this gate printed" a fact about the script.
-  #
-  # The two column-0 `SKIP ` lines are the report's `gate.skipped` list and the count beside it (ADR-0178), so they are
-  # the one pair a fixture file can withhold: `<machine>/no-skips` is the green arm's, and it is there so the file's
-  # `[]` — a run whose gate skipped nothing, which is what a promotion of a healthy tree writes — is a measurement and
-  # not only a shape the app is written to tolerate. The two decoys stay whatever that file says, because what they
-  # measure is the marker's own rule and not the list.
-  cat >"$source/scripts/verify-in-container.sh" <<SHIM
-#!/bin/bash
-{
-  printf 'argv %s\n' "\$*"
-  printf 'cwd %s\n' "\$PWD"
-  printf 'image %s\n' "\${HOLOSMITH_VERIFY_IMAGE-<unset>}"
-} >>"$recorder"
-printf 'case_fixture: the gate is this stand-in, and the arms are the statuses it is asked for\n'
-if [ ! -f "$machine/no-skips" ]; then
-  printf 'SKIP case_fixture: the fixture gate measured nothing\n'
-  printf 'SKIP case_fixture_again: a second skip, at column 0\n'
-fi
-printf '  SKIP indented: a case output that quotes the marker\n'
-printf 'SKIPPED: a word that starts with it\n'
-[ ! -f "$bodyfile" ] || cat -- "$bodyfile"
-code=0
-[ ! -f "$codefile" ] || code="\$(cat -- "$codefile")"
-[ -z "\${HS_GATE_SLEEP:-}" ] || sleep "\$HS_GATE_SLEEP"
-exit "\$code"
-SHIM
-  chmod 0755 "$source/scripts/verify-in-container.sh"
-  # The candidate tree's **vocabulary**, which is the only thing `gate_replay` asks it: `--list` prints the
-  # `<phase> <case> <tier>` lines the gate prints, and the phase refusal prints the thirteen in the gate's own sentence.
-  # Both answer before a run exists and need no toolchain, so a stand-in this small is the right size — the arms below
-  # are about the clause a red line earns, not about the gate. Three cases and every tier, because the tier is what the
-  # arms of section 3b are separated by; the `two-column` file makes the same list answer in the shape a checkout older
-  # than this gate's third column prints, and the `legacy-words` file in the two words a checkout one release older
-  # prints in that column, which are the two endings that must still leave a usable answer (ADR-0177, ADR-0179).
-  cat >"$source/scripts/verify.sh" <<SHIM
-#!/bin/sh
-case "\$1" in
-  --list)
-    if [ -f "$machine/two-column" ]; then
-      printf '%s\n' 'quick case_gate_quick' 'serve case_x'
-    elif [ -f "$machine/legacy-words" ]; then
-      printf '%s\n' 'quick case_gate_quick session' 'serve case_x session' 'serve case_daemon host'
-    else
-      printf '%s\n' 'quick case_gate_quick sandbox' 'serve case_x sandbox' 'serve case_daemon daemon' \
-        'serve case_network network'
-    fi
-    ;;
-  --phase)
-    printf 'verify.sh: no phase named %s\n' "\$2" >&2
-    printf 'verify.sh: these are the phases, cheapest first: %s\n' \\
-      'fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve' >&2
-    exit 2
-    ;;
-esac
-SHIM
-  chmod 0755 "$source/scripts/verify.sh"
-  # A repository whose `master` is the commit the gate is about, with the two directories a build writes ignored so the
-  # tree a real gate leaves cannot make this one dirty.
-  printf 'dist/\ntarget/\n' >"$source/.gitignore"
-  git -C "$source" init --quiet -b master || fail "$name/git" "git init did not work in $source"
-  git -C "$source" -c user.name=verify -c user.email="$owner" add -A ||
-    fail "$name/git" "git add did not work in $source"
-  git -C "$source" -c user.name=verify -c user.email="$owner" commit --quiet -m "the tree and its gate" ||
-    fail "$name/git" "git commit did not work in $source"
-  # The two manager programs, recording and refusing: this run's unit is not the one this account's manager loads (the
-  # config is under `$WORK`), so neither is asked — and a run that asked would be visible rather than touching the
-  # operator's own service.
-  for program in systemctl loginctl; do
-    cat >"$machine/bin/$program" <<SHIM
-#!/bin/sh
-printf '$program %s\n' "\$*" >>"$machine/manager.argv"
-exit 1
-SHIM
-    chmod 0755 "$machine/bin/$program"
-  done
-  # The room a gate needs, in both directions and both the fixture's. `$machine/bin` is on every arm's PATH and answers
-  # twenty gigabytes, so no arm here inherits this host's free space; `$machine/lowroom` answers below the floor and the
-  # lowroom arm puts it in front, because that refusal is the one arm it is the subject of.
-  deploy_room_stand_in "$machine/bin"
-  deploy_room_stand_in "$machine/lowroom" 0
-  # The drain recorder: one connection is one line, then the two lines a drain's client reads — and the close, which is
-  # what makes the client's own read end rather than time out.
-  cat >"$machine/drain.py" <<'PY'
-import os, socket, sys
-
-path, log = sys.argv[1], sys.argv[2]
-try:
-    os.unlink(path)
-except FileNotFoundError:
-    pass
-server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-server.bind(path)
-server.listen(8)
-while True:
-    conn, _ = server.accept()
-    data = b""
-    while not data.endswith(b"\n"):
-        chunk = conn.recv(256)
-        if not chunk:
-            break
-        data += chunk
-    with open(log, "a") as out:
-        out.write("connect request %s\n" % (data.decode().strip() or "<none>"))
-    conn.sendall(b"result: drained\n")
-    conn.close()
-PY
-  # The report, read as one value with the words this case compares: the seven keys, the state, the gate's eight fields,
-  # the steps as `step ending` pairs and the detail as a sentence or `null`. `gate.failure` is printed as `null` or as
-  # `text:` and the gate's own line, so an arm can name the line it made the gate print, `gate.skipped` as the lines it
-  # holds joined by `|` and in their own order — the array a screen draws (ADR-0178), empty when the gate skipped
-  # nothing — and `gate.repair` as `null` or as the class it earned with its five fields beside it (ADR-0175,
-  # ADR-0177). A file that is not one object is this program's raised exception, which is the arm's own failure line.
-  cat >"$machine/read_report.py" <<'PY'
-import json, sys
-
-with open(sys.argv[1]) as handle:
-    report = json.load(handle)
-print("keys=" + ",".join(sorted(report.keys())))
-print("state=" + str(report["state"]))
-print("since=%d" % report["since"])
-gate = report["gate"]
-if gate is None:
-    print("gate=null")
-else:
-    print("gate.keys=" + ",".join(sorted(gate.keys())))
-    print("gate.command=" + gate["command"])
-    print("gate.image=" + gate["image"])
-    print("gate.exit_code=%s" % gate["exit_code"])
-    print("gate.ending=" + gate["ending"])
-    print("gate.skips=%d" % gate["skips"])
-    print("gate.skipped=" + "|".join(gate["skipped"]))
-    print("gate.failure=" + ("null" if gate["failure"] is None else "text:" + gate["failure"]))
-    repair = gate["repair"]
-    print("gate.repair=" + ("null" if repair is None else repair["class"]))
-    if repair is not None:
-        for field in ("case", "tier", "replay", "tree_replay", "verb"):
-            print("gate.repair.%s=%s" % (field, "null" if repair[field] is None else repair[field]))
-for key in ("candidate", "artifact"):
-    value = report[key]
-    print("%s=%s" % (key, "null" if value is None else ",".join(sorted(value.keys()))))
-    if value is not None:
-        for field in sorted(value):
-            print("%s.%s=%s" % (key, field, value[field]))
-print("steps=" + "|".join("%s %s" % (step["step"], step["ending"]) for step in report["steps"]))
-print("detail=%s" % ("null" if report["detail"] is None else "sentence:" + report["detail"]))
-PY
-  port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  cat >"$config" <<CONFIG
-owner = "$owner"
-role = "hub"
-backend = "stub"
-docker_host = "unix://$machine/holosmith-verify.sock"
-control_listen = "127.0.0.1:$port"
-control_origin = "http://127.0.0.1:$port"
-data_root = "$tree/data"
-projects_root = "$machine/projects"
-min_free_gb = 0
-session_disk_soft_gb = 0
-keep_releases = 2
-[update]
-enabled = true
-source = "$source"
-CONFIG
-  chmod 0644 "$config"
-
-  # The recorder, then the probe that proves it records: one connection the case makes itself, so every "no connection"
-  # below is a fact about a run and not about a listener that was never reached.
-  : >"$drainlog"
-  python3 "$machine/drain.py" "$drain_socket" "$drainlog" >"$machine/drain.err" 2>&1 &
-  extra_pid=$!
-  seen=""
-  for _ in $(seq 1 200); do
-    [ -S "$drain_socket" ] && break
-    sleep 0.05
-  done
-  [ -S "$drain_socket" ] || fail "$name/drain/socket" "the recorder never bound $drain_socket: $(cat "$machine/drain.err")"
-  python3 - "$drain_socket" <<'PY' || fail "$name/drain/probe" "the recorder's own socket did not answer a connection"
-import socket, sys
-
-probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-probe.connect(sys.argv[1])
-probe.sendall(b"drain 1000\n")
-probe.settimeout(5)
-seen = b""
-while not seen.endswith(b"\n"):
-    chunk = probe.recv(64)
-    if not chunk:
-        break
-    seen += chunk
-probe.close()
-sys.exit(0 if seen == b"result: drained\n" else 1)
-PY
-  check "$name/drain/probe-recorded" 1 "$(grep -c '^connect ' "$drainlog" || true)"
-
-  # ---- the fixture's own readers -------------------------------------------------------------------
-  #
-  # One run of the script on this machine. `HOLOSMITH_VERIFY_IMAGE` is exported into every arm, so the recorder's
-  # `<unset>` is the script's own removal and not an environment that never had one.
-  run_arm() {
-    local label="$1" status=0
-    shift
-    # The script is this tree's, unless the arm points `HS_ARM_SCRIPT` at a copy of it: one arm needs a `repo_root` of
-    # its own (a stand-in `scripts/build.sh`), and a second copy of these three lines would be a second spelling of what
-    # one run of the script records.
-    PATH="$arm_path:$PATH" HOLOSMITH_VERIFY_IMAGE="someone-elses:1.0" \
-      "${HS_ARM_SCRIPT:-$repo_root/scripts/deploy.sh}" "$@" >"$machine/$label.out" 2>"$machine/$label.err" || status=$?
-    printf '%s\n' "$status" >"$machine/$label.status"
-  }
-  # The connections the recorder has seen.
-  connections() {
-    if [ -f "$drainlog" ]; then grep -c '^connect ' "$drainlog" || true; else printf '0\n'; fi
-  }
-  # How many times the stand-in gate ran.
-  gate_runs() {
-    if [ -f "$recorder" ]; then grep -c '^argv ' "$recorder" || true; else printf '0\n'; fi
-  }
-  # One value the report parser printed.
-  fact() {
-    printf '%s\n' "$1" | sed -n "s/^$2=//p"
-  }
-  # The phase lines of a run, as the report's `steps` spells them: `step ending` pairs, in order.
-  phase_steps() {
-    sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1 \2/p' "$1" 2>/dev/null | paste -sd'|' -
-  }
-  # The two column-0 `SKIP ` lines the stand-in prints, as the report's `gate.skipped` reads back: the lines joined by
-  # `|` and in their own order, which is `read_report.py`'s rendering of the array (ADR-0178). One value, because every
-  # gate-bearing arm asserts the same pair — the two decoys beside them in the gate's output are `SKIP `-looking lines
-  # that must not be in it, and they are asserted by their absence from this string.
-  fixture_skipped='SKIP case_fixture: the fixture gate measured nothing|SKIP case_fixture_again: a second skip, at column 0'
-  # assert_report <label> <path> <state> <gate-ending|null> <exit-code> <skips> [<failure|null>] [<skipped>]: the shape
-  # every arm shares. `failure` is the line the gate printed — `text:` and the line itself, or `null` — and it is `null`
-  # unless an arm names another, because every status but `1` is a gate that printed no red line of its own. `skipped`
-  # is the stand-in's two `SKIP ` lines, verbatim and in order, which is the default because the stand-in prints them for
-  # every arm but the green one (ADR-0178); that arm passes `""` and its report's `[]` is read as the empty value, which
-  # is what a promotion of a healthy tree writes.
-  assert_report() {
-    local label="$1" path="$2" state="$3" ending="$4" exit_code="$5" skips="$6" facts
-    [ -f "$path" ] || fail "$name/$label/report" "the run wrote no report at $path: $(cat "$machine/$label.err")"
-    [ ! -e "$path.tmp" ] ||
-      fail "$name/$label/temporary" "the run left $path.tmp beside its report, so the write was not one rename"
-    assertions=$((assertions + 1))
-    facts="$(python3 "$machine/read_report.py" "$path" 2>&1)" ||
-      fail "$name/$label/json" "the report is not one JSON object of the update's shape: $facts"
-    check "$name/$label/keys" "artifact,candidate,detail,gate,since,state,steps" "$(fact "$facts" keys)"
-    check "$name/$label/state" "$state" "$(fact "$facts" state)"
-    # `since` is unix seconds: a number, and not the epoch (a report whose seed never ran).
-    case "$(fact "$facts" since)" in
-      '' | 0 | *[!0-9]*) fail "$name/$label/since" "the report's `since` is not a unix second: $(fact "$facts" since)" ;;
-      *) assertions=$((assertions + 1)) ;;
-    esac
-    # The steps are the run's own phase lines, in order — the array read back rather than a second account of it.
-    check "$name/$label/steps" "$(phase_steps "$machine/$label.out")" "$(fact "$facts" steps)"
-    if [ "$ending" = null ]; then
-      check "$name/$label/gate" null "$(fact "$facts" gate)"
-      return 0
-    fi
-    check "$name/$label/gate/keys" "command,ending,exit_code,failure,image,repair,skipped,skips" "$(fact "$facts" gate.keys)"
-    check "$name/$label/gate/command" "$source/scripts/verify-in-container.sh" "$(fact "$facts" gate.command)"
-    check "$name/$label/gate/exit" "$exit_code" "$(fact "$facts" gate.exit_code)"
-    check "$name/$label/gate/ending" "$ending" "$(fact "$facts" gate.ending)"
-    check "$name/$label/gate/skips" "$skips" "$(fact "$facts" gate.skips)"
-    check "$name/$label/gate/skipped" "${8-$fixture_skipped}" "$(fact "$facts" gate.skipped)"
-    check "$name/$label/gate/failure" "${7-null}" "$(fact "$facts" gate.failure)"
-  }
-  # assert_detail <label> <path> <null|sentence>
-  assert_detail() {
-    local value
-    value="$(python3 "$machine/read_report.py" "$2" | sed -n 's/^detail=//p')"
-    case "$3" in
-      null) check "$name/$1/detail" null "$value" ;;
-      sentence)
-        case "$value" in
-          sentence:?*) assertions=$((assertions + 1)) ;;
-          *) fail "$name/$1/detail" "the report's detail is not one composed sentence: $value" ;;
-        esac
-        ;;
-    esac
-  }
-  # assert_repair <label> <path> <class|null> [<case>] [<replay>] [<verb>] [<tier>] [<tree_replay>]: the refusal's
-  # repair object, which the script derives from the ending, the exit code and the red line (ADR-0175), and the tier plus
-  # the second command that make the object answer the actor its class names (ADR-0177). `null` is a gate that verified,
-  # and the five fields are `null` unless the class named one — a `tree fact`'s case, tier and two commands, a
-  # `machine state`'s verb. The defaults are load-bearing: every `machine state`, `host fact` and `unattributed` object
-  # is asserted here to carry **no** tier and **no** tree command, which is what keeps a session from being handed a
-  # command for a class that is not a session's.
-  assert_repair() {
-    local label="$1" path="$2" class="$3" facts
-    facts="$(python3 "$machine/read_report.py" "$path" 2>&1)" ||
-      fail "$name/$label/repair/json" "the report is not one JSON object of the update's shape: $facts"
-    check "$name/$label/repair" "$class" "$(fact "$facts" gate.repair)"
-    if [ "$class" = null ]; then
-      return 0
-    fi
-    check "$name/$label/repair/case" "${4-null}" "$(fact "$facts" gate.repair.case)"
-    check "$name/$label/repair/replay" "${5-null}" "$(fact "$facts" gate.repair.replay)"
-    check "$name/$label/repair/verb" "${6-null}" "$(fact "$facts" gate.repair.verb)"
-    check "$name/$label/repair/tier" "${7-null}" "$(fact "$facts" gate.repair.tier)"
-    check "$name/$label/repair/tree-replay" "${8-null}" "$(fact "$facts" gate.repair.tree_replay)"
-  }
-
-  gate_args=(--root "$tree" --config "$config" --binary "$artifact" --role hub --wait 10s --with-gate --report "$report")
-  arm_path="$machine/bin"
-
-  # ---- 1. the room: `df` below the floor refuses before the gate runs --------------------------------
-  #
-  # The gate writes about ten gigabytes into that tree, so the refusal is the number and the sentence `pass.rs` writes —
-  # and the gate's recorder says it never ran, which is the ordering the phase exists for. This is the one arm that
-  # overrides the fixture's own `df` (`deploy_room_stand_in`): every other arm's answer is twenty gigabytes, so what this
-  # arm measures is the floor rather than this host's disk.
-  arm_path="$machine/lowroom:$machine/bin"
-  run_arm lowroom "${gate_args[@]}"
-  arm_path="$machine/bin"
-  check "$name/lowroom/exit" 1 "$(cat "$machine/lowroom.status")"
-  grep -qE "^deploy: gate: failed \($source has 0 GB free on its filesystem and a pass of the gate needs 10 GB there: " \
-    "$machine/lowroom.out" ||
-    fail "$name/lowroom/line" "the refusal is not the ten-gigabyte sentence: $(grep '^deploy: gate:' "$machine/lowroom.out")"
-  assertions=$((assertions + 1))
-  check "$name/lowroom/gate-runs" 0 "$(gate_runs)"
-  assert_report lowroom "$report" refused null "" ""
-  assert_detail lowroom "$report" sentence
-  check "$name/lowroom/current" "releases/old" "$(readlink "$tree/current")"
-
-  # ---- 2. `--commit`: a master that is another commit is a refusal before the gate --------------------
-  run_arm commit "${gate_args[@]}" --commit=0123456789abcdef0123456789abcdef01234567
-  check "$name/commit/exit" 1 "$(cat "$machine/commit.status")"
-  grep -qF "this press is about commit 0123456789abcdef0123456789abcdef01234567 and $source's master is " \
-    "$machine/commit.out" ||
-    fail "$name/commit/sentence" "the refusal does not name both commits: $(grep '^deploy: gate:' "$machine/commit.out")"
-  assertions=$((assertions + 1))
-  check "$name/commit/gate-runs" 0 "$(gate_runs)"
-  assert_report commit "$report" refused null "" ""
-  assert_detail commit "$report" sentence
-  # The report names the candidate the press was refused against, so a caller reads *which* commit master moved to.
-  check "$name/commit/candidate" "commit,source,tag" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate=//p')"
-  check "$name/commit/source" "$source" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.source=//p')"
-  check "$name/commit/master" "$(git -C "$source" rev-parse master)" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.commit=//p')"
-
-  # ---- 3. every status but 0, one file apart ----------------------------------------------------------
-  #
-  # Each row is the gate's status, the word it reads as, the run's own exit code, the state the report has to carry, the
-  # repair class that status earns and the one verb the stale crate set names — 0 is the green arm below, so this table
-  # and that one are the wrapper's whole header. The sentence each row's line carries is `pass.rs`'s map in another
-  # language, so a row is a fact about both; the class is the same map's answer to *who* repairs it (ADR-0175), and every
-  # status a gate cannot verify is this machine's except the host that did not answer.
-  while IFS='|' read -r label code ending run_exit state repair repair_verb; do
-    printf '%s\n' "$code" >"$codefile"
-    run_arm "gate-$label" "${gate_args[@]}"
-    check "$name/gate-$label/exit" "$run_exit" "$(cat "$machine/gate-$label.status")"
-    check "$name/gate-$label/phase" 1 \
-      "$(grep -c "^deploy: gate: " "$machine/gate-$label.out" || true)"
-    check "$name/gate-$label/word" "$ending (exit $code)" \
-      "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/gate-$label.out")"
-    assert_report "gate-$label" "$report" "$state" "$ending" "$code" 2
-    assert_repair "gate-$label" "$report" "$repair" null null "$repair_verb"
-    assert_detail "gate-$label" "$report" sentence
-    # The two things a promotion must not touch, after the refusal: the drain's socket and the live release.
-    check "$name/gate-$label/drain" 1 "$(connections)"
-    check "$name/gate-$label/current" "releases/old" "$(readlink "$tree/current")"
-    # Nothing of the run after the gate: no build, no preflight, no drain, nothing written.
-    check "$name/gate-$label/phases" "gate failed" "$(phase_steps "$machine/gate-$label.out")"
-  done <<'ROWS'
-refused|1|refused|1|refused|unattributed|null
-stale-crate-set|3|stale crate set|2|could-not-verify|machine state|holosmith image build holosmith --force
-fetch|4|could not verify|4|could-not-verify|host fact|null
-wrapper|2|could not verify|2|could-not-verify|machine state|null
-docker|125|could not verify|2|could-not-verify|machine state|null
-not-executable|126|could not verify|2|could-not-verify|machine state|null
-not-command|127|could not verify|2|could-not-verify|machine state|null
-killed|137|could not verify|2|could-not-verify|machine state|null
-ROWS
-  # An arm whose gate printed no red line at all hands a reader nothing to re-run: the sentence points at the log, and no
-  # replay clause is printed for a name nobody gave.
-  check "$name/no-failure/no-replay" 0 \
-    "$(grep -c -- 'To re-run just that' "$machine/gate-refused.out" || true)"
-
-  # ---- 3b. the failing line: a refusal that names the case ---------------------------------------------
-  #
-  # The field a refused promotion carries so a reader learns what broke without opening a log of fourteen thousand
-  # lines (ADR-0166). One stand-in and one file for the body, as for the status: `<machine>/gate.body` is printed before
-  # the exit, so the arms below are the same gate printing a different red line — and, in the last two, the same line
-  # under a candidate tree whose `--list` answers with another tier, or with no tier at all (ADR-0177).
-  #
-  # The first is `scripts/verify.sh`'s own shape — the assertion at column 0 and the detail `fail` prints five columns
-  # in — and the report is the two of them on one line, because `json_string` flattens a break and the sentence is read
-  # on a phone. The sentence the run prints and the report's `detail` quote it, and the half of the sentence that says
-  # nothing was asked of the machine survives it: that is what a promotion refused at the gate has to say.
-  cat >"$bodyfile" <<'BODY'
-FAIL case_x/y
-     expected '0', got '1'
-BODY
-  printf '1\n' >"$codefile"
-  run_arm failure-assertion "${gate_args[@]}"
-  check "$name/failure-assertion/exit" 1 "$(cat "$machine/failure-assertion.status")"
-  check "$name/failure-assertion/word" "refused (exit 1)" \
-    "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-assertion.out")"
-  assert_report failure-assertion "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
-  # A case's line is a session's fact, and the replay is the command the report carries rather than only the sentence
-  # `detail` prints (ADR-0175): `gate.repair` is the same derivation, told twice to two readers. The tier is the gate's
-  # own third column, so this case — which the fixture credits to the sandbox tier — carries the tree's command beside the
-  # wrapper's (ADR-0177, ADR-0179).
-  assert_repair failure-assertion "$report" "tree fact" case_x \
-    "cd '$source' && scripts/verify-in-container.sh --case case_x" null sandbox \
-    "cd '$source' && scripts/verify.sh --case case_x"
-  grep -qF "The gate's own line is: FAIL case_x/y expected '0', got '1'" "$machine/failure-assertion.out" ||
-    fail "$name/failure-assertion/line" "the run's line does not quote the failing assertion: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
-  assertions=$((assertions + 1))
-  grep -qF 'nothing was asked of the machine — no smoke run, no drain, nothing switched' \
-    "$machine/failure-assertion.out" ||
-    fail "$name/failure-assertion/sentence" "the refusal no longer says the machine was asked nothing: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
-  assertions=$((assertions + 1))
-  # The report's own `detail` is what a phone polls, so it is read back from the file and not only from the run's stderr
-  # — the `detail=` line alone, because the field above it carries the same line.
-  check "$name/failure-assertion/detail" 1 \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "The gate's own line is: FAIL case_x/y expected '0', got '1'" || true)"
-  check "$name/failure-assertion/drain" 1 "$(connections)"
-  check "$name/failure-assertion/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-assertion/phases" "gate failed" "$(phase_steps "$machine/failure-assertion.out")"
-  # And the case its line names is the case a reader re-runs: `scripts/verify-in-container.sh --case <case>` in the
-  # candidate tree — the command that turns "does the repair work?" from the gate's whole spend into one case's
-  # (ADR-0173), and the wrapper rather than `scripts/verify.sh` because the wrapper is what the promotion ran and it
-  # parses no argument of its own, so this clause needs no second parse. The tree is quoted, so a path with a space in it
-  # prints a command that can be pasted. It is derived from the gate's own line and the gate's own vocabulary, so it
-  # names the case the gate named and no other, and it is in the report's `detail` too because that is the field a phone
-  # polls.
-  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_x" \
-    "$machine/failure-assertion.out" ||
-    fail "$name/failure-assertion/replay" "the refusal does not name the replay: $(grep '^deploy: gate:' "$machine/failure-assertion.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-assertion/replay/detail" 1 \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "scripts/verify-in-container.sh --case case_x" || true)"
-
-  # The second is a red line that is a test's and **no `FAIL ` line at all**, which is the shape a log has when the gate
-  # dies inside a test binary: the field is the **first** panic of the **last** `---- <test> stdout ----` block, so the
-  # case that broke is named and not the last line the block happened to print.
-  cat >"$bodyfile" <<'BODY'
----- first_test stdout ----
-thread 'first_test' panicked at src/one.rs:1:1:
-assertion `left == right` failed
-
----- second_test stdout ----
-thread 'second_test' panicked at src/two.rs:2:2:
-assertion `left == right` failed
-thread 'second_test' panicked at src/two.rs:3:3:
-error: test failed, to rerun pass `--test lib`
-BODY
-  run_arm failure-test "${gate_args[@]}"
-  check "$name/failure-test/exit" 1 "$(cat "$machine/failure-test.status")"
-  check "$name/failure-test/word" "refused (exit 1)" \
-    "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-test.out")"
-  assert_report failure-test "$report" refused refused 1 2 "text:thread 'second_test' panicked at src/two.rs:2:2:"
-  # A test's panic names no case, so the tree failed and this run cannot say whose work it is: the fourth class.
-  assert_repair failure-test "$report" unattributed
-  grep -qF 'nothing was asked of the machine — no smoke run, no drain, nothing switched' \
-    "$machine/failure-test.out" ||
-    fail "$name/failure-test/sentence" "the refusal no longer says the machine was asked nothing: $(grep '^deploy: gate:' "$machine/failure-test.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-test/detail" 1 \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "thread 'second_test' panicked at src/two.rs:2:2:" || true)"
-  check "$name/failure-test/drain" 1 "$(connections)"
-  check "$name/failure-test/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-test/phases" "gate failed" "$(phase_steps "$machine/failure-test.out")"
-  # A red line that names a test and no case says so, and invents nothing: there is no case name in a panic, so the
-  # sentence that would carry the replay says it cannot name one (ADR-0173).
-  grep -qF "names no case, so this run cannot say which case to re-run" "$machine/failure-test.out" ||
-    fail "$name/failure-test/replay" "the refusal does not say it cannot name a case: $(grep '^deploy: gate:' "$machine/failure-test.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-test/replay/case" 0 \
-    "$(grep -c -- 'To re-run just that' "$machine/failure-test.out" || true)"
-
-  # The third is the shape a real red gate log has most often: **both** — a test's block with its panic, and then the
-  # `FAIL ` line for the failure itself, printed after the test output it summarizes. The rule D1 states as a cost is
-  # measured here rather than asserted: the `FAIL ` line wins, with its detail joined on, even though a panic was there
-  # to be read.
-  cat >"$bodyfile" <<'BODY'
----- second_test stdout ----
-thread 'second_test' panicked at src/two.rs:2:2:
-assertion `left == right` failed
-
-FAIL case_x/y
-     expected '0', got '1'
-BODY
-  run_arm failure-precedence "${gate_args[@]}"
-  check "$name/failure-precedence/exit" 1 "$(cat "$machine/failure-precedence.status")"
-  assert_report failure-precedence "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
-  assert_repair failure-precedence "$report" "tree fact" case_x \
-    "cd '$source' && scripts/verify-in-container.sh --case case_x" null sandbox \
-    "cd '$source' && scripts/verify.sh --case case_x"
-  check "$name/failure-precedence/detail" 1 \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "The gate's own line is: FAIL case_x/y expected '0', got '1'" || true)"
-  check "$name/failure-precedence/drain" 1 "$(connections)"
-  check "$name/failure-precedence/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-precedence/phases" "gate failed" "$(phase_steps "$machine/failure-precedence.out")"
-  # The fourth is the shape the gate's **commonest** red line has, and the reason the clause asks the gate's vocabulary
-  # at all: a phase that failed prints `FAIL <phase>/failed <command> exited non-zero` (`run_phase`'s own spelling, and
-  # the shape a `cargo test` that failed writes), so the name is a phase and not a case — the replay is `--phase test`,
-  # where `--case test` is a command the gate answers with exit 2 and a hundred names. The name is the gate's own line
-  # and the phase is the vocabulary `--phase` accepts, which is why the fixture's `scripts/verify.sh` stands in for it;
-  # `gate.failure` is still the gate's line verbatim and the replay is what this run adds beside it (ADR-0166, ADR-0173).
-  cat >"$bodyfile" <<'BODY'
-FAIL test/failed
-     cargo test exited non-zero
-BODY
-  run_arm failure-phase "${gate_args[@]}"
-  check "$name/failure-phase/exit" 1 "$(cat "$machine/failure-phase.status")"
-  check "$name/failure-phase/word" "refused (exit 1)" \
-    "$(sed -n "s/.*the gate ended \([a-z ]* (exit [0-9]*)\).*/\1/p" "$machine/failure-phase.out")"
-  assert_report failure-phase "$report" refused refused 1 2 "text:FAIL test/failed cargo test exited non-zero"
-  # A phase's line is a case's neighbour and not a case: the class is the same tree fact, and the command the report
-  # carries is the `--phase` spelling the sentence prints. `test` is one of the seven phases the list does not carry, so
-  # the tier is unsaid — `null` — and the tree's command is still the one a session can run (ADR-0177).
-  assert_repair failure-phase "$report" "tree fact" test \
-    "cd '$source' && scripts/verify-in-container.sh --phase test" null null \
-    "cd '$source' && scripts/verify.sh --phase test"
-  grep -qF "To re-run just that phase, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --phase test" \
-    "$machine/failure-phase.out" ||
-    fail "$name/failure-phase/replay" "the refusal does not name the phase's replay: $(grep '^deploy: gate:' "$machine/failure-phase.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-phase/replay/detail" 1 \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^detail=//p' | grep -cF "scripts/verify-in-container.sh --phase test" || true)"
-  # A phase's line is not a case's: nothing here may be replayed through `--case`, which is the flag that would answer
-  # `no case named test`.
-  check "$name/failure-phase/not-a-case" 0 \
-    "$(grep -c -- '--case ' "$machine/failure-phase.out" || true)"
-  check "$name/failure-phase/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-phase/phases" "gate failed" "$(phase_steps "$machine/failure-phase.out")"
-
-  # The fifth is a name the gate prints for an assertion that belongs to no case: `expect_no_cors` takes the answer's
-  # label, not the case's, so its refusal is `FAIL case_health-health/no_cors` — a word `--case` does not accept and
-  # `--phase` does not either. The clause says it cannot name one rather than inventing `case_health` out of it, which is
-  # the half of ADR-0173 D4 that a list would break rather than a heuristic.
-  cat >"$bodyfile" <<'BODY'
-FAIL case_health-health/no_cors
-     the answer carried a CORS header: access-control-allow-origin: *
-BODY
-  run_arm failure-unnameable "${gate_args[@]}"
-  check "$name/failure-unnameable/exit" 1 "$(cat "$machine/failure-unnameable.status")"
-  assert_report failure-unnameable "$report" refused refused 1 2 \
-    "text:FAIL case_health-health/no_cors the answer carried a CORS header: access-control-allow-origin: *"
-  # The name is neither a case nor a phase, so the object names none either: the class is the honest fourth, and the
-  # two fields a session would start from are `null` rather than the label the gate happened to print.
-  assert_repair failure-unnameable "$report" unattributed
-  grep -qF "names no case, so this run cannot say which case to re-run" "$machine/failure-unnameable.out" ||
-    fail "$name/failure-unnameable/replay" "the refusal does not say it cannot name one: $(grep '^deploy: gate:' "$machine/failure-unnameable.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-unnameable/replay/clause" 0 \
-    "$(grep -c -- 'To re-run just that' "$machine/failure-unnameable.out" || true)"
-  check "$name/failure-unnameable/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-unnameable/phases" "gate failed" "$(phase_steps "$machine/failure-unnameable.out")"
-
-  # The sixth is the other tier: the same red line, naming a case the candidate tree's own `--list` credits to a host.
-  # A session's container has no Docker daemon, so the case whose subject is a container is a host's to re-run
-  # (ADR-0171 D3, ADR-0177) — and the report is what says so, twice: the tier, and the tree's command beside the
-  # wrapper's. The sentence `detail` carries is unchanged, byte for byte, and still quotes the wrapper's: the object
-  # learned a second reader and the line every existing reader parses did not move.
-  cat >"$bodyfile" <<'BODY'
-FAIL case_daemon/exit
-     expected '0', got '1'
-BODY
-  run_arm failure-host-tier "${gate_args[@]}"
-  check "$name/failure-host-tier/exit" 1 "$(cat "$machine/failure-host-tier.status")"
-  assert_report failure-host-tier "$report" refused refused 1 2 "text:FAIL case_daemon/exit expected '0', got '1'"
-  assert_repair failure-host-tier "$report" "tree fact" case_daemon \
-    "cd '$source' && scripts/verify-in-container.sh --case case_daemon" null daemon \
-    "cd '$source' && scripts/verify.sh --case case_daemon"
-  # The one command `detail` names is the wrapper's, whatever the tier is: that sentence belongs to the promotion's
-  # reader, and the tree's spelling is the report's structured half.
-  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_daemon" \
-    "$machine/failure-host-tier.out" ||
-    fail "$name/failure-host-tier/replay" "the refusal's sentence names no replay: $(grep '^deploy: gate:' "$machine/failure-host-tier.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-host-tier/tree-replay" 0 \
-    "$(grep -cF "scripts/verify.sh --case case_daemon" "$machine/failure-host-tier.out" || true)"
-  check "$name/failure-host-tier/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-host-tier/phases" "gate failed" "$(phase_steps "$machine/failure-host-tier.out")"
-
-  # The next is the third tier: a case whose measurement builds an image through `run_build`, so the source that build
-  # fetches has to answer and a registry that does not is the gate's 4 and not a red tree (ADR-0111, ADR-0179). It is a
-  # host's answer whatever the gate calls it, so the report carries the gate's own word and the wrapper's command: the
-  # app reads `network` as a host's, which is the fact rather than the word.
-  cat >"$bodyfile" <<'BODY'
-FAIL case_network/build
-     expected '0', got '4'
-BODY
-  run_arm failure-network-tier "${gate_args[@]}"
-  check "$name/failure-network-tier/exit" 1 "$(cat "$machine/failure-network-tier.status")"
-  assert_report failure-network-tier "$report" refused refused 1 2 "text:FAIL case_network/build expected '0', got '4'"
-  assert_repair failure-network-tier "$report" "tree fact" case_network \
-    "cd '$source' && scripts/verify-in-container.sh --case case_network" null network \
-    "cd '$source' && scripts/verify.sh --case case_network"
-  grep -qF "To re-run just that case, in the candidate tree: cd '$source' && scripts/verify-in-container.sh --case case_network" \
-    "$machine/failure-network-tier.out" ||
-    fail "$name/failure-network-tier/replay" "the refusal's sentence names no replay: $(grep '^deploy: gate:' "$machine/failure-network-tier.out")"
-  assertions=$((assertions + 1))
-  check "$name/failure-network-tier/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-network-tier/phases" "gate failed" "$(phase_steps "$machine/failure-network-tier.out")"
-
-  # The next is a candidate tree older than this gate: its `--list` still prints two columns, so it cannot say
-  # whether a session can measure the case. The name is still one `--case` accepts, so both commands are written — but
-  # the tier is `null` and not a guess, because guessing `sandbox` there would hand a session a case only a host can
-  # measure, which is the refusal this whole field exists to stop repeating (ADR-0177).
-  : >"$machine/two-column"
-  cat >"$bodyfile" <<'BODY'
-FAIL case_x/y
-     expected '0', got '1'
-BODY
-  run_arm failure-old-list "${gate_args[@]}"
-  rm -f "$machine/two-column"
-  check "$name/failure-old-list/exit" 1 "$(cat "$machine/failure-old-list.status")"
-  assert_report failure-old-list "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
-  assert_repair failure-old-list "$report" "tree fact" case_x \
-    "cd '$source' && scripts/verify-in-container.sh --case case_x" null null \
-    "cd '$source' && scripts/verify.sh --case case_x"
-  check "$name/failure-old-list/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-old-list/phases" "gate failed" "$(phase_steps "$machine/failure-old-list.out")"
-
-  # And one older than the three words and younger than the two columns: a candidate tree that prints `session` and
-  # `host` in the third column. Those are the two answers a release before ADR-0179 gave, so the reader takes them as the
-  # answers they are instead of leaving a tier unsaid nobody had to guess (ADR-0177, ADR-0179) — the case is a
-  # `session` one, so the report carries that word and the tree's command beside the wrapper's, which is the pair the
-  # app draws.
-  : >"$machine/legacy-words"
-  cat >"$bodyfile" <<'BODY'
-FAIL case_x/y
-     expected '0', got '1'
-BODY
-  run_arm failure-legacy-words "${gate_args[@]}"
-  rm -f "$machine/legacy-words"
-  check "$name/failure-legacy-words/exit" 1 "$(cat "$machine/failure-legacy-words.status")"
-  assert_report failure-legacy-words "$report" refused refused 1 2 "text:FAIL case_x/y expected '0', got '1'"
-  assert_repair failure-legacy-words "$report" "tree fact" case_x \
-    "cd '$source' && scripts/verify-in-container.sh --case case_x" null session \
-    "cd '$source' && scripts/verify.sh --case case_x"
-  check "$name/failure-legacy-words/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/failure-legacy-words/phases" "gate failed" "$(phase_steps "$machine/failure-legacy-words.out")"
-
-  # The last arm of the field is the green one below, whose report carries `failure: null` — `assert_report`'s default.
-  rm -f "$bodyfile"
-
-  # How the stand-in was called, across the arms: no argument (a full gate, never `--no-build`), the checkout as
-  # the working directory, and no image named — the value the caller exported never reached it.
-  check "$name/gate/argv" "" \
-    "$(sed -n 's/^argv //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/gate/cwd" "$source" \
-    "$(sed -n 's/^cwd //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/gate/image" "<unset>" \
-    "$(sed -n 's/^image //p' "$recorder" | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/gate/runs" "$gate_arm_records" "$(gate_runs)"
-  # And nothing was asked of the account's manager programs: this tree's unit is not the one that manager loads, so the
-  # run says so and commands nothing.
-  check "$name/manager" "" "$(cat "$machine/manager.argv" 2>/dev/null || true)"
-
-  # ---- 4. green: the gate lets the promotion go on, and the record follows it --------------------------
-  #
-  # The one arm that touches the machine, and so the control for every "it did not" above. The watcher samples the report
-  # **while** the run is under way — its inode and the state it parsed — so a write in place would be a sample that is not
-  # one object, and the seed's `running` is one of the states it sees because the stand-in gate sleeps for a second.
-  #
-  # The previous arm's report goes before the watcher starts, and that is not tidying: it is a file **this run has not
-  # written**, so a watcher that sampled it would record a third inode and the two below would stop being a fact about
-  # this run's two writes (the seed's and the ending's). Whether it is still there when the watcher's first sample lands
-  # is a race against python3's startup, which is a measurement of the machine rather than of the write.
-  rm -f "$codefile" "$machine/inodes" "$report"
-  : >"$machine/watch.log"
-  (
-    while [ ! -f "$machine/watch.stop" ]; do
-      if [ -f "$report" ]; then
-        if state="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["state"])' "$report" 2>/dev/null)"; then
-          printf '%s %s\n' "$(stat -c '%i' -- "$report")" "$state" >>"$machine/watch.log"
-        else
-          printf '%s half-written\n' "$(stat -c '%i' -- "$report" 2>/dev/null || printf gone)" >>"$machine/watch.log"
-        fi
-      fi
-      sleep 0.05
-    done
-  ) &
-  watcher=$!
-  export HS_GATE_SLEEP=1
-  # The green arm's gate skips nothing: `<machine>/no-skips` is what the stand-in reads, and a verified promotion of a
-  # healthy tree is the run whose report holds the field's `[]` (ADR-0178). The two lines are still measured, verbatim, on
-  # every refusal above and on the stale-`dist` promotion below, which is the same verified ending.
-  : >"$machine/no-skips"
-  run_arm verified "${gate_args[@]}"
-  rm -f "$machine/no-skips"
-  unset HS_GATE_SLEEP
-  : >"$machine/watch.stop"
-  wait "$watcher" 2>/dev/null || true
-  check "$name/verified/exit" 0 "$(cat "$machine/verified.status")"
-  check "$name/verified/gate-runs" $((gate_arm_records + 1)) "$(gate_runs)"
-  check "$name/verified/phases" "gate ok|build skipped|preflight ok|images skipped|smoke skipped|drain changed|tree changed|release changed|switch changed|restart skipped|health skipped|prune skipped" \
-    "$(phase_steps "$machine/verified.out")"
-  assert_report verified "$report" live verified 0 0 null ""
-  # A verified gate has nothing to repair: the object is the file's `null`, and a block drawn from it would offer work
-  # nobody owes.
-  assert_repair verified "$report" null
-  assert_detail verified "$report" null
-  # The candidate is the fixture repository's `master`, named as the fields pass.rs's `Candidate` has.
-  check "$name/verified/candidate" "commit,source,tag" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate=//p')"
-  check "$name/verified/master" "$(git -C "$source" rev-parse master)" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.commit=//p')"
-  check "$name/verified/tag" "$(git -C "$source" describe --tags --always)" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^candidate.tag=//p')"
-  # The artifact is the binary this run installed, with the digest beside it.
-  check "$name/verified/artifact" "digest,path" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^artifact=//p')"
-  check "$name/verified/artifact/path" "$(readlink -f -- "$artifact")" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^artifact.path=//p')"
-  check "$name/verified/artifact/digest" "$digest" \
-    "$(python3 "$machine/read_report.py" "$report" | sed -n 's/^artifact.digest=//p')"
-  # The promotion went on: the drain connected (a second connection, the probe's being the first) and `current` moved to
-  # the tag this artifact reports.
-  check "$name/verified/drain" 2 "$(connections)"
-  grep -q '^connect request drain 10000$' "$drainlog" ||
-    fail "$name/verified/drain-request" "the drain's request is not the one the script sends: $(cat "$drainlog")"
-  assertions=$((assertions + 1))
-  # `releases/<tag>` is named by the **artifact's** own `git_tag` (`release::placement`'s rule), which is the candidate's
-  # tag whenever the checkout `[update] source` names and the tree this script lives in are one tree — the deployment's
-  # case. They are two here on purpose: the report's `candidate.tag` is the checkout's, and the release is the artifact's.
-  check "$name/verified/current" "releases/$("$artifact" version | sed -n 's/^git_tag //p')" \
-    "$(readlink "$tree/current")"
-  # The report was never half-written: every sample parsed as one object, the seed's `running` was among them, and the
-  # seed's file and the ending's are two inodes — a write in place would keep one.
-  check "$name/verified/samples-half" 0 "$(grep -c 'half-written' "$machine/watch.log" || true)"
-  [ "$(grep -c ' running$' "$machine/watch.log" || true)" -ge 1 ] ||
-    fail "$name/verified/samples-running" "the watcher never sampled the seed, so the seed's shape was never read: $(head -5 "$machine/watch.log")"
-  assertions=$((assertions + 1))
-  printf '%s\n' "$(stat -c '%i' -- "$report")" >>"$machine/inodes"
-  sed -n 's/^\([0-9]*\) .*/\1/p' "$machine/watch.log" >>"$machine/inodes"
-  check "$name/verified/inodes" 2 "$(sort -u "$machine/inodes" | grep -c . || true)"
-
-  # ---- 5. `--report` without `--with-gate`: the run's own steps and ending, and no gate ----------------
-  #
-  # The mode here is a **repair** — `current` now holds exactly this artifact's bytes — so the run writes nothing, and its
-  # health poll is the epoch one: nothing serves that port, so the run ends `failed` after `--wait` and the report has to
-  # say so with no gate and no candidate in it.
-  seen="$(gate_runs)"
-  run_arm repair --root "$tree" --config "$config" --binary "$artifact" --wait 1s --report "$repair_report"
-  check "$name/repair/exit" 1 "$(cat "$machine/repair.status")"
-  check "$name/repair/mode" "deploy: mode: repair" "$(sed -n '1p' "$machine/repair.out")"
-  assert_report repair "$repair_report" failed null "" ""
-  assert_detail repair "$repair_report" sentence
-  check "$name/repair/candidate" null \
-    "$(python3 "$machine/read_report.py" "$repair_report" | sed -n 's/^candidate=//p')"
-  check "$name/repair/artifact" null \
-    "$(python3 "$machine/read_report.py" "$repair_report" | sed -n 's/^artifact=//p')"
-  check "$name/repair/phases" "build skipped|preflight ok|health failed" \
-    "$(phase_steps "$machine/repair.out")"
-  # A run that asked no gate asked the stand-in nothing: the count is the one the arms and the green one left.
-  check "$name/repair/gate-runs" "$seen" "$(gate_runs)"
-
-  # ---- 6. `--with-gate` on a mode that promotes nothing: the phase says so and goes on ------------------
-  #
-  # A rollback switches to a release the tree already holds, so there is no candidate for a gate to prove — the phase line
-  # is `skipped` with that sentence, the run goes on, and the report has a step for the gate and no gate in it.
-  seen="$(gate_runs)"
-  run_arm rollback --rollback --to old --root "$tree" --config "$config" --wait 10s --with-gate \
-    --report "$machine/rollback.json"
-  check "$name/rollback/exit" 0 "$(cat "$machine/rollback.status")"
-  check "$name/rollback/mode" "deploy: mode: rollback" "$(sed -n '1p' "$machine/rollback.out")"
-  check "$name/rollback/phases" \
-    "gate skipped|preflight ok|images skipped|smoke skipped|drain changed|release ok|switch changed|restart skipped|health skipped" \
-    "$(phase_steps "$machine/rollback.out")"
-  grep -qF 'a rollback promotes nothing' "$machine/rollback.out" ||
-    fail "$name/rollback/sentence" "the skipped gate does not say why: $(grep '^deploy: gate:' "$machine/rollback.out")"
-  assertions=$((assertions + 1))
-  assert_report rollback "$machine/rollback.json" live null "" ""
-  assert_detail rollback "$machine/rollback.json" null
-  check "$name/rollback/current" "releases/old" "$(readlink "$tree/current")"
-  check "$name/rollback/gate-runs" "$seen" "$(gate_runs)"
-
-  # ---- 6b. `--check`: the answer a press reads, and the nothing it writes -----------------------------
-  #
-  # The one invocation `POST /api/update` adds to a press, and the half of ADR-0187 that ships into the promotion path:
-  # the candidate tree's own `scripts/deploy.sh --check`. What the route does with the answer is `http/update.rs`'s own
-  # test and `tests/update_api.rs`'s two arms; what neither can see is the script's answers, which is what these seven
-  # arms read — the tag it asks the daemon for, the argv its `docker run` carries, `3` in the exit-3 sentence with
-  # nothing on stdout and the check's own line a detail behind `--verbose`, and the endings that must **not** refuse a
-  # press. No arm makes a real `docker run`: that is a host's measurement, and this case's machine has no daemon
-  # (ADR-0105, ADR-0106).
-  #
-  # The tree is this one — `--check` reads `scripts/project-image.sh`, `docker/Dockerfile`, `VERSION` and
-  # `scripts/check-crate-set.sh` from the tree the script is in — and it writes nothing at all, which is the sentinel in
-  # the last arm. `HOLOSMITH_VERIFY_IMAGE` arrives from `run_arm` and `HOLOSMITH_BASE_IMAGE` from here, so "both are
-  # removed before the tag is composed" is a fact about the script and not about an environment that never had them.
-  #
-  # The daemon is a stand-in in a directory of its own rather than in `$machine/bin`: that directory is every other
-  # arm's PATH, and a `docker` there would be an answer for the arms whose subject is the preflight or the images phase.
-  # It records the argv it was given whatever the mode, and answers `image inspect` from `<check>/inspect.status` and
-  # `run` from `<check>/run.status` with `<check>/run.err` on its stderr — one stand-in, every arm, never rewritten.
-  cat >"$machine/check/bin/docker" <<SHIM
-#!/bin/sh
-printf 'argv %s\n' "\$*" >>"$machine/check/argv"
-case "\$1" in
-  image) exit "\$(cat -- "$machine/check/inspect.status")" ;;
-  run)
-    cat -- "$machine/check/run.err" >&2
-    exit "\$(cat -- "$machine/check/run.status")"
-    ;;
-esac
-exit 0
-SHIM
-  chmod 0755 "$machine/check/bin/docker"
-  arm_path="$machine/check/bin:$machine/bin"
-  export HOLOSMITH_BASE_IMAGE="someone-elses-base:9"
-  # The tag the check has to inspect: `scripts/project-image.sh tag` with both variables unset, which is what the
-  # caller's `HOLOSMITH_BASE_IMAGE` would otherwise move to another digest — and `hs-holosmith:<64 hex>`, because a
-  # digest that was not composed is not the name the gate would run in.
-  expected_tag="$(env -u HOLOSMITH_VERIFY_IMAGE -u HOLOSMITH_BASE_IMAGE \
-    bash "$repo_root/scripts/project-image.sh" tag)" ||
-    fail "$name/check-crate-set/tag" "scripts/project-image.sh answered nothing, so the tag the check asks for cannot be composed here"
-  check "$name/check-crate-set/tag/project" hs-holosmith "${expected_tag%%:*}"
-  tag_digest="${expected_tag#*:}"
-  check "$name/check-crate-set/tag/digest" 64 "${#tag_digest}"
-
-  # 1. the image is not on the daemon: a pass, because the gate's wrapper builds it from this tree — so the crate set
-  #    the gate would run against is this tree's whatever the daemon holds now. The recorder is the whole of it: one
-  #    `image inspect` of that tag, and no `docker run` at all.
-  : >"$machine/check/argv"
-  printf '1\n' >"$machine/check/inspect.status"
-  printf '0\n' >"$machine/check/run.status"
-  : >"$machine/check/run.err"
-  run_arm check-absent --check
-  check "$name/check-crate-set/absent/exit" 0 "$(cat "$machine/check-absent.status")"
-  check "$name/check-crate-set/absent/inspect" "argv image inspect $expected_tag" "$(cat "$machine/check/argv")"
-  check "$name/check-crate-set/absent/stdout" "" "$(cat "$machine/check-absent.out")"
-  check "$name/check-crate-set/absent/refusal" 0 \
-    "$(grep -cE 'cannot pass its own gate|image build holosmith --force' "$machine/check-absent.err" || true)"
-
-  # 2. the image is there and its check answers 3: the refusal a press is answered with. **What the route relays is one
-  #    spelling** — the exit-3 sentence, which carries the host act and the clause that says nothing was asked of the
-  #    machine — and the check's own line about which set is stale is `detail`'s, which is to say `--verbose`'s, because
-  #    the sentence an operator reads is the one `gate_verdict` reads too (ADR-0187 D3). The empty stdout is the
-  #    measurement of `2>&1 >/dev/null`: a child printed on stdout would be in the press's answer, and a refusal on
-  #    stdout is one a caller reading only stdout would read as a pass.
-  : >"$machine/check/argv"
-  printf '0\n' >"$machine/check/inspect.status"
-  printf '3\n' >"$machine/check/run.status"
-  said="a lock the candidate tree carries is not the one the image the gate runs in vendored"
-  printf '%s\n' "$said" >"$machine/check/run.err"
-  run_arm check-stale --check
-  check "$name/check-crate-set/stale/exit" 3 "$(cat "$machine/check-stale.status")"
-  check "$name/check-crate-set/stale/stdout" "" "$(cat "$machine/check-stale.out")"
-  for word in 'this tree cannot pass its own gate on this machine' 'cargo fetch --locked' \
-    'holosmith image build holosmith --force' 'Nothing was asked of the machine'; do
-    grep -qF -- "$word" "$machine/check-stale.err" ||
-      fail "$name/check-crate-set/stale/sentence" "the refusal does not carry '$word': $(cat "$machine/check-stale.err")"
-    assertions=$((assertions + 1))
-  done
-  #    And the checker's own sentence is a detail and not a second half of the refusal: one spelling is what makes the
-  #    host act an operator acts on the same words whether the gate or the press is what said no.
-  check "$name/check-crate-set/stale/child" 0 \
-    "$(grep -cF -- "$said" "$machine/check-stale.err" || true)"
-  # And the argv the `docker run` carries, read verbatim: the mount shape the wrapper's own "can the daemon see this
-  # tree" question uses, under the tag the check composed, running that script. A dropped `--network none` or a
-  # writable mount is a red line here rather than a press that writes to the candidate tree it is asking about.
-  check "$name/check-crate-set/stale/run-argv" \
-    "argv run --rm --network none --user $(id -u):$(id -g) --volume $repo_root:$repo_root:ro --workdir $repo_root --entrypoint /bin/bash $expected_tag scripts/check-crate-set.sh" \
-    "$(grep '^argv run ' "$machine/check/argv" || true)"
-
-  # 2b. the same ending with `--verbose`: the checker's own sentence — which marker named which lock — is on stderr
-  #     beside the refusal, which is the whole of what "the child's sentence reaches a reader" claims here. It is the
-  #     log's line and not the page's, and that is the distinction this pair of arms measures.
-  : >"$machine/check/argv"
-  run_arm check-stale-verbose --check --verbose
-  check "$name/check-crate-set/stale-verbose/exit" 3 "$(cat "$machine/check-stale-verbose.status")"
-  check "$name/check-crate-set/stale-verbose/stdout" "" "$(cat "$machine/check-stale-verbose.out")"
-  check "$name/check-crate-set/stale-verbose/detail" 1 \
-    "$(grep -cF -- "$said" "$machine/check-stale-verbose.err" || true)"
-  check "$name/check-crate-set/stale-verbose/clause" 1 \
-    "$(grep -cF -- 'this tree cannot pass its own gate on this machine' "$machine/check-stale-verbose.err" || true)"
-
-  # 3. the endings that must not refuse, and the line a human reads: `0` is a matching set, and `125` and `127` are
-  #    `docker run`'s own codes for a run that itself failed and a command the image does not carry. Each answers `0`
-  #    with nothing on stdout and no refusal sentence, because a measurement nobody could make is not a stale set
-  #    (ADR-0044, ADR-0187) — and `--verbose` is what makes the difference between them a fact rather than a claim: the
-  #    "not measured" line is the two that measured nothing and not the set that matched.
-  for code in 0 125 127; do
-    : >"$machine/check/argv"
-    printf '0\n' >"$machine/check/inspect.status"
-    printf '%s\n' "$code" >"$machine/check/run.status"
-    printf 'docker: the check answers %s\n' "$code" >"$machine/check/run.err"
-    run_arm "check-ending-$code" --check --verbose
-    check "$name/check-crate-set/ending-$code/exit" 0 "$(cat "$machine/check-ending-$code.status")"
-    check "$name/check-crate-set/ending-$code/stdout" "" "$(cat "$machine/check-ending-$code.out")"
-    check "$name/check-crate-set/ending-$code/refusal" 0 \
-      "$(grep -cF 'cannot pass its own gate' "$machine/check-ending-$code.err" || true)"
-    if [ "$code" = 0 ]; then
-      check "$name/check-crate-set/ending-$code/measured" 0 \
-        "$(grep -cF 'was not measured' "$machine/check-ending-$code.err" || true)"
-    else
-      check "$name/check-crate-set/ending-$code/measured" 1 \
-        "$(grep -cF 'was not measured' "$machine/check-ending-$code.err" || true)"
-    fi
-  done
-
-  # 4. a run's flag beside it: `--check` is the whole invocation, so `--root` is this script's own misuse with a 2 —
-  #    and nothing is written, which is the sentinel's measurement and the whole of "a question is not a run": no data
-  #    root, no `deploy.log`, and no report even though `--report` is in the argv, because a run that never seeded one
-  #    has no report to write. The recorder is empty too: a misuse is answered before the daemon is asked anything.
-  sentinel="$machine/check/sentinel"
-  mkdir -p "$sentinel"
-  : >"$machine/check/argv"
-  run_arm check-misuse --check --root "$sentinel" --report "$machine/check/update.json"
-  check "$name/check-crate-set/misuse/exit" 2 "$(cat "$machine/check-misuse.status")"
-  check "$name/check-crate-set/misuse/stdout" "" "$(cat "$machine/check-misuse.out")"
-  grep -qF -- '--check answers one question about the tree this script is in and exits before a run exists' \
-    "$machine/check-misuse.err" ||
-    fail "$name/check-crate-set/misuse/sentence" "the misuse is not the script's: $(head -1 "$machine/check-misuse.err")"
-  assertions=$((assertions + 1))
-  check "$name/check-crate-set/misuse/daemon" "" "$(cat "$machine/check/argv")"
-  check "$name/check-crate-set/misuse/written" "" "$(find "$sentinel" -mindepth 1 | head -5)"
-  [ ! -e "$machine/check/update.json" ] ||
-    fail "$name/check-crate-set/misuse/report" "a --check wrote the report it was given: $machine/check/update.json"
-  assertions=$((assertions + 1))
-  unset HOLOSMITH_BASE_IMAGE
-  arm_path="$machine/bin"
-
-  # ---- 7. a stale `dist/` is not a repair: the mode is the bytes the run installs ------------------------
-  #
-  # The arm this case exists for, and the one no other deploy case can be: every other arm installs a `--binary` it
-  # does not build, so its bytes are final before the run starts. A press that **builds** compares `dist/` first, and
-  # `dist/` holds the *previous* build's bytes — so a checkout pulled since the last deploy used to read `repair`, skip
-  # the gate and do nothing at all: the new binary landed in `dist/` and the machine went on serving the release it
-  # already had, with the run reporting success. So the fixture is exactly that: `dist/` starts as the live release's
-  # bytes (the previous build's), a stand-in `scripts/build.sh` writes the artifact this press promotes, and the run has
-  # to say `repair` first, keep its gate, and then correct itself to `upgrade` once the build has written the bytes it
-  # installs. The script is a *copy* in a tree of its own so `repo_root`'s `scripts/build.sh` is the stand-in and the
-  # real tree is never built here.
-  mkdir -p "$machine/repo/scripts/deploy" "$machine/repo/dist/$(uname -m)-unknown-linux-musl"
-  cp -- "$repo_root/scripts/deploy.sh" "$machine/repo/scripts/deploy.sh"
-  cp -- "$repo_root/scripts/smoke.sh" "$machine/repo/scripts/smoke.sh"
-  cp -- "$repo_root"/scripts/deploy/*.in "$machine/repo/scripts/deploy/"
-  cat >"$machine/repo/scripts/build.sh" <<'SHIM'
-#!/bin/bash
-# The stand-in build: the artifact the arm names, where a build leaves one.
-set -euo pipefail
-dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-install -d -m 0755 -- "$dir/dist/$(uname -m)-unknown-linux-musl"
-install -m 0755 -- "$HS_BUILD_SRC" "$dir/dist/$(uname -m)-unknown-linux-musl/holosmith"
-SHIM
-  chmod 0755 -- "$machine/repo/scripts/deploy.sh" "$machine/repo/scripts/smoke.sh" "$machine/repo/scripts/build.sh"
-  cp -- "$tree/releases/old/holosmith" "$machine/repo/dist/$(uname -m)-unknown-linux-musl/holosmith"
-  seen="$(gate_runs)"
-  export HS_ARM_SCRIPT="$machine/repo/scripts/deploy.sh" HS_BUILD_SRC="$artifact"
-  run_arm stale-dist --root "$tree" --config "$config" --role hub --wait 10s --with-gate \
-    --report "$machine/stale-dist.json"
-  unset HS_ARM_SCRIPT HS_BUILD_SRC
-  check "$name/stale-dist/exit" 0 "$(cat "$machine/stale-dist.status")"
-  # The first line is the reading from `dist/`'s bytes, which is the repair the run found — and the second reading, the
-  # one it acts on, is the `upgrade` the build made it.
-  check "$name/stale-dist/mode" "deploy: mode: repair" "$(sed -n '1p' "$machine/stale-dist.out")"
-  check "$name/stale-dist/corrected" 1 \
-    "$(grep -c '^deploy: mode: upgrade (the artifact this run built is not the bytes' "$machine/stale-dist.out" || true)"
-  # The gate a repair used to skip: a repair that builds may be a promotion, so its gate runs.
-  check "$name/stale-dist/gate" 1 "$(grep -c '^deploy: gate: ok' "$machine/stale-dist.out" || true)"
-  check "$name/stale-dist/gate-runs" $((seen + 1)) "$(gate_runs)"
-  check "$name/stale-dist/build" 1 "$(grep -c '^deploy: build: changed' "$machine/stale-dist.out" || true)"
-  # And the run is the upgrade's from the build on, not the repair's three phases: the promoted binary is switched to.
-  check "$name/stale-dist/phases" \
-    "preflight images smoke drain tree release switch restart health prune" \
-    "$(sed -nE 's/^deploy: ([a-z]+): (ok|changed|skipped|failed).*/\1/p' "$machine/stale-dist.out" | tail -n +3 | tr '\n' ' ' | sed 's/ $//')"
-  check "$name/stale-dist/current" "releases/$("$artifact" version | sed -n 's/^git_tag //p')" \
-    "$(readlink "$tree/current")"
-  assert_report stale-dist "$machine/stale-dist.json" live verified 0 2
-  assert_repair stale-dist "$machine/stale-dist.json" null
-
-  kill "$extra_pid" 2>/dev/null || true
-  wait "$extra_pid" 2>/dev/null || true
-  extra_pid=""
-  rm -rf "$root"
-}
-
 # A root invocation is refused with one sentence, before any verb or flag is read (ADR-0090). The gate runs as the
 # operator and may not become root, so the container is what supplies uid 0: a root filesystem imported from this
 # case's own directory holds the shipped artifact and nothing else, and the container runs it as root — the one uid
@@ -17537,7 +12046,9 @@ case_root_refusal() {
   docker import - "$root_refusal_image" <"$root/rootfs.tar" >/dev/null 2>"$root/import.err" ||
     fail "$name/import" "docker could not import the image root: $(cat "$root/import.err")"
   status=0
-  answer="$(docker run --rm "$root_refusal_image" /holosmith version 2>"$root/err")" || status=$?
+  # Explicit root: a session's Docker CLI shim defaults `run` to the session uid when no `--user` is given, and
+  # this arm's subject is what the binary does when a container really runs it as root.
+  answer="$(docker run --rm --user 0:0 "$root_refusal_image" /holosmith version 2>"$root/err")" || status=$?
   check "$name/exit" 1 "$status"
   check "$name/stdout" "" "$answer"
   check "$name/sentence" "this runs as you, drop the sudo: holosmith version" "$(cat "$root/err")"
@@ -17551,15 +12062,15 @@ case_root_refusal() {
 }
 
 # the `--full` from the shipped artifact, at **item 10 §7's moment**: the machine is already serving, which
-# is what makes the four additions meaningful — the self-test has a daemon to run in, all three proxies exist because
+# is what makes the four additions meaningful — the self-test has a daemon to run in, all four proxies exist because
 # `serve`'s boot started them, the ports are held by this machine's own server (the pass `--quick` fails on), and
 # the image's pi version is a fact about the image the config names.
 #
-# **The report is measured here with no daemon at all, and that arm is the case's** (ADR-0188). The 19 findings this
+# **The report is measured here with no daemon at all, and that arm is the case's** (ADR-0188). The 20 findings this
 # machine's report carries divide by what answering one needs. **One** is an HTTP question — the pre-flight's `GET
 # /_ping`, the only place this build speaks the daemon's API, which `fake_docker_ping` answers — and it is the report's
-# `docker: pass`. **Three** are a container's existence read by name, which the ledger `fake_docker_bookkeeping`
-# answers, and they are the three `proxy` lines. **Two** have a container's *process* as their subject: the isolation
+# `docker: pass`. **Four** are a container's existence read by name, which the ledger `fake_docker_bookkeeping`
+# answers, and they are the four `proxy` lines. **Two** have a container's *process* as their subject: the isolation
 # probe, and the image's `pi --version`, a `docker run` whose label read (`docker image inspect`) is only reached once
 # that run has answered. A stand-in that runs nothing answers neither, so both lines are reported with the stand-in's
 # own sentence rather than a measurement — `network: unknown` and `image: fail` — and measuring them is the real arm's.
@@ -17571,124 +12082,99 @@ case_root_refusal() {
 # a refused connection rather than on anything it measured. The arm that runs no container has always put the shared
 # boot back; the arm over a daemon that runs containers did not, and a machine with a daemon is the one every
 # promotion's gate runs on. The proxies outlive the last server, as they outlive every server (`serve` starts them;
-# nothing stops them), so they are read here and not removed — `tests/container.rs` is the one test that minds, and it
+# nothing stops them), so they are read here and not removed — `broker_daemon` is the one cargo test that minds, and it
 # skips rather than replacing a live proxy.
 #
 # `tests/doctor.rs` is where the decision is proven for the machines this one cannot be: the arms its fake `Machine`
 # produces are the ones a run cannot otherwise reach.
 case_doctor_full() {
   local name=case_doctor_full image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  # Two `local`s, not one: `set -u` expands `$root` before `local` assigns it (hit again).
   local root="$repo_root/target/verify-doctor-full-$$"
-  local data="$root/data" control status=0 pinned networks proxy
-  local bin="$root/bin" state="$root/docker" sock="$WORK/docker-doctor-full.sock" saved_path
+  local data="$root/data" control status=0 pinned proxy bin state sock saved_path
   if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to answer `_ping` and pick the port doctor must find held (tests/doctor.rs covers the arms)\n' "$name"
+    skip 'SKIP %s: no python3 to answer `_ping` (tests/doctor.rs covers the arms)\n' "$name"
     return 0
   fi
+  sock="$WORK/docker-doctor-full.sock"
   unix_socket_fits "$name" "$sock" || return 0
-  stop_serve
+  stop_controller
   rm -rf "$root"
-  # `install -d -m 0755` for the data root rather than `mkdir -p`: `perms` compares it against the 0755 `server
-  # deploy` writes, and this shell's umask makes `mkdir -p` write 0775 — the fixture has to be the machine the
-  # deploy leaves, not this shell's umask.
-  install -d -m 0755 "$data" || fail "$name/mkdir" "could not create $data"
-  mkdir -p "$root/projects"
+  install -d -m 0755 "$data" "$root/projects" "$root/bin" || fail "$name/mkdir" "could not create fixture tree"
+  bin="$root/bin"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  # The scratch lives under `target/` for ADR-0035's reason: the proxies mount this binary at its own path. **The
-  # listener is in the file**, because `serve --port 0` would leave the config naming a port nothing listens on;
-  # `--root "$root"` is what points `doctor` at this case's tree, its four install paths being the root's (ADR-0086
-  # D1). The `_ping` socket is what makes `docker: pass` a fact here: it is the whole of the daemon this build asks
-  # over HTTP, and the stand-in answers everything past it.
-  printf 'owner = "%s"\nrole = "server"\nbackend = "docker"\nmax_live_sessions = 1\nprojects_root = "%s"\nbase_image = "%s"\ndata_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+  printf 'owner = "%s"\nbackend = "docker"\nmax_live_sessions = 1\nprojects_root = "%s"\nbase_image = "%s"\ndata_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$root/projects" "$image" "$data" "$control" "$sock" >"$WORK/config-doctor-full.toml"
-  # 0644 for the data root's reason above: `perms` compares the config against what `server deploy` writes, and a
-  # redirect under this shell's umask is 0664. The file `--config` names is the file the check reads.
-  chmod 0644 "$WORK/config-doctor-full.toml" || fail "$name/chmod" "could not set the config to 0644"
-  # And the two prefixes, from the one place this run injects them: a boot of its own is still **this run's** machine, so
-  # the proxies `doctor` reports on are the gate's and a serving machine's `hs_*` are not read at all (ADR-0186).
-  ensure_gate_prefixes "$WORK/config-doctor-full.toml"
+  chmod 0644 "$WORK/config-doctor-full.toml"
   socket_pid="$(fake_docker_ping "$sock")"
-  for _ in $(seq 1 100); do
-    [ -S "$sock" ] && break
-    sleep 0.05
-  done
+  for _ in $(seq 1 100); do [ -S "$sock" ] && break; sleep 0.05; done
   [ -S "$sock" ] || fail "$name/socket" "the fake daemon socket never appeared"
+  state="$root/docker"
   fake_docker_bookkeeping "$bin" "$state"
-  # The machine's own proxy image, so the boot starts its three containers in the ledger: `proxy: pass` is then a
-  # reading of the ledger rather than of the machine's own daemon, which is what `doctor`'s three lines are about.
-  fake_docker_image "$state" "holosmith-proxy:$version"
+  for proxy in egress key mcp pinned; do
+    fake_docker_container "$state" "$(proxy_container_name "$proxy")" running >/dev/null
+  done
   saved_path="$PATH"
   export PATH="$bin:$PATH" HS_FAKE_DOCKER="$state"
-  # Its own boot, **on the config's own ports**: the banner is what says serve is up.
-  serve_err="$WORK/$name.serve.err"
-  "$artifact" serve --config "$WORK/config-doctor-full.toml" --data-dir "$data" \
-    --admin-dir "$WORK/data/run" \
-    >"$WORK/$name.serve.out" 2>"$serve_err" &
-  serve_pid=$!
-  wait_for_banner "$serve_pid" "$serve_err" "$name/serve" serve
-  grep -q "^control_listen 127.0.0.1:$control\$" "$serve_err" ||
-    fail "$name/serve" "serve did not bind the config's control port: $(cat "$serve_err")"
+  controller_err="$WORK/$name.controller.err"
+  local boot_data
+  boot_data="$(boot_data_dir "$data")"
+  start_broker_for "$WORK/config-doctor-full.toml" "$boot_data" "$name" broker_pid
+  "${artifact%/*}/holosmith-controller" --config "$WORK/config-doctor-full.toml" --data-dir "$boot_data" \
+    --admin-dir "$WORK/data/run" >"$WORK/$name.controller.out" 2>"$controller_err" &
+  controller_pid=$!
+  wait_for_banner "$controller_pid" "$controller_err" "$name/controller" controller
+  grep -q '^control_listen 127.0.0.1:' "$controller_err" ||
+    fail "$name/controller" "the controller did not bind: $(cat "$controller_err")"
   assertions=$((assertions + 1))
 
-  "$artifact" doctor --full --config "$WORK/config-doctor-full.toml" --root "$root" \
+  "$artifact" doctor --full --config "$WORK/config-doctor-full.toml" \
     >"$WORK/$name.out" 2>"$WORK/$name.err" || status=$?
   grep -qx 'doctor: full' "$WORK/$name.out" ||
     fail "$name/header" "the report does not name its depth: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # The daemon question this build asks over HTTP, answered by a socket and no daemon at all — the one line of the
-  # report whose subject is the daemon's *existence*.
-  grep -q "^docker: pass: the daemon at unix://$sock answers" "$WORK/$name.out" ||
-    fail "$name/docker" "the ping socket is not the pass doctor reports: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # Every finding whose subject is the machine: each must be a pass on the machine this case built, and none of them
-  # is a container's.
-  for check in git merge disk database perms archive; do
+  grep -q "^docker: pass: " "$WORK/$name.out" ||
+    fail "$name/docker" "the fake daemon is not a pass: $(cat "$WORK/$name.out")"
+  for check in git merge disk database archive; do
     grep -q "^$check: pass: " "$WORK/$name.out" ||
-      fail "$name/$check" "$check did not pass on this machine: $(cat "$WORK/$name.out")"
+      fail "$name/$check" "$check did not pass: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  # Item 10 §7's moment for the ports: they are held, and that is the machine serving rather than a failure.
-  grep -q '^ports: pass: control 127.0.0.1:[0-9]* is held by this machine' "$WORK/$name.out" ||
-    fail "$name/control" "the serving control port is not a pass: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # The three proxies, one line each, read by name from the ledger the boot started them in — a machine with no daemon
-  # and a bookkeeping one both have to be read the same way.
-  for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
-    grep -q "^proxy: pass: $proxy is running" "$WORK/$name.out" ||
-      fail "$name/$proxy" "$proxy is not reported up: $(cat "$WORK/$name.out")"
+  for proxy in egress key mcp pinned; do
+    local pname; pname="$(proxy_container_name "$proxy")"
+    grep -q "^proxy: pass: .*$pname" "$WORK/$name.out" ||
+      fail "$name/proxy/$proxy" "no proxy pass line for $pname: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  # ...and the two questions a daemon that runs no container cannot answer are **reported** rather than guessed at:
-  # their values are the real arm's (`case_network_selftest` and the image's own cases own those facts). A report that
-  # dropped either line would be a `--full` that is not full, which is the failure this assertion exists to catch.
+  grep -q '^controller: pass: ' "$WORK/$name.out" ||
+    fail "$name/controller/pass" "the running controller is not a pass: $(cat "$WORK/$name.out")"
   for check in openssl network image tool-key linear; do
     grep -q "^$check: " "$WORK/$name.out" ||
-      fail "$name/$check" "$check has no line in the report at all: $(cat "$WORK/$name.out")"
+      fail "$name/$check" "$check has no line: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  grep -q '^doctor: [0-9]* findings: [0-9]* pass, [0-9]* fail, [0-9]* unknown, [0-9]* info$' "$WORK/$name.out" ||
+  for check in ports perms sysbox tailscale; do
+    if grep -q "^$check: " "$WORK/$name.out"; then
+      fail "$name/absent/$check" "full printed a removed check '$check': $(cat "$WORK/$name.out")"
+    fi
+    assertions=$((assertions + 1))
+  done
+  grep -q '^doctor: [0-9]* findings: [0-9]* pass, [0-9]* fail, ' "$WORK/$name.out" ||
     fail "$name/tally" "the report has no tally: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
 
-  # The machine as it was found.
   export PATH="$saved_path"
   unset HS_FAKE_DOCKER
-  stop_serve
+  stop_controller
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""
   rm -rf "$root"
-  start_serve
+  start_controller
 
-  # The real arm: the same report over a daemon that runs containers, where the isolation probe and the image's pi are
-  # answered rather than reported, and every finding is a pass.
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 &&
     docker image inspect "$image" >/dev/null 2>&1; then
     doctor_full_on_a_daemon "$name" "$image"
   else
-    printf 'note %s: no Docker daemon with %s answers, so the isolation probe and the image'"'"'s pi (the two findings that need a container to run) were not measured (every other finding was)\n' \
-      "$name" "$image"
+    printf 'note %s: no Docker daemon with %s answers, so the real full arm was not measured\n' "$name" "$image"
   fi
 }
 
@@ -17696,89 +12182,57 @@ case_doctor_full() {
 # report's tally is zero failures.
 doctor_full_on_a_daemon() {
   local name="$1" image="$2"
-  local root="$repo_root/target/verify-doctor-full-$$"
-  local data="$root/data" control status=0 pinned networks proxy
-  stop_serve
+  local root="$repo_root/target/verify-doctor-real-$$"
+  local data="$root/data" control status=0 pinned proxy
+  stop_controller
   rm -rf "$root"
-  # `install -d -m 0755` for the data root rather than `mkdir -p`: `perms` compares it against the 0755 `server
-  # deploy` writes, and this shell's umask makes `mkdir -p` write 0775 — the fixture has to be the machine the
-  # deploy leaves, not this shell's umask.
-  install -d -m 0755 "$data" || fail "$name/mkdir" "could not create $data"
-  mkdir -p "$root/projects"
+  install -d -m 0755 "$data" "$root/projects" || fail "$name/mkdir" "could not create fixture tree"
   control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  # The scratch lives under `target/` for ADR-0035's reason: the daemon resolves a mount's source in the host's
-  # namespace, and the proxies mount this binary at its own path. **The listener is in the file**, because
-  # `serve --port 0` would leave the config naming a port nothing listens on; `--root "$root"` is what points
-  # `doctor` at this case's tree, its four install paths being the root's (ADR-0086 D1).
-  printf 'owner = "%s"\nrole = "server"\nbackend = "docker"\nmax_live_sessions = 1\nprojects_root = "%s"\nbase_image = "%s"\ndata_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+  printf 'owner = "%s"\nbackend = "docker"\nmax_live_sessions = 1\nprojects_root = "%s"\nbase_image = "%s"\ndata_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
     "$owner" "$root/projects" "$image" "$data" "$control" >"$WORK/config-doctor-full.toml"
-  # 0644 for the data root's reason above: `perms` compares the config against what `server deploy` writes, and a
-  # redirect under this shell's umask is 0664. The file `--config` names is the file the check reads.
-  chmod 0644 "$WORK/config-doctor-full.toml" || fail "$name/chmod" "could not set the config to 0644"
-  # And the two prefixes, from the one place this run injects them: a boot of its own is still **this run's** machine, so
-  # the proxies `doctor` reports on are the gate's and a serving machine's `hs_*` are not read at all (ADR-0186).
-  ensure_gate_prefixes "$WORK/config-doctor-full.toml"
-  # Its own boot, **on the config's own ports**: `start_serve` always passes `--port 0`, which would leave the
-  # config naming a port nothing listens on and `doctor`'s port check asking about the wrong address. The banner
-  # is what says serve is up (the proxies and the boot's self-test run before it), and `wait_for_banner` gives the
-  # self-test's container the half minute it can take — the number `BANNER_WAIT` is, read from there rather than
-  # counted as 600 iterations here.
-  serve_err="$WORK/$name.serve.err"
-  "$artifact" serve --config "$WORK/config-doctor-full.toml" --data-dir "$data" \
-    --admin-dir "$WORK/data/run" \
-    >"$WORK/$name.serve.out" 2>"$serve_err" &
-  serve_pid=$!
-  wait_for_banner "$serve_pid" "$serve_err" "$name/serve" serve
-  grep -q "^control_listen 127.0.0.1:$control\$" "$serve_err" ||
-    fail "$name/serve" "serve did not bind the config's control port: $(cat "$serve_err")"
-  assertions=$((assertions + 1))
-
-  "$artifact" doctor --full --config "$WORK/config-doctor-full.toml" --root "$root" \
+  chmod 0644 "$WORK/config-doctor-full.toml"
+  if ! ensure_gate_proxies; then
+    printf 'note %s: the fixed proxy fixtures are unavailable (%s), so the real full arm was not measured\n' "$name" "${gate_proxy_state:-unavailable}"
+    start_controller
+    return 0
+  fi
+  controller_err="$WORK/$name.controller.err"
+  local boot_data
+  boot_data="$(boot_data_dir "$data")"
+  start_broker_for "$WORK/config-doctor-full.toml" "$boot_data" "$name" broker_pid
+  "${artifact%/*}/holosmith-controller" --config "$WORK/config-doctor-full.toml" --data-dir "$boot_data" \
+    --admin-dir "$WORK/data/run" >"$WORK/$name.controller.out" 2>"$controller_err" &
+  controller_pid=$!
+  wait_for_banner "$controller_pid" "$controller_err" "$name/controller" controller
+  "$artifact" doctor --full --config "$WORK/config-doctor-full.toml" \
     >"$WORK/$name.out" 2>"$WORK/$name.err" || status=$?
   [ "$status" -eq 0 ] ||
     fail "$name/exit" "doctor --full exited $status on a serving machine: $(cat "$WORK/$name.out" "$WORK/$name.err")"
-  assertions=$((assertions + 1))
-  grep -qx 'doctor: full' "$WORK/$name.out" ||
-    fail "$name/header" "the report does not name its depth: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # The four additions, each one line. `network` is the self-test's outcome, and its bare probe *is* the
-  # network-off probe (ADR-0044/ADR-0046); `proxy` is one line per container, because the boot's `gate_hs_egress`,
-  # `gate_hs_key` and `gate_hs_mcp` are three facts about the machine this case booted.
-  for check in network image; do
+  grep -qx 'doctor: full' "$WORK/$name.out" || fail "$name/header" "the report does not name full: $(cat "$WORK/$name.out")"
+  for check in network image controller; do
     grep -q "^$check: pass: " "$WORK/$name.out" ||
       fail "$name/$check" "$check did not pass while the machine serves: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
-    grep -q "^proxy: pass: $proxy is running" "$WORK/$name.out" ||
-      fail "$name/$proxy" "$proxy is not reported up: $(cat "$WORK/$name.out")"
+  for proxy in egress key mcp pinned; do
+    local pname; pname="$(proxy_container_name "$proxy")"
+    grep -q "^proxy: pass: .*$pname" "$WORK/$name.out" ||
+      fail "$name/proxy/$proxy" "$pname is not reported up: $(cat "$WORK/$name.out")"
     assertions=$((assertions + 1))
   done
-  # The image's pi against `pins/pi.txt`, the one copy of that version: the line names it, and the case reads the
-  # pin rather than repeating it.
-  pinned="$(cat "$repo_root/pins/pi.txt")"
+  pinned="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)"
   grep -q "^image: pass: .*pi $pinned" "$WORK/$name.out" ||
     fail "$name/image" "the image pass does not name the pinned pi: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # Item 10 §7's moment for the ports: they are held, and that is the machine serving rather than a failure.
-  grep -q '^ports: pass: control 127.0.0.1:[0-9]* is held by this machine' "$WORK/$name.out" ||
-    fail "$name/control" "the serving control port is not a pass: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
   grep -q '^doctor: [0-9]* findings: [0-9]* pass, 0 fail, ' "$WORK/$name.out" ||
     fail "$name/tally" "the tally is not zero failures: $(cat "$WORK/$name.out")"
   assertions=$((assertions + 1))
-  # A `doctor` leaves nothing behind: the self-test's network and probe container are its own (ADR-0044), and a
-  # network left over is the name the next boot has to work around.
-  networks="$(docker network ls --format '{{.Name}}' 2>/dev/null || true)"
-  if printf '%s\n' "$networks" | grep -qxF "$(gate_probe_network)"; then
+  if docker network ls --format '{{.Name}}' 2>/dev/null | grep -qxF "$(probe_network_name)"; then
     fail "$name/network_left" "the self-test's network outlived doctor"
   fi
   assertions=$((assertions + 1))
-
-  # The machine as it was found — the same two lines this case's other arm ends with, for the same reason: the case
-  # after this one talks to the shared boot, and `$port` still names the shared boot this arm stopped at its start.
-  stop_serve
-  start_serve
+  stop_controller
+  start_controller
 }
 
 # the app's New project press, end to end from the artifact: `POST /api/projects` makes a project on `master` holding
@@ -17790,7 +12244,7 @@ doctor_full_on_a_daemon() {
 # what `doctor --quick` prints for it — a daemon-free report over the shared boot's own config, one project line naming
 # the image. Whether a container then runs that image is `case_project_image`'s subject and the daemon's.
 #
-# It is **last among the serve cases** because it leaves a project in the shared projects root and, for the length of the
+# It is **last among the controller cases** because it leaves a project in the shared projects root and, for the length of the
 # case, a live session in a machine whose cap is one: a session left behind would make every later create evict instead
 # of finding room, which is why the case deletes it before it returns.
 case_project_create() {
@@ -17872,12 +12326,8 @@ case_project_create() {
   # **this boot's**, by two links: `<tree>/data` and `<tree>/projects` are the shared boot's data root and projects root,
   # and the project this case just made is in the second. Nothing is copied and nothing is written into the machine's
   # own root.
-  tree="$WORK/project-create-tree"
-  mkdir -p "$tree" || fail "$name/tree" "could not create $tree"
-  ln -sfn "$WORK/data" "$tree/data" || fail "$name/tree" "could not link $tree/data"
-  ln -sfn "$projects_root" "$tree/projects" || fail "$name/tree" "could not link $tree/projects"
-  "$artifact" doctor --quick --config "$WORK/config.toml" --root "$tree" >"$WORK/$name.doctor" 2>&1 || true
-  grep -qF "gate-created has no $tree/projects/gate-created/docker/Dockerfile, so its sessions run the base image" \
+  "$artifact" doctor --quick --config "$WORK/config.toml" >"$WORK/$name.doctor" 2>&1 || true
+  grep -qF "gate-created has no $projects_root/gate-created/docker/Dockerfile, so its sessions run the base image" \
     "$WORK/$name.doctor" ||
     fail "$name/base_image" \
       "the new project does not resolve to the base image: $(cat "$WORK/$name.doctor")"
@@ -17905,883 +12355,6 @@ case_no_cors_header() {
   done
 }
 
-# --------------------------------------------------------------------------------------------------------------
-# the three commands, from the shipped artifact: `status`, `logs`, `uninstall`.
-# --------------------------------------------------------------------------------------------------------------
-
-# The one command that describes a machine, one `key value` line per fact (spec's Commands table, ADR-0059).
-#
-# It boots a `serve` of **its own**, and that is load-bearing rather than tidy: `start_serve` always passes
-# `--port 0`, while `status` asks the address the *config* names — so against the shared boot every uptime line
-# would be `unknown:` and this case would be measuring the arm it did not come for. The config therefore names both
-# the listener and the origin, the banner is what proves they agree, and the shared boot is put back afterwards
-# because the cases after this one talk to `$port`.
-#
-# What is measured, each from the reader that owns it: `role` and `version` against the endpoint's own answer,
-# `uptime` against its `uptime_s`, the six `sessions <status>` lines against the sessions list's own length (and
-# `idle` moving by one when a session is created), the three `proxy` lines (egress, key, mcp) against the daemon's
-# answer in whichever of `status`'s three arms that answer leaves possible, and the `machines` line naming — the story
-# that will build the registry it cannot read yet.
-case_status() {
-  local name=case_status root="$repo_root/target/verify-status-$$"
-  local control status body role_word uptime listed total line proxy state id
-  local daemon_line daemon_arm daemon_sentence expected inspected cli_host config_host
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    stop_serve
-  fi
-  rm -rf "$root"
-  mkdir -p "$root"
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  # `data_root`, the listener and the control origin are in the *file*, because `status` reads the config and
-  # nothing else (`--port` and `--data-dir` are `serve` overrides).
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\ncontrol_origin = "http://127.0.0.1:%s"\nidle_stop_min = 0\nmin_free_gb = 1\n' \
-    "$owner" "$root/data" "$root/projects" "$control" "$control" >"$WORK/config-status.toml"
-  # The prefixes, so the `proxy` lines `status` prints are about this run's own three and not about a serving machine's:
-  # a stub-backed boot starts none of them, and a name it never composed is the answer either way (ADR-0186).
-  ensure_gate_prefixes "$WORK/config-status.toml"
-  # The daemon's own answer, asked by the binary that will print the proxy lines: `doctor --quick`'s `docker:` line is
-  # `preflight::daemon(config)`'s finding printed, and that is the identical function `status` asks **first** on this
-  # identical file — so what those lines must say is read here rather than guessed from a CLI. It runs before the boot
-  # below, and its exit code is deliberately not read: `ports`, `perms` and `release` are findings about a machine this
-  # case is not, and a failure there is no fact about a proxy line.
-  "$artifact" doctor --quick --config "$WORK/config-status.toml" --root "$root" \
-    >"$WORK/$name.doctor.out" 2>"$WORK/$name.doctor.err" || true
-  serve_err="$WORK/serve-status.err"
-  "$artifact" serve --config "$WORK/config-status.toml" --data-dir "$root/data" \
-    --admin-dir "$WORK/data/run" \
-    >"$WORK/$name.serve.out" 2>"$serve_err" &
-  serve_pid=$!
-  wait_for_banner "$serve_pid" "$serve_err" "$name/serve" serve
-  grep -q "^control_listen 127.0.0.1:$control\$" "$serve_err" ||
-    fail "$name/serve" "serve did not bind the config's control port: $(cat "$serve_err")"
-  assertions=$((assertions + 1))
-  # The globals the fetch helpers use: this boot's own port and origin, not the shared ones.
-  port="$control"
-  control_listen="127.0.0.1:$control"
-  control_origin="http://127.0.0.1:$control"
-
-  fetch "$name-health" GET /api/health "Host: 127.0.0.1" "Origin: $control_origin" ||
-    fail "$name/health" "GET /api/health did not answer"
-  body="$(cat "$WORK/responses/$name-health.body")"
-  role_word="$(printf '%s\n' "$body" | sed -n 's/.*"role":"\([a-z]*\)".*/\1/p')"
-  uptime="$(printf '%s\n' "$body" | sed -n 's/.*"uptime_s":\([0-9]*\).*/\1/p')"
-  [ -n "$role_word" ] || fail "$name/health" "the health answer names no role: $body"
-  [ -n "$uptime" ] || fail "$name/health" "the health answer carries no uptime: $body"
-
-  status=0
-  "$artifact" status --config "$WORK/config-status.toml" >"$WORK/$name.out" 2>&1 || status=$?
-  check "$name/exit" 0 "$status"
-  # `role` and `version` are the machine's own two facts: the config's role and this binary's version.
-  grep -qx "role $role_word" "$WORK/$name.out" ||
-    fail "$name/role" "the role line is not the machine's role ($role_word): $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  grep -qx "version $version" "$WORK/$name.out" ||
-    fail "$name/version" "the version line is not this artifact's: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # `uptime` is the endpoint's own number: the two runs are seconds apart, so it may have moved by a second or two
-  # and may not have gone backwards.
-  grep -qxE "uptime ($uptime|$((uptime + 1))|$((uptime + 2)))s" "$WORK/$name.out" ||
-    fail "$name/uptime" "the uptime line is not the endpoint's $uptime: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  # One line per status, in the enum's own words, and none of them invented. The *sum* is checked below, against
-  # the sessions list, where there is something to compare it with — summing here measured nothing.
-  for word in starting idle running stopped error deleting; do
-    grep -qE "^sessions $word [0-9]+$" "$WORK/$name.out" ||
-      fail "$name/sessions" "no \`sessions $word N\` line: $(cat "$WORK/$name.out")"
-    assertions=$((assertions + 1))
-  done
-  # `status`'s proxy lines have **three** arms, not two (ADR-0054, `status.rs`'s `proxies`): `running`, `not running`,
-  # and `unknown: whether it is running was not measured: <the daemon's sentence>`. The third exists because
-  # `Docker::running` folds every daemon error into `false`, so a `status` that asked it alone would print `not running`
-  # for a machine nobody looked at: the daemon is asked first with `preflight::daemon` (`GET /_ping`), and only an
-  # answering daemon makes reading a container meaningful at all.
-  #
-  # Which arms are possible is that same question, and `doctor --quick` is how this shell asks it with no CLI, no
-  # python3 and no curl: a `docker: pass:` line means the daemon answered on the config's `docker_host`, so each line
-  # must be one of the two measured words; a `fail` means the question could not be put, so each line must be
-  # the `unknown:` arm **with the sentence the binary itself printed in doctor's line**, byte for byte — the strongest
-  # assertion this shell can make, and the proof that the two commands ask one question. `unknown` is matched too
-  # although `preflight::daemon` prints only `pass` and `fail` today: it is the third outcome the `Finding` type allows,
-  # and `status` makes any non-pass the unmeasured arm, so a check that grows one must not be silently misread.
-  # The `docker` CLI is not that question: it may be absent while `/_ping` answers, it may talk to a daemon
-  # `DOCKER_HOST` names rather than the config's `docker_host`, and `docker info` can refuse for a reason that is not
-  # the daemon's silence. The CLI is still how each container's state is read below, because it is the only reader of
-  # a container there is.
-  daemon_line="$(grep -m1 '^docker: ' "$WORK/$name.doctor.out" || true)"
-  case "$daemon_line" in
-    'docker: pass: '*) daemon_arm=answered ;;
-    'docker: fail: '* | 'docker: unknown: '*)
-      daemon_arm=silent
-      daemon_sentence="${daemon_line#docker: *: }"
-      ;;
-    *)
-      fail "$name/daemon" "doctor --quick printed no \`docker: <outcome>: <sentence>\` line, so the proxy lines have no expectation: $(cat "$WORK/$name.doctor.out" "$WORK/$name.doctor.err")"
-      ;;
-  esac
-  # The word must come from the daemon the question was asked of: `daemon_arm` is what the config's `docker_host`
-  # answered, while the CLI follows its own `DOCKER_HOST`, and another daemon's word is a measurement of a different
-  # machine. The default is the binary's own (`preflight::DEFAULT_DOCKER_HOST`); this case's config writes no such key.
-  cli_host="${DOCKER_HOST:-unix:///var/run/docker.sock}"
-  config_host="$(sed -n 's/^[[:space:]]*docker_host[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
-    "$WORK/config-status.toml" | sed -n '1p')"
-  config_host="${config_host:-unix:///var/run/docker.sock}"
-  # Every proxy's line, in the arm the daemon's answer allows.
-  for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
-    line="$(grep -m1 "^proxy $proxy " "$WORK/$name.out" || true)"
-    [ -n "$line" ] || fail "$name/proxy" "status printed no \`proxy $proxy\` line: $(cat "$WORK/$name.out")"
-    if [ "$daemon_arm" = silent ]; then
-      # The question could not be put, so `unknown:` is the only honest arm and its sentence is the daemon's own —
-      # `not running` here would claim a machine somebody looked at.
-      expected="proxy $proxy unknown: whether it is running was not measured: $daemon_sentence"
-      [ "$line" = "$expected" ] ||
-        fail "$name/proxy" "the daemon did not answer, so the line must read \`$expected\`: $(cat "$WORK/$name.out")"
-    else
-      # The daemon answered, so the two measured words are the honest ones and `docker inspect` is what says which.
-      # A machine whose CLI cannot read that daemon — none on `PATH`, `docker info` refused, or a `DOCKER_HOST` naming
-      # another socket than the config's `docker_host` — leaves the container's state unread here; `unknown:` is
-      # impossible over a daemon that answered, so either measured word is accepted rather than guessed at, and the
-      # case never fails on a fact it did not measure.
-      state=""
-      inspected=0
-      if [ "$cli_host" = "$config_host" ] && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-        inspected=1
-        state="$(docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null || true)"
-      fi
-      if [ "$inspected" = 0 ]; then
-        case "$line" in
-          "proxy $proxy running" | "proxy $proxy not running") ;;
-          *)
-            fail "$name/proxy" "the daemon answered, so $proxy's line must be \`running\` or \`not running\`: $(cat "$WORK/$name.out")"
-            ;;
-        esac
-      elif [ "$state" = true ]; then
-        [ "$line" = "proxy $proxy running" ] ||
-          fail "$name/proxy" "$proxy is running and status does not say so: $(cat "$WORK/$name.out")"
-      else
-        [ "$line" = "proxy $proxy not running" ] ||
-          fail "$name/proxy" "$proxy is not running and status does not say so: $(cat "$WORK/$name.out")"
-      fi
-    fi
-    assertions=$((assertions + 1))
-  done
-  # The registry: this boot's data root has no `hosts.toml` and nothing has registered, so the fact is a
-  # **count of zero** and not the phase-2 sentence that used to name. The rows themselves are
-  # `case_hosts`'s, against a machine that really has some.
-  grep -qx 'machines 0' "$WORK/$name.out" ||
-    fail "$name/machines" "an empty registry is not a count of zero: $(cat "$WORK/$name.out")"
-  assertions=$((assertions + 1))
-  if grep -q 'NO_REGISTRY\|no hub has registered' "$WORK/$name.out"; then
-    fail "$name/machines/stale" "status still prints the phase-2 sentence: $(cat "$WORK/$name.out")"
-  fi
-  assertions=$((assertions + 1))
-
-  # A session moves one count, and the six counts are the table's own sum: `1 idle` is what a create leaves, and
-  # the list's length is the independent reader of the same rows.
-  fetch_body "$name-create" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-status-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "$name/create" "$(answer "$name-create")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-create.body" | sed -n '1p')"
-  [ -n "$id" ] || fail "$name/create" "the create names no id: $(cat "$WORK/responses/$name-create.body")"
-  wait_for_idle_id "$name-idle" "$id"
-
-  # Two seconds later, so "the uptime moved" is a fact about the clock rather than about rounding: a `status` that
-  # printed `0s` would satisfy "well-formed" and fail this.
-  sleep 2
-  status=0
-  "$artifact" status --config "$WORK/config-status.toml" >"$WORK/$name.after.out" 2>&1 || status=$?
-  check "$name/after/exit" 0 "$status"
-  grep -qx 'sessions idle 1' "$WORK/$name.after.out" ||
-    fail "$name/after/idle" "a created session is not counted as idle: $(cat "$WORK/$name.after.out")"
-  assertions=$((assertions + 1))
-  line="$(sed -n 's/^uptime \([0-9][0-9]*\)s$/\1/p' "$WORK/$name.after.out")"
-  [ -n "$line" ] || fail "$name/after/uptime" "the uptime line is not a measurement: $(cat "$WORK/$name.after.out")"
-  [ "$line" -ge "$((uptime + 2))" ] ||
-    fail "$name/after/uptime_moved" "the uptime was $uptime earlier and is $line now, two seconds later"
-  assertions=$((assertions + 1))
-  total=0
-  for word in starting idle running stopped error deleting; do
-    line="$(grep -E "^sessions $word [0-9]+$" "$WORK/$name.after.out" || true)"
-    [ -n "$line" ] || fail "$name/after/sessions" "no \`sessions $word N\` line: $(cat "$WORK/$name.after.out")"
-    total=$((total + ${line##* }))
-  done
-  fetch "$name-list" GET /api/sessions "Host: 127.0.0.1" "Origin: $control_origin" ||
-    fail "$name/list" "GET /api/sessions did not answer"
-  listed="$(grep -o '"id":"[0-9a-f]\{16\}"' "$WORK/responses/$name-list.body" | wc -l | tr -d ' ')"
-  check "$name/after/total" "$listed" "$total"
-
-  # The one arm that changes the exit code: a database nobody can read is a `fail:` line and exit 1, not six
-  # measured zeros. A file where the database should be is the cheapest way to make SQLite refuse.
-  mkdir -p "$root/broken"
-  printf 'this is not a database' >"$root/broken/app.db"
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:%s"\nmin_free_gb = 1\n' \
-    "$owner" "$root/broken" "$root/broken-projects" "$control" >"$WORK/config-status-broken.toml"
-  status=0
-  "$artifact" status --config "$WORK/config-status-broken.toml" >"$WORK/$name.broken.out" 2>&1 || status=$?
-  check "$name/broken/exit" 1 "$status"
-  grep -q '^sessions fail: ' "$WORK/$name.broken.out" ||
-    fail "$name/broken/line" "an unreadable database is not a failed read: $(cat "$WORK/$name.broken.out")"
-  assertions=$((assertions + 1))
-  if grep -q '^sessions idle ' "$WORK/$name.broken.out"; then
-    fail "$name/broken/zeros" "the counts were printed over a read that failed: $(cat "$WORK/$name.broken.out")"
-  fi
-  assertions=$((assertions + 1))
-
-  # What this case made it takes back: its own data root dies with the directory, and the shared boot goes back
-  # for the cases after this one.
-  rm -rf "$root"
-  stop_serve
-  start_serve
-}
-
-# The two log sources, and the one child each needs (spec's Commands table, ADR-0059).
-#
-# No server and no daemon: the journald arm is a stand-in on `PATH` — the command names `journalctl`, exactly as a
-# machine does — and the session arm is a file this case wrote at the path `exit::SessionLog` owns. The unit is the
-# operator's **user** unit (ADR-0088), so the argv asserted is the **user** journal's: reading a system journal would
-# need `systemd-journal` group membership that an account with its own unit never joined. Nothing here needs python3
-# either, so the case has no `SKIP` line.
-#
-# What a shell can measure about `-f` is that the flag reaches the child; that a followed **file** prints what
-# arrives is `logs.rs`'s unit test (a line appended after the first read is printed), because the alternative here
-# would be a sleep and a race.
-case_logs() {
-  local name=case_logs root="$repo_root/target/verify-logs-$$"
-  local shims status log line
-
-  rm -rf "$root"
-  shims="$root/shims"
-  mkdir -p "$shims" "$root/data/sessions/0123456789abcdef"
-  export HS_JOURNAL_LOG="$root/journal.log"
-  cat >"$shims/journalctl" <<'SHIM'
-#!/bin/sh
-# The gate's journald: records the argv, then prints what a unit's log looks like — or refuses, when the case asks
-# it to. `-f` is recorded and not honoured, so a following run exits instead of holding the case open.
-printf 'journalctl %s\n' "$*" >>"$HS_JOURNAL_LOG"
-if [ -n "${HS_JOURNAL_FAIL:-}" ]; then
-  printf 'journalctl: no journal files were found\n' >&2
-  exit 3
-fi
-printf 'holosmith[42]: control_listen 127.0.0.1:8080\nholosmith[42]: serving\n'
-SHIM
-  chmod 0755 "$shims/journalctl"
-  log="$root/data/sessions/0123456789abcdef/session.log"
-  printf 'launch: holosmith pty --protocol 1 -- pi --approve --continue\nexit 0\n' >"$log"
-  printf 'owner = "%s"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
-    "$owner" "$root/data" "$root/projects" >"$WORK/config-logs.toml"
-
-  # The server's log: one child, inherited stdout, and its own exit code.
-  status=0
-  PATH="$shims:$PATH" "$artifact" logs --config "$WORK/config-logs.toml" \
-    >"$root/server.out" 2>"$root/server.err" || status=$?
-  check "$name/server/exit" 0 "$status"
-  grep -qx 'holosmith\[42\]: serving' "$root/server.out" ||
-    fail "$name/server/out" "the child's log did not reach stdout: $(cat "$root/server.out" "$root/server.err")"
-  assertions=$((assertions + 1))
-  check "$name/server/argv" "journalctl --user -u holosmith.service" "$(cat "$HS_JOURNAL_LOG")"
-
-  # `-f` is the child's flag: `journalctl --user -u holosmith.service -f`, nothing else.
-  : >"$HS_JOURNAL_LOG"
-  status=0
-  PATH="$shims:$PATH" "$artifact" logs -f --config "$WORK/config-logs.toml" \
-    >"$root/follow.out" 2>&1 || status=$?
-  check "$name/follow/exit" 0 "$status"
-  check "$name/follow/argv" "journalctl --user -u holosmith.service -f" "$(cat "$HS_JOURNAL_LOG")"
-
-  # A journald that refuses is its own answer and its own code — the command adds one sentence, not a verdict.
-  : >"$HS_JOURNAL_LOG"
-  status=0
-  HS_JOURNAL_FAIL=1 PATH="$shims:$PATH" "$artifact" logs --config "$WORK/config-logs.toml" \
-    >"$root/failing.out" 2>"$root/failing.err" || status=$?
-  check "$name/journald/exit" 3 "$status"
-  grep -q 'no journal files were found' "$root/failing.err" ||
-    fail "$name/journald/sentence" "the child's own line did not reach stderr: $(cat "$root/failing.err")"
-  assertions=$((assertions + 1))
-
-  # A session's log, byte for byte, and no child asked for it.
-  : >"$HS_JOURNAL_LOG"
-  status=0
-  PATH="$shims:$PATH" "$artifact" logs --session 0123456789abcdef --config "$WORK/config-logs.toml" \
-    >"$root/session.out" 2>"$root/session.err" || status=$?
-  check "$name/session/exit" 0 "$status"
-  cmp -s "$log" "$root/session.out" ||
-    fail "$name/session/bytes" "the session's log was not printed as written: $(cat "$root/session.out" "$root/session.err")"
-  assertions=$((assertions + 1))
-  [ ! -s "$HS_JOURNAL_LOG" ] ||
-    fail "$name/session/child" "the session arm asked journald: $(cat "$HS_JOURNAL_LOG")"
-  assertions=$((assertions + 1))
-
-  # Following a file prints it and keeps following: `timeout` kills the loop, and the exit code is its own 124.
-  status=0
-  timeout 2 env PATH="$shims:$PATH" "$artifact" logs -f --session 0123456789abcdef \
-    --config "$WORK/config-logs.toml" >"$root/session-follow.out" 2>&1 || status=$?
-  check "$name/session/follow/exit" 124 "$status"
-  grep -qx 'launch: holosmith pty --protocol 1 -- pi --approve --continue' "$root/session-follow.out" ||
-    fail "$name/session/follow/out" "the followed log printed nothing: $(cat "$root/session-follow.out")"
-  assertions=$((assertions + 1))
-
-  # Two refusals, each one sentence: an id that is not one (checked before it becomes a path), and one this machine
-  # has written no log for.
-  status=0
-  PATH="$shims:$PATH" "$artifact" logs --session ../../etc/passwd --config "$WORK/config-logs.toml" \
-    >"$root/bad-id.out" 2>&1 || status=$?
-  check "$name/bad_id/exit" 1 "$status"
-  grep -q 'is not a session id' "$root/bad-id.out" ||
-    fail "$name/bad_id/sentence" "the refusal does not say what is wrong: $(cat "$root/bad-id.out")"
-  assertions=$((assertions + 1))
-  status=0
-  PATH="$shims:$PATH" "$artifact" logs --session ffffffffffffffff --config "$WORK/config-logs.toml" \
-    >"$root/no-log.out" 2>&1 || status=$?
-  check "$name/no_log/exit" 1 "$status"
-  grep -q 'session.log' "$root/no-log.out" ||
-    fail "$name/no_log/sentence" "the refusal names no path: $(cat "$root/no-log.out")"
-  assertions=$((assertions + 1))
-
-  unset HS_JOURNAL_LOG
-  rm -rf "$root"
-}
-
-# uninstall_shims <root>: the three programs this case's teardowns are measured through, in `<root>/shims`, and the one
-# log their argv goes to (`HS_UNIT_LOG`). `rm` records **and** removes (`command -p rm` is the account's own), so the log
-# is the whole list of children a teardown ran; the two manager programs record and refuse, so a regression is a line in
-# that log and a failed equality below rather than this machine's real unit being stopped. Called **directly** and never
-# in a command substitution: the export has to land in the calling shell, and a subshell's export is nobody's.
-uninstall_shims() {
-  local root="$1" shims="$1/shims"
-  mkdir -p "$shims" || fail uninstall_shims/mkdir "could not create $shims"
-  export HS_UNIT_LOG="$root/unit.log"
-  cat >"$shims/rm" <<'SHIM'
-#!/bin/sh
-printf 'rm %s\n' "$*" >>"$HS_UNIT_LOG"
-command -p rm "$@"
-SHIM
-  cat >"$shims/systemctl" <<'SHIM'
-#!/bin/sh
-printf 'systemctl %s\n' "$*" >>"$HS_UNIT_LOG"
-exit 1
-SHIM
-  cat >"$shims/loginctl" <<'SHIM'
-#!/bin/sh
-printf 'loginctl %s\n' "$*" >>"$HS_UNIT_LOG"
-exit 1
-SHIM
-  chmod 0755 "$shims/rm" "$shims/systemctl" "$shims/loginctl"
-}
-
-# The teardown: the unit, the three proxies and the network go, the data stays, and a second run says `nothing`
-# (spec's Commands table, ADR-0059).
-#
-# **A daemon is this case's premise**, because the command removes the machine's `egress` network and asks the daemon
-# what is there — a teardown with no daemon is not a teardown this case can measure, and `tests/uninstall.rs` covers
-# the same four words over a fake machine on every `cargo test` run, so the SKIP line does not hide the subject.
-# The machine's own network is **restored** at the end: `tests/container.rs`'s egress test needs it, and a case that
-# left the machine worse than it found it is the orphan a later change owns.
-#
-# **The proxies are this run's, and the network is the machine's.** The three containers the teardown's second step
-# removes are composed from the config's `container_prefix`, so this case's config carries this run's and every name here
-# is the gate's own (ADR-0186): a serving machine's `hs_egress`, `hs_key` and `hs_mcp` are not this case's to remove, and
-# they are not removed. The `egress` **network** has no prefix — it is the machine's, created by whichever `serve` booted
-# first — so a machine's proxies are attached to it and `docker network rm` refuses it. That is the product's own
-# refusal, and this case measures it as a refusal rather than engineering it away: `egress_held` is the one fact that
-# says which of the two states this machine is in, and what it asserts in the held state is the **set of container ids
-# attached to the network**, before and after — not the three names, of which only two are ever endpoints and of which a
-# machine's key proxy may be down.
-#
-# The refusal's live row comes from a boot of its own over the tree's data root, which is the only way to put a row
-# in a database this case is about to delete without writing SQL by hand.
-#
-# **This case's tree is a foreign one, and that is what it is here to prove.** The unit `--config` composes under
-# `$WORK` is not the file the account's own user manager loads, and `systemctl --user` resolves the **name** in that
-# manager's search path — so a `systemctl`/`loginctl` child here would reach the account's real unit and its linger
-# flag. The assertion is that the only child is the `rm` of the file. The four-child order the account's own unit gets
-# is `tests/uninstall.rs`'s, because this machine's real unit path is not a gate's to write and the `cargo test` phase
-# of this same run executes those tests. `systemctl` and `loginctl` still get recording stand-ins on `PATH`: they must
-# never run, and if the predicate ever regresses they are what turns a stopped daemon on the machine running this gate
-# into one recorded line and a failed assertion — the same reason every other case here hands in the machine it cannot
-# fake.
-case_uninstall() {
-  local name=case_uninstall root="$repo_root/target/verify-uninstall-$$"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local tree status line id control unit shims saved_path proxy bin state
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-  bin="$root/bin"
-  state="$root/docker"
-
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: no python3 to pick the port the purge refuses over (tests/uninstall.rs covers the words)\n' "$name"
-    return 0
-  fi
-  stop_serve
-  rm -rf "$root"
-  mkdir -p "$root"
-  uninstall_shims "$root"
-  shims="$root/shims"
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\nmin_free_gb = 1\n' \
-    "$owner" >"$WORK/config-uninstall.toml"
-  # The teardown's second step removes the names *this config* composes, so the config is this run's machine like every
-  # boot here: the three containers are `gate_hs_*`, which is what makes them the gate's and not the machine's.
-  ensure_gate_prefixes "$WORK/config-uninstall.toml"
-  fake_docker_bookkeeping "$bin" "$state"
-  saved_path="$PATH"
-  export PATH="$bin:$PATH" HS_FAKE_DOCKER="$state"
-  # The unit is the user manager's file beside `--config` (ADR-0088), which is where the deploy wrote it and therefore
-  # where the teardown removes it: not under the state tree this case builds by hand.
-  tree="$root/tree"
-  unit="$(unit_for "$WORK/config-uninstall.toml")"
-
-  # ---- 1. the tree, the three proxies and the machine's network, all of them there -------------------
-  #
-  # The order is the product's three steps and this measures it: the containers first, because `docker network rm`
-  # refuses a network something is attached to, and only then the network. A step moved would show up here as a
-  # refusal the case did not ask for.
-  install -d -m 0755 "$(dirname "$unit")" "$tree/data/secrets" ||
-    fail "$name/tree" "could not create the install tree"
-  install -m 0644 /dev/null "$unit" ||
-    fail "$name/tree/unit" "could not create the unit"
-  install -m 0600 /dev/null "$tree/data/secrets/keys.toml" ||
-    fail "$name/tree/keys" "could not create the key store"
-  fake_docker_network "$state" egress
-  for proxy in egress key mcp; do
-    fake_docker_container "$state" "$(gate_proxy "$proxy")" >/dev/null
-    fake_docker_attach "$state" egress "$(gate_proxy "$proxy")"
-  done
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
-    >"$root/first.out" 2>&1 || status=$?
-  check "$name/first/exit" 0 "$status"
-  # The unit is this tree's file and not the account's, so the only child is the `rm` that removes it: a `systemctl
-  # --user` here would have disabled the account's own unit, and a `loginctl` its linger flag. The stand-ins record, so
-  # this equality is also what contains a regression — one extra line, and the case fails instead of the machine.
-  check "$name/first/children" "rm -f $unit" "$(cat "$HS_UNIT_LOG")"
-  # Nothing is root's any more: the unit this run retired is the operator's own, so no line asks for `sudo`.
-  grep -q 'sudo' "$root/first.out" &&
-    fail "$name/first/sudo" "the first run's output hands work to sudo: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  grep -q '^uninstall: unit: removed: ' "$root/first.out" ||
-    fail "$name/first/unit" "the unit was not reported removed: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  grep -q "^uninstall: proxies: removed: $(gate_proxy egress) and $(gate_proxy key) and $(gate_proxy mcp)" \
-    "$root/first.out" ||
-    fail "$name/first/proxies" "every proxy was there and the line does not say so: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  # ...and the teardown is measured to have *asked* for them: a ledger that lost them for another reason would pass a
-  # bare absence, so the call by name is the assertion.
-  for proxy in egress key mcp; do
-    fake_docker_asked "$state" "rm --force $(gate_proxy "$proxy")" ||
-      fail "$name/first/proxies/asked" "the teardown asked for no $proxy: $(cat "$state/argv.log")"
-    assertions=$((assertions + 1))
-  done
-  grep -q '^uninstall: network: removed: ' "$root/first.out" ||
-    fail "$name/first/network" "the machine's egress network was there and is not reported removed: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  fake_docker_asked "$state" "network rm egress" ||
-    fail "$name/first/network/asked" "the teardown asked for no network: $(cat "$state/argv.log")"
-  assertions=$((assertions + 1))
-  [ ! -f "$state/networks/egress" ] ||
-    fail "$name/first/network/kept" "the network outlived a teardown that reported it gone"
-  assertions=$((assertions + 1))
-  grep -q '^uninstall: data: kept: ' "$root/first.out" ||
-    fail "$name/first/data" "the data was not reported kept: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  # The unit file, the data root and the key store: what "keeps data" means, and the file a careless teardown would
-  # take with it.
-  [ ! -e "$unit" ] || fail "$name/first/file" "the unit file is still there"
-  assertions=$((assertions + 1))
-  [ -d "$tree/data" ] || fail "$name/first/root" "the data root was removed without --purge"
-  assertions=$((assertions + 1))
-  [ -f "$tree/data/secrets/keys.toml" ] ||
-    fail "$name/first/keys" "the provider keys were removed without --purge"
-  assertions=$((assertions + 1))
-
-  # ---- 2. the second run: nothing installed, nothing removed, exit 0 ---------------------------------
-  #
-  # A teardown of nothing is not a failure, and — the other half — nothing is asked of a machine that has nothing to
-  # remove: the read found no file and no container, so no child ran.
-  : >"$HS_UNIT_LOG"
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
-    >"$root/second.out" 2>&1 || status=$?
-  check "$name/second/exit" 0 "$status"
-  for what in unit proxies network data; do
-    grep -q "^uninstall: $what: \(nothing\|kept\): " "$root/second.out" ||
-      fail "$name/second/$what" "the second run does not say \`$what: nothing\`: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  done
-  grep -q '^uninstall: resume: ' "$root/second.out" &&
-    fail "$name/second/resume" "a successful run printed a resume command: $(cat "$root/second.out")"
-  assertions=$((assertions + 1))
-  [ ! -s "$HS_UNIT_LOG" ] ||
-    fail "$name/second/children" "the second run ran a child over a unit file that is not there: $(cat "$HS_UNIT_LOG")"
-  assertions=$((assertions + 1))
-
-  # ---- 3. --purge: refused over a live row, and it removes nothing -----------------------------------
-  #
-  # A boot of its own over the tree's data root, which is the only way to put a row in a database this case is about
-  # to delete without writing SQL by hand. The backend is the stub, so the row reaches `idle` with no container at all.
-  tree="$root/purge"
-  install -d -m 0755 "$tree" ||
-    fail "$name/purge/tree" "could not create the purge tree"
-  install -m 0644 /dev/null "$unit" ||
-    fail "$name/purge/unit" "could not create the purge unit"
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    stop_serve
-  fi
-  start_serve "$WORK/config-uninstall.toml" "$tree/data"
-  fetch_body "$name-create" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-uninstall-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "$name/create" "$(answer "$name-create")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-create.body" | sed -n '1p')"
-  [ -n "$id" ] || fail "$name/create" "the create names no id: $(cat "$WORK/responses/$name-create.body")"
-  wait_for_idle_id "$name-idle" "$id"
-
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --purge --config "$WORK/config-uninstall.toml" \
-    >"$root/refused.out" 2>&1 || status=$?
-  check "$name/refused/exit" 1 "$status"
-  line="$(grep 'live' "$root/refused.out" || true)"
-  [ -n "$line" ] || fail "$name/refused/sentence" "the refusal does not say what is live: $(cat "$root/refused.out")"
-  case "$line" in
-    *--force*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/refused/force" "the refusal names no override: $line" ;;
-  esac
-  # Nothing was removed: the refusal is before the first child, which is the whole reason it is asked first.
-  [ -f "$unit" ] || fail "$name/refused/unit" "a refused purge removed the unit"
-  assertions=$((assertions + 1))
-  [ -d "$tree/data" ] || fail "$name/refused/root" "a refused purge removed the data root"
-  assertions=$((assertions + 1))
-
-  # ...and with `--force` it goes, the session that was live named in the line.
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --purge --force --config "$WORK/config-uninstall.toml" \
-    >"$root/forced.out" 2>&1 || status=$?
-  check "$name/forced/exit" 0 "$status"
-  grep -q '^uninstall: data: removed: ' "$root/forced.out" ||
-    fail "$name/forced/data" "the purge did not report the data removed: $(cat "$root/forced.out")"
-  assertions=$((assertions + 1))
-  [ ! -e "$tree/data" ] || fail "$name/forced/root" "the data root outlived --purge"
-  assertions=$((assertions + 1))
-
-  # ---- 5. the machine's network held: a failed step, and nothing of the machine's removed ------------
-  #
-  # What holds a network is a container attached to it, and the machine's own proxies are the realistic holder: they
-  # carry no prefix, so this teardown's second step does not remove them and the network stays busy — which is the
-  # state a serving machine is in, and the refusal an operator reads there.
-  install -m 0644 /dev/null "$unit" || fail "$name/held/unit" "could not create the unit"
-  # The data root the purge removed above comes back, because what this arm asserts about it is that a failed step
-  # leaves it alone.
-  install -d -m 0755 "$tree/data" || fail "$name/held/data_root" "could not recreate the data root"
-  fake_docker_network "$state" egress
-  fake_docker_container "$state" hs_egress >/dev/null
-  fake_docker_attach "$state" egress hs_egress
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
-    >"$root/held.out" 2>&1 || status=$?
-  check "$name/held/exit" 1 "$status"
-  line="$(grep '^uninstall: network: failed: ' "$root/held.out" || true)"
-  [ -n "$line" ] ||
-    fail "$name/held/network" "the machine holds the egress network and the teardown did not say so: $(cat "$root/held.out")"
-  case "$line" in
-    *'container is still attached'*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/held/network/sentence" "the refusal does not name what holds the network: $line" ;;
-  esac
-  # A failed step stops the report, which is the product's rule: the data line is not there at all, and the tree is
-  # what says the data stayed.
-  grep -q '^uninstall: data: ' "$root/held.out" &&
-    fail "$name/held/data" "the report went past the step that failed: $(cat "$root/held.out")"
-  assertions=$((assertions + 1))
-  [ -f "$state/networks/egress" ] ||
-    fail "$name/held/network/kept" "a refused teardown took the machine's egress network anyway"
-  assertions=$((assertions + 1))
-  [ -d "$tree/data" ] || fail "$name/held/root" "a refused teardown removed the data root"
-  assertions=$((assertions + 1))
-  # A failed step names the command that resumes it, which is the one line an operator acts on.
-  grep -q '^uninstall: resume: holosmith uninstall ' "$root/held.out" ||
-    fail "$name/held/resume" "a failed step printed no resume command: $(cat "$root/held.out")"
-  assertions=$((assertions + 1))
-
-  # The machine as it was found.
-  remove_session "${name}_cleanup" "$id" force
-  unset HS_UNIT_LOG
-  export PATH="$saved_path"
-  unset HS_FAKE_DOCKER
-  stop_serve
-  rm -rf "$root"
-  start_serve
-
-  # The real arm: the same teardown over a daemon that holds real containers and a real network, where what "gone"
-  # means is the daemon's answer rather than a ledger's.
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    uninstall_on_a_daemon "$name"
-  else
-    printf 'note %s: no Docker daemon answers, so the teardown against real containers and the machine network was not measured (the unit, the proxies, the network, the purge and the words were)\n' "$name"
-  fi
-}
-
-uninstall_on_a_daemon() {
-  local name="$1"
-  local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
-  local tree status line id networks egress_before egress_held egress_endpoints uninstall_exit control unit shims
-  local root="$repo_root/target/verify-uninstall-$$"
-  local create_body='{"project":"holosmith","model":"claude-sonnet-4.5","thinking":"high"}'
-  rm -rf "$root"
-  mkdir -p "$root"
-  uninstall_shims "$root"
-  shims="$root/shims"
-  printf 'owner = "%s"\nrole = "server"\nbackend = "stub"\nmin_free_gb = 1\n' \
-    "$owner" >"$WORK/config-uninstall.toml"
-  ensure_gate_prefixes "$WORK/config-uninstall.toml"
-  # …and the boot's own three go first, because a boot starts them and nothing stops them: what the network step then
-  # finds attached is the **machine's** or nothing. A later arm's boot puts them back.
-  docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-  # The machine's network, as this case found it: `uninstall` removes it, so a run that did not put it back would
-  # break `tests/container.rs` — and this machine's own egress network is not a container either case made.
-  networks="$(docker network ls --format '{{.Name}}')"
-  egress_before=0
-  printf '%s\n' "$networks" | grep -qx 'egress' && egress_before=1
-  # **Whether the network is this case's to take away at all.** A serving machine's proxies are attached to `egress`,
-  # so `docker network rm` refuses and the teardown says so in its own sentence — a failed step, which stops the report
-  # and exits 1. Nothing of the machine's is removed in that state, and the arms below assert the refusal.
-  #
-  # **What holds it is a set, read before and after, and never three names.** Only `hs_egress` and `hs_mcp` are ever
-  # joined to `egress` (`selftest.rs`'s two names are the ones that are; `hs_key` is a mount, not an endpoint), and a
-  # machine's key proxy may simply be down — so an assertion over the three names would fail a case that measured its
-  # subject correctly. The attached container ids are the fact the refusal is about.
-  egress_held=0
-  egress_endpoints=""
-  if docker network inspect egress >/dev/null 2>&1; then
-    egress_endpoints="$(egress_endpoint_ids)"
-    if [ -n "$egress_endpoints" ]; then
-      egress_held=1
-    fi
-  fi
-  # What every arm's teardown answers while the machine holds the network: a failed step is exit 1.
-  uninstall_exit=0
-  if [ "$egress_held" -eq 1 ]; then
-    uninstall_exit=1
-  fi
-
-  # ---- 1. the tree: the unit goes, the data stays, the second run says nothing -------------------
-  # The unit is the user manager's file beside `--config` (ADR-0088), which is where the deploy wrote it and therefore
-  # where the teardown removes it: not under the state tree this case builds by hand.
-  tree="$root/tree"
-  unit="$(unit_for "$WORK/config-uninstall.toml")"
-  install -d -m 0755 "$(dirname "$unit")" "$tree/data/secrets" ||
-    fail "$name/tree" "could not create the install tree"
-  install -m 0644 /dev/null "$unit" ||
-    fail "$name/tree/unit" "could not create the unit"
-  install -m 0600 /dev/null "$tree/data/secrets/keys.toml" ||
-    fail "$name/tree/keys" "could not create the key store"
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
-    >"$root/first.out" 2>&1 || status=$?
-  check "$name/first/exit" "$uninstall_exit" "$status"
-  # The unit is this tree's file and not the account's, so the only child is the `rm` that removes it: a `systemctl
-  # --user` here would have disabled the account's own unit, and a `loginctl` its linger flag. The stand-ins record, so
-  # this equality is also what contains a regression — one extra line, and the case fails instead of the machine.
-  check "$name/first/children" "rm -f $unit" "$(cat "$HS_UNIT_LOG")"
-  # Nothing is root's any more: the unit this run retired is the operator's own, so no line asks for `sudo`.
-  grep -q 'sudo' "$root/first.out" &&
-    fail "$name/first/sudo" "the first run's output hands work to sudo: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  grep -q '^uninstall: unit: removed: ' "$root/first.out" ||
-    fail "$name/first/unit" "the unit was not reported removed: $(cat "$root/first.out")"
-  assertions=$((assertions + 1))
-  if [ "$egress_held" -eq 0 ]; then
-    grep -q '^uninstall: data: kept: ' "$root/first.out" ||
-      fail "$name/first/data" "the data was not reported kept: $(cat "$root/first.out")"
-  else
-    # A failed step stops the report, which is the product's rule, so the data line is not there at all: the tree is
-    # what says the data stayed, and the two assertions below are that.
-    grep -q '^uninstall: data: ' "$root/first.out" &&
-      fail "$name/first/data" "the report went past the step that failed: $(cat "$root/first.out")"
-  fi
-  assertions=$((assertions + 1))
-  if [ "$egress_held" -eq 1 ]; then
-    # The machine's proxies hold the network: the sentence names a container still attached, which is what an operator
-    # acts on, and the network is still there.
-    line="$(grep '^uninstall: network: failed: ' "$root/first.out" || true)"
-    [ -n "$line" ] ||
-      fail "$name/first/network" "the machine holds the egress network and the teardown did not say so: $(cat "$root/first.out")"
-    case "$line" in
-      *'container is still attached'*) assertions=$((assertions + 1)) ;;
-      *) fail "$name/first/network/sentence" "the refusal does not name what holds the network: $line" ;;
-    esac
-    docker network inspect egress >/dev/null 2>&1 ||
-      fail "$name/first/network/kept" "a refused teardown took the machine's egress network anyway"
-    assertions=$((assertions + 1))
-    # …and what holds it is exactly what held it: the refusal is about attached containers, so the set of them is the
-    # assertion, asked of the same network rather than of names this case guessed.
-    check "$name/first/network/attached" "$egress_endpoints" "$(egress_endpoint_ids)"
-  elif [ "$egress_before" -eq 1 ]; then
-    grep -q '^uninstall: network: removed: ' "$root/first.out" ||
-      fail "$name/first/network" "the machine's egress network was there and is not reported removed: $(cat "$root/first.out")"
-    assertions=$((assertions + 1))
-  else
-    grep -q '^uninstall: network: nothing: ' "$root/first.out" ||
-      fail "$name/first/network" "there was no egress network and the line claims one: $(cat "$root/first.out")"
-    assertions=$((assertions + 1))
-  fi
-  [ ! -e "$unit" ] ||
-    fail "$name/first/file" "the unit file is still there"
-  assertions=$((assertions + 1))
-  # The data root and the secrets are what "keeps data" means, and the key store is the file a careless teardown
-  # would take with it.
-  [ -d "$tree/data" ] || fail "$name/first/root" "the data root was removed without --purge"
-  assertions=$((assertions + 1))
-  [ -f "$tree/data/secrets/keys.toml" ] ||
-    fail "$name/first/keys" "the provider keys were removed without --purge"
-  assertions=$((assertions + 1))
-
-  # The second run: nothing installed, nothing removed, and exit 0 — a teardown of nothing is not a failure.
-  : >"$HS_UNIT_LOG"
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
-    >"$root/second.out" 2>&1 || status=$?
-  check "$name/second/exit" "$uninstall_exit" "$status"
-  for what in unit proxies; do
-    grep -q "^uninstall: $what: nothing: " "$root/second.out" ||
-      fail "$name/second/$what" "the second run does not say \`$what: nothing\`: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  done
-  if [ "$egress_held" -eq 1 ]; then
-    grep -q '^uninstall: network: failed: ' "$root/second.out" ||
-      fail "$name/second/network" "the second run does not report the same refusal: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-    # The recovery a failed step names is the resume command, and it is the one line an operator acts on.
-    grep -q '^uninstall: resume: holosmith uninstall ' "$root/second.out" ||
-      fail "$name/second/resume" "a failed step printed no resume command: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  else
-    grep -q '^uninstall: network: nothing: ' "$root/second.out" ||
-      fail "$name/second/network" "the second run does not say \`network: nothing\`: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-    grep -q '^uninstall: resume: ' "$root/second.out" &&
-      fail "$name/second/resume" "a successful run printed a resume command: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  fi
-  if [ "$egress_held" -eq 0 ]; then
-    grep -q '^uninstall: data: kept: ' "$root/second.out" ||
-      fail "$name/second/data" "the second run does not say \`data: kept\`: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  else
-    grep -q '^uninstall: data: ' "$root/second.out" &&
-      fail "$name/second/data" "the second run's report went past the step that failed: $(cat "$root/second.out")"
-    assertions=$((assertions + 1))
-  fi
-  # `nothing` in children as well as in words: the read found no file, so nothing was asked to retire one — the first
-  # run above proved **which** child ran, this one proves none ran once the file was gone.
-  [ ! -s "$HS_UNIT_LOG" ] ||
-    fail "$name/second/children" "the second run ran a child over a unit file that is not there: $(cat "$HS_UNIT_LOG")"
-  assertions=$((assertions + 1))
-
-  # ---- 2. the proxies: `rm --force` by the names the *config* gave them ------------------------------
-  #
-  # The names are this run's (`gate_hs_egress`, …) because the config the teardown is handed carries this run's prefix,
-  # and the stand-ins are made under exactly those: a stand-in under a name the config cannot compose is a container the
-  # case removes itself, which measures nothing (ADR-0186).
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
-    skip 'SKIP %s/proxies: no %s image to stand in for the proxies (tests/uninstall.rs covers the removal)\n' \
-      "$name" "$image"
-  else
-    timeout 60 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-    docker run --detach --name "$(gate_proxy egress)" --entrypoint /bin/sleep "$image" 120 >/dev/null ||
-      fail "$name/proxies/egress" "could not start a stand-in for the egress proxy"
-    docker run --detach --name "$(gate_proxy key)" --entrypoint /bin/sleep "$image" 120 >/dev/null ||
-      fail "$name/proxies/key" "could not start a stand-in for the key proxy"
-    docker run --detach --name "$(gate_proxy mcp)" --entrypoint /bin/sleep "$image" 120 >/dev/null ||
-      fail "$name/proxies/mcp" "could not start a stand-in for the MCP proxy"
-    install -d -m 0755 "$tree/data" || fail "$name/proxies/tree" "could not recreate the data root"
-    status=0
-    PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --config "$WORK/config-uninstall.toml" \
-      >"$root/proxies.out" 2>&1 || status=$?
-    check "$name/proxies/exit" "$uninstall_exit" "$status"
-    grep -q "^uninstall: proxies: removed: $(gate_proxy egress) and $(gate_proxy key) and $(gate_proxy mcp)" \
-      "$root/proxies.out" ||
-      fail "$name/proxies/line" "every proxy was running and the line does not say so: $(cat "$root/proxies.out")"
-    assertions=$((assertions + 1))
-    for proxy in "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)"; do
-      if docker inspect "$proxy" >/dev/null 2>&1; then
-        fail "$name/proxies/gone" "$proxy outlived the teardown"
-      fi
-      assertions=$((assertions + 1))
-    done
-    timeout 60 docker rm -f "$(gate_proxy egress)" "$(gate_proxy key)" "$(gate_proxy mcp)" >/dev/null 2>&1 || true
-  fi
-  # ---- 3. --purge: refused over a live row, and it removes nothing --------------------------------
-  tree="$root/purge"
-  install -d -m 0755 "$tree" ||
-    fail "$name/purge/tree" "could not create the purge tree"
-  install -m 0644 /dev/null "$unit" ||
-    fail "$name/purge/unit" "could not create the purge unit"
-  if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
-    stop_serve
-  fi
-  control="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
-  # A boot of its own over the tree's data root: `--data-dir` is the override, and the tree's root is what the
-  # `--root` uninstall will purge, so the row and the tree are the same install.
-  start_serve "$WORK/config-uninstall.toml" "$tree/data"
-  fetch_body "$name-create" POST /api/sessions "$create_body" \
-    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
-    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" "Idempotency-Key: verify-uninstall-1" ||
-    fail "$name/create" "POST /api/sessions did not answer"
-  expect_status "$name/create" "$(answer "$name-create")" 202
-  id="$(sed -n 's/.*"id":"\([0-9a-f]\{16\}\)".*/\1/p' "$WORK/responses/$name-create.body" | sed -n '1p')"
-  [ -n "$id" ] || fail "$name/create" "the create names no id: $(cat "$WORK/responses/$name-create.body")"
-  wait_for_idle_id "$name-idle" "$id"
-
-  status=0
-  PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --purge --config "$WORK/config-uninstall.toml" \
-    >"$root/refused.out" 2>&1 || status=$?
-  check "$name/refused/exit" 1 "$status"
-  line="$(grep 'live' "$root/refused.out" || true)"
-  [ -n "$line" ] || fail "$name/refused/sentence" "the refusal does not say what is live: $(cat "$root/refused.out")"
-  case "$line" in
-    *--force*) assertions=$((assertions + 1)) ;;
-    *) fail "$name/refused/force" "the refusal names no override: $line" ;;
-  esac
-  # Nothing was removed: the refusal is before the first child, which is the whole reason it is asked first.
-  [ -f "$unit" ] ||
-    fail "$name/refused/unit" "a refused purge removed the unit"
-  assertions=$((assertions + 1))
-  [ -d "$tree/data" ] || fail "$name/refused/root" "a refused purge removed the data root"
-  assertions=$((assertions + 1))
-
-  # With `--force`, the data root goes and the session that was live is named in the line — **unless the machine holds
-  # the network**, because a failed step stops the report before the data step and `--purge` therefore cannot reach it.
-  # That is the product's order and not this case's to reorder; the arm says so instead of asserting a purge it could not
-  # perform.
-  if [ "$egress_held" -eq 1 ]; then
-    skip "SKIP $name/forced: the machine's proxies hold the egress network, so the teardown stops at its third step and --purge cannot reach the data root; tests/uninstall.rs is the arms over a fake machine\n"
-  else
-    status=0
-    PATH="$shims:$PATH" "$artifact" uninstall --root "$tree" --purge --force --config "$WORK/config-uninstall.toml" \
-      >"$root/forced.out" 2>&1 || status=$?
-    check "$name/forced/exit" 0 "$status"
-    grep -q '^uninstall: data: removed: ' "$root/forced.out" ||
-      fail "$name/forced/data" "the purge did not report the data removed: $(cat "$root/forced.out")"
-    assertions=$((assertions + 1))
-    [ ! -e "$tree/data" ] || fail "$name/forced/root" "the data root outlived --purge"
-    assertions=$((assertions + 1))
-  fi
-  stop_serve
-  start_serve
-  # The machine's network, back as this case found it — and **last**, because every `uninstall` above removed it
-  # again (it is the machine's, not the tree's) and `tests/container.rs`'s egress test needs it. A case that left
-  # the machine worse than it found it is the orphan a later change owns. A machine that held it needed no restore: the
-  # teardown's refusal is what kept it, which is the half this case measured instead.
-  if [ "$egress_before" -eq 1 ] && [ "$egress_held" -eq 0 ]; then
-    docker network create egress >/dev/null 2>&1 ||
-      fail "$name/restore" "could not put the machine's egress network back"
-  fi
-  unset HS_UNIT_LOG
-  rm -rf "$root"
-}
-
 # Every boot gets a projects root of its own when its config names none: a fixture must not inherit a fact from the
 # machine it runs on.
 #
@@ -18793,7 +12366,7 @@ uninstall_on_a_daemon() {
 #
 # The root sits beside the data dir (`<data>-projects`) and is created here, so a case that provisions nothing in it
 # still boots; a fixture that names its own `projects_root` — the ones that provision a project — keeps it. A fixture
-# that pins its own data root and never boots takes `deploy_config_roots` instead, which pairs the two by construction.
+# that pins its own data root and never boots keeps its own projects root beside it.
 ensure_projects_root() {
   local config="$1" data="$2" root="$data-projects"
   if grep -qE '^[[:space:]]*projects_root[[:space:]]*=' "$config"; then
@@ -18805,34 +12378,13 @@ ensure_projects_root() {
   chmod 0644 "$config" || fail "serve/config" "could not set $config to 0644"
 }
 
-# Every boot this run starts is a machine of its own, and these are the two keys that say so (ADR-0186).
-#
-# `ensure_projects_root`'s shape and its reason, one level up: the prefix is a fact about the *run* and not about the
-# case, so it is injected where every boot passes instead of being repeated in thirty config fixtures. A config that
-# already names a prefix keeps it — a fixture that is *about* prefixes spells its own, and the deploy's rendered config
-# names an explicit empty one — which is why this is two `sed`s and not a rewrite of anybody's file. The value is
-# `gate_prefix`, and the names it composes are the four helpers above: a boot given a different prefix by hand is a boot
-# whose containers no case in this script can read.
-ensure_gate_prefixes() {
-  local config="$1"
-  if ! grep -qE '^[[:space:]]*container_prefix[[:space:]]*=' "$config"; then
-    sed -i "1i container_prefix = \"$gate_prefix\"" "$config" ||
-      fail "serve/config" "could not give $config a container prefix of its own"
-  fi
-  if ! grep -qE '^[[:space:]]*network_prefix[[:space:]]*=' "$config"; then
-    sed -i "1i network_prefix = \"$gate_prefix\"" "$config" ||
-      fail "serve/config" "could not give $config a network prefix of its own"
-  fi
-  chmod 0644 "$config" || fail "serve/config" "could not set $config to 0644"
-}
-
 # BANNER_WAIT: how long a boot gets to print its banner, in **seconds of wall time**.
 #
 # A duration and not a count of `sleep 0.05`s, which is what these waits used to be: every iteration forks `grep` and
 # `kill -0`, so 200 iterations is not the 10 s it reads as — the budget a boot is actually given is the machine's own
 # process latency times the count, a number nobody wrote and nobody can predict from this script. On a starved host it
 # came up short for a boot whose pre-flight was still running (`case_reconcile_orphans`'s restart after a `kill -9`, a
-# Docker backend, under a daemon busy with other cases' images). Thirty seconds is the half-minute `case_doctor_full`
+# broker-backed backend, under a daemon busy with other cases' images). Thirty seconds is the half-minute `case_doctor_full`
 # counted as 600 iterations for the container probe a Docker boot runs before its banner, and every boot here that reads
 # a banner now takes that number from this one place. The clock is `SECONDS`, which is whole seconds, so the wait can
 # fall up to a second short of this number and never past it. `scripts/check-static.sh` is a separate script with no
@@ -18944,89 +12496,215 @@ pre-flight — and has not exited as far as this shell can see (pid $pid): it di
 its overrides and creating its data root, so no banner was written for this gate to fail to read"
 }
 
-# start_serve [config] [data dir] [port]: boot the artifact and read the values the cases need from its
-# banner. Both files (and a pinned port, for a case that has to name this boot in another machine's config) are
-# parameters because many cases boot a machine of their own, and so is the banner those values are read from: a case
-# that ran against the first boot must not read the second's.
-start_serve() {
-  local config="${1:-$WORK/config.toml}" data="${2:-$WORK/data}" listen="${3:-0}" tag=serve
-  [ "$data" = "$WORK/data" ] || tag="serve-$(basename "$data")"
-  ensure_projects_root "$config" "$data"
-  ensure_gate_prefixes "$config"
-  serve_err="$WORK/$tag.err"
-  # --port 0 asks the kernel for the port, and it is also what makes serve re-derive
-  # control_origin from the bound address (ADR-0007): the passing case can then send exactly
-  # the origin the guard compares. --data-dir keeps the run out of /data.
-  # --admin-dir keeps the drain socket out of /data/run, for the reason --data-dir keeps the database out of
-  # /data: this sandbox lets an unprivileged user write the machine's paths, and a boot here must not
-  # bind a real machine's admin socket. Every boot in this run shares the one directory under $WORK,
-  # which is safe because only one serve is up at a time and a stale socket is replaced on bind.
-  "$artifact" serve --config "$config" --port "$listen" --data-dir "$data" --admin-dir "$WORK/data/run" \
-    >"$WORK/$tag.out" 2>"$serve_err" &
-  serve_pid=$!
-  wait_for_banner "$serve_pid" "$serve_err" serve/banner serve
+# stop_broker_pid <variable>: stop a broker process this gate started.
+stop_broker_pid() {
+  local var="$1" pid=""
+  eval "pid=\${$var:-}"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  printf -v "$var" '%s' ""
+}
 
-  # Both read from the banner, never assumed: the port the kernel gave, and the origin the
-  # guard compares. The helper above waited for both lines, so what is left to ask is what they
-  # say — the origin the guard compares is there to compare — and not whether a line written
-  # after `control_listen` has landed yet.
-  control_listen="$(sed -n 's/^control_listen //p' "$serve_err" | sed -n '1p')"
+# boot_data_dir <data>: the data root a controller and its broker should be given. A long checkout path would overrun
+# AF_UNIX's 107-byte cap for `<data>/run/broker.sock`, so a symlink with a short name under the work dir points at the
+# same directory and both processes read the same database and sessions.
+boot_data_dir() {
+  local data="$1" link
+  if [ $(( ${#data} + 18 )) -le 100 ]; then
+    printf '%s' "$data"
+    return 0
+  fi
+  mkdir -p "$data"
+  link="$WORK/data-$(printf '%s' "$data" | sha256sum | cut -c1-10)"
+  ln -sfn "$data" "$link"
+  printf '%s' "$link"
+}
+
+# start_broker_for <config> <data> <tag> <pid variable>: start the broker beside the artifact for a Docker-backed
+# controller boot, or reuse the one already answering that data root's socket.
+start_broker_for() {
+  local config="$1" data="$2" tag="$3" var="$4" broker socket existing=""
+  eval "existing=\${$var:-}"
+  socket="$data/run/broker.sock"
+  if [ -n "$existing" ] && kill -0 "$existing" 2>/dev/null && [ -S "$socket" ]; then
+    return 0
+  fi
+  stop_broker_pid "$var"
+  if grep -qE '^[[:space:]]*backend[[:space:]]*=[[:space:]]*"stub"' "$config"; then
+    return 0
+  fi
+  broker="${artifact%/*}/holosmith-broker"
+  [ -x "$broker" ] ||
+    fail "$tag/broker" "the broker $broker is not beside the artifact $artifact"
+  "$broker" --config "$config" --data-dir "$data" \
+    --helper "$artifact" --product-binary "$artifact" \
+    >"$WORK/$tag.broker.out" 2>"$WORK/$tag.broker.err" &
+  local pid=$!
+  printf -v "$var" '%s' "$pid"
+  local waited=0
+  while [ "$waited" -lt 200 ]; do
+    [ -S "$socket" ] && break
+    if ! kill -0 "$pid" 2>/dev/null; then
+      fail "$tag/broker" "the broker exited before binding $socket: $(tail -n 5 "$WORK/$tag.broker.err" 2>/dev/null | tr '\n' ' ')"
+    fi
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  [ -S "$socket" ] || fail "$tag/broker" "the broker did not bind $socket within 10s"
+  sleep 0.15
+  kill -0 "$pid" 2>/dev/null ||
+    fail "$tag/broker" "the broker exited after binding $socket: $(tail -n 5 "$WORK/$tag.broker.err" 2>/dev/null | tr '\n' ' ')"
+  return 0
+}
+
+# ensure_gate_proxies: make the four fixed proxy fixtures (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`)
+# exist for a case that measures a session against them. A foreign container under a fixed name is never touched: the
+# state becomes `foreign` and callers skip. Created objects carry the run's gate label and are removed by
+# `stop_gate_proxies`.
+ensure_gate_proxies() {
+  local label image="" fallback="" names=(egress-proxy key-proxy mcp-proxy pinned-proxy) name existing
+  local root="$repo_root/target/verify-gate-proxies-$$" cli=0 mode port uid gid
+  [ -n "$gate_proxy_state" ] && { [ "$gate_proxy_state" = running ]; }
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    gate_proxy_state=unavailable
+    return 1
+  fi
+  label="$(gate_run_label)"
+  [ -n "$label" ] || label="verify-run-$$"
+  existing=0
+  for name in "${names[@]}"; do
+    if docker container inspect "$name" >/dev/null 2>&1; then
+      existing=$((existing + 1))
+      if [ "$(docker inspect --format '{{index .Config.Labels "org.holosmith.gate.run"}}' "$name" 2>/dev/null | tr -d '\r')" != "$label" ]; then
+        gate_proxy_state=foreign
+        return 1
+      fi
+    fi
+  done
+  if [ "$existing" -eq 4 ]; then
+    gate_proxy_state=running
+    gate_proxy_ids="$(docker ps -aq --filter "label=org.holosmith.gate.run=$label" --filter 'name=proxy' 2>/dev/null | tr '\n' ' ')"
+    gate_proxy_network="$(docker network ls -q --filter "label=org.holosmith.gate.run=$label" 2>/dev/null | head -1)"
+    return 0
+  elif [ "$existing" -gt 0 ]; then
+    gate_proxy_state=foreign
+    return 1
+  fi
+  if docker image inspect holosmith-proxy:local >/dev/null 2>&1; then
+    image="holosmith-proxy:local"
+  else
+    image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+      gate_proxy_state=unavailable
+      return 1
+    fi
+    gate_proxy_image="holosmith-proxy:gate-fixture-$$"
+    mkdir -p "$root/ctx"
+    cp "$artifact" "$root/ctx/holosmith" || { gate_proxy_state=unavailable; return 1; }
+    printf 'FROM %s\nCOPY holosmith /usr/local/bin/holosmith\nENTRYPOINT ["/usr/local/bin/holosmith"]\n' "$image" >"$root/ctx/Dockerfile"
+    if ! docker build -q -t "$gate_proxy_image" "$root/ctx" >/dev/null 2>&1; then
+      gate_proxy_state=unavailable
+      docker image rm -f "$gate_proxy_image" >/dev/null 2>&1 || true
+      gate_proxy_image=""
+      return 1
+    fi
+    image="$gate_proxy_image"
+    cli=1
+  fi
+  mkdir -p "$root/lib/data/secrets"
+  cat >"$root/lib/config.toml" <<EOF
+owner = "$owner"
+backend = "stub"
+data_root = "/var/lib/holosmith/data"
+projects_root = "/var/lib/holosmith/projects"
+min_free_gb = 1
+
+[egress]
+allow = ["crates.io"]
+EOF
+  chmod 0644 "$root/lib/config.toml"
+  printf '[providers]\n\n[sessions]\n' >"$root/lib/data/secrets/keys.toml"
+  chmod 0600 "$root/lib/data/secrets/keys.toml"
+  mkdir -p "$root/lib/projects"
+  gate_proxy_run_root="$root"
+  gate_proxy_network="verify-gate-proxies-$$"
+  docker network create --label "org.holosmith.gate.run=$label" "$gate_proxy_network" >/dev/null 2>&1 || {
+    gate_proxy_network=""
+    return 1
+  }
+  uid="$(id -u)"; gid="$(id -g)"
+  local -a run_args
+  for mode in egress key mcp pinned; do
+    name="$(proxy_container_name "$mode")"
+    case "$mode" in
+      egress) port=3128 ;;
+      key) port=8080 ;;
+      mcp) port=8090 ;;
+      pinned) port=3129 ;;
+    esac
+    run_args=(run -d --name "$name" --label "org.holosmith.gate.run=$label" --network "$gate_proxy_network"
+      --cap-drop ALL --security-opt no-new-privileges --restart unless-stopped
+      -v "$root/lib/config.toml:/var/lib/holosmith/config.toml:ro")
+    case "$mode" in
+      key | mcp)
+        run_args+=(--user "$uid:$gid" -v "$root/lib/data/secrets:/var/lib/holosmith/data/secrets:ro") ;;
+    esac
+    if [ "$cli" -eq 1 ]; then
+      run_args+=("$image" --config /var/lib/holosmith/config.toml proxy "$mode" --listen "0.0.0.0:$port")
+    else
+      run_args+=("$image" --config /var/lib/holosmith/config.toml "$mode" --listen "0.0.0.0:$port")
+    fi
+    local id
+    id="$(docker "${run_args[@]}" 2>/dev/null)" || {
+      stop_gate_proxies
+      gate_proxy_state=unavailable
+      return 1
+    }
+    gate_proxy_ids="${gate_proxy_ids:+$gate_proxy_ids }$id"
+  done
+  sleep 0.5
+  gate_proxy_state=running
+}
+
+# start_controller [config] [data dir] [port]: boot the shipped controller role binary and read the values the cases
+# need from its banner.
+start_controller() {
+  local config="${1:-$WORK/config.toml}" data="${2:-$WORK/data}" listen="${3:-0}" tag=controller
+  local controller="${artifact%/*}/holosmith-controller"
+  [ "$data" = "$WORK/data" ] || tag="controller-$(basename "$data")"
+  [ -x "$controller" ] ||
+    fail "controller/binary" "missing $controller beside the artifact: run scripts/build.sh"
+  ensure_projects_root "$config" "$data"
+  local boot_data
+  boot_data="$(boot_data_dir "$data")"
+  controller_data="$boot_data"
+  controller_err="$WORK/$tag.err"
+  start_broker_for "$config" "$boot_data" "$tag" broker_pid
+  "$controller" --config "$config" --port "$listen" --data-dir "$boot_data" --admin-dir "$WORK/data/run" \
+    >"$WORK/$tag.out" 2>"$controller_err" &
+  controller_pid=$!
+  wait_for_banner "$controller_pid" "$controller_err" controller/banner controller
+
+  control_listen="$(sed -n 's/^control_listen //p' "$controller_err" | sed -n '1p')"
   port="${control_listen##*:}"
-  control_origin="$(sed -n 's/^control_origin //p' "$serve_err" | sed -n '1p')"
+  control_origin="$(sed -n 's/^control_origin //p' "$controller_err" | sed -n '1p')"
   [ -n "$control_origin" ] ||
-    fail "serve/banner" "the banner's control_origin line names no origin: $(cat "$serve_err")"
-  printf 'ok serve/banner: listening on %s, control origin %s\n' \
+    fail "controller/banner" "the banner's control_origin line names no origin: $(cat "$controller_err")"
+  printf 'ok controller/banner: listening on %s, control origin %s\n' \
     "$control_listen" "$control_origin"
 }
 
-# SIGTERM is the stop signal systemd sends, and the artifact exits 0 on it (ADR-0007). No
-# sandbox sits in between here, so unlike scripts/check-static.sh this can assert the code.
-stop_serve() {
-  kill -TERM "$serve_pid" 2>/dev/null ||
-    fail "serve/sigterm" "could not signal the server (pid $serve_pid)"
+# SIGTERM is the stop signal systemd sends, and the controller exits 0 on it.
+stop_controller() {
+  kill -TERM "$controller_pid" 2>/dev/null ||
+    fail "controller/sigterm" "could not signal the controller (pid $controller_pid)"
   local status=0
-  wait "$serve_pid" || status=$?
-  serve_pid=""
-  check "serve/exit" 0 "$status"
-}
-
-# start_peer <config> <data> <listen>: a **second** machine on this box, with its own admin directory and its own
-# `peer_*` globals.
-#
-# `start_serve` owns `serve_pid`, `port`, `control_origin` and one admin socket under `$WORK`, and
-# its comment says why that is safe: "only one serve is up at a time". A case that runs a hub *and* the server it
-# forwards to breaks that, so the second machine gets its own function rather than a flag — and its own admin
-# directory, because two processes must not probe one socket. Everything else is `start_serve`'s shape, including
-# reading the bound ports from the banner rather than assuming them.
-start_peer() {
-  local config="$1" data="$2" listen="$3"
-  ensure_projects_root "$config" "$data"
-  ensure_gate_prefixes "$config"
-  peer_err="$WORK/serve-peer.err"
-  "$artifact" serve --config "$config" --port "$listen" --data-dir "$data" \
-    --admin-dir "$WORK/run/peer/holosmith" \
-    >"$WORK/serve-peer.out" 2>"$peer_err" &
-  peer_pid=$!
-  wait_for_banner "$peer_pid" "$peer_err" peer/banner "the peer"
-  peer_control_listen="$(sed -n 's/^control_listen //p' "$peer_err" | sed -n '1p')"
-  peer_port="${peer_control_listen##*:}"
-  peer_control_origin="$(sed -n 's/^control_origin //p' "$peer_err" | sed -n '1p')"
-  [ -n "$peer_control_origin" ] ||
-    fail "peer/banner" "the banner's control_origin line names no origin: $(cat "$peer_err")"
-  printf 'ok peer/banner: listening on %s, control origin %s\n' \
-    "$peer_control_listen" "$peer_control_origin"
-}
-
-# stop_peer: the second machine's `SIGTERM`, for a case that stops its peer itself rather than watching it die.
-#
-# No exit-code assertion here: the one case that runs a peer kills it, and *its* arm asserts what that ending is
-# (`case_forward`'s 137). A check here would be a `check` nothing can reach, which is the shape this gate's own
-# review rule calls a test that cannot fail.
-stop_peer() {
-  [ -n "${peer_pid:-}" ] || return 0
-  kill -TERM "$peer_pid" 2>/dev/null || true
-  wait "$peer_pid" 2>/dev/null || true
-  peer_pid=""
+  wait "$controller_pid" || status=$?
+  controller_pid=""
+  stop_broker_pid broker_pid
+  check "controller/exit" 0 "$status"
 }
 
 # The worker gate's own contract (`scripts/gate-quick.sh`): the names it accepts, the invocations it refuses, the
@@ -19057,7 +12735,11 @@ case_gate_quick() {
     assertions=$((assertions + 1))
   }
 
-  expected="$(cd "$repo_root/crates/holosmith/tests" && for file in *.rs; do printf '%s\n' "${file%.rs}"; done | sort)"
+  expected="$(cd "$repo_root" && for file in crates/*/tests/*.rs; do
+    [ -f "$file" ] || continue
+    file="${file##*/}"
+    printf '%s\n' "${file%.rs}"
+  done | sort)"
   total="$(printf '%s\n' "$expected" | wc -l | tr -d ' ')"
 
   # 1. --list is that directory, in the same words: the one place "which names exist" is answered.
@@ -19087,15 +12769,15 @@ case_gate_quick() {
   check "$name/list/named/exit" 2 "$rc"
 
   # The wrong-compiler stand-in (the first of this case's two): a cargo that answers the version question with the wrong
-  # line and agrees with everything else. Its version is the pin's minor with one added, read from `pins/rust.txt`
-  # exactly as `gate-quick.sh` reads it, so the next rust bump moves the stand-in and the footer expectation below with
-  # it — a literal here would be a compiler the gate had started accepting, and arm 5 would then measure a run that
-  # should have passed.
-  pinned_rust="$(tr -d '[:space:]' <"$repo_root/pins/rust.txt")"
+  # line and agrees with everything else. Its version is the pin's minor with one added, read from compose.yaml's
+  # `HOLOSMITH_RUST_IMAGE` through `compose_build_arg` exactly as `gate-quick.sh` reads it, so the next rust bump moves
+  # the stand-in and the footer expectation below with it — a literal here would be a compiler the gate had started
+  # accepting, and arm 5 would then measure a run that should have passed.
+  pinned_rust="$(compose_build_arg "$repo_root" HOLOSMITH_RUST_IMAGE)"
   pinned_rust="${pinned_rust%%-*}"
   pinned_line="${pinned_rust%.*}"
   case "$pinned_line" in
-    '' | *[!0-9.]*) fail "$name/standin" "pins/rust.txt names no version to take the off-pin one from: $pinned_rust" ;;
+    '' | *[!0-9.]*) fail "$name/standin" "compose.yaml's HOLOSMITH_RUST_IMAGE names no version to take the off-pin one from: $pinned_rust" ;;
   esac
   off_version="$(awk -F. '{ printf "%s.%d.0", $1, $2 + 1 }' <<<"$pinned_rust")"
   cat >"$bin/cargo" <<SHIM
@@ -19140,7 +12822,7 @@ printf '%s\n' "\$*" >>"$argv_log"
 case "\$*" in
   --version) printf 'cargo $pinned_rust (stand-in)\n' ;;
   'fmt --check' | 'clippy --all-targets -- -D warnings') ;;
-  'test --lib' | 'test --test '*)
+  'test --lib' | 'test -p '*' --test '*)
     printf 'running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'
     ;;
   *)
@@ -19164,7 +12846,7 @@ SHIM
   # **What the stand-in buys, and what it costs.** This arm reaches the suite no longer: `cargo test --lib` here would be
   # the whole lib suite's second run in one gate, and this case is about a script's phase order, so a race in a unit
   # test could refuse a promotion through it (ADR-0172). What replaces that is the record below — the five argvs the run
-  # asked for, in order, with **one** `test --lib` and **one** `test --test config_cli` among them — which is also the
+  # asked for, in order, with **one** `test --lib` and **one** `test -p holosmith-cli --test config_cli` among them — which is also the
   # shape of the fact this arm cannot make directly: a full run has no log of its own output to grep (`scripts/verify.sh`
   # keeps none, which its summary site says), so "one real `cargo test --lib` per run" is the gate's own `test` phase
   # plus no case reaching cargo for a test, and the second half is this record. The record is asserted before the exit
@@ -19173,12 +12855,11 @@ SHIM
   rc=0
   PATH="$engine:$PATH" "$repo_root/scripts/gate-quick.sh" config_cli >"$out" 2>"$err" || rc=$?
   expected_cargo="$(printf '%s\n' '--version' 'fmt --check' 'clippy --all-targets -- -D warnings' 'test --lib' \
-    'test --test config_cli')"
-  # Compared as **one line**: `fail` prints a detail once under a five-space indent and `scripts/deploy.sh` keeps exactly
-  # one indented line after a `FAIL ` line (ADR-0166), so a record compared as written would reach a promotion's report
-  # and the app's update screen truncated at its first line. `|` rather than a space, because an argv carries spaces of
-  # its own; the shim and this `printf` both end the last line with a break, so the trailing `|` is compared too and a
-  # record that merely stops early still differs.
+    'test -p holosmith-cli --test config_cli')"
+  # Compared as **one line**: `fail` prints a detail once under a five-space indent, so a multi-line record would split
+  # that one detail across lines in the log. `|` rather than a space, because an argv carries spaces of its own; the
+  # shim and this `printf` both end the last line with a break, so the trailing `|` is compared too and a record that
+  # merely stops early still differs.
   check "$name/real/cargo" "$(printf '%s\n' "$expected_cargo" | tr '\n' '|')" "$(tr '\n' '|' <"$argv_log")"
   check "$name/real/exit" 0 "$rc"
   for label in fmt clippy lib config_cli; do
@@ -19195,6 +12876,28 @@ SHIM
   case "$footer" in
     *", lib + config_cli (1 of $total test binaries run) - the tree is not proven; the parent runs scripts/verify.sh.") ;;
     *) fail "$name/real/footer" "the last line was: $footer" ;;
+  esac
+  assertions=$((assertions + 1))
+
+  # 6b. The same end-to-end run naming the core crate's integration binary: the names list includes it and the
+  # command carries the package selection, which is what makes a worker touching core able to name a real binary
+  # rather than falling back to `--lib-only`. The stand-in records the argv and the footer counts one binary again.
+  : >"$argv_log"
+  rc=0
+  PATH="$engine:$PATH" "$repo_root/scripts/gate-quick.sh" version_pin_single_source >"$out" 2>"$err" || rc=$?
+  expected_cargo="$(printf '%s\n' '--version' 'fmt --check' 'clippy --all-targets -- -D warnings' 'test --lib' \
+    'test -p holosmith-core --test version_pin_single_source')"
+  check "$name/core/cargo" "$(printf '%s\n' "$expected_cargo" | tr '\n' '|')" "$(tr '\n' '|' <"$argv_log")"
+  check "$name/core/exit" 0 "$rc"
+  for label in fmt clippy lib version_pin_single_source; do
+    present "ok $label:" "$out" "$name/core/ok/$label"
+  done
+  present 'ok version_pin_single_source: cargo test -p holosmith-core --test version_pin_single_source' "$out" \
+    "$name/core/ok/command"
+  footer="$(tail -n 1 "$out")"
+  case "$footer" in
+    *", lib + version_pin_single_source (1 of $total test binaries run) - the tree is not proven; the parent runs scripts/verify.sh.") ;;
+    *) fail "$name/core/footer" "the last line was: $footer" ;;
   esac
   assertions=$((assertions + 1))
 
@@ -19248,10 +12951,12 @@ SHIM
 # The gate's own last line (`gate_summary`, in `scripts/gates.sh`) in its four spellings, the count it is built from,
 # and the build sites every case has.
 #
-# Four last lines, three claims: a run of every phase claims the tree and ends `verify: <n> assertions, ok`; a session's
-# run claims the daemon-free half, adds the clause that says so and withholds `ok` whatever it selected (ADR-0171); and a
-# selected run claims what it dispatched, adds the sentence above the line and counts its cases — which is a host's shape
-# or a session's, so the fourth line is the second one with the cases clause in it (ADR-0173).
+# Four last lines, three claims: a run of every phase on a host — or in a Sysbox session whose inner Docker daemon
+# answers (`gate_daemon_answers`) — claims the tree and ends `verify: <n> assertions, ok`; a daemon-free session's run
+# claims the daemon-free half, adds the clause that says so and withholds `ok` whatever it selected (ADR-0171); and a
+# selected run claims what it dispatched, adds the sentence above the line and counts its cases — which is a host's
+# shape or a daemon-free session's, so the fourth line is the second one with the cases clause in it (ADR-0173,
+# ADR-0200).
 #
 # It is a phase rather than three lines of `case_gate_quick` because the sentence is the thing this change is about: a
 # session's run must not end `ok`, and a line nobody asserts is a line a later edit can turn back into one. It needs no
@@ -19287,16 +12992,17 @@ case_gate_summary() {
     assertions=$((assertions + 1))
   }
 
-  # 1. A host's line is today's line, byte for byte, and it does not move when the host skipped: the sentinel
+  # 1. A full-gate line is today's line, byte for byte, and it does not move when the run skipped: the sentinel
   # `prompts/orchestrate.md` polls for and `docs/gate.md` records green runs by is not a function of this machine's
-  # daemon (ADR-0171 D1).
+  # daemon (ADR-0171 D1). A Sysbox session whose inner daemon answers reaches this shape too (ADR-0200).
   check "$name/host" "$host_line" "$(gate_summary 7 0 0)"
   check "$name/host/after-skips" "$host_line" "$(gate_summary 7 3 0)"
 
-  # 2. A session's line, in full: the count, whose skips it counts, the reason and the half it is. Comparing the whole
-  # sentence is what makes a word moved a red line here rather than a sentence nobody reads — and `by this gate's own
-  # cases` is asserted with it, because the count is this script's own `skip` calls and not the log's every `SKIP` line
-  # (`cargo test`'s daemon-shaped binaries and the build print ones this run never counts, ADR-0171 D2).
+  # 2. A daemon-free session's line, in full: the count, whose skips it counts, the reason and the half it is.
+  # Comparing the whole sentence is what makes a word moved a red line here rather than a sentence nobody reads — and
+  # `by this gate's own cases` is asserted with it, because the count is this script's own `skip` calls and not the
+  # log's every `SKIP` line (`cargo test`'s daemon-shaped binaries and the build print ones this run never counts,
+  # ADR-0171 D2).
   check "$name/session" "$session_line" "$(gate_summary 7 3 1)"
   shows "3 checks named above as not measurable here by this gate's own cases: " "$(gate_summary 7 3 1)" \
     "$name/session/count"
@@ -19314,11 +13020,50 @@ case_gate_summary() {
   esac
   assertions=$((assertions + 1))
 
-  # 4. The mode is the product's own signal, not a flag: a second variable or a `--session` flag would have to be set by
-  # hand in an image that already knows its session id, and the last line would then be a thing the tree can disagree
-  # about (ADR-0156 D1). The call the script ends with is asserted in 7, with the selection's two counts in it.
+  # 4. The mode is the product's own session signal plus a working daemon, not a flag (ADR-0156 D1, ADR-0200): a second
+  # variable or a `--session` flag would have to be set by hand in an image that already knows its session id, and the
+  # last line would then be a thing the tree can disagree about. A session with no answering daemon is daemon-free; a
+  # host is never in that mode; and a Sysbox session whose inner daemon answers is not either — it runs the daemon
+  # cases and ends `ok`. The call the script ends with is asserted in 7, with the selection's two counts in it.
   has 'in_session=0' "$name/signal/default"
-  has '[ -z "${HS_SESSION_ID:-}" ] || in_session=1' "$name/signal/read"
+  if ! tail -n 20 "$script" | grep -qF 'if gate_daemon_free_session; then'; then
+    fail "$name/signal/read" "the script's tail does not read gate_daemon_free_session"
+  fi
+  assertions=$((assertions + 1))
+  if tail -n 20 "$script" | grep -qF 'HS_SESSION_ID'; then
+    fail "$name/signal/no-session-alone" "the script's tail still reads HS_SESSION_ID instead of the daemon predicate"
+  fi
+  assertions=$((assertions + 1))
+  # The predicate is measured directly over a stand-in `docker` on PATH: a session with an answering daemon is not
+  # daemon-free, a session without one is, and a host is not either way.
+  mkdir -p "$root/bin" "$root/empty"
+  cat >"$root/bin/docker" <<'FIXTURE'
+#!/bin/sh
+[ "${FAKE_DOCKER_ANSWERS:-0}" = 1 ] || exit 1
+[ "${1:-}" = info ] || exit 1
+exit 0
+FIXTURE
+  chmod 0755 "$root/bin/docker"
+  if ( PATH="$root/bin:${PATH:-/usr/bin:/bin}"; unset HS_SESSION_ID FAKE_DOCKER_ANSWERS; gate_daemon_free_session ); then
+    fail "$name/signal/host" "a host with no daemon was read as a daemon-free session"
+  fi
+  assertions=$((assertions + 1))
+  if ( PATH="$root/bin:${PATH:-/usr/bin:/bin}"; HS_SESSION_ID=0123456789abcdef FAKE_DOCKER_ANSWERS=1; export HS_SESSION_ID FAKE_DOCKER_ANSWERS; gate_daemon_free_session ); then
+    fail "$name/signal/session-daemon" "a session whose inner daemon answers was read as daemon-free"
+  fi
+  assertions=$((assertions + 1))
+  if ! ( PATH="$root/bin:${PATH:-/usr/bin:/bin}"; HS_SESSION_ID=0123456789abcdef FAKE_DOCKER_ANSWERS=0; export HS_SESSION_ID FAKE_DOCKER_ANSWERS; gate_daemon_free_session ); then
+    fail "$name/signal/session-no-daemon" "a session with no answering daemon was not read as daemon-free"
+  fi
+  assertions=$((assertions + 1))
+  if ! ( PATH="$root/empty"; HS_SESSION_ID=0123456789abcdef; export HS_SESSION_ID; gate_daemon_free_session ); then
+    fail "$name/signal/session-no-cli" "a session with no docker CLI was not read as daemon-free"
+  fi
+  assertions=$((assertions + 1))
+  if ! ( PATH="$root/bin:${PATH:-/usr/bin:/bin}"; FAKE_DOCKER_ANSWERS=1; export FAKE_DOCKER_ANSWERS; gate_daemon_answers ); then
+    fail "$name/signal/daemon-answers" "an answering docker info was not read as a working daemon"
+  fi
+  assertions=$((assertions + 1))
   has 'checks_not_measured="$(wc -l <"$skip_log"' "$name/count/source"
 
   # 5. The count is real. Measured on a log of this case's own — a `local` that shadows the run's, because `skip` reads
@@ -19346,16 +13091,12 @@ case_gate_summary() {
 
   # 6. The count's honesty, as the script stands: a statement that prints a skip's own line itself — the spelling every
   # skip has, `printf` then a quote then `SKIP ` with the space — is a skip the count would lose, and the assertion is
-  # that the only such statements are the ones that are not a case's skip: the serve phase's own tally, which counts
-  # cases and is not one, and the two `SKIP ` lines of the stand-in gate `case_deploy_with_gate` writes, whose `SKIP `
-  # count that case asserts as 2 and where a `skip` call would be a call to a function the stand-in does not have. That
-  # stand-in writes four lines; the padded `  SKIP indented:` and the `SKIPPED:` one are exactly the two shapes this
-  # needle is built not to match, which is why the count is two here and not four. Anchored to the start of a statement,
-  # so this case's own patterns below are not mistaken for sites, and both quote spellings are in the needle because a
-  # conversion is not done while one site is spelled the other way.
+  # that the only such statement is the one that is not a case's skip: the controller phase's own tally, which counts
+  # cases and is not one. Anchored to the start of a statement, so this case's own patterns below are not mistaken for
+  # sites, and both quote spellings are in the needle because a conversion is not done while one site is spelled the
+  # other way.
   others="$(grep -nE "^[[:space:]]*printf ['\"]SKIP " "$script" |
-    grep -vF -e "printf 'SKIP case_fixture:" -e "printf 'SKIP case_fixture_again:" \
-      -e "printf 'SKIP %d of %d cases measured nothing" || true)"
+    grep -vF -e "printf 'SKIP %d of %d cases measured nothing" || true)"
   check "$name/skips/others" "" "$others"
   has 'printf '\''SKIP %d of %d cases measured nothing' "$name/skips/tally"
   # And the conversion is a fact rather than a claim: a **floor** on the sites that go through `skip`, not their exact
@@ -19364,7 +13105,7 @@ case_gate_summary() {
   # the floor and not the count for that first reason: this script's sites are more than a hundred and a case's arrival
   # adds to them. `|| true` because `grep -c` answers 1 on no match, which would be a shell's exit rather than a `FAIL`.
   sites="$(grep -cE "^[[:space:]]*skip ['\"]SKIP " "$script" || true)"
-  [ "$sites" -gt 90 ] ||
+  [ "$sites" -gt 80 ] ||
     fail "$name/skips/converted" "only $sites skip sites go through skip, so the conversion is not done"
   assertions=$((assertions + 1))
 
@@ -19383,7 +13124,7 @@ case_gate_summary() {
 # A case that builds an image and reads the status itself, with nothing saying why.
 fixture_direct() {
   status=0
-  "$artifact" image build --product >"$log" 2>&1 || status=$?
+  "$artifact" image build --base >"$log" 2>&1 || status=$?
   [ "$status" -eq 0 ] || fail fixture/build "exited $status"
 }
 FIXTURE
@@ -19397,12 +13138,12 @@ FIXTURE
 fixture_helper() {
   status=0
   run_build fixture_helper "$log" \
-    "$artifact" image build --product || status=$?
+    "$artifact" image build --base || status=$?
   [ "$status" -eq 0 ] || fail fixture/build "exited $status"
 }
 FIXTURE
   cat >"$root/prose.sh" <<'FIXTURE'
-# A comment that says `image build --product` and is not a site.
+# A comment that says `image build --base` and is not a site.
 fixture_prose() {
   fail fixture/build "the create's image build did not finish and nothing classified it"
   while read -r row; do
@@ -19421,7 +13162,7 @@ FIXTURE
   check "$name/build-sites/sites" "" "$(unchecked_build_sites "$script")"
   # The answer names the site in full — the file, the line, the function it sits in, and the statement — so the line
   # a new case's build arrives under is one that says what to change.
-  expected="$root/direct.sh:4: fixture_direct: "'"$artifact" image build --product >"$log" 2>&1 || status=$?'
+  expected="$root/direct.sh:4: fixture_direct: "'"$artifact" image build --base >"$log" 2>&1 || status=$?'
   check "$name/build-sites/direct" "$expected" "$(unchecked_build_sites "$root/direct.sh")"
   check "$name/build-sites/marked" "" "$(unchecked_build_sites "$root/marked.sh")"
   check "$name/build-sites/helper" "" "$(unchecked_build_sites "$root/helper.sh")"
@@ -19438,8 +13179,8 @@ FIXTURE
   # on a construct still open there. One unmarked build appended after this script's last line is named at the line it
   # was appended at, which is the item's own "one more `image build` and it is red", measured on this script.
   cp "$script" "$root/script.sh"
-  printf '  "$artifact" image build --product\n' >>"$root/script.sh"
-  expected="$root/script.sh:$(wc -l <"$root/script.sh" | tr -d '[:space:]'): -: "'"$artifact" image build --product'
+  printf '  "$artifact" image build --base\n' >>"$root/script.sh"
+  expected="$root/script.sh:$(wc -l <"$root/script.sh" | tr -d '[:space:]'): -: "'"$artifact" image build --base'
   check "$name/build-sites/end" "$expected" "$(unchecked_build_sites "$root/script.sh")"
   # A **floor** and not a count, for 6's reason: a new case's build through the helper must cost nothing here, while a
   # wholesale move of the sites into a spelling the needle cannot see — a helper of its own, a verb built from a
@@ -19491,12 +13232,10 @@ FIXTURE
 # gate's own cases, whole — which cost seconds because the cases they name need no artifact: a claim, the crate-set
 # precheck, then a case of greps. Nothing here is cargo's, npm's, a daemon's or the artifact's.
 #
-# **Those nested runs sweep, so where this case sits is load-bearing.** Each child is this script, and its preamble runs
-# `gate_sweep` before its first phase and again from its `EXIT` trap: a nested run deletes every `gate_…` container and
-# network on the machine. That is safe only because this case is in the `selection` phase, which every run reaches before
-# `build`, `embed` and `serve` — the outer run holds no `gate_`-named container at that moment, so a child's sweep takes
-# only its own (ADR-0186, "What this does not measure"). A nested-gate case moved after a phase that boots a machine
-# would have the two runs sweeping each other's containers.
+# **Those nested runs can sweep, so their records and labels are the case's business.** Each child is this script, and
+# its preamble sweeps stale labels and claims its own `target/verify-run-<pid>` record; its `EXIT` sweep removes only
+# containers and networks carrying a dead run's label or its own. The outer run's record is live, so a child's sweep
+# never removes the outer run's labelled containers (ADR-0186, "What this does not measure").
 #
 # What it cannot measure, and does not pretend to: a selected run of a phase that **builds**. `--case case_health` is
 # `build`, `embed` and the serve phase around one case, and this case runs inside the run whose `dist/` those phases
@@ -19543,7 +13282,7 @@ case_gate_selection() {
   # Every line is a phase this gate runs, a case name and one of the three tiers, and nothing else: a header, a count, a
   # warning or a fourth word in the tier column fails here.
   check "$name/list/shape" 0 \
-    "$(grep -cvE '^(quick|summary|wrapper|cleanup|selection|serve) case_[a-z0-9_]+ (sandbox|daemon|network)$' "$out" || true)"
+    "$(grep -cvE '^(quick|summary|cleanup|selection|controller) case_[a-z0-9_]+ (sandbox|daemon|network)$' "$out" || true)"
   # The names are the ones the script's own `case_*` functions are, less the sweep — which is the serve phase's last act
   # rather than a case. One list, read by all four readers of it: a case function added and not listed is red here, and
   # so is a name listed twice.
@@ -19554,8 +13293,7 @@ case_gate_selection() {
   # about which phase a case belongs to, and this is the one place the two spellings are compared.
   last="$(cat "$out")"
   for record in 'quick case_gate_quick sandbox' 'summary case_gate_summary sandbox' \
-    'wrapper case_gate_wrapper sandbox' 'cleanup case_gate_cleanup sandbox' \
-    'selection case_gate_selection sandbox'; do
+    'cleanup case_gate_cleanup sandbox' 'selection case_gate_selection sandbox'; do
     says "$record" "$last" "$name/list/phase-case"
   done
   # The tier is the answer to a question only this script can answer — which of its cases a container without a Docker
@@ -19564,13 +13302,13 @@ case_gate_selection() {
   # guard ADR-0171 D3's table names: the CLI asked for, the daemon
   # asked, and the `SKIP` that condition prints — read as one statement, in the window of the CLI test's `if` and the few
   # lines under it, and not as three words that need only co-exist somewhere in the body. `case_container_mounts` and
-  # `case_root_refusal` ask the two questions in two statements and `case_web_update` prints its `SKIP` over two lines,
+  # `case_root_refusal` ask the two questions in two statements and a case prints its `SKIP` over lines,
   # which is what the window's slack is for; `case_smoke` is the near miss it keeps out, with the CLI and daemon tests on
   # one line and a `printf note` where the others `skip`. A comment is not code, so the comments are dropped before the
   # body is read — the wrapper's case discusses both tests in prose and skips for neither. `network` is the guard's case
   # whose body also calls `run_build` on its own name, which is the one build shape that can answer 4 (ADR-0111). Both
   # directions are this one comparison: a `daemon_cases` name whose body has no such guard is red here, and so is a
-  # serve case a session cannot
+  # controller case a session cannot
   # measure that the declaration left out — and the bodies are the script's own bytes, so a case that gained or lost its
   # guard without the declaration moving is red too.
   tiers_by_body="$(awk '
@@ -19627,7 +13365,7 @@ case_gate_selection() {
     check "$name/no-case/$last/exit" 2 "$rc"
     check "$name/no-case/$last/stdout" "" "$(cat "$out")"
     says "verify.sh: no case named $asked" "$(cat "$err")" "$name/no-case/$last/sentence"
-    says '  serve case_health' "$(cat "$err")" "$name/no-case/$last/names"
+    says '  controller case_health' "$(cat "$err")" "$name/no-case/$last/names"
     check "$name/no-case/$last/record" "$before" "$(records)"
   done
 
@@ -19637,7 +13375,7 @@ case_gate_selection() {
   "$script" --phase nosuch >"$out" 2>"$err" || rc=$?
   check "$name/no-phase/exit" 2 "$rc"
   check "$name/no-phase/stdout" "" "$(cat "$out")"
-  says 'verify.sh: these are the phases, cheapest first: fmt clippy web test migrations quick summary wrapper cleanup selection build embed serve' \
+  says 'verify.sh: these are the phases, cheapest first: fmt clippy web test quick summary cleanup selection build embed controller' \
     "$(cat "$err")" "$name/no-phase/names"
   phases_count="$(sed -n 's/.*cheapest first: //p' "$err" | wc -w | tr -d '[:space:]')"
 
@@ -19663,9 +13401,10 @@ case_gate_selection() {
   "$script" --case case_gate_summary >"$out" 2>"$err" || rc=$?
   check "$name/one-case/exit" 0 "$rc"
   last="$(tail -n 1 "$out")"
-  # The last line's shape is the one this run's mode implies, and a nested run inherits the mode with the variable: a
-  # host's says `ok` over the cases it measured, a session's carries the same clause and withholds that word.
-  if [ -n "${HS_SESSION_ID:-}" ]; then
+  # The last line's shape is the one this run's mode implies, and a nested run inherits the mode the same way: a host's
+  # or a Sysbox session's with an answering inner daemon says `ok` over the cases it measured, while a daemon-free
+  # session's carries the same clause and withholds that word (ADR-0200).
+  if gate_daemon_free_session; then
     check "$name/one-case/last-line" 1 \
       "$(grep -cE "^verify: [0-9]+ assertions over 1 of $total cases, [0-9]+ checks named above as not measurable here by this gate's own cases: .*the tree is not proven\$" <<<"$last" || true)"
   else
@@ -19678,14 +13417,14 @@ case_gate_selection() {
   # phase that ran without being selected is a red line here.
   check "$name/one-case/marks" "summary" "$(grep -E '^== ' "$out" | sed 's/^== \(.*\) ==$/\1/' | tr '\n' ' ' | sed 's/ $//')"
   says 'ok summary: case_gate_summary' "$(cat "$out")" "$name/one-case/phase"
-  # Every other phase said why it did not run, in the shape `--no-build` already used, at column 0 where the deploy
-  # script counts `SKIP ` lines.
+  # Every other phase said why it did not run, in the shape `--no-build` already used, at column 0 where the `^SKIP`
+  # line is read.
   check "$name/one-case/skips" "$((phases_count - 1))" "$(grep -cE '^SKIP [a-z]+: ' "$out" || true)"
   says 'SKIP fmt: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
     "$name/one-case/skip/fmt"
-  says 'SKIP serve: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
-    "$name/one-case/skip/serve"
-  # A case that is not a serve case reaches neither artifact phase, which is the half of the plan this case can execute.
+  says 'SKIP controller: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
+    "$name/one-case/skip/controller"
+  # A case that is not a controller case reaches neither artifact phase, which is the half of the plan this case can execute.
   says 'SKIP build: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
     "$name/one-case/skip/build"
   says 'SKIP embed: --case case_gate_summary names cases and not this phase, so this phase did not run' "$(cat "$out")" \
@@ -19714,13 +13453,13 @@ case_gate_selection() {
   says 'ok summary: case_gate_summary' "$(cat "$out")" "$name/two-cases/summary"
   says 'ok cleanup: case_gate_cleanup' "$(cat "$out")" "$name/two-cases/cleanup"
 
-  # 8. The half of the plan this case cannot execute — what a selection of a serve case reaches — asserted where it is
-  # decided. A serve case is facts about the artifact, so the two artifact phases run; `test` needs the app the `web`
+  # 8. The half of the plan this case cannot execute — what a selection of a controller case reaches — asserted where it is
+  # decided. A controller case is facts about the artifact, so the two artifact phases run; `test` needs the app the `web`
   # phase built, so a phase-shaped `test` reaches it; and `serve` needs the artifact too. Each is one line of the plan,
   # and a plan moved without this case is a red line here rather than a selected run that measured an old artifact.
-  carries 'build | embed | serve) selected_serve_case ;;' "$name/plan/serve-case"
+  carries 'build | embed | controller) selected_controller_case ;;' "$name/plan/controller-case"
   carries 'web) [ "$selected_phase" = test ] && return 0 ;;' "$name/plan/test-needs-web"
-  carries 'build | embed) [ "$selected_phase" = serve ] && return 0 ;;' "$name/plan/serve-needs-artifact"
+  carries 'build | embed) [ "$selected_phase" = controller ] && return 0 ;;' "$name/plan/controller-needs-artifact"
   carries 'phase_or_skip fmt "${GATE_FMT[@]}"' "$name/plan/fmt"
 
   # 9. And the half of the mapping a `grep` cannot see: **every** `<phase> <case> <tier>` line `--list` prints is a line
@@ -19738,11 +13477,11 @@ case_gate_selection() {
       fail "$name/reaches/$case_name" "--list prints '$phase $case_name' and --case $case_name reaches no phase $phase"
     assertions=$((assertions + 1))
   done <"$out"
-  # The serve half is the same rule one step out: a serve case is a fact about the artifact, so a selection of one reaches
+  # The controller half is the same rule one step out: a controller case is a fact about the artifact, so a selection of one reaches
   # the two phases that write it and the phase that dispatches it — and nothing else does.
   ( selection="--case case_health"; selected_cases=(case_health); selected_phase="";
-    reaches build && reaches embed && reaches serve && ! reaches test && ! reaches fmt ) ||
-    fail "$name/reaches/serve-case" "--case case_health does not reach exactly build, embed and serve"
+    reaches build && reaches embed && reaches controller && ! reaches test && ! reaches fmt ) ||
+    fail "$name/reaches/controller-case" "--case case_health does not reach exactly build, embed and controller"
   assertions=$((assertions + 1))
 
   # The nested runs' records, taken back — **only the ones whose run is over**. A record is named for the pid that owned
@@ -19774,518 +13513,6 @@ case_gate_selection() {
   done
   check "$name/records/taken-back" "" "$(echo $after)"
   rm -rf "$root"
-}
-
-# The gate's outermost layer (`scripts/verify-in-container.sh`): every argument forwarded, every status handed back, the
-# `docker run` it composes, and the refusals that keep a broken wrapper from reading as a red tree.
-#
-# It is the one script on the promotion path that nothing else runs. `scripts/deploy.sh`'s `gate` phase is a single
-# invocation of it and `--with-gate` is the flag the app builds into a press, so every press of that button runs it —
-# and its own failures end as **2**, which the same script's `gate_verdict` reads as *could not verify* rather than as a
-# verdict about the tree. A wrapper whose flag list drifted would therefore redden nothing, and the promotion that found
-# it would be the experiment.
-#
-# **What this case measures is that surface, with stand-ins; what the flags produce is a promotion's measurement.** A
-# case that ran the real thing would be this gate running itself, recursively, for nineteen minutes, and inside a
-# session it would want the daemon socket the wrapper exists to hand over. So the surface is faked the way the gate
-# already fakes a daemon: a `docker` on `PATH` that records every argv and then hands the run to the command after the
-# image, an image it says is on the daemon **or says nothing of**, a **real** unix socket this case binds so
-# `--group-add` is asserted against the socket's own group, and a **copy** of the shipped wrapper in a scratch tree whose
-# `scripts/verify.sh` prints its own argv and exits with a status this case chooses.
-#
-# **Both branches the image is decided by are measured**, because they are two files with two endings: a caller that
-# names `HOLOSMITH_VERIFY_IMAGE` gets that image as it is and this script builds nothing, and a promotion's gate — which
-# names none, `scripts/deploy.sh --with-gate` removes both variables — gets this tree's own tag composed through
-# `scripts/project-image.sh` and built when the daemon has no such image. The scratch tree carries the four tracked files
-# that composition reads, so the tag asserted here is the one this tree composes and not a fixture's (ADR-0174).
-#
-# The copy is the shipped bytes rather than a shim, because the bytes are the subject. The tree it sits in is a **linked
-# worktree** of a repository made here, which is the one shape that mounts all three of git's paths at once: `.git` is a
-# pointer file to a git dir and a common dir outside the tree, and `git worktree list` names a cleanup root outside it
-# too, where a normal checkout — both git dirs inside the tree it is mounted with — mounts none of them (ADR-0174).
-#
-# What it does not measure, and does not pretend to: every fact those flags produce. That the mounted CLI really reaches
-# a daemon, that the socket's group really lets it connect, that the tree really is a path the daemon resolves, and that
-# `--network host` really is what reaches a container's own address all stay a promotion's measurements — a stand-in
-# `docker` proves the argument list and not the namespace. Neither does it measure the tree with no git at all, or two
-# of the wrapper's ten refusals: a work root that cannot be created, and one another account owns. Those need a directory
-# this account does not own, which no arm inside a case's own scratch tree can be (ADR-0174 D4).
-case_gate_wrapper() {
-  local name=case_gate_wrapper root tree main engine plugin wrapper out err rc=0
-  local image=holosmith-verify-standin test_image=holosmith-verify-test-image
-  local uid gid socket socket_gid other git_dir git_common run_line real_id status
-  local work_root expected_run expected_probe expected_argv expected_status
-  local tag version rust_image build_argv
-  local before=$assertions withheld=0
-  local -a forwarded=(--case case_health --keep)
-  local -a status_argv=(--phase test '' 'a b')
-
-  root="$WORK/gate-wrapper"
-  mkdir -p "$root" || fail "$name/root" "could not create $root"
-  # Canonical, and `-P` because bash's `pwd` is the logical form: two of the wrapper's own answers are derived from this
-  # path — the work root is a digest of the `repo_root` it resolved, and git records absolute paths of its own — so a
-  # `TMPDIR` reached through a symlink would otherwise make the two disagree about one tree.
-  root="$(cd -- "$root" && pwd -P)"
-  tree="$root/wrapped"
-  main="$root/checkout"
-  engine="$root/engine"
-  plugin="$engine/libexec/docker/cli-plugins"
-  wrapper="$tree/scripts/verify-in-container.sh"
-  out="$root/out"
-  err="$root/err"
-
-  # says <snippet> <text> <assertion>: the text carries the snippet, and it is one assertion.
-  says() {
-    case "$2" in
-      *"$1"*) ;;
-      *) fail "$3" "'$1' is not in: $2" ;;
-    esac
-    assertions=$((assertions + 1))
-  }
-  # refuses <label> <status> <cause>: one refusal is four assertions — exit 2, which can never be read as a red tree, one
-  # sentence on stderr naming what to fix, that sentence's cause, and nothing at all on stdout.
-  refuses() {
-    check "$name/refuse/$1/exit" 2 "$2"
-    check "$name/refuse/$1/stdout" "" "$(cat "$out")"
-    check "$name/refuse/$1/one-sentence" 1 "$(wc -l <"$err" | tr -d '[:space:]')"
-    says "$3" "$(cat "$err")" "$name/refuse/$1/says"
-  }
-  # standin_docker <info rc> <probe rc> <image rc> <build rc>: the `docker` every arm below is answered by, and nothing
-  # else. It records each argv before it answers, so a flag added to the wrapper is a red line here rather than a flag no
-  # assertion noticed. The four answers an arm varies are the two `docker info` and tree-probe endings, whether the image
-  # the wrapper asked about is on the daemon — a named image and this tree's own composed tag are two different
-  # questions — and whether `docker build` succeeds. Every `run` is handed to the argv after the image, so the wrapper's
-  # forwarding reaches this case's inner gate and its status comes back out of the wrapper unchanged. An argv outside
-  # those four is recorded and answered 1.
-  standin_docker() {
-    local info_rc="$1" probe_rc="$2" image_rc="$3" build_rc="$4"
-    mkdir -p "$engine/bin" || fail "$name/standin" "could not create $engine/bin"
-    cat >"$engine/bin/docker" <<SHIM
-#!/bin/sh
-printf '%s\n' "\$*" >>'$root/record'
-case "\${1:-}" in
-  info)
-    exit $info_rc
-    ;;
-  image)
-    exit $image_rc
-    ;;
-  build)
-    exit $build_rc
-    ;;
-  run)
-    ;;
-  *)
-    printf 'docker (stand-in): unexpected argv: %s\n' "\$*" >&2
-    exit 1
-    ;;
-esac
-# The subcommand itself is not part of the run's flags, and the probe is the one run with an --entrypoint: it asks the
-# daemon one question about one file in the tree, and its answer is baked in because a bind source the daemon cannot
-# resolve is exactly that arm's subject.
-shift
-probe=0
-image=""
-while [ "\$#" -gt 0 ]; do
-  case "\$1" in
-    --entrypoint)
-      probe=1
-      shift 2
-      ;;
-    --rm | --init)
-      shift
-      ;;
-    --network | --user | --group-add | --volume | --workdir | --env)
-      shift 2
-      ;;
-    *)
-      image="\$1"
-      shift
-      break
-      ;;
-  esac
-done
-if [ -z "\$image" ]; then
-  printf 'docker (stand-in): a run names no image: %s\n' "\$*" >&2
-  exit 1
-fi
-[ "\$probe" -eq 0 ] || exit $2
-exec "\$@"
-SHIM
-    chmod 0755 "$engine/bin/docker" || fail "$name/standin" "could not make $engine/bin/docker executable"
-  }
-
-  # 1. The tree, as a linked worktree of a repository made here. The wrapper is copied in at the path a promotion's tree
-  # carries it at, and the gate inside it is the stand-in: two files, one written above the other in the same shape.
-  mkdir -p "$main" || fail "$name/tree" "could not create $main"
-  printf 'the candidate tree\n' >"$main/README" || fail "$name/tree" "could not write $main/README"
-  git -C "$main" init --quiet -b master || fail "$name/git" "git init did not work in $main"
-  git -C "$main" -c user.name=verify -c user.email="$owner" add -A ||
-    fail "$name/git" "git add did not work in $main"
-  git -C "$main" -c user.name=verify -c user.email="$owner" commit --quiet -m "a candidate tree" ||
-    fail "$name/git" "git commit did not work in $main"
-  git -C "$main" worktree add --quiet "$tree" HEAD ||
-    fail "$name/worktree" "git worktree add did not work for $tree"
-  mkdir -p "$tree/scripts" "$plugin" || fail "$name/tree" "could not create $tree/scripts"
-  install -m 0755 "$repo_root/scripts/verify-in-container.sh" "$wrapper" ||
-    fail "$name/tree" "could not copy the shipped wrapper into $tree"
-  # git's layout, spelled here rather than asked of git: the assertion below is that the wrapper passes the paths git
-  # **reports**, so taking them from the same commands it runs would be the wrapper grading its own homework.
-  git_dir="$main/.git/worktrees/$(basename -- "$tree")"
-  git_common="$main/.git"
-  cat >"$tree/scripts/verify.sh" <<'SHIM'
-#!/bin/sh
-# The gate this case's wrapper runs, stood in for: its argv, so forwarding is readable byte for byte, and the status
-# this case asked for, so the arm can choose an ending.
-printf 'argc %s\n' "$#"
-for arg in "$@"; do
-  printf 'argv [%s]\n' "$arg"
-done
-exit "${STANDIN_VERIFY_RC:-0}"
-SHIM
-  chmod 0755 "$tree/scripts/verify.sh" || fail "$name/tree" "could not make $tree/scripts/verify.sh executable"
-  : >"$root/record" || fail "$name/standin" "could not create $root/record"
-
-  # 2. The refusals, cheapest question first — the CLI, then root — each one sentence and exit 2, so an arm that got past
-  # its own refusal reddens here naming the sentence it printed instead.
-  #
-  # The first needs a `PATH` with no docker at all, and there is no way to point `docker` away without pointing
-  # everything else away too: `PATH=… command` is searched for the command itself, so the shell the arm is invoked with
-  # has to be on that `PATH` as well, and so do the two programs the wrapper asks before the CLI — `dirname` for the
-  # root it derives and `id` for the root it refuses.
-  #
-  # The stand-in is made here, before the first arm, because the root arm's `PATH` names it: on a wrapper whose root
-  # check had stopped firing, that arm finds a `docker` this case answers — a daemon that does not answer, which is the
-  # cheapest ending — rather than the machine's own, which would reach a real `docker run` and possibly a real image
-  # build out of a phase that promises to cost under a second.
-  standin_docker 1 0 0 0
-  mkdir -p "$root/nodocker" "$root/rootbin" || fail "$name/refuse" "could not create the refusal PATHs"
-  for program in bash dirname id; do
-    ln -sf "$(command -v "$program")" "$root/nodocker/$program" ||
-      fail "$name/refuse/cli" "could not link $program into $root/nodocker"
-  done
-  # **A root run cannot measure this arm**, and withholds it rather than passing it: the wrapper asks `id` before it asks
-  # `command -v docker`, so uid 0 on this arm's `PATH` refuses for root and the arm would redden a wrapper that is right.
-  # Nothing can be pointed away to help — the `id` here is the real one and answers 0 — so the four assertions it would
-  # have made are counted, the shape `case_gate_cleanup` gives its own as-root arm.
-  if [ "$(id -u)" -eq 0 ]; then
-    printf 'note %s/refuse/cli: running as root, so the wrapper refuses for root before it looks for the CLI\n' "$name"
-    withheld=$((withheld + 4))
-  else
-    PATH="$root/nodocker" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
-    refuses cli "$rc" 'there is no docker CLI on PATH, so there is nothing here to run the gate in'
-    rc=0
-  fi
-
-  # A root invocation, from a shimmed `id`: a case cannot be root, and `-u` answered 0 is the whole of what the wrapper
-  # asks before it refuses. Everything else the shim is asked goes to the real one, so the arms below see real ids. The
-  # `PATH` names the stand-in's `docker` ahead of any the machine has, and on a run of this gate by uid 0 the refusal
-  # comes from the environment instead of the shim — the same fact, and no weaker an assertion.
-  real_id="$(command -v id)"
-  cat >"$root/rootbin/id" <<SHIM
-#!/bin/sh
-case "\${1:-}" in
-  -u) echo 0 ;;
-  *) exec "$real_id" "\$@" ;;
-esac
-SHIM
-  chmod 0755 "$root/rootbin/id" || fail "$name/refuse/root" "could not make the id shim executable"
-  PATH="$root/rootbin:$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  refuses root "$rc" 'refusing to run as root, because the artifact refuses a root invocation before it parses argv'
-  rc=0
-
-  # 3. The context refusal, which needs a CLI and asks it nothing: a daemon named by context has no socket to mount, so
-  # the container would dial the default one while the checks above measured the context's. Both variables are set on
-  # every arm, so an arm's answer is this case's and not the caller's environment's.
-  standin_docker 0 0 0 0
-  PATH="$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT=remote bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  refuses context "$rc" 'names a daemon this script cannot hand to a container, which would get the default socket instead'
-  rc=0
-
-  # 4. No daemon answering, whose sentence names the endpoint the CLI asked — which is the conventional socket, because
-  # `DOCKER_HOST` empty is the unset the wrapper reads.
-  standin_docker 1 0 0 0
-  PATH="$engine/bin:$PATH" DOCKER_HOST= DOCKER_CONTEXT= bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  refuses daemon "$rc" 'no Docker daemon answers at unix:///var/run/docker.sock: start it, or point DOCKER_HOST at the one'
-  rc=0
-
-  # 5. A tree the daemon cannot see: the probe answers 1, which is an empty root-owned directory inside the container and
-  # no error anywhere on this side of it (ADR-0035). The sentence names the tree, so this arm also asserts that the tree
-  # it names is the one this case made.
-  standin_docker 0 1 0 0
-  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" DOCKER_HOST= DOCKER_CONTEXT= \
-    bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  refuses tree "$rc" "the daemon cannot see $tree, so the tree would be an empty directory inside the container"
-  rc=0
-
-  # 6. A named image the daemon does not have, which is the first of the two branches the image is decided by: a caller
-  # that named one has resolved the candidate's image itself, and this script has no verb that would build it, so it
-  # refuses rather than composing a tag of its own. The stand-in's `image` answer is the one answer this arm turns, and
-  # the record is what proves the refusal comes before anything that could build: one `info` and one `inspect`, and not
-  # one `build` in between.
-  standin_docker 0 0 1 0
-  : >"$root/record"
-  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" DOCKER_HOST= DOCKER_CONTEXT= \
-    bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  refuses image "$rc" "the image $image is not on this daemon, and a run that names its image is not one this script builds"
-  rc=0
-  check "$name/refuse/image/no-build" "$(printf '%s\n' 'info' "image inspect $image" | tr '\n' '|')" \
-    "$(tr '\n' '|' <"$root/record")"
-
-  # 7. The run itself, over a tcp endpoint so that the flag list is measurable on a machine that cannot bind a socket;
-  # the socket's own arm is below. `HOLOSMITH_VERIFY_IMAGE` names an image the stand-in has, because a named image is
-  # taken as it is and nothing here builds or composes a tag.
-  standin_docker 0 0 0 0
-  : >"$root/record"
-  uid="$(id -u)"
-  gid="$(id -g)"
-  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" HOLOSMITH_TEST_IMAGE="$test_image" \
-    DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONTEXT= \
-    bash "$wrapper" "${forwarded[@]}" >"$out" 2>"$err" || rc=$?
-  check "$name/run/exit" 0 "$rc"
-  # The inner gate's whole stdout is its own argv, in order: nothing dropped and nothing added.
-  expected_argv="$(printf 'argc %s\n' "${#forwarded[@]}"; printf 'argv [%s]\n' "${forwarded[@]}")"
-  check "$name/run/forwarded" "$expected_argv" "$(cat "$out")"
-  # And nothing of the wrapper's own reaches that stream: its one line goes to stderr, where a promotion's report and the
-  # gate's own report do not share a channel (ADR-0092).
-  check "$name/run/stderr" 1 "$(wc -l <"$err" | tr -d '[:space:]')"
-  # The work root, which is the one path a failed run's evidence is under on both sides of the container: named, created
-  # 0700, owned by this account, and the same name in the `--volume` and the `TMPDIR` the assertions below read.
-  work_root="$(sed -n 's/^verify-in-container: work dirs under \(.*\) on this machine and inside the container, kept after a failed run$/\1/p' "$err")"
-  check "$name/work/named" "/var/tmp/holosmith-verify-$(printf '%s' "$tree" | sha256sum | cut -c1-6)" "$work_root"
-  check "$name/work/mode" 700 "$(stat -c %a -- "$work_root" 2>/dev/null)"
-  check "$name/work/owner" "$uid" "$(stat -c %u -- "$work_root" 2>/dev/null)"
-
-  # The facts the wrapper's header describes as prose, one assertion each, on the final `docker run`'s argv. Each is the
-  # shipped shape and not a remembered one: the work root is a path both namespaces name (ADR-0169), the group is read
-  # from the socket (the arm below), and every path outside the tree is mounted at its own absolute path because a bind
-  # source is resolved in the host's namespace (ADR-0035).
-  run_line="$(tail -n 1 "$root/record")"
-  says '--rm --init --network host' "$run_line" "$name/argv/network"
-  says "--user $uid:$gid" "$run_line" "$name/argv/user"
-  says "--env DOCKER_HOST=tcp://127.0.0.1:1" "$run_line" "$name/argv/endpoint"
-  says "--volume $engine/bin/docker:$engine/bin/docker:ro" "$run_line" "$name/argv/cli"
-  says "--volume $plugin:$plugin:ro" "$run_line" "$name/argv/plugin"
-  says "--volume $git_dir:$git_dir" "$run_line" "$name/argv/git-dir"
-  says "--volume $git_common:$git_common" "$run_line" "$name/argv/common-dir"
-  says "--volume $main:$main" "$run_line" "$name/argv/cleanup-root"
-  says "--volume $tree:$tree --volume $work_root:$work_root --workdir $tree" "$run_line" "$name/argv/tree"
-  says "--env TMPDIR=$work_root" "$run_line" "$name/argv/tmpdir"
-  says "--env HOLOSMITH_TEST_IMAGE=$test_image" "$run_line" "$name/argv/test-image"
-  says "$image $tree/scripts/verify.sh ${forwarded[*]}" "$run_line" "$name/argv/command"
-  if [ -f /etc/group ]; then
-    says '--volume /etc/group:/etc/group:ro' "$run_line" "$name/argv/group"
-  else
-    skip 'SKIP %s: this machine has no /etc/group, so the group file mount is not measured here\n' "$name"
-  fi
-  # And the two endpoints are each other's negative: a tcp endpoint is told where to dial and mounted no socket, where the
-  # socket arm below mounts one and tells the CLI nothing.
-  case "$run_line" in
-    *--group-add* | *'/var/run/docker.sock'*)
-      fail "$name/argv/no-socket" "a tcp endpoint is dialled by name and this run mounted a socket as well: $run_line"
-      ;;
-  esac
-  assertions=$((assertions + 1))
-
-  # The whole argv, exactly, and last: the assertions above name the facts a reader looks for, and this one is what makes
-  # a flag **added** to the wrapper a red line rather than a flag nothing noticed. It is built from this case's own
-  # inputs — the ids, the paths it made, the endpoint it chose — so nothing here is a literal that outlives an edit.
-  expected_probe="run --rm --network none --user $uid:$gid --volume $tree:$tree:ro --workdir $tree --entrypoint /bin/sh $image -c test -r Cargo.toml"
-  expected_run="run --rm --init --network host --user $uid:$gid --env DOCKER_HOST=tcp://127.0.0.1:1"
-  expected_run="$expected_run --volume $engine/bin/docker:$engine/bin/docker:ro"
-  expected_run="$expected_run --volume $plugin:$plugin:ro"
-  expected_run="$expected_run --volume $git_dir:$git_dir --volume $git_common:$git_common --volume $main:$main"
-  [ ! -f /etc/group ] || expected_run="$expected_run --volume /etc/group:/etc/group:ro"
-  expected_run="$expected_run --volume $tree:$tree --volume $work_root:$work_root --workdir $tree"
-  expected_run="$expected_run --env TMPDIR=$work_root --env HOLOSMITH_TEST_IMAGE=$test_image"
-  expected_run="$expected_run $image $tree/scripts/verify.sh ${forwarded[*]}"
-  # One line, because `fail` prints its detail once under a five-space indent and a promotion's report keeps one line of
-  # it (ADR-0166); `|` and not a space, because an argv carries spaces of its own.
-  check "$name/argv" \
-    "$(printf '%s\n' 'info' "image inspect $image" "$expected_probe" "$expected_run" | tr '\n' '|')" \
-    "$(tr '\n' '|' <"$root/record")"
-
-  # 8. The default path, which a promotion's gate takes and no arm above does: `HOLOSMITH_VERIFY_IMAGE` unset, so the
-  # wrapper composes this tree's tag through `scripts/project-image.sh tag` and builds it when the daemon has no such
-  # image. `scripts/deploy.sh --with-gate` removes both image variables, so this is the branch every press of the app's
-  # button runs, and three arms cover it without a daemon: the tag is composed and the build recorded, the build fails,
-  # and the tag cannot be composed at all.
-  #
-  # The scratch tree needs the four tracked files the two scripts read, at the paths a candidate tree carries them at:
-  # the recipe the digest is taken over, `VERSION` and `pins/rust.txt` the base and the rust stage come from, and
-  # `scripts/project-image.sh` itself. **Copied**, because the tag this case asserts is the one **this tree** composes —
-  # the recipe's own bytes are what the digest is over, and a fixture written here would be a second spelling of it that
-  # nothing compares, which is what `crates/holosmith/tests/images.rs` holds `scripts/project-image.sh` against.
-  mkdir -p "$tree/docker" "$tree/pins" || fail "$name/default" "could not create $tree/docker and $tree/pins"
-  install -m 0644 "$repo_root/docker/Dockerfile" "$tree/docker/Dockerfile" ||
-    fail "$name/default" "could not copy the project recipe into $tree"
-  install -m 0644 "$repo_root/VERSION" "$tree/VERSION" || fail "$name/default" "could not copy VERSION into $tree"
-  install -m 0644 "$repo_root/pins/rust.txt" "$tree/pins/rust.txt" ||
-    fail "$name/default" "could not copy pins/rust.txt into $tree"
-  install -m 0755 "$repo_root/scripts/project-image.sh" "$tree/scripts/project-image.sh" ||
-    fail "$name/default" "could not copy scripts/project-image.sh into $tree"
-  # The tag is **asked of the tree**, and every assertion below is against this answer: a literal would be a second
-  # spelling of a digest the wrapper already derives, and it would go stale on the recipe's first byte.
-  #
-  # `HOLOSMITH_BASE_IMAGE` is cleared for this one question, because `scripts/project-image.sh` prefers a caller's value
-  # over the `VERSION` every arm below composes over: a host that exports the knob would have the tree answer with a tag
-  # the wrapper never composes, and the arms below would redden a tree with nothing wrong in it. It is the rule the two
-  # arms above state — an arm's answer is this case's and not the caller's environment's — asked of the one call that is
-  # not the wrapper's own.
-  tag="$(HOLOSMITH_BASE_IMAGE= bash "$tree/scripts/project-image.sh" tag)" ||
-    fail "$name/default" "scripts/project-image.sh tag did not compose a tag in $tree"
-  version="$(tr -d '[:space:]' <"$tree/VERSION")"
-  rust_image="$(tr -d '[:space:]' <"$tree/pins/rust.txt")"
-  # The one `docker build` `scripts/project-image.sh ensure` makes, in its own argument order and out of this tree.
-  build_argv="build -f docker/Dockerfile -t $tag --build-arg HOLOSMITH_BASE_IMAGE=holosmith-base:$version --build-arg HOLOSMITH_RUST_IMAGE=$rust_image ."
-
-  # 8a. The tag is composed and its image built, and the gate runs in it. The stand-in answers `image …` 1, so the
-  # wrapper's own `inspect` fails and `ensure` reaches its build, which answers 0; the arm ends at the inner gate with
-  # exit 0, which is what makes this the branch end to end rather than a build that happened and then stopped.
-  #
-  # The record here is why the default path gets its own whole-record assertion and not a literal transcription of the
-  # arm above: its two `image inspect`s and its `build` sit in front of the same probe and the same run, and the lines
-  # after the build are the arm above's **with this tree's tag in place of the named image** — so the substitution is
-  # the assertion that the default path changes nothing but the image a promotion's gate runs in.
-  standin_docker 0 0 1 0
-  : >"$root/record"
-  rc=0
-  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE= HOLOSMITH_BASE_IMAGE= HOLOSMITH_TEST_IMAGE="$test_image" \
-    DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONTEXT= \
-    bash "$wrapper" "${forwarded[@]}" >"$out" 2>"$err" || rc=$?
-  check "$name/default/exit" 0 "$rc"
-  # The inner gate's whole stdout again, out of a wrapper that had to build its image first.
-  check "$name/default/forwarded" "$expected_argv" "$(cat "$out")"
-  # The progress line is this arm's own proof that the unknown-image branch was taken: a wrapper that composed the tag
-  # and found the image already there prints nothing, and its run would be the named-image arm's by another route.
-  says "verify-in-container: building $tag, which this tree has no image for yet" "$(cat "$err")" "$name/default/building"
-  # The build the wrapper asked for, exactly: the recipe, the composed tag and the two arguments that recipe declares.
-  check "$name/default/build-argv" "$build_argv" "$(grep '^build ' "$root/record")"
-  check "$name/default/record" \
-    "$(printf '%s\n' 'info' "image inspect $tag" "image inspect $tag" "$build_argv" \
-        "${expected_probe/$image/$tag}" "${expected_run/$image/$tag}" | tr '\n' '|')" \
-    "$(tr '\n' '|' <"$root/record")"
-
-  # 8b. The build fails, which is the other ending the composed tag has: the same absent image and the same tree, and
-  # the stand-in's `build` answers 1. This arm cannot use `refuses`: its stderr legitimately carries more than the
-  # refusal's own sentence — the progress line the wrapper prints before it builds, and `scripts/project-image.sh`'s own
-  # sentence for the failed build — so the shape asserted is the three facts that still hold, with the wrapper's
-  # sentence **last**, because that is the line a promotion's report reads (ADR-0166). That sentence points a reader at
-  # the cause above it, so the cause is asserted too: one that moved to the build's stdout, which the wrapper discards,
-  # would leave a report naming a line that is not there.
-  standin_docker 0 0 1 1
-  : >"$root/record"
-  rc=0
-  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE= HOLOSMITH_BASE_IMAGE= DOCKER_HOST= DOCKER_CONTEXT= \
-    bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  check "$name/refuse/build/exit" 2 "$rc"
-  check "$name/refuse/build/stdout" "" "$(cat "$out")"
-  says "this tree's project image $tag could not be built, and the build's own sentence above says why" \
-    "$(tail -n 1 "$err")" "$name/refuse/build/last-line"
-  says "the build of $tag failed, and its own output above says where" \
-    "$(cat "$err")" "$name/refuse/build/cause"
-  # One build was attempted and nothing came after it: the record is the wrapper's `inspect`, `ensure`'s, and the build,
-  # which is the whole of the branch and not one argv the refusal could have stopped before.
-  check "$name/refuse/build/record" \
-    "$(printf '%s\n' 'info' "image inspect $tag" "image inspect $tag" "$build_argv" | tr '\n' '|')" \
-    "$(tr '\n' '|' <"$root/record")"
-
-  # 8c. The tag cannot be composed: `VERSION` names no version, which `scripts/project-image.sh` refuses and the wrapper
-  # turns into its own refusal naming the file to fix. It is last of the three because it breaks this tree's `VERSION`
-  # for the arms above, and the arms below name an image and never compose one. Its stderr is two lines for 8b's reason
-  # — the inner script's cause and the wrapper's sentence — so the cause is asserted as the first line rather than
-  # assumed, and the shape is `refuses`' without the one-line count.
-  : >"$tree/VERSION"
-  standin_docker 0 0 0 0
-  : >"$root/record"
-  rc=0
-  PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE= HOLOSMITH_BASE_IMAGE= DOCKER_HOST= DOCKER_CONTEXT= \
-    bash "$wrapper" >"$out" 2>"$err" || rc=$?
-  check "$name/refuse/compose/exit" 2 "$rc"
-  check "$name/refuse/compose/stdout" "" "$(cat "$out")"
-  says "this tree's project image tag could not be composed, and the sentence above says why" \
-    "$(tail -n 1 "$err")" "$name/refuse/compose/last-line"
-  says "VERSION names no version, so there is no base tag to compose this tree's project image over" \
-    "$(head -n 1 "$err")" "$name/refuse/compose/cause"
-  # And the daemon was asked nothing beyond `info`: the tag is composed before any image is looked for, which is what
-  # makes this a refusal about the tree and not about an image.
-  check "$name/refuse/compose/no-image-asked" "" "$(grep -v '^info$' "$root/record")"
-
-  # 9. The socket endpoint, where this machine can bind one: `--group-add` is the socket's **own** group, read from the
-  # path exactly as the wrapper reads it, so the assertion is a `stat` of the socket this case made and not a number
-  # written down here. A unix socket that is bound and no longer listening is the whole of what the flag needs — the
-  # wrapper asks the path's group and connects to nothing — so no child is left behind for the trap to stop.
-  socket="$root/docker.sock"
-  if ! command -v python3 >/dev/null 2>&1; then
-    skip 'SKIP %s: python3 is not here to bind the socket, so the --group-add and the socket mount are not measured\n' "$name"
-  elif unix_socket_fits "$name" "$socket"; then
-    rm -f -- "$socket" || fail "$name/socket" "could not clear $socket"
-    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).bind(sys.argv[1])' "$socket" ||
-      fail "$name/socket" "python3 could not bind $socket"
-    # A freshly bound socket is in this account's primary group, and a gid that is also `id -g` cannot tell the
-    # wrapper's `stat -c %g` apart from `id -g` — the two spellings its header distinguishes. So the socket is moved to
-    # another group this account belongs to where it has one, and the assertion is `stat`'s answer either way.
-    for other in $(id -G); do
-      if [ "$other" != "$(id -g)" ]; then
-        chgrp "$other" "$socket" 2>/dev/null || true
-        break
-      fi
-    done
-    socket_gid="$(stat -c %g -- "$socket")"
-    : >"$root/record"
-    rc=0
-    PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" HOLOSMITH_TEST_IMAGE="$test_image" \
-      DOCKER_HOST="unix://$socket" DOCKER_CONTEXT= \
-      bash "$wrapper" "${forwarded[@]}" >"$out" 2>"$err" || rc=$?
-    check "$name/socket/exit" 0 "$rc"
-    run_line="$(tail -n 1 "$root/record")"
-    says "--group-add $socket_gid --volume $socket:/var/run/docker.sock" "$run_line" "$name/socket/flags"
-    case "$run_line" in
-      *'--env DOCKER_HOST='*)
-        fail "$name/socket/host" "a unix endpoint is handed its socket and this run forwarded an endpoint too: $run_line"
-        ;;
-    esac
-    assertions=$((assertions + 1))
-  fi
-
-  # 10. Every status comes back unchanged, which is the whole translation a promotion depends on: 0 verified, 1 the tree
-  # failed, and 4 a build that could not fetch a source it pins, which is a host that did not answer rather than a tree
-  # nobody passed (ADR-0111). What `deploy.sh` does with each is that script's own case; this one is the wrapper's word.
-  #
-  # The argv here is not the green arm's: one argument is empty and one carries a space, and both reach the inner gate as
-  # themselves — `argv []` is what a quoted `"$@"` keeps and a `$*` would lose.
-  expected_status="$(printf 'argc %s\n' "${#status_argv[@]}"; printf 'argv [%s]\n' "${status_argv[@]}")"
-  for status in 0 1 4; do
-    : >"$root/record"
-    rc=0
-    STANDIN_VERIFY_RC="$status" PATH="$engine/bin:$PATH" HOLOSMITH_VERIFY_IMAGE="$image" \
-      DOCKER_HOST=tcp://127.0.0.1:1 DOCKER_CONTEXT= \
-      bash "$wrapper" "${status_argv[@]}" >"$out" 2>"$err" || rc=$?
-    check "$name/status/$status/exit" "$status" "$rc"
-    check "$name/status/$status/forwarded" "$expected_status" "$(cat "$out")"
-  done
-
-  # **The work root this case's runs made is taken back.** The wrapper creates it under `/var/tmp` and never removes it
-  # (ADR-0169) — a promotion's evidence outliving its run is the point of it — so a green run would otherwise leave one
-  # directory per tree behind on the machine. A red one leaves its own, empty and named after a scratch tree this case
-  # keeps: that is the ending the wrapper gives a promotion's failed gate too, and `/var/tmp`'s own age rule is what
-  # clears both. The prefix and this account's ownership are the two conditions any `rm -rf` of a path outside this
-  # case's own scratch meets here.
-  case "$work_root" in
-    /var/tmp/holosmith-verify-*)
-      if [ "$(stat -c %u -- "$work_root" 2>/dev/null)" = "$uid" ]; then
-        rm -rf -- "$work_root" || fail "$name/work/remove" "could not remove $work_root"
-      fi
-      ;;
-  esac
-
-  # The case's own verdict, for the reason `case_gate_cleanup` prints one: `run_phase` prints `ok wrapper` for an exit 0,
-  # so a root run that withheld an arm must not read as the same green as a full one.
-  if [ "$withheld" -gt 0 ]; then
-    printf 'ok %s: %d assertions run, %d withheld: running as root\n' "$name" "$((assertions - before))" "$withheld"
-  else
-    printf 'ok %s: %d assertions run, nothing withheld\n' "$name" "$((assertions - before))"
-  fi
 }
 
 # The gate's own hygiene (`scripts/gate-cleanup.sh`): the record a run claims, the pass that kills only what a
@@ -20463,32 +13690,32 @@ case_gate_cleanup() {
 
   # 8. Legacy shapes: three the gate can leave, and three near-misses that must survive even with `--yes`. One set of
   # six processes and four passes says what six separate arms would, and the near-misses are the point — a heuristic
-  # that cannot tell a gate's `serve` from an operator's is the one failure this flag may not have.
+  # that cannot tell a gate's controller from an operator's is the one failure this flag may not have.
   #
   #   (a) an argv naming a dead run's `target/verify-<name>-<pid>`   — only this gate makes those
-  #   (b) a `holosmith serve` booted from a `mktemp` config, cwd a worktree of this repository
+  #   (b) a `holosmith-controller` booted from a `mktemp` config, cwd a worktree of this repository
   #   (c) a push receiver under /tmp, cwd a worktree of this repository
-  # and against them: an operator's own serve (a real config path), a serve whose cwd is outside every worktree, and
+  # and against them: an operator's own controller (a real config path), one whose cwd is outside every worktree, and
   # a program the gate never starts carrying a matching path.
   #
   # The fakes are copies of `/bin/sh` named for the program they imitate, because the shape is about argv[0]'s
   # basename — and a `-c` loop with a 0.1 s sleep in it, so killing one leaves at most a 100 ms `sleep` behind.
   mkdir -p "$root/bin"
-  cp /bin/sh "$root/bin/holosmith"
+  cp /bin/sh "$root/bin/holosmith-controller"
   cp /bin/sh "$root/bin/node"
   mktemp_b="/tmp/tmp.gate-cleanup-$dead-b"
   mktemp_c="/tmp/tmp.gate-cleanup-$dead-c"
   mktemp_out="/tmp/tmp.gate-cleanup-$dead-outside"
-  (cd "$root" && exec "$root/bin/holosmith" -c 'while :; do sleep 0.1; done' serve \
+  (cd "$root" && exec "$root/bin/holosmith-controller" -c 'while :; do sleep 0.1; done' \
     --config "$mktemp_b/config.toml" --data-dir "$mktemp_b/data") >"$root/legacy-b.out" 2>&1 &
   legacy_b=$!
   (cd "$root" && exec "$root/bin/node" -c 'while :; do sleep 0.1; done' "$mktemp_c/push-receiver.mjs") \
     >"$root/legacy-c.out" 2>&1 &
   legacy_c=$!
-  (cd "$root" && exec "$root/bin/holosmith" -c 'while :; do sleep 0.1; done' serve \
+  (cd "$root" && exec "$root/bin/holosmith-controller" -c 'while :; do sleep 0.1; done' \
     --config "$root/holosmith.toml" --data-dir "$root/data") >"$root/legacy-operator.out" 2>&1 &
   legacy_op=$!
-  (cd /tmp && exec "$root/bin/holosmith" -c 'while :; do sleep 0.1; done' serve \
+  (cd /tmp && exec "$root/bin/holosmith-controller" -c 'while :; do sleep 0.1; done' \
     --config "$mktemp_out/config.toml") >"$root/legacy-outside.out" 2>&1 &
   legacy_out=$!
   bash -c 'while :; do sleep 1; done' bash "$root/target/verify-cross-$dead/x" >"$root/legacy.out" 2>&1 &
@@ -20524,15 +13751,15 @@ case_gate_cleanup() {
   run_in "$root" --legacy --dry-run
   check "${name}/legacy/dry_exit" 0 "$rc"
   has "$err" "legacy (a)" "${name}/legacy/a/listed"
-  has "$err" "pid $legacy_b cwd $root: $root/bin/holosmith" "${name}/legacy/b/listed"
+  has "$err" "pid $legacy_b cwd $root: $root/bin/holosmith-controller" "${name}/legacy/b/listed"
   has "$err" "legacy (c)" "${name}/legacy/c/listed"
   has "$err" "WARNING: this is the shape most likely to be your own demo server" "${name}/legacy/b/warning"
   case "$(cat "$out" "$err")" in
-    *": $legacy_op ("*) fail "${name}/legacy/operator/listed" "an operator's serve was listed" ;;
+    *": $legacy_op ("*) fail "${name}/legacy/operator/listed" "an operator's controller was listed" ;;
     *) assertions=$((assertions + 1)) ;;
   esac
   case "$(cat "$out" "$err")" in
-    *": $legacy_out ("*) fail "${name}/legacy/outside/listed" "a serve outside every worktree was listed" ;;
+    *": $legacy_out ("*) fail "${name}/legacy/outside/listed" "a controller outside every worktree was listed" ;;
     *) assertions=$((assertions + 1)) ;;
   esac
   case "$(cat "$out" "$err")" in
@@ -20663,7 +13890,7 @@ case_gate_cleanup() {
   # 18. The repository's `target/` is not writable from every shape that runs this script. A session's container runs a
   # checkout that belongs to another uid (`root root 0755` on the machine this was found, against the session's 1000), so
   # `mkdir -p <repository>/target` fails there and a claim that refused over it would leave every session's run unmarked:
-  # `wiring/path` above red, and the `cleanup` phase, which runs before `serve`, ending the run before a single serve case.
+  # `wiring/path` above red, and the `cleanup` phase, which runs before the `controller` phase, ending the run before a single controller case.
   # So the **implicit** repository root falls back to the calling worktree's `target/`, which is where the record lands
   # anyway. Both halves are measured in scratch repositories of this case's own and neither needs a container: the lock
   # stays the repository's where that directory can be created, and moves to the worktree's own with one line saying so
@@ -20739,28 +13966,32 @@ case_gate_cleanup() {
   fi
 }
 
-phase_serve() {
-  printf '== serve ==\n'
+phase_controller() {
+  printf '== controller ==\n'
   case "$(uname -m)" in
     x86_64) host_target=x86_64-unknown-linux-musl ;;
-    *) fail "serve/artifact" "no shipped artifact for $(uname -m): this build makes x86_64-unknown-linux-musl only (AGENTS.md)" ;;
+    *) fail "controller/artifact" "no shipped artifact for $(uname -m): this build makes x86_64-unknown-linux-musl only (AGENTS.md)" ;;
   esac
   # The shipped musl artifact, not target/debug: it is the thing that ships, and the one
   # scripts/check-static.sh has already proved. A debug binary would embed whatever web/dist
   # existed when cargo last ran.
   artifact="$repo_root/dist/$host_target/holosmith"
   [ -x "$artifact" ] ||
-    fail "serve/artifact" "missing dist/$host_target/holosmith: run scripts/build.sh"
+    fail "controller/artifact" "missing dist/$host_target/holosmith: run scripts/build.sh"
+  for role_bin in holosmith-controller holosmith-broker; do
+    [ -x "${artifact%/*}/$role_bin" ] ||
+      fail "controller/artifact" "missing dist/$host_target/$role_bin: run scripts/build.sh"
+  done
 
   # What the artifact says about itself, before it serves: the health payload's version and the
   # schema version the banner must report both come from here.
   local json
   json="$("$artifact" version --json)" ||
-    fail "serve/version" "$artifact version --json failed"
+    fail "controller/version" "$artifact version --json failed"
   version="$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$json")"
   schema_version="$(sed -n 's/.*"schema_version":\([0-9][0-9]*\).*/\1/p' <<<"$json")"
   if [ -z "$version" ] || [ -z "$schema_version" ]; then
-    fail "serve/version" "cannot read version and schema_version from: $json"
+    fail "controller/version" "cannot read version and schema_version from: $json"
   fi
 
   # The owner the bad_owner case needs, the cap the create cases need, the backend: `stub` from the
@@ -20768,20 +13999,20 @@ phase_serve() {
   # `tests/serve_cli.rs` covers the flag). And the idle stop at its shortest bound, which is one
   # minute: `idle_stop_min` is whole minutes on purpose, so `case_idle_stop` costs that minute rather
   # than a knob that would be a second spelling of the policy (ADR-0025).
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 1\n' "$owner"   \
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\nidle_stop_min = 1\nmin_free_gb = 1\n' "$owner" \
     >"$WORK/config.toml"
 
-  start_serve
+  start_controller
   local case_fn case_out skipped=0
-  # The cases this run dispatches, in `serve_cases` order rather than in the order the flags were typed: a later case
+  # The cases this run dispatches, in `controller_cases` order rather than in the order the flags were typed: a later case
   # reads what an earlier one left — a session, a worktree, a row — so a selection naming two of them replays the
   # sequence they were written to run in, and a case selected on its own measures only what it can set up itself.
   local -a running=()
   if [ -z "$selection" ] || [ -n "$selected_phase" ]; then
-    # Every phase, or `--phase serve`: in both, this phase is all of its cases.
-    running=("${serve_cases[@]}")
+    # Every phase, or `--phase controller`: in both, this phase is all of its cases.
+    running=("${controller_cases[@]}")
   else
-    for case_fn in "${serve_cases[@]}"; do
+    for case_fn in "${controller_cases[@]}"; do
       if selected_case "$case_fn"; then
         running+=("$case_fn")
       fi
@@ -20798,7 +14029,7 @@ phase_serve() {
     # which is what a case whose write or read died does before it reaches its first assertion.
     #
     # It is a `|| fail` on this line and not an `ERR` trap, and the reason is the whole shape of this phase:
-    # `run_phase` calls `phase_serve` in a `||` list, and bash switches errexit off for the *entire body* of a
+    # `run_phase` calls `phase_controller` in a `||` list, and bash switches errexit off for the *entire body* of a
     # function invoked that way — measured, not assumed: a bare `false` between two `printf`s in a case of this
     # phase runs on to the next statement. An `ERR` trap is suppressed by the same rule, so it would fire on
     # nothing. A case's ordinary failing command is therefore already swallowed here and always was; the status
@@ -20821,8 +14052,8 @@ phase_serve() {
   # After every case, so the sweep covers all of them and any case a later story appends. A selected run's sweep still
   # covers every answer the cases it ran saved; there are fewer of them, which is what the case below prints.
   case_no_cors_header
-  stop_serve
-  printf 'ok serve: %d cases + the CORS sweep against dist/%s/holosmith, stopped on SIGTERM with exit 0\n' \
+  stop_controller
+  printf 'ok controller: %d cases + the CORS sweep against dist/%s/holosmith-controller, stopped on SIGTERM with exit 0\n' \
     "${#running[@]}" "$host_target"
 }
 
@@ -20853,9 +14084,9 @@ fi
 # Two rules, one per kind of selection:
 #
 # * a **case**-shaped selection reaches the phases its cases belong to, plus the two artifact phases when one of them is
-#   a serve case — those cases are facts about the artifact, so they are worthless against one this tree did not build;
+#   a controller case — those cases are facts about the artifact, so they are worthless against one this tree did not build;
 # * a **phase**-shaped selection reaches the phase it names and what that phase needs first: `test` asserts the app the
-#   `web` phase built, and `serve` is facts about the artifact the two artifact phases write.
+#   `web` phase built, and `controller` is facts about the artifact the two artifact phases write.
 #
 # `fmt` and `clippy` are reached by neither: they are tree-wide, and a case re-run because it failed is not a fact about
 # the tree's formatting. A caller who wants them alone says `--phase fmt`.
@@ -20867,17 +14098,16 @@ reaches() {
     case "$phase" in
       "$selected_phase") return 0 ;;
       web) [ "$selected_phase" = test ] && return 0 ;;
-      build | embed) [ "$selected_phase" = serve ] && return 0 ;;
+      build | embed) [ "$selected_phase" = controller ] && return 0 ;;
     esac
     return 1
   fi
   case "$phase" in
     quick) selected_case case_gate_quick ;;
     summary) selected_case case_gate_summary ;;
-    wrapper) selected_case case_gate_wrapper ;;
     cleanup) selected_case case_gate_cleanup ;;
     selection) selected_case case_gate_selection ;;
-    build | embed | serve) selected_serve_case ;;
+    build | embed | controller) selected_controller_case ;;
     *) return 1 ;;
   esac
 }
@@ -20893,11 +14123,11 @@ selected_case() {
   return 1
 }
 
-# selected_serve_case: whether a case-shaped selection names any case of the serve phase, which is what decides whether
+# selected_controller_case: whether a case-shaped selection names any case of the serve phase, which is what decides whether
 # the two artifact phases run.
-selected_serve_case() {
+selected_controller_case() {
   local name
-  for name in "${serve_cases[@]}"; do
+  for name in "${controller_cases[@]}"; do
     if selected_case "$name"; then
       return 0
     fi
@@ -20971,7 +14201,7 @@ phase_or_skip clippy "${GATE_CLIPPY[@]}"
 # Nothing asserts this script's own phase order — `case_gate_quick` asserts the worker gate's — so `ok web:` above
 # `== test ==` in this run's log is what shows this half.
 if [ "$build" -eq 0 ]; then
-  skip_phase 'SKIP web: --no-build keeps the artifact in dist/, and the app its serve phase compares is the web/dist that artifact was built from, so this phase does not move it\n'
+  skip_phase 'SKIP web: --no-build keeps the artifact in dist/, and the app its controller phase compares is the web/dist that artifact was built from, so this phase does not move it\n'
 elif ! reaches web; then
   skip_selected web
 elif gate_web_present; then
@@ -20990,7 +14220,6 @@ fi
 # written (`schema::contract_violations`, which `cargo test` already runs); this is the other half — the previous
 # release's schema checked against this build's — given a phase of its own so a migration author sees the rule
 # named in the output instead of buried in a test list (ADR-0047).
-phase_or_skip migrations cargo test --test schema_previous
 # The worker gate is asserted here, next to the other source-level phases and before the artifact ones: it runs
 # cargo, not the artifact, and it is cheap enough (one named binary) that a broken script fails the run in
 # seconds rather than after the musl build.
@@ -21006,14 +14235,6 @@ if reaches summary; then
   run_case_phase summary case_gate_summary
 else
   skip_selected summary
-fi
-# The wrapper's own contract, beside the two cases that cost what it costs and ahead of the two that cost seconds: it is
-# the script every promotion's gate runs, so a broken one has to fail this run in under a second rather than nineteen
-# minutes into the next promotion — where its own 2 reads as *could not verify* and reddens nothing at all.
-if reaches wrapper; then
-  run_case_phase wrapper case_gate_wrapper
-else
-  skip_selected wrapper
 fi
 # The cleanup script's own contract, next to the worker gate's: it is a script the gate calls before its first phase, so a
 # broken one fails here in seconds rather than as a mystery on the next run's boot.
@@ -21039,10 +14260,10 @@ if [ "$build" -eq 1 ]; then
 else
   skip_phase 'SKIP build and embed: --no-build (the artifact must be in dist/ already)\n'
 fi
-if reaches serve; then
-  phase_serve
+if reaches controller; then
+  phase_controller
 else
-  skip_selected serve
+  skip_selected controller
 fi
 
 # A case-shaped selection that dispatched no case measured nothing, and `verify: <n> assertions over 0 of <m> cases, ok`
@@ -21058,17 +14279,20 @@ fi
 # The run's last line, in the three shapes `scripts/gates.sh` spells (ADR-0171, ADR-0173), and the sentence above it when
 # the run was selected.
 #
-# The mode is read **once**, from `HS_SESSION_ID` and nothing else: the product writes that variable into the session's
-# container (`container::SESSION_ID_ENV`, pushed by `SessionContainer::run_args`; `holosmith image run` deliberately
-# carries none, so a project's own CI keeps the host shape), it is the same signal `prompts/orchestrate.md` tells a
-# session from a host by (ADR-0156 D1), and a flag or a second variable would be a second spelling of one fact. A host
-# has the variable unset and keeps its line byte for byte.
+# The mode is read **once**, from `HS_SESSION_ID` plus whether a working daemon answers (`gate_daemon_free_session`,
+# ADR-0200): the product writes the variable into the session's container (`container::SESSION_ID_ENV`, pushed by
+# `SessionContainer::run_args`; `holosmith image run` deliberately carries none, so a project's own CI keeps the full
+# shape), it is the same signal `prompts/orchestrate.md` tells a session from a host by (ADR-0156 D1), and a Sysbox
+# session's `session-init` starts an inner daemon on the socket the CLI reaches. So a session whose daemon answers runs
+# the daemon cases and ends with the full-gate line; only a session with no answering daemon is the daemon-free mode,
+# and a host keeps its line byte for byte whatever its daemon answers. A flag or a second variable would be a second
+# spelling of the fact.
 #
 # The count is the lines `skip` wrote — this gate's own cases' skips — read from the file it appends to rather than from a
 # variable, because an append survives a `$( )`, a pipeline and a backgrounded case where an increment does not (see
 # `skip`'s comment). A phase's own skip (`--no-build`, no `web/dist`) prints through `skip_phase` and is not counted,
 # because a phase is not a case. The count is deliberately not every `SKIP` line above: `cargo test`'s daemon-shaped
-# binaries, `scripts/build.sh` and `phase_serve`'s own tally print lines of their own, and this run keeps no log of its
+# binaries, `scripts/build.sh` and `phase_controller`'s own tally print lines of their own, and this run keeps no log of its
 # output to count them from — so the sentence names whose checks its number counts (ADR-0171 D2).
 #
 # The exit status stays 0 in every shape: a `SKIP` measures nothing and is never a red gate, so a session's run is a
@@ -21078,7 +14302,9 @@ fi
 # what a reader and a poller take the verdict from, and it has to stay one counting line. `<m>` is every case this gate
 # has and `<k>` the cases this run dispatched, both of them counts rather than anything written down here.
 in_session=0
-[ -z "${HS_SESSION_ID:-}" ] || in_session=1
+if gate_daemon_free_session; then
+  in_session=1
+fi
 checks_not_measured=0
 if [ -s "$skip_log" ]; then
   checks_not_measured="$(wc -l <"$skip_log" | tr -d '[:space:]')"

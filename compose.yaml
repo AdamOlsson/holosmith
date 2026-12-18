@@ -1,0 +1,232 @@
+name: holosmith
+
+x-build-args: &build-args
+  HOLOSMITH_RUST_IMAGE: "1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94"
+  HOLOSMITH_NODE_IMAGE: "24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9ed5ab39e11cf6c70e9"
+  HOLOSMITH_ALPINE_IMAGE: "3@sha256:3f4d6b32e26703c6082839234f43769d5046b3ac7c910033911d1e71d8cd630a"
+  HOLOSMITH_DEBIAN_IMAGE: "bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+  HOLOSMITH_PI_VERSION: "1.6.1"
+  HOLOSMITH_SUBAGENTS_VERSION: "0.90.0"
+  HOLOSMITH_DOCKER_CE_VERSION: "5:29.9.3-1~debian.12~bookworm"
+  HOLOSMITH_DOCKER_CLI_VERSION: "5:29.9.3-1~debian.12~bookworm"
+  HOLOSMITH_CONTAINERD_VERSION: "2.4.3-1~debian.12~bookworm"
+  HOLOSMITH_DOCKER_BUILDX_VERSION: "0.39.1-1~debian.12~bookworm"
+  HOLOSMITH_DOCKER_COMPOSE_VERSION: "5.8.1-1~debian.12~bookworm"
+  HOLOSMITH_MUSL_TOOLCHAIN_URL: "https://musl.cc/x86_64-linux-musl-cross.tgz"
+  HOLOSMITH_MUSL_TOOLCHAIN_SHA256: "c5d410d9f82a4f24c549fe5d24f988f85b2679b452413a9f7e5f7b956f2fe7ea"
+
+networks:
+  egress:
+    name: egress
+
+services:
+  controller:
+    image: holosmith-controller:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: controller
+      args: *build-args
+    container_name: controller
+    restart: unless-stopped
+    network_mode: host
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    command: ["--config", "/var/lib/holosmith/config.toml"]
+    environment:
+      HOME: ${HOME}
+    volumes:
+      - /var/lib/holosmith:/var/lib/holosmith
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HOME}/.gitconfig
+        target: ${HOME}/.gitconfig
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${HOME}/.ssh:${HOME}/.ssh:ro
+      - ${HOME}/.config/git:${HOME}/.config/git:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/holosmith-controller", "--config", "/var/lib/holosmith/config.toml", "--healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+
+  broker:
+    image: holosmith-broker:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: broker
+      args: *build-args
+    container_name: broker
+    restart: unless-stopped
+    network_mode: none
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    command: ["--config", "/var/lib/holosmith/config.toml", "--helper", "/usr/local/bin/holosmith", "--product-binary", "/usr/local/bin/holosmith"]
+    volumes:
+      - /var/lib/holosmith:/var/lib/holosmith
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/holosmith-broker", "--config", "/var/lib/holosmith/config.toml", "--healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+
+  egress-proxy:
+    image: holosmith-proxy:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: proxy
+      args: *build-args
+    container_name: egress-proxy
+    restart: unless-stopped
+    networks: [egress]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["--config", "/var/lib/holosmith/config.toml", "egress", "--listen", "0.0.0.0:3128"]
+    volumes:
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+
+  key-proxy:
+    image: holosmith-proxy:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: proxy
+      args: *build-args
+    container_name: key-proxy
+    restart: unless-stopped
+    networks: [egress]
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["--config", "/var/lib/holosmith/config.toml", "key", "--listen", "0.0.0.0:8080"]
+    volumes:
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/holosmith/data/secrets
+        target: /var/lib/holosmith/data/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+
+  mcp-proxy:
+    image: holosmith-proxy:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: proxy
+      args: *build-args
+    container_name: mcp-proxy
+    restart: unless-stopped
+    networks: [egress]
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["--config", "/var/lib/holosmith/config.toml", "mcp", "--listen", "0.0.0.0:8090"]
+    volumes:
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/holosmith/data/secrets
+        target: /var/lib/holosmith/data/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+
+  pinned-proxy:
+    image: holosmith-proxy:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: proxy
+      args: *build-args
+    container_name: pinned-proxy
+    restart: unless-stopped
+    networks: [egress]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["--config", "/var/lib/holosmith/config.toml", "pinned", "--listen", "0.0.0.0:3129"]
+    volumes:
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+
+  cli:
+    image: holosmith:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: cli
+      args: *build-args
+    profiles: ["cli"]
+    container_name: cli
+    network_mode: host
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    environment:
+      HOME: ${HOME}
+    volumes:
+      - /var/lib/holosmith:/var/lib/holosmith
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HOME}/.gitconfig
+        target: ${HOME}/.gitconfig
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${HOME}/.ssh:${HOME}/.ssh:ro
+      - ${HOME}/.config/git:${HOME}/.config/git:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  workspace:
+    image: holosmith-workspace:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: workspace
+      args: *build-args
+    profiles: ["workspace"]
+    container_name: workspace
+    network_mode: host
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    working_dir: ${PWD}
+    entrypoint: ["/bin/bash"]
+    volumes:
+      - ${PWD}:${PWD}
+      - /var/run/docker.sock:/var/run/docker.sock

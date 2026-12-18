@@ -41,7 +41,7 @@ fail() {
 build() {
   # No `--quiet`: cargo does not replay a build script's `cargo:warning=` line in quiet
   # mode, and that warning is one of the three cases.
-  cargo build --target-dir "$target_dir" --manifest-path crates/holosmith/Cargo.toml
+  cargo build --target-dir "$target_dir" --manifest-path crates/holosmith-controller/Cargo.toml
 }
 
 # 1. A built app is embedded, with no warning.

@@ -1,0 +1,37 @@
+[package]
+name = "holosmith-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Host CLI role: the `holosmith` binary's local commands and process entry points."
+
+[lib]
+name = "holosmith_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "holosmith"
+path = "src/main.rs"
+
+[dependencies]
+holosmith-core = { path = "../holosmith-core" }
+holosmith-broker = { path = "../holosmith-broker" }
+holosmith-controller = { path = "../holosmith-controller" }
+holosmith-proxy = { path = "../holosmith-proxy" }
+holosmith-session = { path = "../holosmith-session" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+toml_edit.workspace = true
+shlex.workspace = true
+axum.workspace = true
+futures-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+include_dir.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

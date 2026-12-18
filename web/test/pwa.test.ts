@@ -144,9 +144,9 @@ test("the shell names the manifest, the icons and both capability metas", () => 
 
 test("the shell's seed is the app bar rather than a placeholder", () => {
   // What a browser paints between this document and the first screen `main.ts` draws (ADR-0181): the body is `appBar` as
-  // markup — the mark, the wordmark and the gear — so a cold load, a home-screen launch and a shared link all look like
-  // the app they are opening. It is asserted here because no gate has a browser and this file is what reads the shell as
-  // the bytes it is.
+  // markup — the mark and the wordmark — so a cold load, a home-screen launch and a shared link all look like the app
+  // they are opening. It is asserted here because no gate has a browser and this file is what reads the shell as the
+  // bytes it is.
   const shell = read(SHELL);
   for (const needle of [
     '<header class="app-bar">',
@@ -154,13 +154,14 @@ test("the shell's seed is the app bar rather than a placeholder", () => {
     'src="/logo.png"',
     '<span class="brand-name"',
     ">Holosmith</span",
-    'class="gear"',
-    'aria-label="Settings"',
-    '<span class="app-bar-spacer">',
     "<noscript",
   ]) {
     assert.ok(shell.includes(needle), `the seed does not carry ${needle}`);
   }
+  // The gear and its update destination are retired: the seed carries no gear, settings affordance or spacer.
+  assert.ok(!shell.includes('class="gear"'), "the seed still carries a gear");
+  assert.ok(!shell.includes('aria-label="Settings"'), "the seed still carries a settings control");
+  assert.ok(!shell.includes('<span class="app-bar-spacer">'), "the seed still carries the gear's spacer");
   // The banner the seed used to be: a bare heading over the word `Loading…`, which is what read as broken markup.
   assert.ok(!shell.includes("Loading…"), "the seed still paints Loading…");
   assert.ok(!shell.includes("<h1>Holosmith</h1>"), "the seed is still a bare heading");

@@ -1,0 +1,22 @@
+[package]
+name = "holosmith-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Session helper role: pty helper and fake pi."
+
+[lib]
+name = "holosmith_session"
+path = "src/lib.rs"
+
+[[bin]]
+name = "holosmith-session"
+path = "src/main.rs"
+
+[dependencies]
+holosmith-core = { path = "../holosmith-core" }
+clap.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

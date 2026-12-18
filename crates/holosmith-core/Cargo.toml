@@ -1,0 +1,15 @@
+[package]
+name = "holosmith-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared domain rules, configuration and wire types for Holosmith"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml_edit.workspace = true
+
+[lints]
+workspace = true

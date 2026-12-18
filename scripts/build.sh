@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Build the artifact this tree ships: the web app, then cargo, then scripts/check-static.sh on a release.
+# Build the role binaries as a workspace/test helper: the web app, then cargo, then scripts/check-static.sh on a
+# release profile. Deployment and Compose image builds never call this script; the workspace image runs it.
 #
-# Usage: scripts/build.sh [--profile dev|release] [--target <triple>]... [--no-check] [--require-clean-tree]
+# Usage: scripts/build.sh [--profile dev|release] [--target <triple>]... [--no-check]
 #
-#   --profile dev|release  release (the default) writes dist/<triple>/holosmith and its .sha256 beside it;
-#                          dev writes target/<triple>/dev/holosmith and never touches dist/
+#   --profile dev|release  release (the default) writes every role binary and its .sha256 into dist/<triple>/;
+#                          dev writes target/<triple>/dev/<binary> and never touches dist/
 #   --target <triple>      repeatable; the default is x86_64-unknown-linux-musl, the one release target
 #   --no-check             skip scripts/check-static.sh (a dev build implies it: that script reads dist/)
-#   --require-clean-tree   refuse a build whose git tag would end in -dirty
 #
 # The musl cross linker a target needs comes from PATH first, then from this tree's toolchains/, and is fetched
-# from the URL docker/Dockerfile pins when neither holds it.
+# from compose.yaml's pinned musl URL and SHA-256 when neither holds it.
 
 set -euo pipefail
 
@@ -21,6 +21,9 @@ usage() {
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+# The role-binary list, shared with `scripts/check-static.sh` so a new role is one edit (scripts/gates.sh).
+# shellcheck source=scripts/gates.sh
+. "$repo_root/scripts/gates.sh"
 
 # Two refusals, told apart by status: 1 is the tree or the machine, and 2 is this invocation — a caller loops on 2.
 refuse() {
@@ -30,7 +33,7 @@ refuse() {
 
 misuse() {
   printf 'build.sh: %s\n' "$1" >&2
-  printf 'usage: scripts/build.sh [--profile dev|release] [--target <triple>]... [--no-check] [--require-clean-tree]\n' >&2
+  printf 'usage: scripts/build.sh [--profile dev|release] [--target <triple>]... [--no-check]\n' >&2
   exit 2
 }
 
@@ -41,7 +44,6 @@ supported_targets=(x86_64-unknown-linux-musl)
 
 profile=release
 run_check=1
-require_clean_tree=0
 targets=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -65,10 +67,6 @@ while [ $# -gt 0 ]; do
       ;;
     --no-check)
       run_check=0
-      shift
-      ;;
-    --require-clean-tree)
-      require_clean_tree=1
       shift
       ;;
     -h|--help)
@@ -132,26 +130,20 @@ esac
 # .cargo/config.toml and silently ship a static-PIE binary.
 HOLOSMITH_GIT_TAG="${HOLOSMITH_GIT_TAG:-$(git describe --tags --always --dirty 2>/dev/null || echo unknown)}"
 export HOLOSMITH_GIT_TAG
+# The commit the binary reports beside its tag: a build without history takes it from the caller's environment
+# exactly as it takes the tag.
+HOLOSMITH_GIT_COMMIT="${HOLOSMITH_GIT_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+export HOLOSMITH_GIT_COMMIT
 
-# Before the compiler check and before the web build, because a dirty tree costs a millisecond here and several
-# minutes there. The tag is the artifact's own claim about itself, and `-dirty` is a claim no second build can
-# reproduce: a promotion plants such a binary under a tag, so a release build may refuse one outright.
-if [ "$require_clean_tree" -eq 1 ]; then
-  case "$HOLOSMITH_GIT_TAG" in
-    *-dirty)
-      refuse "this tree is dirty, so the artifact would report $HOLOSMITH_GIT_TAG, and a binary nobody can reproduce is not a release"
-      ;;
-  esac
-fi
-
-# The compiler, before anything is compiled: the image that runs this artifact is built from `pins/rust.txt`, and
-# an artifact compiled by another rustc is not the one that image holds. The pin is one value holding the tag and
-# the digest, so the version is the part before the first `-`; a literal here would be a second copy of it. A patch
-# difference is not cosmetic — two rustcs are two compilers — so the whole version has to match, which is stricter
-# than `scripts/gate-quick.sh` on purpose: that gate compares the `major.minor` line only, so a patch difference is
-# caught here and nowhere else before a release. The driver and the compiler are two answers, and the artifact is
-# the pin's only when both are.
-rust_reference="$(tr -d '[:space:]' < "$repo_root/pins/rust.txt")"
+# The compiler, before anything is compiled: the image that runs this artifact is built from compose.yaml's
+# HOLOSMITH_RUST_IMAGE pin, and an artifact compiled by another rustc is not the one that image holds. The pin is one
+# value holding the tag and the digest, so the version is the part before the first `-`; a literal here would be a
+# second copy of it. A patch difference is not cosmetic — two rustcs are two compilers — so the whole version has to
+# match, which is stricter than `scripts/gate-quick.sh` on purpose: that gate compares the `major.minor` line only, so
+# a patch difference is caught here and nowhere else. The driver and the compiler are two answers, and the artifact
+# is the pin's only when both are.
+rust_reference="$(compose_build_arg "$repo_root" HOLOSMITH_RUST_IMAGE)" ||
+  refuse "compose.yaml x-build-args names no HOLOSMITH_RUST_IMAGE, so there is no pinned toolchain to build with"
 pinned_rust="${rust_reference%%-*}"
 for program in cargo rustc; do
   # A program that is not there answers 127, and `set -e` over the pipeline's `pipefail` ends the script on the
@@ -165,14 +157,14 @@ for program in cargo rustc; do
     continue
   fi
   if [ -n "$program_rust" ]; then
-    printf 'build.sh: %s --version answers %s, and pins/rust.txt holds the rustc %s this artifact is built by.\n' \
+    printf 'build.sh: %s --version answers %s, and compose.yaml x-build-args names the rustc %s this artifact is built by.\n' \
       "$program" "$program_rust" "${pinned_rust:-unknown}" >&2
   else
     printf 'build.sh: %s is not on PATH, so there is no toolchain to compile an artifact with.\n' "$program" >&2
-    printf 'pins/rust.txt holds the rustc %s the artifact has to be built by.\n' "${pinned_rust:-unknown}" >&2
+    printf 'compose.yaml x-build-args names the rustc %s the artifact has to be built by.\n' "${pinned_rust:-unknown}" >&2
   fi
   printf 'An artifact compiled by another rustc is not the one this project image runs, so it is not built here.\n' >&2
-  printf 'Put the rustc pins/rust.txt holds first on PATH, then run this again:\n' >&2
+  printf 'Put the rustc compose.yaml x-build-args names first on PATH, then run this again:\n' >&2
   printf '  rustup toolchain install %s && rustup default %s\n' "$pinned_rust" "$pinned_rust" >&2
   printf 'That fixes a shadowed program and makes the version of the pin the version of the host, which is the only\n' >&2
   printf 'compiler this artifact is built by.\n' >&2
@@ -189,20 +181,14 @@ linker_for() {
   esac
 }
 
-# The pinned tarball for one architecture, into `toolchains/`. The URL and the digest are read out of the recipe
-# that fetches the same bytes at image-build time — this project's own `docker/Dockerfile` — so the digest has one copy
-# in the tree and a bump of it is one edit both readers follow (ADR-0120).
+# The pinned tarball for one architecture, into `toolchains/`. The URL and the digest are read from compose.yaml's
+# x-build-args, the same source the root Dockerfile, the session recipe and the binary read (ADR-0120).
 fetch_toolchain() {
-  local arch="$1" url digest tarball recipe
-  recipe="$repo_root/docker/Dockerfile"
-  url="https://musl.cc/$arch-linux-musl-cross.tgz"
-  # The range is the `RUN` that fetches this architecture's tarball, and the value is the `echo "…" | sha256sum -c
-  # -` line inside it: a recipe whose fetch changes shape leaves this empty, which is the refusal below rather
-  # than a fetch nothing checked.
-  digest="$(sed -n "/$arch-linux-musl-cross\\.tgz/,/sha256sum -c -/p" "$recipe" \
-    | sed -n 's/.*echo "\([0-9a-f]\{64\}\) .*/\1/p' | head -1)"
-  [ -n "$digest" ] ||
-    refuse "$recipe pins no digest for $arch-linux-musl-cross.tgz, so the fetch could not be checked"
+  local arch="$1" url digest tarball
+  url="$(compose_build_arg "$repo_root" HOLOSMITH_MUSL_TOOLCHAIN_URL)" ||
+    refuse "compose.yaml x-build-args names no HOLOSMITH_MUSL_TOOLCHAIN_URL, so there is no toolchain to fetch"
+  digest="$(compose_build_arg "$repo_root" HOLOSMITH_MUSL_TOOLCHAIN_SHA256)" ||
+    refuse "compose.yaml x-build-args names no HOLOSMITH_MUSL_TOOLCHAIN_SHA256, so the fetch could not be checked"
 
   mkdir -p "$repo_root/toolchains"
   tarball="$repo_root/toolchains/$arch-linux-musl-cross.tgz"
@@ -224,7 +210,7 @@ fetch_toolchain() {
   # refused and leaves nothing behind that a later run could mistake for a toolchain.
   if ! printf '%s  %s\n' "$digest" "$tarball" | sha256sum -c - >/dev/null 2>&1; then
     rm -f "$tarball"
-    refuse "$url's bytes do not match the digest $recipe pins, so nothing was extracted"
+    refuse "$url's bytes do not match the digest compose.yaml pins, so nothing was extracted"
   fi
   tar -C "$repo_root/toolchains" -xzf "$tarball"
   rm -f "$tarball"
@@ -257,7 +243,7 @@ printf 'profile: %s\n' "$profile"
 printf 'targets: %s\n' "${targets[*]}"
 
 # The app is built first and embedded in the binary ("Build and release"). From here on a
-# missing web/dist is a build failure, never a silently shipped placeholder (ADR-0007).
+# missing web/dist is a build failure, never a placeholder (ADR-0007).
 "$repo_root/scripts/build-web.sh"
 export HOLOSMITH_REQUIRE_WEB=1
 
@@ -268,34 +254,40 @@ else
   cargo_args=(--profile dev)
 fi
 
+# Every role binary this workspace produces is `scripts/gates.sh`'s `role_binaries`; this build copies exactly that
+# list, so the copy and the static check name the same set.
+
 for target in "${targets[@]}"; do
   echo "building $target"
-  cargo build "${cargo_args[@]}" --locked --target "$target"
+  cargo build "${cargo_args[@]}" --locked --target "$target" --workspace --bins
   # Copy beside the artifact and rename, so an interrupted run never leaves a truncated
-  # binary at the path the promotion pipeline reads.
+  # binary at the path the workspace check reads.
   if [ "$profile" = dev ]; then
     # cargo names the dev profile's output directory `debug`, and the artifact is placed where the profile's name
-    # says instead: `dist/` is what a promotion reads, so a debug path is the one place a mistake cannot reach it.
+    # says instead: `dist/` is what scripts/check-static.sh reads, so a debug path is the one place a mistake cannot
+    # reach it.
     mkdir -p "target/$target/dev"
-    cp "target/$target/debug/holosmith" "target/$target/dev/holosmith.tmp"
-    mv -f "target/$target/dev/holosmith.tmp" "target/$target/dev/holosmith"
-    printf '%s\n' "$repo_root/target/$target/dev/holosmith"
+    for name in "${role_binaries[@]}"; do
+      cp "target/$target/debug/$name" "target/$target/dev/$name.tmp"
+      mv -f "target/$target/dev/$name.tmp" "target/$target/dev/$name"
+      printf '%s\n' "$repo_root/target/$target/dev/$name"
+    done
   else
     mkdir -p "dist/$target"
-    cp "target/$target/release/holosmith" "dist/$target/holosmith.tmp"
-    mv -f "dist/$target/holosmith.tmp" "dist/$target/holosmith"
-    digest="$(sha256sum "dist/$target/holosmith" | cut -d' ' -f1)"
-    # The digest file beside the artifact, in the shape a promotion reads it (`builder::DIGEST`,
-    # "<digest>  holosmith", what `sha256sum -c` reads): `promote::read_candidate` refuses a candidate
-    # with no sha256sum line beside it, and one artifact layout with two writers is the rule. Written
-    # through a temporary and renamed for the same reason the binary is: a truncated digest file is a
-    # candidate no promotion can read.
-    printf '%s  %s\n' "$digest" "holosmith" > "dist/$target/holosmith.sha256.tmp"
-    mv -f "dist/$target/holosmith.sha256.tmp" "dist/$target/holosmith.sha256"
-    printf '%s  %s (%s bytes)\n' \
-      "$digest" \
-      "dist/$target/holosmith" \
-      "$(stat -c %s "dist/$target/holosmith")"
+    for name in "${role_binaries[@]}"; do
+      cp "target/$target/release/$name" "dist/$target/$name.tmp"
+      mv -f "dist/$target/$name.tmp" "dist/$target/$name"
+      digest="$(sha256sum "dist/$target/$name" | cut -d' ' -f1)"
+      # The digest file beside each artifact in `sha256sum -c`'s shape ("<digest>  holosmith"), which
+      # `scripts/check-static.sh` reads to prove the binary and its recorded digest agree. Written through a
+      # temporary and renamed for the same reason the binary is: a truncated digest file reads as a mismatch.
+      printf '%s  %s\n' "$digest" "$name" > "dist/$target/$name.sha256.tmp"
+      mv -f "dist/$target/$name.sha256.tmp" "dist/$target/$name.sha256"
+      printf '%s  %s (%s bytes)\n' \
+        "$digest" \
+        "dist/$target/$name" \
+        "$(stat -c %s "dist/$target/$name")"
+    done
   fi
 done
 

@@ -1,5 +1,9 @@
 # The gate runs in a container, on the same daemon
 
+> **Amended by ADR-0200.** `scripts/verify-in-container.sh` remains the host/CI wrapper on the host daemon. A Sysbox
+> session whose inner daemon answers runs `scripts/verify.sh` directly in the session; a daemon-free session keeps the
+> daemon-free half.
+
 **Amended by ADR-0151:** one site dials a container's own address on a Docker network — `case_server_images`' two
 proxy checks. `case_preview`'s forward and `case_forward`'s container-up check went with the preview listener, so the
 `--network host` argument below still stands, and `--network none` and a bridge still fail at that one site.

@@ -1,0 +1,10 @@
+name = "companion-project"
+dockerfile = "docker/Dockerfile"
+
+[[companion]]
+name = "db"
+dockerfile = "docker/db.Dockerfile"
+
+[[companion]]
+name = "cache"
+dockerfile = "docker/cache.Dockerfile"

@@ -1,11 +1,12 @@
 // Which screen an address is, and what a press on one does to history (ADR-0181).
 //
-// The page has three screens and one address apiece: `/` is the sessions screen, `/update` is the update screen, and
-// `/sessions/<id>` or `/hosts/<host>/sessions/<id>` is one session's terminal. A press no longer loads a document —
-// `main.ts` draws the address's screen in place — so the branch on the address and the rule about history are one pure
-// function each, and `web/test/screens.test.ts` drives them with no DOM and no browser.
+// The page has two screens and one address apiece: `/` is the sessions screen, and `/sessions/<id>` is one session's
+// terminal. A press no longer loads a document — `main.ts` draws the address's screen in place — so the branch on the
+// address and the rule about history are one pure function each, and `web/test/screens.test.ts` drives them with no
+// DOM and no browser. Retired addresses (the old update screen, machine-qualified session paths, `/computers`) fall
+// back to the sessions screen.
 //
-// Where this is **not** a router: there is no route table beyond the three screens, no matching beyond the one session
+// Where this is **not** a router: there is no route table beyond the two screens, no matching beyond the one session
 // id `copy.ts`'s `sessionIdFromPath` already reads, no nested outlet, no data cache and no dependency. What arrives is
 // the rule a browser used to keep for the app: which address is which screen, and which presses are a new entry, a
 // rewritten one, or nothing at all.
@@ -16,28 +17,23 @@
 // instance, and `tsconfig.json`'s `allowImportingTsExtensions` is what the compiler needs to agree with both.
 
 import { sessionIdFromPath } from "./copy.ts";
-import { UPDATE_SCREEN_PATH } from "./service.ts";
 
-/** One address's screen, carrying a session's own address when the screen is one. */
+/** One address's screen, carrying a session's own id when the screen is one. */
 export type Screen =
   | { name: "sessions" }
-  | { name: "update" }
-  | { name: "session"; host: string; id: string };
+  | { name: "session"; id: string };
 
 /**
  * The screen an address draws.
  *
- * Anything that is neither one session's address nor `/update` is the sessions screen: the server answers the app shell
- * for every path outside `/api/` (ADR-0007), so an address from before a screen was removed still lands somewhere, and
- * `navigationOf` is what canonicalises the address it landed on.
+ * Anything that is not one session's address is the sessions screen: the server answers the app shell for every path
+ * outside `/api/` (ADR-0007), so an address from before a screen was removed still lands somewhere, and `navigationOf`
+ * is what canonicalises the address it landed on.
  */
 export function screenFor(path: string): Screen {
-  const session = sessionIdFromPath(path);
-  if (session !== null) {
-    return { name: "session", host: session.host, id: session.id };
-  }
-  if (path === UPDATE_SCREEN_PATH) {
-    return { name: "update" };
+  const id = sessionIdFromPath(path);
+  if (id !== null) {
+    return { name: "session", id };
   }
   return { name: "sessions" };
 }
@@ -65,7 +61,7 @@ export function navigationOf(from: string, to: string): Navigation {
 
 function sameScreen(one: Screen, other: Screen): boolean {
   if (one.name === "session" && other.name === "session") {
-    return one.host === other.host && one.id === other.id;
+    return one.id === other.id;
   }
   return one.name === other.name;
 }
