@@ -191,7 +191,7 @@ timing table is recorded here, and costs move with the image layer cache and the
 | Case | Why |
 | --- | --- |
 | `case_compose_stack` | builds the root Dockerfile's five image targets (`controller`, `broker`, `proxy`, `cli`, `workspace`) through Compose, runs the workspace toolchain smoke and starts the stack; the layer cache answers most of it after the first run, while the musl toolchain and web build dominate a cold one |
-| `case_images` | builds the base and this repository's own project image through the CLI and asks them container questions; the base's apt/npm and the project's musl cross toolchain are network work whenever the cache cannot answer |
+| `case_images` | builds the base and this repository's own project image through the CLI and asks them container questions; the base arm removes and rebuilds the base tag, and the project arm removes its content-addressed tag and takes the cache-allowed build path (`--force` only when a container holds a tag). With BuildKit's default attestation suppressed, a cached base rebuild keeps its image ID, so the project's unchanged layers stay `CACHED`; a first build or a changed recipe still does the apt/npm/musl/crate network work |
 | `case_idle_stop` | `idle_stop_min` is whole minutes, so the sweeper is measured at its one-minute floor |
 | `case_terminal_pane` | one session, several panes and a container start per arm |
 | `case_base_image_lazy`, `case_project_image` | a session's first start builds an image, and the next starts find it current |

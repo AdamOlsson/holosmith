@@ -22,6 +22,15 @@ use std::process::Command;
 /// How long a stopped container has before it is killed: spec item 6's `docker stop -t 10`.
 pub const STOP_SECONDS: &str = "10";
 
+/// The environment one `docker build` child gets to suppress BuildKit's default provenance attestation.
+///
+/// Docker's BuildKit export wraps every image in an attestation manifest whose digest moves on each cached rebuild,
+/// even when the image config and layers are unchanged. The image store's `Id` is that index digest, so rebuilding an
+/// unchanged base tag would give it a new `Id`; every project layer after `FROM holosmith-base:<version>` then misses
+/// the layer cache. Suppressing the default attestation keeps a cached rebuild's identity stable, without changing
+/// the image's config, labels or contents. The classic builder (`DOCKER_BUILDKIT=0`) ignores the variable.
+const NO_DEFAULT_ATTESTATIONS: (&str, &str) = ("BUILDX_NO_DEFAULT_ATTESTATIONS", "1");
+
 /// The `docker` command, pointed at the daemon `docker_host` names.
 ///
 /// `None` leaves the choice to the CLI's own default (the rootful socket), which is what `docker_host`
@@ -52,6 +61,15 @@ impl Docker {
         if let Some(host) = &self.host {
             command.arg("-H").arg(host);
         }
+        command
+    }
+
+    /// The `docker` invocation a captured build spawns: the host's command with default attestations suppressed.
+    fn captured_command(&self, arguments: &[&str]) -> Command {
+        let mut command = self.command();
+        command
+            .env(NO_DEFAULT_ATTESTATIONS.0, NO_DEFAULT_ATTESTATIONS.1)
+            .args(arguments);
         command
     }
 
@@ -536,8 +554,7 @@ impl Docker {
             None => std::process::Stdio::null(),
         };
         let mut child = self
-            .command()
-            .args(&borrowed)
+            .captured_command(&borrowed)
             .stdin(stdin)
             .stdout(std::process::Stdio::from(capture))
             .stderr(std::process::Stdio::from(stderr))
@@ -1226,5 +1243,17 @@ mod tests {
         );
         let plain = format!("{:?}", Docker::new(None).command());
         assert!(!plain.contains("-H"), "{plain}");
+    }
+
+    #[test]
+    fn a_build_suppresses_default_attestations() {
+        let command = Docker::new(None).captured_command(&["build", "-t", "x", "-"]);
+        let expected = Some(std::ffi::OsStr::new(NO_DEFAULT_ATTESTATIONS.1));
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == NO_DEFAULT_ATTESTATIONS.0 && value == expected),
+            "the build command does not suppress default attestations"
+        );
     }
 }

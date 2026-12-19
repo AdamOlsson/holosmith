@@ -10578,7 +10578,7 @@ case_images() {
   # daemon-only: real docker build layers and a container from each image
   local name=case_images root="$repo_root/target/verify-images-$$"
   local version tag pin sha base config status out marker
-  local base_holder project projects data
+  local base_holder project projects data existing project_force
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers (tests/images.rs builds a test tag)\n' "$name"
     return 0
@@ -10661,8 +10661,22 @@ case_images() {
 
   # ---- this repository's own project image through the CLI path ----
   ln -s "$repo_root" "$root/projects/holosmith" || fail "$name/project/link" "could not link the checkout as the project"
+  # Build the project image through the cache-allowed path a session's first create uses rather than
+  # `--force`'s `--no-cache`: `image build` answers "already there" on an existing tag, so the old
+  # tag is removed first and the BuildKit layer cache stays. A tag a container of the machine's holds
+  # cannot be removed, so that arm keeps `--force` rather than disturbing the container.
+  project_force=0
+  for existing in $(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null |
+    grep -E '^hs-holosmith:'); do
+    if [ -n "$(tag_held_by "$existing")" ]; then project_force=1; continue; fi
+    timeout 120 docker image rm -f "$existing" >/dev/null 2>&1 || true
+  done
   status=0
-  run_build "$name" "$root/project.log" "$artifact" --config "$config" image build holosmith --force || status=$?
+  if [ "$project_force" -eq 1 ]; then
+    run_build "$name" "$root/project.log" "$artifact" --config "$config" image build holosmith --force || status=$?
+  else
+    run_build "$name" "$root/project.log" "$artifact" --config "$config" image build holosmith || status=$?
+  fi
   check "$name/project/exit" 0 "$status"
   project="$(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | sed -n 's/^\(hs-holosmith:[0-9a-f]*\)$/\1/p' | head -1)"
   if [ -z "$project" ]; then
