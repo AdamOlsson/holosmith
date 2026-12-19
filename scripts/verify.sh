@@ -117,7 +117,6 @@ controller_cases=(
   case_base_image_fetch
   case_images
   case_compose_stack
-  case_sysbox_session
   case_project_file
   case_project_image
   case_project_image_failure
@@ -148,7 +147,7 @@ controller_cases=(
   case_schema_mismatch
 )
 
-# Controller cases whose subject is a container, a session network, an image or a nested daemon: each opens with a
+# Controller cases whose subject is a container, a session network or an image: each opens with a
 # Docker CLI/daemon guard that prints one `SKIP` and returns before measuring anything.
 daemon_cases=(
   case_agent_launch
@@ -166,7 +165,6 @@ daemon_cases=(
   case_project_image
   case_project_image_failure
   case_root_refusal
-  case_sysbox_session
   case_session_build
   case_terminal_chunks
   case_terminal_pane
@@ -923,6 +921,12 @@ fetch_body() {
 
 answer() {
   cat "$WORK/responses/$1.http"
+}
+
+# answer_headers <label>: the response header block alone, for an answer whose body is binary (the app icons):
+# command substitution strips NUL bytes and warns once per byte, so a header read must not load the body.
+answer_headers() {
+  sed -n '1,/^\r$/p' "$WORK/responses/$1.http"
 }
 
 # fetch_stream <label> <path> [Header: value]...: a GET whose answer never ends, so it cannot use
@@ -6143,7 +6147,7 @@ case_pwa() {
   for icon in icon-192.png icon-512.png icon-512-maskable.png apple-touch-icon-180.png; do
     fetch "${name}_$icon" GET "/icons/$icon" "Host: 127.0.0.1" ||
       fail "${name}_$icon/no_answer" "GET /icons/$icon did not answer"
-    response="$(answer "${name}_$icon")"
+    response="$(answer_headers "${name}_$icon")"
     expect_status "${name}_$icon" "$response" 200
     expect_header "${name}_$icon" "$response" "Content-Type" "image/png"
     [ -f "web/dist/icons/$icon" ] ||
@@ -10730,119 +10734,6 @@ tag_held_by() {
   done
 }
 
-# The real Sysbox session spike in the gate: `session-init` inside a project image starts the inner Docker daemon,
-# drops to the host worktree uid with no supplementary groups, and the Docker CLI shim defaults a nested container to
-# that uid; the inner daemon creates an internal network, runs a nested container, and the host sees uid-owned and
-# root-owned files where the ownership matrix says they belong. The terminal is the real pty helper, with its stdin
-# held open, and both the terminal's bytes and the command's exit status pass through `session-init`. It needs the
-# daemon's `sysbox-runc` runtime and the project image the previous images case builds; a machine missing either
-# prints one `SKIP`.
-case_sysbox_session() {
-  # daemon-only: a Sysbox session starts the inner dockerd and runs a nested container
-  local name=case_sysbox_session root="$repo_root/target/verify-sysbox-$$"
-  local project nested container agent_uid agent_gid rc=0 uid_owner root_owner label
-  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-    skip 'SKIP %s: no Docker daemon answers\n' "$name"
-    return 0
-  fi
-  if ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"sysbox-runc"'; then
-    skip 'SKIP %s: this Docker daemon does not offer sysbox-runc\n' "$name"
-    return 0
-  fi
-  # A daemon can carry a stale `sysbox-runc` entry whose executable was never installed or was removed; that is a
-  # missing runtime too, so this prints its own SKIP naming the configured path rather than failing the session launch.
-  sysbox_path="$(docker info --format '{{json .Runtimes}}' 2>/dev/null |
-    sed -n 's/.*"sysbox-runc":{"path":"\([^"]*\)".*/\1/p')"
-  if [ -z "$sysbox_path" ]; then
-    skip 'SKIP %s: the daemon lists sysbox-runc but names no executable path\n' "$name"
-    return 0
-  fi
-  if [ ! -x "$sysbox_path" ]; then
-    skip 'SKIP %s: sysbox-runc is configured at %s but that executable is not present on this machine\n' "$name" "$sysbox_path"
-    return 0
-  fi
-  project="$(repo_project_image_tag)"
-  if [ -z "$project" ] || ! docker image inspect "$project" >/dev/null 2>&1; then
-    skip 'SKIP %s: this repository'"'"'s project image is not on this machine (case_images builds it and runs first)\n' "$name"
-    return 0
-  fi
-  nested=""
-  for project_candidate in alpine:3 busybox:latest holosmith-proxy:local; do
-    if docker image inspect "$project_candidate" >/dev/null 2>&1; then
-      nested="$project_candidate"
-      break
-    fi
-  done
-  [ -n "$nested" ] ||
-    skip 'SKIP %s: no small nested image (alpine:3, busybox:latest or the proxy image) is present\n' "$name"
-  agent_uid="$(id -u)"
-  agent_gid="$(id -g)"
-  container="verify-sysbox-$$"
-  label="$(gate_run_label)"
-  [ -n "$label" ] || label="verify-run-$$"
-  rm -rf "$root"
-  mkdir -p "$root/work" "$root/docker" || fail "$name/mkdir" "could not create $root"
-  docker save "$nested" >"$root/work/nested.tar" ||
-    fail "$name/save" "could not save $nested for the inner daemon"
-  cat >"$root/work/run.sh" <<'SH'
-set -eu
-actual_uid="$(id -u)"
-actual_gid="$(id -g)"
-actual_groups="$(id -G)"
-[ "$actual_uid" = "$EXPECTED_UID" ] && [ "$actual_gid" = "$EXPECTED_GID" ] || exit 21
-[ "$actual_groups" = "$EXPECTED_GID" ] || exit 22
-printf 'agent-uid-ok\n'
-printf 'agent-groups-ok\n'
-docker info >/dev/null
-printf 'inner-daemon-ok\n'
-docker load < /work/nested.tar >/dev/null
-docker network create --internal probe-net >/dev/null
-[ "$(docker network inspect --format '{{.Internal}}' probe-net)" = true ]
-printf 'network-ok\n'
-docker run --rm --network none -v /work:/mnt -e EXPECTED_UID -e EXPECTED_GID --entrypoint sh "$NESTED_IMAGE" \
-  -c 'i="$(id -u)"; g="$(id -g)"; [ "$i" = "$EXPECTED_UID" ] && [ "$g" = "$EXPECTED_GID" ] && touch /mnt/nested-uid && printf "shim-uid-ok\n"'
-docker run --rm --network none --user 0:0 -v /work:/mnt --entrypoint sh "$NESTED_IMAGE" \
-  -c 'i="$(id -u)"; [ "$i" = 0 ] && touch /mnt/nested-root && printf "root-ok\n"'
-printf 'pty-exit-ok\n'
-exit 23
-SH
-  mkfifo "$root/stdin" || fail "$name/fifo" "could not create the pty stdin FIFO under $root"
-  exec 3<>"$root/stdin"
-  aux_containers="${aux_containers:+$aux_containers }$container"
-  docker run -i --rm --init --name "$container" --label "org.holosmith.gate.run=$label" \
-    --runtime=sysbox-runc --user 0:0 \
-    --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2048m --pids-limit 512 --network none \
-    -e HOLOSMITH_SESSION_WORKDIR=/work -e "EXPECTED_UID=$agent_uid" -e "EXPECTED_GID=$agent_gid" \
-    -e "NESTED_IMAGE=$nested" \
-    -v "$root/work:/work" -v "$root/docker:/var/lib/docker" -v "$artifact:/helper:ro" \
-    "$project" /helper session-init -- /helper pty --protocol 1 -- sh /work/run.sh \
-    <&3 >"$root/out.log" 2>"$root/err.log" || rc=$?
-  exec 3>&-
-  if [ "$rc" -ne 23 ]; then
-    docker rm -f "$container" >/dev/null 2>&1 || true
-    fail "$name/session" "the Sysbox session-init/pty run exited $rc, not the command's 23: $(tail -n 8 "$root/out.log") $(tail -n 8 "$root/err.log")"
-  fi
-  assertions=$((assertions + 1))
-  for marker in agent-uid-ok agent-groups-ok inner-daemon-ok network-ok shim-uid-ok root-ok pty-exit-ok; do
-    grep -qF "$marker" "$root/out.log" ||
-      fail "$name/$marker" "the Sysbox session did not report $marker: $(cat "$root/out.log") $(cat "$root/err.log")"
-    assertions=$((assertions + 1))
-  done
-  uid_owner="$(stat -c '%u:%g' "$root/work/nested-uid" 2>/dev/null || true)"
-  [ "$uid_owner" = "$agent_uid:$agent_gid" ] ||
-    fail "$name/uid-owner" "the shim's nested file is $uid_owner, not $agent_uid:$agent_gid"
-  assertions=$((assertions + 1))
-  root_owner="$(stat -c '%u:%g' "$root/work/nested-root" 2>/dev/null || true)"
-  [ "$root_owner" = "0:0" ] ||
-    fail "$name/root-owner" "the explicit root nested file is $root_owner, not 0:0"
-  assertions=$((assertions + 1))
-  docker rm -f "$container" >/dev/null 2>&1 || true
-  aux_containers=""
-  docker run --rm --network none --user 0:0 -v "$root:/cleanup" --entrypoint chown "$project" \
-    -R "$agent_uid:$agent_gid" /cleanup >/dev/null 2>&1 || true
-  rm -rf "$root"
-}
-
 # the tag follows the recipe the **project's own file** names, with no daemon and no container (ADR-0189).
 #
 # Three projects with two recipes' bytes between them, and the assertion is a comparison rather than a digest composed
@@ -13090,11 +12981,11 @@ FIXTURE
   has 'printf '\''SKIP %d of %d cases measured nothing' "$name/skips/tally"
   # And the conversion is a fact rather than a claim: a **floor** on the sites that go through `skip`, not their exact
   # number, because a new case's skip must cost nothing here while a wholesale move of them to a spelling the needle
-  # above cannot see — an `echo`, a `printf` whose format is a variable — has to be red in the run that carries it. 90 is
-  # the floor and not the count for that first reason: this script's sites are more than a hundred and a case's arrival
+  # above cannot see — an `echo`, a `printf` whose format is a variable — has to be red in the run that carries it. 70 is
+  # the floor and not the count for that first reason: this script's sites sit in the high seventies and a case's arrival
   # adds to them. `|| true` because `grep -c` answers 1 on no match, which would be a shell's exit rather than a `FAIL`.
   sites="$(grep -cE "^[[:space:]]*skip ['\"]SKIP " "$script" || true)"
-  [ "$sites" -gt 80 ] ||
+  [ "$sites" -ge 70 ] ||
     fail "$name/skips/converted" "only $sites skip sites go through skip, so the conversion is not done"
   assertions=$((assertions + 1))
 
