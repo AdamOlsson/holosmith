@@ -4710,6 +4710,8 @@ case_controller_no_docker() {
   [ -S "$data/run/broker.sock" ] ||
     fail "$name/spawn/socket" "the broker did not bind $data/run/broker.sock before the controller started"
   assertions=$((assertions + 1))
+  : >"$WORK/$name.spawn.out"
+  : >"$controller_err"
   "$release/holosmith-controller" --config "$config" --data-dir "$data" \
     --admin-dir "$WORK/boundary-a-admin" --port 0 >"$WORK/$name.spawn.out" 2>"$controller_err" &
   controller_pid=$!
@@ -5264,6 +5266,8 @@ case_schema_mismatch() {
   chmod 0644 "$config"
   # Fresh boot creates the database and records the current schema; then stop it.
   local boot_out="$root/fresh.out" boot_err="$root/fresh.err"
+  : >"$boot_out"
+  : >"$boot_err"
   "$controller" --config "$config" --port 0 --data-dir "$data" --admin-dir "$root/admin" >"$boot_out" 2>"$boot_err" &
   controller_pid=$!
   wait_for_banner "$controller_pid" "$boot_err" "$name/fresh" "$controller"
@@ -11999,6 +12003,8 @@ case_doctor_full() {
   local boot_data
   boot_data="$(boot_data_dir "$data")"
   start_broker_for "$WORK/config-doctor-full.toml" "$boot_data" "$name" broker_pid
+  : >"$WORK/$name.controller.out"
+  : >"$controller_err"
   "${artifact%/*}/holosmith-controller" --config "$WORK/config-doctor-full.toml" --data-dir "$boot_data" \
     --admin-dir "$WORK/data/run" >"$WORK/$name.controller.out" 2>"$controller_err" &
   controller_pid=$!
@@ -12080,6 +12086,8 @@ doctor_full_on_a_daemon() {
   local boot_data
   boot_data="$(boot_data_dir "$data")"
   start_broker_for "$WORK/config-doctor-full.toml" "$boot_data" "$name" broker_pid
+  : >"$WORK/$name.controller.out"
+  : >"$controller_err"
   "${artifact%/*}/holosmith-controller" --config "$WORK/config-doctor-full.toml" --data-dir "$boot_data" \
     --admin-dir "$WORK/data/run" >"$WORK/$name.controller.out" 2>"$controller_err" &
   controller_pid=$!
@@ -12418,6 +12426,8 @@ start_broker_for() {
   broker="${artifact%/*}/holosmith-broker"
   [ -x "$broker" ] ||
     fail "$tag/broker" "the broker $broker is not beside the artifact $artifact"
+  : >"$WORK/$tag.broker.out"
+  : >"$WORK/$tag.broker.err"
   "$broker" --config "$config" --data-dir "$data" \
     --helper "$artifact" --product-binary "$artifact" \
     >"$WORK/$tag.broker.out" 2>"$WORK/$tag.broker.err" &
@@ -12562,6 +12572,11 @@ start_controller() {
   controller_data="$boot_data"
   controller_err="$WORK/$tag.err"
   start_broker_for "$config" "$boot_data" "$tag" broker_pid
+  # Truncate before the background launch: the shell opens a background redirection in the child, so a
+  # waiter that reads a path from a previous boot can otherwise see its old banner before this boot
+  # truncates it.
+  : >"$WORK/$tag.out"
+  : >"$controller_err"
   "$controller" --config "$config" --port "$listen" --data-dir "$boot_data" --admin-dir "$WORK/data/run" \
     >"$WORK/$tag.out" 2>"$controller_err" &
   controller_pid=$!
