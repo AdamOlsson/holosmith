@@ -105,7 +105,7 @@ sudo chown -R "$HOLOSMITH_UID:$HOLOSMITH_GID" /var/lib/holosmith
 Fixed layout `/var/lib/holosmith`:
 
 - `/var/lib/holosmith/config.toml`: machine settings, 0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`.
-- `/var/lib/holosmith/data`: database, session directories, archives and run sockets.
+- `/var/lib/holosmith/data`: database, session directories, archives, run sockets and the host-owned machine build cache under `cache/buildkit` (mounted read-only into Sysbox sessions, bounded by `machine_build_cache_gb = 10` by default, `0` off).
 - `/var/lib/holosmith/data/secrets`: 0700, owned by `HOLOSMITH_UID:HOLOSMITH_GID`, holds `keys.toml` mode 0600 from `holosmith key set`.
 - `/var/lib/holosmith/projects`: cloned repositories, with session worktrees under `.worktrees/`.
 

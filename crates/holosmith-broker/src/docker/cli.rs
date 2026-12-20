@@ -623,6 +623,42 @@ impl Docker {
     }
 }
 
+/// The `docker build` argument vector for one semantic request.
+///
+/// The request already carries the builder's policy — `--force-rm` for a classic build, and the local-cache flags
+/// only when the build plan chose them — so this translates without reading the process environment. The context is
+/// always last: `-` for an archive on stdin, or `-f recipe context` for a directory.
+fn image_build_arguments(request: &super::BuildImageRequest) -> Vec<String> {
+    let mut arguments = vec!["build".to_string(), "-t".to_string(), request.tag.clone()];
+    if request.force_rm {
+        arguments.push(crate::images::FORCE_RM.to_string());
+    }
+    for from in &request.cache_from {
+        arguments.push("--cache-from".to_string());
+        arguments.push(from.clone());
+    }
+    if let Some(to) = &request.cache_to {
+        arguments.push("--cache-to".to_string());
+        arguments.push(to.clone());
+    }
+    if request.no_cache {
+        arguments.push("--no-cache".to_string());
+    }
+    for (key, value) in &request.build_args {
+        arguments.push("--build-arg".to_string());
+        arguments.push(format!("{key}={value}"));
+    }
+    match &request.source {
+        super::BuildSource::Archive(_) => arguments.push("-".to_string()),
+        super::BuildSource::Directory { recipe, context } => {
+            arguments.push("-f".to_string());
+            arguments.push(recipe.display().to_string());
+            arguments.push(context.display().to_string());
+        }
+    }
+    arguments
+}
+
 /// The names one `--format` listing printed: one per line, trimmed, empties dropped.
 ///
 /// Split here rather than by each caller because a listing is the only place Docker answers a *list* of
@@ -973,28 +1009,10 @@ impl DockerPort for Docker {
         &self,
         request: &super::BuildImageRequest,
     ) -> Result<super::BuildImageAnswer, PortError> {
-        let mut arguments = vec!["build".to_string(), "-t".to_string(), request.tag.clone()];
-        if crate::images::classic_builder() {
-            arguments.push(crate::images::FORCE_RM.to_string());
-        }
-        if request.no_cache {
-            arguments.push("--no-cache".to_string());
-        }
-        for (key, value) in &request.build_args {
-            arguments.push("--build-arg".to_string());
-            arguments.push(format!("{key}={value}"));
-        }
+        let arguments = image_build_arguments(request);
         let input = match &request.source {
-            super::BuildSource::Archive(bytes) => {
-                arguments.push("-".to_string());
-                Some(bytes.as_slice())
-            }
-            super::BuildSource::Directory { recipe, context } => {
-                arguments.push("-f".to_string());
-                arguments.push(recipe.display().to_string());
-                arguments.push(context.display().to_string());
-                None
-            }
+            super::BuildSource::Archive(bytes) => Some(bytes.as_slice()),
+            super::BuildSource::Directory { .. } => None,
         };
         match self.run_captured(&arguments, input, request.timeout, request.log.as_deref()) {
             Ok(Some(log)) => Ok(super::BuildImageAnswer {
@@ -1255,5 +1273,77 @@ mod tests {
                 .any(|(key, value)| key == NO_DEFAULT_ATTESTATIONS.0 && value == expected),
             "the build command does not suppress default attestations"
         );
+    }
+
+    fn build_request(no_cache: bool) -> super::super::BuildImageRequest {
+        super::super::BuildImageRequest {
+            tag: "hs-demo:digest".to_string(),
+            source: super::super::BuildSource::Archive(b"archive".to_vec()),
+            build_args: vec![("KEY".to_string(), "value".to_string())],
+            no_cache,
+            force_rm: false,
+            cache_from: if no_cache {
+                Vec::new()
+            } else {
+                vec!["type=local,src=/cache/a".to_string()]
+            },
+            cache_to: Some("type=local,dest=/cache/b,mode=max".to_string()),
+            log: None,
+            timeout: std::time::Duration::from_secs(1),
+        }
+    }
+
+    /// A classic-builder request is the shape the plan actually produces: `--force-rm` and no local-cache flags.
+    fn classic_request() -> super::super::BuildImageRequest {
+        super::super::BuildImageRequest {
+            force_rm: true,
+            cache_from: Vec::new(),
+            cache_to: None,
+            ..build_request(false)
+        }
+    }
+
+    #[test]
+    fn buildkit_emits_local_cache_flags_before_the_no_cache_and_context() {
+        let arguments = image_build_arguments(&build_request(false));
+        assert_eq!(arguments[0], "build");
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair == ["--cache-from", "type=local,src=/cache/a"]),
+            "{arguments:?}"
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| { pair == ["--cache-to", "type=local,dest=/cache/b,mode=max"] }),
+            "{arguments:?}"
+        );
+        assert_eq!(arguments.last().map(String::as_str), Some("-"));
+        assert!(!arguments.iter().any(|word| word == "--force-rm"));
+    }
+
+    #[test]
+    fn a_classic_request_keeps_force_rm_and_omits_local_cache_flags() {
+        let arguments = image_build_arguments(&classic_request());
+        assert!(arguments.iter().any(|word| word == "--force-rm"));
+        assert!(!arguments.iter().any(|word| word.starts_with("--cache-")));
+        assert_eq!(arguments.last().map(String::as_str), Some("-"));
+    }
+
+    #[test]
+    fn a_forced_build_keeps_its_export_and_its_no_cache_flag() {
+        let arguments = image_build_arguments(&build_request(true));
+        assert!(arguments.iter().any(|word| word == "--no-cache"));
+        assert!(
+            arguments
+                .iter()
+                .any(|word| word == "type=local,dest=/cache/b,mode=max")
+        );
+        assert!(
+            !arguments.iter().any(|word| word == "--cache-from"),
+            "a forced build imported a cache: {arguments:?}"
+        );
+        assert_eq!(arguments.last().map(String::as_str), Some("-"));
     }
 }

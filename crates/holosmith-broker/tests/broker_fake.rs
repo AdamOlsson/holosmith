@@ -518,6 +518,27 @@ fn project_and_companion_images_build_with_one_log_under_the_data_root() {
         project_build.build_args
     );
     assert!(project_build.log.as_ref().is_some_and(|log| log.exists()));
+    assert_eq!(
+        project_build.cache_to.as_deref(),
+        Some(
+            format!(
+                "type=local,dest={},mode=max",
+                machine
+                    .settings
+                    .config
+                    .data_root
+                    .join("cache/buildkit/projects/demo")
+                    .display()
+            )
+            .as_str()
+        ),
+        "the project build did not export its own cache scope"
+    );
+    assert!(
+        project_build.cache_from.is_empty(),
+        "a first build imported a cache with no index: {:?}",
+        project_build.cache_from
+    );
 
     let companion_build = match machine
         .request(
@@ -544,6 +565,27 @@ fn project_and_companion_images_build_with_one_log_under_the_data_root() {
         .cloned()
         .expect("companion build");
     assert!(request.no_cache, "--force did not pass --no-cache");
+    assert!(
+        request.cache_from.is_empty(),
+        "a forced build imported a cache: {:?}",
+        request.cache_from
+    );
+    assert_eq!(
+        request.cache_to.as_deref(),
+        Some(
+            format!(
+                "type=local,dest={},mode=max",
+                machine
+                    .settings
+                    .config
+                    .data_root
+                    .join("cache/buildkit/projects/demo")
+                    .display()
+            )
+            .as_str()
+        ),
+        "a forced companion build did not keep its export"
+    );
     assert_eq!(
         request.log.as_deref(),
         Some(
@@ -614,6 +656,410 @@ fn project_and_companion_images_build_with_one_log_under_the_data_root() {
             .iter()
             .any(|mount| mount.contains("docker.sock") || mount.contains("secrets")),
         "a companion mounted a forbidden host path: {companion_args:?}"
+    );
+}
+
+#[test]
+fn a_project_build_exports_and_imports_only_its_own_scope() {
+    let mut machine = Machine::new("cache-scopes");
+    let base = holosmith_broker::images::base_image();
+    machine.reconfigure(|settings| settings.config.base_image = base.clone());
+    machine.project_with_recipe(
+        "demo",
+        "ARG HOLOSMITH_BASE_IMAGE\nFROM ${HOLOSMITH_BASE_IMAGE}\n",
+    );
+    let data = machine.settings.config.data_root.clone();
+    let base_scope = data.join("cache/buildkit/base");
+    let demo_scope = data.join("cache/buildkit/projects/demo");
+    let other_scope = data.join("cache/buildkit/projects/other");
+    for scope in [&base_scope, &demo_scope, &other_scope] {
+        std::fs::create_dir_all(scope).expect("cache scope");
+        std::fs::write(scope.join("index.json"), VALID_INDEX).expect("cache index");
+    }
+    match machine
+        .request(
+            1,
+            Operation::BuildProjectImage {
+                project: "demo".to_string(),
+                force: false,
+            },
+        )
+        .outcome
+    {
+        Outcome::Built { .. } => {}
+        other => panic!("expected Built, got {other:?}"),
+    }
+    let builds = machine.fake.build_requests();
+    assert_eq!(
+        builds.len(),
+        2,
+        "expected base and project builds: {builds:?}"
+    );
+    let base_build = &builds[0];
+    assert_eq!(
+        base_build.cache_from,
+        [format!("type=local,src={}", base_scope.display())]
+    );
+    assert_eq!(
+        base_build.cache_to.as_deref(),
+        Some(format!("type=local,dest={},mode=max", base_scope.display()).as_str())
+    );
+    assert!(!format!("{base_build:?}").contains(&other_scope.display().to_string()));
+    let project_build = &builds[1];
+    assert_eq!(
+        project_build.cache_from,
+        [format!("type=local,src={}", demo_scope.display())]
+    );
+    assert_eq!(
+        project_build.cache_to.as_deref(),
+        Some(format!("type=local,dest={},mode=max", demo_scope.display()).as_str())
+    );
+    assert!(!format!("{project_build:?}").contains(&other_scope.display().to_string()));
+}
+
+const VALID_INDEX: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123}]}"#;
+
+fn seed_cache_dirs(machine: &Machine) {
+    let data = &machine.settings.config.data_root;
+    for dir in [
+        data.join("cache/buildkit/base"),
+        data.join("cache/buildkit/projects/demo"),
+        data.join("cache/buildkit/projects/other"),
+    ] {
+        std::fs::create_dir_all(&dir).expect("cache dir");
+        std::fs::write(dir.join("index.json"), VALID_INDEX).expect("cache index");
+    }
+}
+
+fn enable_sysbox(machine: &mut Machine) {
+    machine.reconfigure(|settings| {
+        settings.runtimes = RuntimeCatalog::default().with("sysbox", "sysbox-runc");
+    });
+    machine.fake.insert_runtime("sysbox-runc");
+}
+
+fn insert_demo_image(machine: &Machine) {
+    let root = machine.settings.config.projects_root.join("demo");
+    let resolved = holosmith_broker::images::project_image::resolve(
+        &root,
+        "demo",
+        &machine.settings.config.base_image,
+    )
+    .expect("the fixture recipe resolves");
+    machine.fake.insert_image(&resolved.image);
+}
+
+#[test]
+fn a_sysbox_session_mounts_the_machine_build_cache_read_only_for_base_and_own_project() {
+    let mut machine = Machine::new("cache-mounts");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    insert_demo_image(&machine);
+    enable_sysbox(&mut machine);
+    seed_cache_dirs(&machine);
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        machine
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let arguments = run_args(&machine.fake, "s_0123456789abcdef");
+    let data = machine.settings.config.data_root.clone();
+    let session_locks = data
+        .join("sessions")
+        .join("0123456789abcdef")
+        .join("build-cache-locks");
+    let base_mount = format!(
+        "{}:/var/cache/holosmith/buildkit/base:ro",
+        data.join("cache/buildkit/base").display()
+    );
+    let project_mount = format!(
+        "{}:/var/cache/holosmith/buildkit/project:ro",
+        data.join("cache/buildkit/projects/demo").display()
+    );
+    let base_lock = format!(
+        "{}:/var/cache/holosmith/buildkit/base/index.json.lock",
+        session_locks.join("base.lock").display()
+    );
+    let project_lock = format!(
+        "{}:/var/cache/holosmith/buildkit/project/index.json.lock",
+        session_locks.join("project.lock").display()
+    );
+    let mounts = all_flag_values(&arguments, "-v");
+    assert!(mounts.contains(&base_mount), "{mounts:?}");
+    assert!(mounts.contains(&project_mount), "{mounts:?}");
+    assert!(mounts.contains(&base_lock), "{mounts:?}");
+    assert!(mounts.contains(&project_lock), "{mounts:?}");
+    assert!(
+        mounts
+            .iter()
+            .all(|mount| !mount.contains("cache/buildkit/projects/other")),
+        "another project's cache scope was mounted: {mounts:?}"
+    );
+    let cache_mounts: Vec<&String> = mounts
+        .iter()
+        .filter(|mount| mount.contains("cache/buildkit"))
+        .collect();
+    assert_eq!(cache_mounts.len(), 2, "{mounts:?}");
+    assert!(
+        cache_mounts.iter().all(|mount| mount.ends_with(":ro")),
+        "a build cache content mount was writable: {mounts:?}"
+    );
+    let lock_mounts: Vec<&String> = mounts
+        .iter()
+        .filter(|mount| mount.contains("index.json.lock"))
+        .collect();
+    assert_eq!(lock_mounts.len(), 2, "{mounts:?}");
+    assert!(
+        lock_mounts.iter().all(|mount| !mount.ends_with(":ro")),
+        "a per-session cache lock mount was read-only: {mounts:?}"
+    );
+    let env = all_flag_values(&arguments, "--env");
+    assert!(
+        !env.iter()
+            .any(|entry| entry.starts_with("HOLOSMITH_BUILD_CACHE=")),
+        "the broker exported the build cache variable instead of session-init: {env:?}"
+    );
+
+    let standard = Machine::new("cache-mounts-standard");
+    standard.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    insert_demo_image(&standard);
+    seed_cache_dirs(&standard);
+    let request = standard.session_request("demo", "0123456789abcdef");
+    assert!(matches!(
+        standard
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let arguments = run_args(&standard.fake, "s_0123456789abcdef");
+    let mounts = all_flag_values(&arguments, "-v");
+    assert_eq!(
+        mounts.len(),
+        6,
+        "a standard session gained cache mounts: {mounts:?}"
+    );
+    assert!(!mounts.iter().any(|mount| mount.contains("cache/buildkit")));
+
+    let mut disabled = Machine::new("cache-mounts-disabled");
+    disabled.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    insert_demo_image(&disabled);
+    enable_sysbox(&mut disabled);
+    seed_cache_dirs(&disabled);
+    disabled.reconfigure(|settings| settings.config.machine_build_cache_gb = 0);
+    let mut request = disabled.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        disabled
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let arguments = run_args(&disabled.fake, "s_0123456789abcdef");
+    assert!(
+        !all_flag_values(&arguments, "-v")
+            .iter()
+            .any(|mount| mount.contains("cache/buildkit")),
+        "a disabled cache was still mounted: {arguments:?}"
+    );
+
+    let mut absent = Machine::new("cache-mounts-absent");
+    absent.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    insert_demo_image(&absent);
+    enable_sysbox(&mut absent);
+    let mut request = absent.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        absent
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let arguments = run_args(&absent.fake, "s_0123456789abcdef");
+    assert!(
+        !all_flag_values(&arguments, "-v")
+            .iter()
+            .any(|mount| mount.contains("cache/buildkit")),
+        "an absent cache directory was mounted: {arguments:?}"
+    );
+}
+
+#[test]
+fn mounting_a_project_cache_scope_refreshes_its_last_used_stamp() {
+    let mut machine = Machine::new("cache-stamp");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    insert_demo_image(&machine);
+    enable_sysbox(&mut machine);
+    let scope = machine
+        .settings
+        .config
+        .data_root
+        .join("cache/buildkit/projects/demo");
+    std::fs::create_dir_all(&scope).expect("project scope");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    std::fs::File::open(&scope)
+        .expect("scope opens")
+        .set_modified(old)
+        .expect("scope mtime is settable");
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.runtime = Some("sysbox".to_string());
+    assert!(matches!(
+        machine
+            .request(1, Operation::CreateSession { session: request })
+            .outcome,
+        Outcome::Created { .. }
+    ));
+    let modified = std::fs::metadata(&scope)
+        .expect("scope metadata")
+        .modified()
+        .expect("scope mtime");
+    assert!(
+        modified > old,
+        "mounting the project cache scope did not refresh its last-used stamp"
+    );
+}
+
+#[test]
+fn a_cache_layer_failure_retries_once_without_cache_flags_and_succeeds() {
+    let machine = Machine::new("cache-fallback");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine.fake.fail_build(
+        "ERROR: failed to build: failed to solve: error writing layer blob: rpc error: code = Unknown desc = failed to lock cache store for export: open /cache/cache.lock: permission denied",
+    );
+    match machine
+        .request(
+            1,
+            Operation::BuildProjectImage {
+                project: "demo".to_string(),
+                force: false,
+            },
+        )
+        .outcome
+    {
+        Outcome::Built { images, .. } => assert_eq!(images.len(), 1),
+        other => panic!("expected Built after cache fallback, got {other:?}"),
+    }
+    let builds = machine.fake.build_requests();
+    assert_eq!(builds.len(), 2, "expected one cache retry: {builds:?}");
+    assert!(
+        builds[0].cache_to.is_some(),
+        "the first build did not try the cache: {builds:?}"
+    );
+    assert!(
+        builds[1].cache_from.is_empty() && builds[1].cache_to.is_none(),
+        "the cache-failure retry still carried cache flags: {builds:?}"
+    );
+}
+
+#[test]
+fn a_recipe_failure_after_a_cache_import_warning_is_not_retried() {
+    let machine = Machine::new("cache-no-retry");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    machine.fake.fail_build(
+        "WARNING: local cache import at /cache skipped due to err: could not lock /cache/index.json.lock: open /cache/index.json.lock: permission denied\nERROR: process \"/bin/sh -c exit 1\": exit code: 1",
+    );
+    let (code, _) = machine.refused(Operation::BuildProjectImage {
+        project: "demo".to_string(),
+        force: false,
+    });
+    assert_eq!(code, "build_failed");
+    assert_eq!(
+        machine.fake.build_requests().len(),
+        1,
+        "a recipe failure after a cache warning was retried: {:?}",
+        machine.fake.build_requests()
+    );
+}
+
+#[test]
+fn cache_lock_and_import_failures_retry_once_without_cache_flags() {
+    for (label, failure) in [
+        (
+            "cache-lock-fallback",
+            "ERROR: failed to build: failed to solve: could not lock /cache/index.json.lock: open /cache/index.json.lock: permission denied",
+        ),
+        (
+            "cache-import-fallback",
+            "ERROR: failed to build: failed to solve: local cache import at /cache skipped due to err: could not lock /cache/index.json.lock: open /cache/index.json.lock: permission denied",
+        ),
+    ] {
+        let machine = Machine::new(label);
+        machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+        machine.fake.fail_build(failure);
+        match machine
+            .request(
+                1,
+                Operation::BuildProjectImage {
+                    project: "demo".to_string(),
+                    force: false,
+                },
+            )
+            .outcome
+        {
+            Outcome::Built { images, .. } => assert_eq!(images.len(), 1),
+            other => panic!("expected Built after {label} fallback, got {other:?}"),
+        }
+        let builds = machine.fake.build_requests();
+        assert_eq!(
+            builds.len(),
+            2,
+            "{label}: expected one cache retry: {builds:?}"
+        );
+        assert!(
+            builds[0].cache_to.is_some(),
+            "{label}: the first build did not try the cache: {builds:?}"
+        );
+        assert!(
+            builds[1].cache_from.is_empty() && builds[1].cache_to.is_none(),
+            "{label}: the cache-failure retry still carried cache flags: {builds:?}"
+        );
+    }
+}
+
+#[test]
+fn cache_enforcement_is_skipped_when_the_project_image_already_exists() {
+    let machine = Machine::new("cache-gc-skipped");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    insert_demo_image(&machine);
+    let data = machine.settings.config.data_root.clone();
+    let stale = data.join("cache/buildkit/projects/gone");
+    std::fs::create_dir_all(&stale).expect("stale cache scope");
+    std::fs::write(stale.join("blob"), vec![0u8; 10]).expect("stale cache blob");
+    match machine
+        .request(
+            1,
+            Operation::BuildProjectImage {
+                project: "demo".to_string(),
+                force: false,
+            },
+        )
+        .outcome
+    {
+        Outcome::Built { sentence, .. } => {
+            assert!(sentence.contains("already there"), "{sentence}");
+        }
+        other => panic!("expected Built, got {other:?}"),
+    }
+    assert!(stale.is_dir(), "a skipped build ran cache enforcement");
+    assert_eq!(machine.fake.build_requests().len(), 0);
+    match machine
+        .request(
+            2,
+            Operation::BuildProjectImage {
+                project: "demo".to_string(),
+                force: true,
+            },
+        )
+        .outcome
+    {
+        Outcome::Built { .. } => {}
+        other => panic!("expected forced Built, got {other:?}"),
+    }
+    assert_eq!(machine.fake.build_requests().len(), 1);
+    assert!(
+        !stale.exists(),
+        "a real host build did not run cache enforcement"
     );
 }
 

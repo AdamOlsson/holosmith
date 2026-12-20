@@ -177,6 +177,12 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_session_disk_soft_gb,
     },
     KeySpec {
+        path: "machine_build_cache_gb",
+        section: None,
+        kind: Kind::Integer,
+        set: set_machine_build_cache_gb,
+    },
+    KeySpec {
         path: "stopped_ttl_days",
         section: None,
         kind: Kind::Integer,
@@ -1065,6 +1071,11 @@ fn set_session_disk_soft_gb(config: &mut Config, value: &Value) -> Result<(), St
     Ok(())
 }
 
+fn set_machine_build_cache_gb(config: &mut Config, value: &Value) -> Result<(), String> {
+    config.machine_build_cache_gb = u64_setting(value)?;
+    Ok(())
+}
+
 fn set_stopped_ttl_days(config: &mut Config, value: &Value) -> Result<(), String> {
     config.stopped_ttl_days = u64_setting(value)?;
     Ok(())
@@ -1246,7 +1257,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 26);
+        assert_eq!(KNOWN_KEYS.len(), 27);
     }
 
     #[test]

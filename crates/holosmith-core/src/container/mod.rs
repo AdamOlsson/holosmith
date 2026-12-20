@@ -122,6 +122,41 @@ mod tests {
     }
 
     #[test]
+    fn build_cache_paths_split_base_from_one_project_scope() {
+        let root = Path::new("/var/lib/holosmith/data");
+        assert_eq!(
+            build_cache_root(root),
+            PathBuf::from("/var/lib/holosmith/data/cache/buildkit")
+        );
+        assert_eq!(
+            build_cache_base_dir(root),
+            PathBuf::from("/var/lib/holosmith/data/cache/buildkit/base")
+        );
+        assert_eq!(
+            build_cache_projects_dir(root),
+            PathBuf::from("/var/lib/holosmith/data/cache/buildkit/projects")
+        );
+        assert_eq!(
+            build_cache_project_dir(root, "demo"),
+            PathBuf::from("/var/lib/holosmith/data/cache/buildkit/projects/demo")
+        );
+        assert_ne!(
+            build_cache_project_dir(root, "one"),
+            build_cache_project_dir(root, "two")
+        );
+        assert_eq!(BUILD_CACHE_ENV, "HOLOSMITH_BUILD_CACHE");
+        assert_eq!(BUILD_CACHE_CONTAINER_ROOT, "/var/cache/holosmith/buildkit");
+        assert_eq!(
+            BUILD_CACHE_BASE_CONTAINER_DIR,
+            "/var/cache/holosmith/buildkit/base"
+        );
+        assert_eq!(
+            BUILD_CACHE_PROJECT_CONTAINER_DIR,
+            "/var/cache/holosmith/buildkit/project"
+        );
+    }
+
+    #[test]
     fn names_are_fixed_across_every_session_and_proxy_address() {
         assert_eq!(container_name("abc"), "s_abc");
         assert_eq!(network_name("abc"), "agents_abc");

@@ -11,6 +11,40 @@ pub const SESSIONS: &str = "sessions";
 /// The subdirectory of a session directory that holds the inner Docker daemon's data.
 pub const DOCKER_STORAGE: &str = "docker";
 
+/// The variable naming the container build cache root to a session's product build path.
+pub const BUILD_CACHE_ENV: &str = "HOLOSMITH_BUILD_CACHE";
+
+/// Where a Sysbox session finds the mounted machine build cache.
+pub const BUILD_CACHE_CONTAINER_ROOT: &str = "/var/cache/holosmith/buildkit";
+
+/// Where a Sysbox session finds the generic base image's mounted cache scope.
+pub const BUILD_CACHE_BASE_CONTAINER_DIR: &str = "/var/cache/holosmith/buildkit/base";
+
+/// Where a Sysbox session finds its own project's mounted cache scope.
+pub const BUILD_CACHE_PROJECT_CONTAINER_DIR: &str = "/var/cache/holosmith/buildkit/project";
+
+/// `<data_root>/cache/buildkit`: the host-owned BuildKit layer cache root.
+pub fn build_cache_root(data_root: &Path) -> PathBuf {
+    data_root.join("cache").join("buildkit")
+}
+
+/// `<data_root>/cache/buildkit/base`: the generic base image's cache scope.
+pub fn build_cache_base_dir(data_root: &Path) -> PathBuf {
+    build_cache_root(data_root).join("base")
+}
+
+/// `<data_root>/cache/buildkit/projects`: the parent of every project's cache scope.
+pub fn build_cache_projects_dir(data_root: &Path) -> PathBuf {
+    build_cache_root(data_root).join("projects")
+}
+
+/// `<data_root>/cache/buildkit/projects/<project>`: one project's recipe cache scope.
+///
+/// `project` is one validated path segment wherever a caller derives this path.
+pub fn build_cache_project_dir(data_root: &Path, project: &str) -> PathBuf {
+    build_cache_projects_dir(data_root).join(project)
+}
+
 /// `<data_root>/bin/holosmith`: the session helper at the one path a controller and the host Docker daemon can both
 /// name.
 ///

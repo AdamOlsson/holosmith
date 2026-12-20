@@ -40,6 +40,115 @@ impl Drop for FixtureContainer {
     }
 }
 
+/// An image this test created itself: its tag is removed on drop.
+struct FixtureImage {
+    tag: String,
+}
+
+impl Drop for FixtureImage {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["image", "rm", "-f", &self.tag])
+            .status();
+    }
+}
+
+/// Restores a tree made read-only by the cache-import test when the test or a panic ends.
+struct ReadOnlyTree {
+    path: PathBuf,
+}
+
+impl ReadOnlyTree {
+    fn new(path: PathBuf, keep_writable: PathBuf) -> Self {
+        set_read_only_tree(&path, &keep_writable);
+        Self { path }
+    }
+}
+
+impl Drop for ReadOnlyTree {
+    fn drop(&mut self) {
+        set_writable_tree(&self.path);
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    let mut permissions = std::fs::symlink_metadata(path)
+        .expect("path metadata")
+        .permissions();
+    permissions.set_mode(mode);
+    std::fs::set_permissions(path, permissions).expect("chmod");
+}
+
+fn set_read_only_tree(path: &Path, keep_writable: &Path) {
+    let entries = std::fs::read_dir(path).expect("read directory");
+    for entry in entries.flatten() {
+        let target = entry.path();
+        if target.is_dir() {
+            set_read_only_tree(&target, keep_writable);
+            set_mode(&target, 0o555);
+        } else if target == keep_writable {
+            set_mode(&target, 0o644);
+        } else {
+            set_mode(&target, 0o444);
+        }
+    }
+    set_mode(path, 0o555);
+}
+
+fn set_writable_tree(path: &Path) {
+    if std::fs::symlink_metadata(path).is_err() {
+        return;
+    }
+    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        set_mode(path, 0o755);
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                set_writable_tree(&entry.path());
+            }
+        }
+    } else {
+        set_mode(path, 0o644);
+    }
+}
+
+/// The BuildKit cache record ids whose description mentions `marker`.
+fn cache_record_ids(marker: &str) -> Vec<String> {
+    let Ok(output) = Command::new("docker")
+        .args(["buildx", "du", "--verbose"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut ids = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("ID:") {
+            current = Some(rest.trim().to_string());
+        } else if line.contains(marker)
+            && let Some(id) = current.take()
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Remove the exact BuildKit cache records for this test's unique marker, leaving every other cache record alone.
+fn prune_cache_records(marker: &str) -> usize {
+    let ids = cache_record_ids(marker);
+    for id in &ids {
+        let _ = Command::new("docker")
+            .args(["buildx", "prune", "-f", "--filter", &format!("id={id}")])
+            .output();
+    }
+    ids.len()
+}
+
 fn scratch(label: &str) -> Scratch {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -752,6 +861,328 @@ fn fixture_companion_project_builds_and_runs_on_a_real_daemon() {
             .status();
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn project_image_builds_reuse_the_machine_build_cache_and_force_rebuilds() {
+    let docker = HostDocker::new(None);
+    if docker.image_arch().is_err() {
+        eprintln!("SKIP broker_daemon: no Docker daemon answers on this machine");
+        return;
+    }
+    let Some(test_image) = pick_image(&docker) else {
+        eprintln!("SKIP broker_daemon: no test image is present on the daemon");
+        return;
+    };
+    let scratch = scratch("build-cache");
+    let root = scratch.0.clone();
+    let data = root.join("data");
+    let projects = root.join("projects");
+    std::fs::create_dir_all(&data).expect("data root");
+    std::fs::create_dir_all(&projects).expect("projects root");
+    let helper = root.join("helper");
+    write_executable(&helper, "#!/bin/sh\nexit 0\n");
+    let project = format!("cacheprobe{}", std::process::id());
+    let project_root = projects.join(&project);
+    std::fs::create_dir_all(project_root.join("docker")).expect("recipe directory");
+    std::fs::write(
+        project_root.join("docker/Dockerfile"),
+        format!("FROM {test_image}\nRUN echo holosmith-cache-probe > /tmp/hs-cache-probe\n"),
+    )
+    .expect("recipe file");
+    let config = Config {
+        data_root: data.clone(),
+        projects_root: projects.clone(),
+        base_image: test_image,
+        machine_build_cache_gb: 10,
+        ..Config::default()
+    };
+    let settings = Settings::new(config, helper);
+    let broker = Broker::new(settings, Arc::new(docker));
+    let call =
+        |operation: Operation| -> Outcome { broker.handle(Request { id: 1, operation }).outcome };
+    let build = |force: bool| -> String {
+        match call(Operation::BuildProjectImage {
+            project: project.clone(),
+            force,
+        }) {
+            Outcome::Built { images, .. } => images
+                .first()
+                .cloned()
+                .unwrap_or_else(|| panic!("the build reported no image tag for project {project}")),
+            other => panic!("BuildProjectImage force={force} answered {other:?}"),
+        }
+    };
+    let image = build(false);
+    let _cleanup = FixtureImage { tag: image.clone() };
+    let scope = data.join("cache/buildkit/projects").join(&project);
+    assert!(
+        scope.join("index.json").is_file(),
+        "the first project build did not export its cache index at {}",
+        scope.display()
+    );
+    let log = data.join(format!("images/hs-{project}.log"));
+    let remove = Command::new("docker")
+        .args(["image", "rm", "-f", &image])
+        .status()
+        .expect("docker image rm runs");
+    assert!(
+        remove.success(),
+        "could not remove {image} before the cache reuse build"
+    );
+    assert_eq!(build(false), image);
+    let cached = std::fs::read_to_string(&log).expect("the second build kept its log");
+    assert!(
+        run_step_cached(&cached, "RUN echo holosmith-cache-probe"),
+        "the second project build did not reuse the machine cache:\n{cached}"
+    );
+    assert!(
+        scope.join("index.json").is_file(),
+        "the second build lost the cache index"
+    );
+    assert_eq!(build(true), image);
+    let forced = std::fs::read_to_string(&log).expect("the forced build kept its log");
+    assert!(
+        forced.contains("RUN echo holosmith-cache-probe"),
+        "the forced project build did not run its recipe step:\n{forced}"
+    );
+    assert!(
+        !run_step_cached(&forced, "RUN echo holosmith-cache-probe"),
+        "the forced project build's recipe step answered from the layer cache:\n{forced}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Whether the fixture's `RUN` step was answered `CACHED` in a BuildKit log.
+///
+/// `--no-cache` still reports the `FROM` step's metadata as cached, so the check names the recipe step's own line
+/// and reads the lines carrying its step id rather than searching the whole log for `CACHED`.
+fn run_step_cached(log: &str, needle: &str) -> bool {
+    let mut step: Option<String> = None;
+    for line in log.lines() {
+        let trimmed = line.trim();
+        if step.is_none() {
+            if trimmed.contains(needle) {
+                step = trimmed.split_whitespace().next().map(str::to_string);
+            }
+            continue;
+        }
+        let Some(id) = &step else {
+            continue;
+        };
+        if !trimmed.starts_with(id.as_str()) {
+            return false;
+        }
+        if trimmed.contains("CACHED") {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_cold_session_build_imports_a_read_only_machine_cache_and_never_writes_it() {
+    let docker = HostDocker::new(None);
+    if docker.image_arch().is_err() {
+        eprintln!("SKIP broker_daemon: no Docker daemon answers on this machine");
+        return;
+    }
+    let Some(test_image) = pick_image(&docker) else {
+        eprintln!("SKIP broker_daemon: no test image is present on the daemon");
+        return;
+    };
+    let scratch = scratch("session-cache-import");
+    let root = scratch.0.clone();
+    let data = root.join("data");
+    let projects = root.join("projects");
+    std::fs::create_dir_all(&data).expect("data root");
+    std::fs::create_dir_all(&projects).expect("projects root");
+    let helper = root.join("helper");
+    write_executable(&helper, "#!/bin/sh\nexit 0\n");
+    let project = format!("sessioncache{}", std::process::id());
+    let marker = format!(
+        "hs-session-cache-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    );
+    let project_root = projects.join(&project);
+    std::fs::create_dir_all(project_root.join("docker")).expect("recipe directory");
+    std::fs::write(
+        project_root.join("docker/Dockerfile"),
+        format!("FROM {test_image}\nRUN echo {marker} > /tmp/hs-session-cache-probe\n"),
+    )
+    .expect("recipe file");
+    let config = Config {
+        data_root: data.clone(),
+        projects_root: projects.clone(),
+        base_image: test_image.clone(),
+        machine_build_cache_gb: 10,
+        ..Config::default()
+    };
+    let resolved =
+        holosmith_broker::images::project_image::resolve(&project_root, &project, &test_image)
+            .expect("the fixture recipe resolves");
+    let _cleanup = FixtureImage {
+        tag: resolved.image.clone(),
+    };
+    let artifact = holosmith_broker::images::imagebuild::Artifact {
+        binary: helper,
+        digest: "0".repeat(64),
+        version: holosmith_core::VERSION.to_string(),
+        git_tag: "test".to_string(),
+        pi_version: "0.0.0".to_string(),
+    };
+    let mut silent = holosmith_broker::progress::Silent;
+    let host_settings = holosmith_broker::containers::ContainerSettings::of(&config);
+    holosmith_broker::images::imagebuild::ensure(
+        &docker,
+        &host_settings,
+        &project,
+        &project_root,
+        holosmith_broker::images::imagebuild::Currency::Missing,
+        &mut silent,
+        &artifact,
+    )
+    .expect("the host build exports the cache");
+    let scope = data.join("cache/buildkit/projects").join(&project);
+    assert!(
+        scope.join("index.json").is_file(),
+        "the host build exported no cache index at {}",
+        scope.display()
+    );
+    let remove = Command::new("docker")
+        .args(["image", "rm", "-f", &resolved.image])
+        .status()
+        .expect("docker image rm runs");
+    assert!(remove.success(), "could not remove {}", resolved.image);
+    let pruned = prune_cache_records(&marker);
+    assert!(
+        pruned > 0,
+        "no BuildKit cache record matched the fixture marker {marker}"
+    );
+    assert!(
+        cache_record_ids(&marker).is_empty(),
+        "the fixture's BuildKit cache record survived pruning"
+    );
+
+    let lock = scope.join("index.json.lock");
+    std::fs::write(&lock, []).expect("writable lock placeholder");
+    set_mode(&lock, 0o644);
+    let _restore = ReadOnlyTree::new(scope.clone(), lock);
+    let session_root = root.join("session-cache");
+    std::fs::create_dir_all(&session_root).expect("session cache root");
+    std::os::unix::fs::symlink(&scope, session_root.join("project"))
+        .expect("session project scope link");
+    let mut session_settings = holosmith_broker::containers::ContainerSettings::of(&config);
+    session_settings.session_build_cache = Some(session_root);
+    let before = std::fs::read(scope.join("index.json")).expect("host index bytes");
+    let sentence = holosmith_broker::images::imagebuild::ensure(
+        &docker,
+        &session_settings,
+        &project,
+        &project_root,
+        holosmith_broker::images::imagebuild::Currency::Missing,
+        &mut silent,
+        &artifact,
+    )
+    .expect("the session-mode build imports the read-only cache");
+    assert!(sentence.contains("built"), "{sentence}");
+    let log = holosmith_broker::images::imagebuild::log_path(&data, &resolved.image);
+    let cached = std::fs::read_to_string(&log).expect("the session build kept its log");
+    assert!(
+        run_step_cached(&cached, &format!("RUN echo {marker}")),
+        "the cold session build did not reuse the read-only cache:\n{cached}"
+    );
+    assert_eq!(
+        std::fs::read(scope.join("index.json")).expect("host index bytes after"),
+        before,
+        "a session build changed the host cache index"
+    );
+    prune_cache_records(&marker);
+}
+
+#[test]
+fn session_cache_mounts_expose_read_only_content_with_a_writable_lock_on_a_real_daemon() {
+    let docker = HostDocker::new(None);
+    if docker.image_arch().is_err() {
+        eprintln!("SKIP broker_daemon: no Docker daemon answers on this machine");
+        return;
+    }
+    let Some(test_image) = pick_image(&docker) else {
+        eprintln!("SKIP broker_daemon: no test image is present on the daemon");
+        return;
+    };
+    let scratch = scratch("session-cache-mounts");
+    let root = scratch.0.clone();
+    let data = root.join("data");
+    let project = "demo";
+    let scope = data.join("cache/buildkit/projects").join(project);
+    std::fs::create_dir_all(&scope).expect("project cache scope");
+    std::fs::write(
+        scope.join("index.json"),
+        r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}"#,
+    )
+    .expect("cache index");
+    std::fs::write(scope.join("blob"), "content").expect("cache content");
+    let session_id = "0123456789abcdef";
+    let mounts = holosmith_broker::images::machine_cache::session_mounts(
+        &data,
+        session_id,
+        project,
+        true,
+        holosmith_core::container::SessionLaunch::Sysbox,
+    );
+    assert_eq!(mounts.len(), 2, "{mounts:?}");
+    let mut arguments = vec![
+        "run".to_string(),
+        "--rm".to_string(),
+        "--user".to_string(),
+        "0:0".to_string(),
+        "--entrypoint".to_string(),
+        "sh".to_string(),
+    ];
+    for mount in &mounts {
+        arguments.push("-v".to_string());
+        arguments.push(mount.argument());
+    }
+    arguments.push(test_image.clone());
+    arguments.push("-c".to_string());
+    arguments.push(
+        "cat /var/cache/holosmith/buildkit/project/index.json >/dev/null && echo INDEX_OK;          echo lock-written > /var/cache/holosmith/buildkit/project/index.json.lock && echo LOCK_OK;          (echo touched > /var/cache/holosmith/buildkit/project/blob 2>/dev/null && echo CONTENT_WRITABLE) || echo CONTENT_READONLY"
+            .to_string(),
+    );
+    let output = Command::new("docker")
+        .args(&arguments)
+        .output()
+        .expect("docker run runs the mount probe");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "mount probe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("INDEX_OK"), "{said}");
+    assert!(said.contains("LOCK_OK"), "{said}");
+    assert!(
+        said.contains("CONTENT_READONLY") && !said.contains("CONTENT_WRITABLE"),
+        "the cache content mount was writable: {said}"
+    );
+    let lock_host = data
+        .join("sessions")
+        .join(session_id)
+        .join("build-cache-locks/project.lock");
+    assert_eq!(
+        std::fs::read_to_string(&lock_host).expect("session lock written through the mount"),
+        "lock-written\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(scope.join("blob")).expect("host cache blob"),
+        "content"
+    );
 }
 
 #[test]

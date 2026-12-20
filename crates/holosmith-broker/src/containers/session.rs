@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 
 use holosmith_core::broker_protocol::{MountSpec, SessionRequest};
 use holosmith_core::container::{
-    GIT_CONFIG_ENV, GIT_CONFIG_FILE, Limits, Mounts, PINNED_PROXY_ENV, PROXY_ENV, SESSION_ID_ENV,
-    SessionLaunch, SessionShape, TERM_ENV, TERM_VALUE, WorktreePaths, pinned_proxy_url, proxy_url,
+    GIT_CONFIG_ENV, GIT_CONFIG_FILE, Limits, Mount, Mounts, PINNED_PROXY_ENV, PROXY_ENV,
+    SESSION_ID_ENV, SessionLaunch, SessionShape, TERM_ENV, TERM_VALUE, WorktreePaths,
+    pinned_proxy_url, proxy_url,
 };
 use holosmith_core::pty_protocol;
 
@@ -36,6 +37,7 @@ pub struct SessionContainer {
     pub model: String,
     pub thinking: String,
     pub mounts: Mounts,
+    pub cache_mounts: Vec<Mount>,
     pub explicit_mounts: Vec<MountSpec>,
     pub shape: SessionShape,
     pub runtime: RuntimeRef,
@@ -70,6 +72,7 @@ impl SessionContainer {
             model,
             thinking,
             mounts,
+            cache_mounts: Vec::new(),
             explicit_mounts,
             shape,
             runtime,
@@ -104,6 +107,14 @@ impl SessionContainer {
             &settings.config.data_root,
             &request.session_id,
         );
+        let launch = SessionLaunch::of(&validated.runtime);
+        let cache_mounts = crate::images::machine_cache::session_mounts(
+            &settings.config.data_root,
+            &request.session_id,
+            &request.project,
+            settings.config.machine_build_cache_gb > 0,
+            launch,
+        );
         Ok(Self {
             image,
             name: crate::policy::networks::session_container_name(&request.session_id)?,
@@ -113,6 +124,7 @@ impl SessionContainer {
             model: request.model.clone(),
             thinking: request.thinking.clone(),
             mounts: Mounts::of(&worktree, home, &request.helper),
+            cache_mounts,
             explicit_mounts: request.mounts.clone(),
             shape,
             runtime: validated.runtime.clone(),
@@ -176,6 +188,10 @@ impl SessionContainer {
         if launch == SessionLaunch::Sysbox {
             arguments.push("-v".to_string());
             arguments.push(format!("{}:/var/lib/docker", self.docker_dir.display()));
+        }
+        for mount in &self.cache_mounts {
+            arguments.push("-v".to_string());
+            arguments.push(mount.argument());
         }
         for mount in &self.explicit_mounts {
             arguments.push("-v".to_string());
@@ -264,6 +280,7 @@ mod tests {
                 home,
                 helper,
             ),
+            cache_mounts: Vec::new(),
             explicit_mounts: Vec::new(),
             shape: holosmith_core::container::SessionShape {
                 limits: Limits::default(),

@@ -42,7 +42,7 @@ builder images and build inputs live in `compose.yaml`'s top-level `x-build-args
 names and repeat no pinned value. The controller and broker expose `--healthcheck` modes used by Compose
 healthchecks; the four proxies rely on `restart: unless-stopped`.
 
-**The repository root is fixed layout.** `/var/lib/holosmith` holds `config.toml`, `data/` and `projects/`; Compose
+**The repository root is fixed layout.** `/var/lib/holosmith` holds `config.toml`, `data/` (including the host-owned machine build cache under `data/cache/buildkit`) and `projects/`; Compose
 mounts that same absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the
 host Docker daemon, while the four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and
 `mcp-proxy`) and `workspace` mounts the checkout and the Docker socket. `.env` carries only `HOLOSMITH_UID` and
@@ -89,7 +89,14 @@ Docker Engine (this repository's `docker/Dockerfile` does) and the session's `se
 local to the container's `/var/run/docker.sock`, with its storage under `<data>/sessions/<id>/docker`. The outer
 container keeps `--cap-drop ALL`, `no-new-privileges`, the three limits and no host Docker socket or SSH material; the
 agent still runs as the host worktree uid through the `docker` shim. The inner daemon reaches pinned package and
-toolchain sources only through the fixed `pinned-proxy` Compose service. When `docker info` answers there, the session
+toolchain sources only through the fixed `pinned-proxy` Compose service. The one shared-cache exception beside `.git`
+is the host-owned **machine build cache**: host image builds import and export `base/` and `projects/<project>/`
+scopes under `<data>/cache/buildkit`, and a Sysbox session mounts `base/` and its own project scope content read-only at
+`/var/cache/holosmith/buildkit/base` and `/var/cache/holosmith/buildkit/project`, with a per-session writable
+`index.json.lock` overlaid so BuildKit's importer can lock without writing the shared cache. `session-init` exports
+`HOLOSMITH_BUILD_CACHE=/var/cache/holosmith/buildkit` and the CLI reads it at that session boundary; broker and host
+builds never take session mode from the environment, and `machine_build_cache_gb` (`machine_build_cache_gb = 10` by
+default, `0` off) bounds the cache. When `docker info` answers there, the session
 runs the full `scripts/verify.sh` — daemon, network and image cases included; a plain `runc` session has no daemon and
 only the daemon-free half. The `workspace` Compose service, `docker compose --profile workspace run --rm workspace
 scripts/verify.sh`, is the checkout/CI spelling with the pinned toolchain ([config](config.md), [gate](gate.md),

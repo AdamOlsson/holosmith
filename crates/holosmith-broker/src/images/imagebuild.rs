@@ -271,6 +271,7 @@ pub fn ensure(
     built.extend(project_image(
         docker,
         settings,
+        project,
         &resolved.image,
         recipe,
         currency,
@@ -358,7 +359,15 @@ fn base(
     // build carries `--no-cache`. A session's start passes `Currency::Missing` and is answered from
     // the cache, which is what makes the second start free.
     let no_cache = currency == Currency::Forced;
-    images::ensure(
+    let classic = images::classic_builder();
+    let plan = images::machine_cache::Plan::for_build(
+        settings,
+        images::machine_cache::Scope::Base,
+        no_cache,
+        classic,
+    );
+    let cache_args = plan.arguments();
+    let mut result = images::ensure(
         docker,
         &binary,
         &digest,
@@ -367,8 +376,32 @@ fn base(
         LABEL,
         Some(&log),
         no_cache,
+        classic,
+        &cache_args,
         progress,
-    )?;
+    );
+    if let Err(error) = &result
+        && !cache_args.is_empty()
+        && images::machine_cache::failure_is_cache(&error.sentence)
+    {
+        progress.note(LABEL, "the machine build cache failed; retrying without it");
+        result = images::ensure(
+            docker,
+            &binary,
+            &digest,
+            &release,
+            &pending,
+            LABEL,
+            Some(&log),
+            no_cache,
+            classic,
+            &[],
+            progress,
+        );
+    }
+    result?;
+    plan.record_use();
+    images::machine_cache::enforce(settings);
     Ok(vec![tag])
 }
 
@@ -379,9 +412,11 @@ fn base(
 /// filters by the project's own `.dockerignore` (ADR-0123). The `--build-arg` pairs are the ones the recipe **declares**
 /// ([`crate::images::project_image::Build::arguments`]): a project's image carries no Holosmith label, so no label argument is
 /// sent, and what is sent is the base tag and the rust pin a `FROM` line cannot read out of a file.
+#[allow(clippy::too_many_arguments)]
 fn project_image(
     docker: &dyn Images,
     settings: &ContainerSettings,
+    project: &str,
     tag: &str,
     recipe: &crate::images::project_image::Build,
     currency: Currency,
@@ -403,18 +438,28 @@ fn project_image(
     }
     let log = log_path(&settings.data_root, tag);
     progress.note(LABEL, &format!("building {tag}"));
-    let mut arguments = images::build_head(tag);
+    let no_cache = currency == Currency::Forced;
+    let classic = images::classic_builder();
+    let plan = images::machine_cache::Plan::for_build(
+        settings,
+        images::machine_cache::Scope::Project(project.to_string()),
+        no_cache,
+        classic,
+    );
+    let mut arguments = images::build_head(tag, classic);
     // `--force` has to **rebuild**, and a build whose inputs are unchanged is otherwise answered from the layer cache:
     // every step `CACHED`, the same config re-exported, the tag's `Created` exactly as it was. `--no-cache` is what
     // makes the flag do what [`Currency::Forced`] documents, and a project's build is what honours `--force` this way.
-    if currency == Currency::Forced {
+    if no_cache {
         arguments.push(images::NO_CACHE.to_string());
     }
     for (name, value) in &recipe.arguments {
         arguments.push("--build-arg".to_string());
         arguments.push(format!("{name}={value}"));
     }
-    let built = images::Images::build(
+    let cache_args = plan.arguments();
+    arguments.extend(cache_args.iter().cloned());
+    let mut built = images::Images::build(
         docker,
         tag,
         Input::Directory {
@@ -424,7 +469,28 @@ fn project_image(
         &arguments,
         Some(&log),
     )?;
+    if !built.success
+        && !cache_args.is_empty()
+        && images::machine_cache::failure_is_cache(&built.text)
+    {
+        progress.note(LABEL, "the machine build cache failed; retrying without it");
+        arguments.truncate(arguments.len() - cache_args.len());
+        built = images::Images::build(
+            docker,
+            tag,
+            Input::Directory {
+                recipe: &recipe.recipe,
+                context: &recipe.context,
+            },
+            &arguments,
+            Some(&log),
+        )?;
+    }
     let success = built.success;
+    if success {
+        plan.record_use();
+        images::machine_cache::enforce(settings);
+    }
     progress.note(
         LABEL,
         &format!("{} {tag}", if success { "built" } else { "did not build" }),
@@ -725,12 +791,13 @@ pub fn build_companion(
     .map_err(|problem| BuildError::new("unusable_image", problem.sentence()))?;
     guard_architecture(&images)?;
     let _machine = Lock::acquire(machine_lock(&settings.config.data_root), LOCK_WAIT, None)?;
+    let container_settings = settings_of(settings);
     let mut built = Vec::new();
     if settings.config.base_image == images::base_image() {
         let mut silent = Silent;
         built.extend(base(
             &images,
-            &settings_of(settings),
+            &container_settings,
             Currency::Missing,
             &mut silent,
             artifact,
@@ -743,7 +810,8 @@ pub fn build_companion(
     let log = log_path(&settings.config.data_root, &tag);
     let completed = project_image(
         &images,
-        &settings_of(settings),
+        &container_settings,
+        project,
         &tag,
         &build,
         currency,

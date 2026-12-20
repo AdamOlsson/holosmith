@@ -450,6 +450,14 @@ pub struct Config {
     /// together — so 40 leaves 14.71 GiB of headroom over the ordinary command set through the next configuration.
     /// Stopping the sessions that build rather than the one that hoards is not the watchdog this key exists to be.
     pub session_disk_soft_gb: u64,
+    /// The machine build cache's size cap, in whole GiB; `0` switches the cache off.
+    ///
+    /// The host-owned BuildKit layer cache lives under `<data>/cache/buildkit` and is shared read-only with Sysbox
+    /// sessions (ADR-0209). Generic base layers are machine-scoped; project-recipe layers are scoped to one project,
+    /// and no session writes the shared cache. It sits outside `session_disk_soft_gb`: the broker enforces this cap
+    /// under the machine build lock after host builds, evicting project scopes first and the base scope only when it
+    /// alone exceeds the cap. `0` means no host build cache directories, mounts, environment or build flags.
+    pub machine_build_cache_gb: u64,
     pub stopped_ttl_days: u64,
     pub merge: Merge,
     pub publish: Publish,
@@ -487,6 +495,7 @@ impl Default for Config {
             idle_stop_min: 30,
             min_free_gb: 20,
             session_disk_soft_gb: 40,
+            machine_build_cache_gb: 10,
             stopped_ttl_days: 7,
             merge: Merge::default(),
             publish: Publish::default(),
@@ -1106,6 +1115,7 @@ project_backup = true
 idle_stop_min = 15
 min_free_gb = 5
 session_disk_soft_gb = 2
+machine_build_cache_gb = 2
 stopped_ttl_days = 3
 
 [merge]
@@ -1230,6 +1240,7 @@ mcp = "readonly"
         assert_eq!(config.idle_stop_min, 15);
         assert_eq!(config.min_free_gb, 5);
         assert_eq!(config.session_disk_soft_gb, 2);
+        assert_eq!(config.machine_build_cache_gb, 2);
         assert_eq!(config.stopped_ttl_days, 3);
         assert_eq!(config.merge.targets, ["develop"]);
         assert_eq!(config.publish.remotes, ["origin"]);
@@ -1650,6 +1661,26 @@ gid = 20
                 format!("config.toml:1:1: {key}: unknown key\n1 problem in config.toml\n")
             );
         }
+    }
+
+    #[test]
+    fn the_machine_build_cache_defaults_to_ten_gb_and_zero_switches_it_off() {
+        assert_eq!(Config::default().machine_build_cache_gb, 10);
+        assert_eq!(
+            parse("machine_build_cache_gb = 0\n")
+                .expect("zero is the off switch")
+                .machine_build_cache_gb,
+            0
+        );
+    }
+
+    #[test]
+    fn a_negative_machine_build_cache_is_refused() {
+        assert_eq!(
+            problems_of("machine_build_cache_gb = -1\n"),
+            "config.toml:1:1: machine_build_cache_gb: must not be negative, not -1\n\
+             1 problem in config.toml\n"
+        );
     }
 
     #[test]

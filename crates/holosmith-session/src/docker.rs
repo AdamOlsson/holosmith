@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use holosmith_core::container::{
-    PINNED_PROXY_ENV, apt_proxy_config_for, docker_proxy_config_for, dockerd_proxy_environment_for,
-    npm_config_for, pinned_proxy_url,
+    BUILD_CACHE_ENV, PINNED_PROXY_ENV, apt_proxy_config_for, docker_proxy_config_for,
+    dockerd_proxy_environment_for, npm_config_for, pinned_proxy_url,
 };
 
 /// The environment variable the mounted session helper is named in for the Docker CLI shim.
@@ -38,6 +38,8 @@ pub const DOCKER_EXEC_ROOT_ENV: &str = "HOLOSMITH_SESSION_DOCKER_EXEC_ROOT";
 pub const DOCKER_BIN_ENV: &str = "HOLOSMITH_DOCKER_BIN";
 /// The environment variable overriding the directory `DOCKER_CONFIG` names inside a session.
 pub const DOCKER_CONFIG_ENV: &str = "HOLOSMITH_SESSION_DOCKER_CONFIG";
+/// The environment variable overriding the container build cache root inside a session.
+pub const BUILD_CACHE_ROOT_ENV: &str = "HOLOSMITH_SESSION_BUILD_CACHE";
 /// The environment variable overriding the filesystem root `session-init` writes config files under.
 pub const CONFIG_ROOT_ENV: &str = "HOLOSMITH_SESSION_ROOT";
 
@@ -452,6 +454,9 @@ impl InitHost for Host {
         let (program, arguments) = exec_invocation(command, identity, clear_groups);
         let mut child = Command::new(&program);
         child.args(&arguments);
+        // `session-init` owns `HOLOSMITH_BUILD_CACHE`: an ambient value from the invoking process must not leak into
+        // the session, and the only value a session sees is the one for a cache directory actually mounted here.
+        child.env_remove(BUILD_CACHE_ENV);
         child.envs(environment.iter().map(|(key, value)| (key, value)));
         if !clear_groups {
             if let Some(gid) = identity.gid {

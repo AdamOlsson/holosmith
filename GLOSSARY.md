@@ -169,7 +169,7 @@ and `POST /api/projects` into a repository it makes. It is **not** the **Config*
 _Avoid_: Project config, repo config, per-project settings, machine config (that one is `Config`)
 
 **Data root**:
-`/var/lib/holosmith/data` in the fixed deployment layout: the database, session directories and `secrets/`. Compose mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker` and `cli` only.
+`/var/lib/holosmith/data` in the fixed deployment layout: the database, session directories, `secrets/` and the **machine build cache**. Compose mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker` and `cli` only.
 _Avoid_: State dir, data directory
 
 **Projects root**:
@@ -392,8 +392,9 @@ is **resumable after cleanup**: nothing is deleted, and the operator raises the 
 than fighting it, because `target/` and `node_modules/` are inside the worktree and therefore counted, and a Sysbox
 session's layers, images and volumes are inside its Docker directory. A session's built inner Docker storage is
 kept until the session is deleted, when the broker's trusted helper removes it (ADR-0195, ADR-0197, ADR-0205, ADR-0206); no
-gate or watchdog deletes it. Caches are per session (decision D2, spec item 14): nothing a session mounts is shared
-except the project's `.git`, so a first build is slow and nothing else pays. **Amended by ADR-0107:** one Rust
+gate or watchdog deletes it. A session's writable caches are its own (decision D2, spec item 14): the only mounts it
+shares are the project's `.git` and the read-only **machine build cache**, so a first build is slow unless that cache
+already carries the layers. The machine build cache is host-owned and outside this cap. **Amended by ADR-0107:** one Rust
 session's full test run and both musl release builds measured 9.6 GB of `target/`, so the shipped default became
 20 — and a cap that exempted a build tree would not be the watchdog it exists to be. **Amended by ADR-0206:** the
 shipped default is 40, because the cap also counts a Sysbox session's inner Docker storage and a BuildKit Sysbox
@@ -1301,6 +1302,12 @@ There is no product proxy image and no product build verb.
 Its machine names are `images::Kind`, `images::ensure`, `images::Input`, `images::base_image`,
 `projectimage::{resolve, Build}` and `imagebuild::{ensure, ensure_base}`.
 _Avoid_: Container image, docker image, image pull, base image
+
+**Machine build cache**:
+The host-owned BuildKit layer cache that host image builds may populate and a Sysbox session's inner daemon may
+import read-only. Generic base layers are machine-scoped; project-recipe layers are scoped to one project. The shared
+cache content is never written by a session; only a per-session lock file overlaid at `index.json.lock` is writable.
+_Avoid_: Shared Docker storage, global cache, preloaded image, session cache
 
 **Project image**:
 The image one project's sessions run, resolved from that project's own tree: `hs-<project>:<digest>` when the project

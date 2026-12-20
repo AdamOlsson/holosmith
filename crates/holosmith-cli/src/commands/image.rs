@@ -46,7 +46,13 @@ pub fn run(action: ImageAction, named: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let settings = ContainerSettings::of(&config);
+    let mut settings = ContainerSettings::of(&config);
+    // The CLI is the session boundary: `session-init` exports `HOLOSMITH_BUILD_CACHE` for a session's product
+    // build path, and reading it here keeps an ambient variable out of the broker and its host-build tests. An empty
+    // value means no session cache, as it does for `session-init`'s override.
+    settings.session_build_cache = std::env::var_os(holosmith_core::container::BUILD_CACHE_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
     match action {
         ImageAction::Build {
             project,

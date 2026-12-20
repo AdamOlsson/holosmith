@@ -123,6 +123,7 @@ controller_cases=(
   case_base_image_lazy
   case_session_build
   case_image_run
+  case_build_cache
   case_root_refusal
   case_doctor_full
   case_project_create
@@ -153,6 +154,7 @@ daemon_cases=(
   case_agent_launch
   case_base_image_lazy
   case_broker_daemon
+  case_build_cache
   case_companions
   case_compose_stack
   case_container_mounts
@@ -11911,6 +11913,155 @@ case_image_run() {
   # The image is this case's alone and goes on a green run, with the scratch tree the runs wrote into.
   timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
   rm -rf "$root"
+}
+
+# A host build imports and exports its machine build cache scope, and `--force` rebuilds without importing it.
+#
+# The recipe is one `RUN` over the base `case_images` leaves in place, so nothing here fetches. The `docker` stand-in
+# records each invocation's argv: the first build exports the project scope and imports nothing (there is no index),
+# the second imports and exports after the tag is removed, and the third `--force` passes `--no-cache` with the export
+# and without the import. The build log the product writes under `<data>/images/hs-cacheprobe.log` proves reuse
+# (`CACHED`) and that `--force` bypassed it. The artifact runs with `HOLOSMITH_BUILD_CACHE` unset because this case
+# measures host mode even when the gate runs inside a cache-mounted Sysbox session.
+case_build_cache() {
+  # daemon-only: a real docker build writes and imports the host cache scopes
+  local name=case_build_cache root="$repo_root/target/verify-build-cache-$$"
+  local projects="$root/projects" repo="$root/projects/cacheprobe" data="$root/data"
+  local plain version base real status image argv1 argv2 argv3
+  local scope build_log
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip 'SKIP %s: no Docker daemon answers (tests/image_cli.rs covers the verb'"'"'s refusals)\n' "$name"
+    return 0
+  fi
+  plain="$("$artifact" version 2>/dev/null)" || fail "$name/version" "the artifact does not report a version"
+  version="$(sed -n 's/^version //p' <<<"$plain")"
+  base="holosmith-base:$version"
+  [ -n "$version" ] || fail "$name/version" "the artifact's version report is incomplete: $plain"
+  if ! docker image inspect "$base" >/dev/null 2>&1; then
+    skip 'SKIP %s: no %s (case_images builds it and runs first)\n' "$name" "$base"
+    return 0
+  fi
+  rm -rf "$root"
+  mkdir -p "$repo/docker" "$data" "$root/bin" ||
+    fail "$name/mkdir" "could not create $root"
+  # The recipe's first line is this run's id: `hs-cacheprobe:<digest>` is a content address over the recipe's bytes, so
+  # two gate runs on one machine — two worktrees — would otherwise share one tag and each remove the other's image.
+  printf '# gate run %s\nFROM %s\nRUN echo holosmith-cache-probe > /tmp/hs-cache-probe\n' "$$" "$base" \
+    >"$repo/docker/Dockerfile" || fail "$name/recipe" "could not write the fixture recipe"
+  printf 'owner = "%s"\nbackend = "docker"\nprojects_root = "%s"\ndata_root = "%s"\nbase_image = "%s"\nmin_free_gb = 1\nmachine_build_cache_gb = 10\n' \
+    "$owner" "$projects" "$data" "$base" >"$WORK/config-build-cache.toml"
+  chmod 0644 "$WORK/config-build-cache.toml" || fail "$name/config" "could not set the config to 0644"
+  real="$(command -v docker)"
+  cat >"$root/bin/docker" <<'SHIM'
+#!/bin/sh
+if [ "${1:-}" = "-H" ]; then shift 2; fi
+if [ "${1:-}" = "build" ]; then
+  printf '%s\n' "$*" >> "$HS_BUILD_CACHE_ARGV_LOG"
+fi
+exec "$HS_BUILD_CACHE_REAL_DOCKER" "$@"
+SHIM
+  chmod 0755 "$root/bin/docker" || fail "$name/bin" "could not make the docker stand-in executable"
+  scope="$data/cache/buildkit/projects/cacheprobe"
+  build_log="$data/images/hs-cacheprobe.log"
+
+  status=0
+  # build-status: the fixture recipe only copies from the existing base and fetches nothing, so the status is the build's own.
+  env -u HOLOSMITH_BUILD_CACHE DOCKER_BUILDKIT=1 PATH="$root/bin:$PATH" HS_BUILD_CACHE_REAL_DOCKER="$real" HS_BUILD_CACHE_ARGV_LOG="$root/build1.argv" \
+    "$artifact" --config "$WORK/config-build-cache.toml" image build cacheprobe \
+    >"$root/build1.log" 2>&1 || status=$?
+  check "$name/build1/exit" 0 "$status"
+  # `image build` answers `built <tag>` on stdout: this run's own content-addressed tag, never another run's.
+  image="$(sed -n 's/^built \(hs-cacheprobe:[0-9a-f]\{1,\}\)$/\1/p' "$root/build1.log" | head -1)"
+  [ -n "$image" ] ||
+    fail "$name/build1/tag" "image build cacheprobe left no hs-cacheprobe tag: $(tail -10 "$root/build1.log")"
+  scratch_image="$image"
+  assertions=$((assertions + 1))
+  [ -f "$scope/index.json" ] ||
+    fail "$name/build1/index" "the first build exported no cache index at $scope"
+  assertions=$((assertions + 1))
+  argv1="$(cat "$root/build1.argv" 2>/dev/null || true)"
+  case " $argv1 " in
+    *" --cache-to type=local,dest=$scope,mode=max "*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/build1/cache-to" "the first build did not export the project scope: $argv1" ;;
+  esac
+  case " $argv1 " in
+    *" --cache-from "*) fail "$name/build1/cache-from" "the first build imported a cache with no index: $argv1" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+
+  timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    fail "$name/build1/removed" "$image survived its removal before the cache reuse build"
+  fi
+  assertions=$((assertions + 1))
+
+  status=0
+  # build-status: the fixture recipe only copies from the existing base and fetches nothing, so the status is the build's own.
+  env -u HOLOSMITH_BUILD_CACHE DOCKER_BUILDKIT=1 PATH="$root/bin:$PATH" HS_BUILD_CACHE_REAL_DOCKER="$real" HS_BUILD_CACHE_ARGV_LOG="$root/build2.argv" \
+    "$artifact" --config "$WORK/config-build-cache.toml" image build cacheprobe \
+    >"$root/build2.log" 2>&1 || status=$?
+  check "$name/build2/exit" 0 "$status"
+  [ -f "$scope/index.json" ] ||
+    fail "$name/build2/index" "the second build lost the cache index at $scope"
+  assertions=$((assertions + 1))
+  [ -f "$build_log" ] ||
+    fail "$name/build2/log" "the second build wrote no image build log at $build_log"
+  assertions=$((assertions + 1))
+  argv2="$(cat "$root/build2.argv" 2>/dev/null || true)"
+  case " $argv2 " in
+    *" --cache-from type=local,src=$scope "*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/build2/cache-from" "the second build did not import the project scope: $argv2" ;;
+  esac
+  case " $argv2 " in
+    *" --cache-to type=local,dest=$scope,mode=max "*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/build2/cache-to" "the second build did not export the project scope: $argv2" ;;
+  esac
+  if grep -qF 'RUN echo holosmith-cache-probe' "$build_log" &&
+    awk '/RUN echo holosmith-cache-probe/ { id=$1; looking=1; next }
+      looking { if (index($0, id) == 1) { if ($0 ~ /CACHED/) cached=1; if ($0 ~ /DONE|CACHED/) looking=0 } else looking=0 }
+      END { exit cached ? 0 : 1 }' "$build_log"; then
+    assertions=$((assertions + 1))
+  else
+    fail "$name/build2/reuse" "the second build did not reuse the cache: $(cat "$build_log")"
+  fi
+
+  status=0
+  # build-status: the fixture recipe only copies from the existing base and fetches nothing, so the status is the build's own.
+  env -u HOLOSMITH_BUILD_CACHE DOCKER_BUILDKIT=1 PATH="$root/bin:$PATH" HS_BUILD_CACHE_REAL_DOCKER="$real" HS_BUILD_CACHE_ARGV_LOG="$root/build3.argv" \
+    "$artifact" --config "$WORK/config-build-cache.toml" image build cacheprobe --force \
+    >"$root/build3.log" 2>&1 || status=$?
+  check "$name/build3/exit" 0 "$status"
+  [ -f "$build_log" ] ||
+    fail "$name/build3/log" "the forced build wrote no image build log at $build_log"
+  assertions=$((assertions + 1))
+  docker image inspect "$image" >/dev/null 2>&1 ||
+    fail "$name/build3/tag" "the forced build left no $image"
+  assertions=$((assertions + 1))
+  argv3="$(cat "$root/build3.argv" 2>/dev/null || true)"
+  case " $argv3 " in
+    *" --no-cache "*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/build3/no-cache" "--force did not pass --no-cache: $argv3" ;;
+  esac
+  case " $argv3 " in
+    *" --cache-to type=local,dest=$scope,mode=max "*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/build3/cache-to" "the forced build did not keep its export: $argv3" ;;
+  esac
+  case " $argv3 " in
+    *" --cache-from "*) fail "$name/build3/cache-from" "the forced build imported a cache: $argv3" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  if grep -qF 'RUN echo holosmith-cache-probe' "$build_log" &&
+    awk '/RUN echo holosmith-cache-probe/ { id=$1; looking=1; next }
+      looking { if (index($0, id) == 1) { if ($0 ~ /CACHED/) cached=1; if ($0 ~ /DONE|CACHED/) looking=0 } else looking=0 }
+      END { exit cached ? 1 : 0 }' "$build_log"; then
+    assertions=$((assertions + 1))
+  else
+    fail "$name/build3/rebuild" "the forced build answered its recipe step from the cache: $(cat "$build_log")"
+  fi
+
+  timeout 120 docker image rm -f "$image" >/dev/null 2>&1 || true
+  scratch_image=""
+  rm -rf "$root" "$WORK/config-build-cache.toml"
 }
 
 # A root invocation is refused with one sentence, before any verb or flag is read (ADR-0090). The gate runs as the

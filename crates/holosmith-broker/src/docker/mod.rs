@@ -69,6 +69,12 @@ pub struct BuildImageRequest {
     pub source: BuildSource,
     pub build_args: Vec<(String, String)>,
     pub no_cache: bool,
+    /// Whether the request asks for the classic builder's `--force-rm` flag.
+    pub force_rm: bool,
+    /// Full `--cache-from` option values, in argument order.
+    pub cache_from: Vec<String>,
+    /// The `--cache-to` option value, when the build exports a local cache.
+    pub cache_to: Option<String>,
     pub log: Option<PathBuf>,
     pub timeout: Duration,
 }

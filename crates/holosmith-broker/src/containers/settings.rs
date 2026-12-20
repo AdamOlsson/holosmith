@@ -38,6 +38,14 @@ pub struct ContainerSettings {
     /// session on a machine is configured the same way. It is `agent_config` rather than `agent` because
     /// [`Mounts::agent`] is already named for the agent **directory** a session's container mounts.
     pub agent_config: holosmith_core::config::Agent,
+    /// The machine build cache's size cap, from `machine_build_cache_gb`; `0` is off.
+    pub machine_build_cache_gb: u64,
+    /// The mounted session build cache root, set only by the CLI at the session boundary from
+    /// `HOLOSMITH_BUILD_CACHE`; broker and ordinary host builds leave it `None`.
+    ///
+    /// Keeping this on the settings rather than reading the process environment inside a build plan means an
+    /// ambient variable in a test or an unrelated host build cannot silently switch that build to session mode.
+    pub session_build_cache: Option<PathBuf>,
 }
 
 impl ContainerSettings {
@@ -75,6 +83,8 @@ impl ContainerSettings {
             },
             mcp: config.linear.mcp,
             agent_config: config.agent.clone(),
+            machine_build_cache_gb: config.machine_build_cache_gb,
+            session_build_cache: None,
         }
     }
 

@@ -17,6 +17,7 @@ project_backup = false
 idle_stop_min = 30
 min_free_gb = 20
 session_disk_soft_gb = 40
+machine_build_cache_gb = 10
 stopped_ttl_days = 7
 
 [merge]

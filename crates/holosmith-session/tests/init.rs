@@ -34,7 +34,7 @@ fn session_init_starts_the_daemon_waits_for_the_socket_and_execs_the_command() {
     let daemon = scratch.write_executable("dockerd", &daemon_script);
     let command_log = scratch.path().join("command.env");
     let command_script = format!(
-        "#!/bin/sh\nprintf 'uid=%s\\n' \"$(id -u)\" > '{0}'\nprintf 'gid=%s\\n' \"$(id -g)\" >> '{0}'\nprintf 'home=%s\\n' \"$HOME\" >> '{0}'\nprintf 'helper=%s\\n' \"$HOLOSMITH_SESSION_HELPER\" >> '{0}'\nprintf 'docker_host=%s\\n' \"$DOCKER_HOST\" >> '{0}'\nprintf 'docker_config=%s\\n' \"$DOCKER_CONFIG\" >> '{0}'\nprintf 'socket_mode=%s\\n' \"$(stat -c '%a' '{1}')\" >> '{0}'\nprintf 'buildkit=%s\\n' \"$DOCKER_BUILDKIT\" >> '{0}'\nexit 23\n",
+        "#!/bin/sh\nprintf 'uid=%s\\n' \"$(id -u)\" > '{0}'\nprintf 'gid=%s\\n' \"$(id -g)\" >> '{0}'\nprintf 'home=%s\\n' \"$HOME\" >> '{0}'\nprintf 'helper=%s\\n' \"$HOLOSMITH_SESSION_HELPER\" >> '{0}'\nprintf 'docker_host=%s\\n' \"$DOCKER_HOST\" >> '{0}'\nprintf 'docker_config=%s\\n' \"$DOCKER_CONFIG\" >> '{0}'\nprintf 'socket_mode=%s\\n' \"$(stat -c '%a' '{1}')\" >> '{0}'\nprintf 'buildkit=%s\\n' \"$DOCKER_BUILDKIT\" >> '{0}'\nprintf 'build_cache=%s\\n' \"$HOLOSMITH_BUILD_CACHE\" >> '{0}'\nexit 23\n",
         command_log.display(),
         socket_literal,
     );
@@ -59,6 +59,12 @@ fn session_init_starts_the_daemon_waits_for_the_socket_and_execs_the_command() {
         .env("HOLOSMITH_SESSION_ROOT", &config_root)
         .env("HOLOSMITH_SESSION_DOCKER_CONFIG", &docker_config)
         .env("HOLOSMITH_SESSION_PINNED_PROXY", "http://127.0.0.1:3129")
+        // Isolate from both the real mounted default root and any ambient session variable this test runs with.
+        .env(
+            "HOLOSMITH_SESSION_BUILD_CACHE",
+            scratch.path().join("absent-cache"),
+        )
+        .env("HOLOSMITH_BUILD_CACHE", "/ambient/session-cache")
         .output()
         .expect("session-init runs");
     let pid = std::fs::read_to_string(&daemon_pid)
@@ -152,6 +158,87 @@ fn session_init_starts_the_daemon_waits_for_the_socket_and_execs_the_command() {
     assert!(
         recorded.contains("buildkit=1\n"),
         "a session did not default the Docker CLI to BuildKit: {recorded}"
+    );
+    assert!(
+        recorded.contains("build_cache=\n"),
+        "a session without a mounted build cache exported the ambient or mounted value: {recorded}"
+    );
+}
+
+#[test]
+fn session_init_exports_a_mounted_build_cache_to_the_command() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("SKIP session_init: no python3 to bind a stand-in Unix socket");
+        return;
+    }
+    let scratch = Scratch::new("init-build-cache");
+    let socket = free_socket_path(&scratch);
+    let socket_literal = socket.display().to_string();
+    let daemon_pid = scratch.path().join("daemon.pid");
+    let daemon_pid_literal = daemon_pid.display().to_string();
+    let daemon_script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{daemon_pid_literal}'\nexec python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(30)' '{socket_literal}'\n"
+    );
+    let daemon = scratch.write_executable("dockerd", &daemon_script);
+    let command_log = scratch.path().join("command.log");
+    let command_script = format!(
+        "#!/bin/sh\nprintf 'build_cache=%s\\n' \"$HOLOSMITH_BUILD_CACHE\" > '{}'\nexit 0\n",
+        command_log.display()
+    );
+    let command = scratch.write_executable("command", &command_script);
+    let cache_root = scratch.path().join("mounted-cache");
+    std::fs::create_dir_all(cache_root.join("base")).expect("base cache scope");
+    std::fs::write(
+        cache_root.join("base/index.json"),
+        r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}"#,
+    )
+    .expect("base cache index");
+    let output = Command::new(env!("CARGO_BIN_EXE_holosmith-session"))
+        .args(["session-init", "--"])
+        .arg(&command)
+        .env("HOLOSMITH_SESSION_DOCKERD", &daemon)
+        .env("HOLOSMITH_SESSION_DOCKER_SOCKET", &socket)
+        .env("HOLOSMITH_SESSION_WORKDIR", scratch.path())
+        .env(
+            "HOLOSMITH_SESSION_DOCKER_DATA_ROOT",
+            scratch.path().join("docker-data"),
+        )
+        .env(
+            "HOLOSMITH_SESSION_DOCKER_EXEC_ROOT",
+            scratch.path().join("docker-exec"),
+        )
+        .env("HOLOSMITH_SESSION_ROOT", scratch.path().join("root"))
+        .env(
+            "HOLOSMITH_SESSION_DOCKER_CONFIG",
+            scratch.path().join("docker-config"),
+        )
+        .env("HOLOSMITH_SESSION_PINNED_PROXY", "http://127.0.0.1:3129")
+        .env("HOLOSMITH_SESSION_BUILD_CACHE", &cache_root)
+        .env("HOLOSMITH_BUILD_CACHE", "/ambient/session-cache")
+        .output()
+        .expect("session-init runs");
+    let pid = std::fs::read_to_string(&daemon_pid)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !pid.is_empty() {
+        let _ = Command::new("kill")
+            .args(["-9", &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "session-init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recorded = std::fs::read_to_string(&command_log).expect("command log");
+    assert_eq!(
+        recorded,
+        format!("build_cache={}\n", cache_root.display()),
+        "the mounted build cache root was not exported"
     );
 }
 

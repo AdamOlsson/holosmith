@@ -11,6 +11,7 @@
 //! ran a container would be a test that needs a daemon the suite does not have.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -335,4 +336,122 @@ fn the_run_verb_refuses_a_machine_whose_daemon_does_not_answer() {
         "the refusal is not the preflight's sentence about this daemon: {said}"
     );
     assert!(stdout_of(&refused).is_empty());
+}
+
+/// The CLI is the one boundary that reads `HOLOSMITH_BUILD_CACHE`: unset is a host build exporting its host scope,
+/// and set is a session build importing the mounted read-only scope without exporting.
+#[test]
+fn the_cli_selects_host_or_session_cache_mode_only_from_its_own_boundary() {
+    if !(cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64")) {
+        eprintln!(
+            "SKIP the_cli_selects_host_or_session_cache_mode: no fake daemon arch for this target"
+        );
+        return;
+    }
+    let arch = if cfg!(target_arch = "x86_64") {
+        "amd64"
+    } else {
+        "arm64"
+    };
+    let directory = TempDir::new("image-cache-boundary");
+    let data = directory.path().join("data");
+    let projects = directory.path().join("projects");
+    fs::create_dir_all(&data).expect("data root");
+    fs::create_dir_all(projects.join("demo/docker")).expect("recipe dir");
+    fs::write(
+        projects.join("demo/docker/Dockerfile"),
+        "FROM holosmith-base:test\nRUN echo cache-boundary\n",
+    )
+    .expect("recipe");
+    let config = directory.write(
+        "config.toml",
+        &format!(
+            "data_root = {data:?}\nprojects_root = {projects:?}\nbase_image = \"holosmith-base:test\"\nbackend = \"stub\"\n"
+        ),
+    );
+    let bin = directory.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+    let docker = bin.join("docker");
+    fs::write(
+        &docker,
+        format!(
+            "#!/bin/sh\nif [ \"${{1:-}}\" = \"-H\" ]; then shift 2; fi\ncase \"${{1:-}}\" in\n  version) printf '{arch}\\n'; exit 0 ;;\n  image) [ \"${{2:-}}\" = \"inspect\" ] && exit 1; exit 0 ;;\n  build) printf '%s\\n' \"$*\" >> \"$FAKE_DOCKER_LOG\"; printf '#1 DONE\\n'; exit 0 ;;\nesac\nexit 0\n"
+        ),
+    )
+    .expect("fake docker");
+    let mut permissions = fs::metadata(&docker).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&docker, permissions).expect("chmod fake docker");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let host_log = directory.path().join("host.argv");
+    let host = Command::new(env!("CARGO_BIN_EXE_holosmith"))
+        .args(["--config", text(&config), "image", "build", "demo"])
+        .env("PATH", &path)
+        .env("FAKE_DOCKER_LOG", &host_log)
+        .env("DOCKER_BUILDKIT", "1")
+        .env_remove("HOLOSMITH_BUILD_CACHE")
+        .stdin(Stdio::null())
+        .output()
+        .expect("host-mode image build runs");
+    assert_eq!(
+        host.status.code(),
+        Some(0),
+        "host-mode build failed: {}",
+        stderr_of(&host)
+    );
+    let host_argv = fs::read_to_string(&host_log).expect("host build argv");
+    let host_scope = data.join("cache/buildkit/projects/demo");
+    assert!(
+        host_argv.contains(&format!(
+            "--cache-to type=local,dest={},mode=max",
+            host_scope.display()
+        )),
+        "host mode did not export its host scope: {host_argv}"
+    );
+    assert!(
+        !host_argv.contains("--cache-from"),
+        "host mode imported a cache without an index: {host_argv}"
+    );
+
+    let session_root = directory.path().join("session-cache");
+    let session_scope = session_root.join("project");
+    fs::create_dir_all(&session_scope).expect("session scope");
+    fs::write(
+        session_scope.join("index.json"),
+        r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}"#,
+    )
+    .expect("session index");
+    let session_log = directory.path().join("session.argv");
+    let session = Command::new(env!("CARGO_BIN_EXE_holosmith"))
+        .args(["--config", text(&config), "image", "build", "demo"])
+        .env("PATH", &path)
+        .env("FAKE_DOCKER_LOG", &session_log)
+        .env("DOCKER_BUILDKIT", "1")
+        .env("HOLOSMITH_BUILD_CACHE", &session_root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("session-mode image build runs");
+    assert_eq!(
+        session.status.code(),
+        Some(0),
+        "session-mode build failed: {}",
+        stderr_of(&session)
+    );
+    let session_argv = fs::read_to_string(&session_log).expect("session build argv");
+    assert!(
+        session_argv.contains(&format!(
+            "--cache-from type=local,src={}",
+            session_scope.display()
+        )),
+        "session mode did not import its mounted scope: {session_argv}"
+    );
+    assert!(
+        !session_argv.contains("--cache-to"),
+        "session mode exported to the shared cache: {session_argv}"
+    );
 }

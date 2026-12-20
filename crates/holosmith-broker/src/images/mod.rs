@@ -38,6 +38,7 @@ use crate::progress::Progress;
 
 pub mod companion_image;
 pub mod imagebuild;
+pub mod machine_cache;
 pub mod project_image;
 
 /// The facts an image build labels an image with, from whichever release is being built for.
@@ -568,16 +569,37 @@ fn build_request_from_args(
     log: Option<&Path>,
 ) -> Result<crate::docker::BuildImageRequest, String> {
     let no_cache = args.iter().any(|argument| argument == NO_CACHE);
+    let force_rm = args.iter().any(|argument| argument == FORCE_RM);
     let mut build_args = Vec::new();
+    let mut cache_from = Vec::new();
+    let mut cache_to = None;
     let mut index = 0;
     while index < args.len() {
-        if args[index] == "--build-arg"
-            && let Some(pair) = args.get(index + 1)
-            && let Some((key, value)) = pair.split_once('=')
-        {
-            build_args.push((key.to_string(), value.to_string()));
-            index += 2;
-            continue;
+        match args[index].as_str() {
+            "--build-arg" => {
+                if let Some(pair) = args.get(index + 1)
+                    && let Some((key, value)) = pair.split_once('=')
+                {
+                    build_args.push((key.to_string(), value.to_string()));
+                    index += 2;
+                    continue;
+                }
+            }
+            "--cache-from" => {
+                if let Some(value) = args.get(index + 1) {
+                    cache_from.push(value.clone());
+                    index += 2;
+                    continue;
+                }
+            }
+            "--cache-to" => {
+                if let Some(value) = args.get(index + 1) {
+                    cache_to = Some(value.clone());
+                    index += 2;
+                    continue;
+                }
+            }
+            _ => {}
         }
         index += 1;
     }
@@ -599,6 +621,9 @@ fn build_request_from_args(
         source,
         build_args,
         no_cache,
+        force_rm,
+        cache_from,
+        cache_to,
         log: log.map(Path::to_path_buf),
         timeout,
     })
@@ -753,7 +778,18 @@ fn write_octal(field: &mut [u8], value: u64) {
 /// ask for would re-run the toolchain's layers — while `image build --force` passes `true`, because skipping the
 /// existence check is not rebuilding ([`NO_CACHE`]).
 pub fn build_arguments(tag: &str, expectation: &Expectation, no_cache: bool) -> Vec<String> {
-    let mut arguments = build_head(tag);
+    build_arguments_with_cache(tag, expectation, no_cache, &[], classic_builder())
+}
+
+/// The `docker build` arguments with local-cache flags inserted before the stdin context.
+pub fn build_arguments_with_cache(
+    tag: &str,
+    expectation: &Expectation,
+    no_cache: bool,
+    cache_args: &[String],
+    classic: bool,
+) -> Vec<String> {
+    let mut arguments = build_head(tag, classic);
     if no_cache {
         arguments.push(NO_CACHE.to_string());
     }
@@ -761,6 +797,7 @@ pub fn build_arguments(tag: &str, expectation: &Expectation, no_cache: bool) -> 
         arguments.push("--build-arg".to_string());
         arguments.push(format!("{key}={value}"));
     }
+    arguments.extend(cache_args.iter().cloned());
     arguments.push("-".to_string());
     arguments
 }
@@ -774,12 +811,18 @@ pub fn build_arguments(tag: &str, expectation: &Expectation, no_cache: bool) -> 
 /// it was: `--force` without this is a no-op on the one thing it exists to change.
 pub const NO_CACHE: &str = "--no-cache";
 
-/// `build -t <tag>`: the two arguments every `docker build` in this tree starts with.
+/// `build -t <tag>`: the two arguments every `docker build` in this tree starts with, plus the classic builder's
+/// `--force-rm` when `classic` asks for it.
 ///
 /// One function because two contexts follow it — an archive's `--build-arg`s and a trailing `-`, and a project's
-/// directory — and a tag built with a different flag is a tag nothing finds afterwards.
-pub fn build_head(tag: &str) -> Vec<String> {
-    build_head_for(tag, classic_builder())
+/// directory — and a tag built with a different flag is a tag nothing finds afterwards. The builder mode is a
+/// parameter so one build reads [`classic_builder`] once and passes the same decision to the plan and the arguments.
+pub fn build_head(tag: &str, classic: bool) -> Vec<String> {
+    let mut arguments = vec!["build".to_string(), "-t".to_string(), tag.to_string()];
+    if classic {
+        arguments.push(FORCE_RM.to_string());
+    }
+    arguments
 }
 
 /// Whether the Docker CLI in this process is the classic builder rather than BuildKit.
@@ -797,16 +840,6 @@ pub fn classic_builder() -> bool {
 ///
 /// Only the explicit `DOCKER_BUILDKIT=0` mode adds it; BuildKit removes failed intermediates without it.
 pub const FORCE_RM: &str = "--force-rm";
-
-/// `build_head` with the builder's flag mode explicit, so the classic-builder rule is testable without mutating
-/// the process environment.
-fn build_head_for(tag: &str, classic: bool) -> Vec<String> {
-    let mut arguments = vec!["build".to_string(), "-t".to_string(), tag.to_string()];
-    if classic {
-        arguments.push(FORCE_RM.to_string());
-    }
-    arguments
-}
 
 /// The clause that names a build's whole log, when the build kept one, and nothing when it did not.
 ///
@@ -1372,6 +1405,9 @@ pub fn architecture_for(arch: &str, target: &str) -> Result<String, String> {
 /// and pi install over a cache that answers every step would cost minutes for nothing. The one caller that passes
 /// `true` is `imagebuild::base`, on `Currency::Forced` — and it is what makes that flag's promise hold
 /// ([`NO_CACHE`]).
+///
+/// `classic` is the caller's one read of [`classic_builder`], passed so the plan and the argument vector cannot
+/// disagree if the environment changes between them.
 #[allow(clippy::too_many_arguments)]
 pub fn ensure(
     images: &dyn Images,
@@ -1382,6 +1418,8 @@ pub fn ensure(
     label: &str,
     log: Option<&Path>,
     no_cache: bool,
+    classic: bool,
+    cache_args: &[String],
     progress: &mut dyn Progress,
 ) -> Result<String, BuildError> {
     if pending.is_empty() {
@@ -1398,7 +1436,8 @@ pub fn ensure(
         let expectation = Expectation::of_release(*kind, release, digest);
         let tag = expectation.tag();
         let archive = archive(kind.dockerfile(), &[], binary)?;
-        let arguments = build_arguments(&tag, &expectation, no_cache);
+        let arguments =
+            build_arguments_with_cache(&tag, &expectation, no_cache, cache_args, classic);
         progress.note(label, &format!("building {tag}"));
         let built = images.build(&tag, Input::Archive(&archive), &arguments, log);
         // A daemon that could not run the build at all did not build the image either.
@@ -1454,8 +1493,61 @@ mod tests {
 
     #[test]
     fn a_classic_builder_build_removes_its_failed_intermediates_and_buildkit_does_not() {
-        assert!(build_head_for("x", true).contains(&FORCE_RM.to_string()));
-        assert!(!build_head_for("x", false).contains(&FORCE_RM.to_string()));
+        assert!(build_head("x", true).contains(&FORCE_RM.to_string()));
+        assert!(!build_head("x", false).contains(&FORCE_RM.to_string()));
+    }
+
+    #[test]
+    fn local_cache_arguments_sit_before_the_stdin_context() {
+        let release = CurrentRelease::current();
+        let expectation = Expectation::of_release(Kind::Base, &release, &"0".repeat(64));
+        let cache = vec![
+            "--cache-from".to_string(),
+            "type=local,src=/cache/base".to_string(),
+            "--cache-to".to_string(),
+            "type=local,dest=/cache/base,mode=max".to_string(),
+        ];
+        let arguments =
+            build_arguments_with_cache(&expectation.tag(), &expectation, false, &cache, false);
+        let tail = &arguments[arguments.len() - cache.len() - 1..];
+        assert_eq!(tail[0], cache[0]);
+        assert_eq!(tail.last().map(String::as_str), Some("-"));
+        assert!(
+            !arguments[..arguments.len() - cache.len() - 1]
+                .iter()
+                .any(|argument| argument.starts_with("--cache-"))
+        );
+    }
+
+    #[test]
+    fn port_images_preserves_local_cache_flags_in_its_build_request() {
+        let release = CurrentRelease::current();
+        let expectation = Expectation::of_release(Kind::Base, &release, &"0".repeat(64));
+        let cache = vec![
+            "--cache-from".to_string(),
+            "type=local,src=/cache/base".to_string(),
+            "--cache-to".to_string(),
+            "type=local,dest=/cache/base,mode=max".to_string(),
+        ];
+        let arguments =
+            build_arguments_with_cache(&expectation.tag(), &expectation, true, &cache, false);
+        let request = build_request_from_args(
+            &expectation.tag(),
+            Input::Archive(b"archive"),
+            &arguments,
+            None,
+        )
+        .expect("the arguments build a request");
+        assert!(request.no_cache, "the no-cache flag was lost");
+        assert_eq!(request.cache_from, ["type=local,src=/cache/base"]);
+        assert_eq!(
+            request.cache_to.as_deref(),
+            Some("type=local,dest=/cache/base,mode=max")
+        );
+        assert!(
+            matches!(request.source, crate::docker::BuildSource::Archive(_)),
+            "the archive context was lost"
+        );
     }
 
     #[test]
@@ -1661,6 +1753,8 @@ mod tests {
             "images",
             None,
             false,
+            false,
+            &[],
             &mut sink,
         )
         .expect("a successful build is not an error");
@@ -1698,6 +1792,8 @@ mod tests {
                 "images",
                 None,
                 false,
+                false,
+                &[],
                 &mut sink,
             )
             .expect("a successful build is not an error"),

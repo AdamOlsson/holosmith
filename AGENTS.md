@@ -341,7 +341,8 @@ stripped, because each of the integration binaries links the whole crate and car
 BuildKit Sysbox full-gate session measured 9.39 GiB of worktree plus 15.90 GiB of inner Docker storage, 25.29 GiB
 together (ADR-0206), so a session that cleans up and builds again deletes `target/` between the two rather than
 meeting the watchdog mid-turn; the built inner Docker storage is kept until the session is deleted, and a tree left
-behind is what a later session pays for.
+behind is what a later session pays for. The host-owned machine build cache under `<data>/cache/buildkit` is outside
+this cap and bounded separately by `machine_build_cache_gb` (ADR-0209).
 
 **`bash -c`, never `bash -lc`.** Measured in this repository's image: `bash -c 'command -v cargo'` answers
 `/usr/local/cargo/bin/cargo`, and `bash -lc` answers nothing, as this host's uid and as a uid the image has no passwd
@@ -399,8 +400,10 @@ the service; `--backend stub` skips the provisioning checks. Facts that cost an 
   in the container work: without it the image has no author to stamp and git refuses (ADR-0103).
 - **The container is the agent**, and its shape is one value (ADR-0039, `container.rs`): attached (`-i`, never
   `--detach`), `--rm --init --cap-drop ALL --security-opt no-new-privileges`, one `--internal` network per session
-  (`agents_<id>`), the six mounts (the four git paths, pi's directory, and this binary read-only at its own path for the
-  pty helper, ADR-0136), the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
+  (`agents_<id>`), the six standard mounts (the four git paths, pi's directory, and this binary read-only at its own path
+  for the pty helper, ADR-0136) plus, for a Sysbox session when `machine_build_cache_gb` is non-zero, the host-owned
+  machine build cache scopes mounted read-only at `/var/cache/holosmith/buildkit/{base,project}` with a per-session
+  writable `index.json.lock` overlaid, the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
   `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`) and `TERM=xterm-256color`, without which a container
   started without a local terminal has no terminal type for pi's screen. Its main process is `holosmith pty --protocol 1
   -- pi …` — the helper, with pi on the pty it owns (ADR-0137) — so the container lives as long as the helper and the

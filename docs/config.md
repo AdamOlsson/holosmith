@@ -63,7 +63,7 @@ applied to every route but the health probe.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives and the broker's staged session helper at `bin/holosmith`. Absolute, and must not be equal to or inside `projects_root`. |
+| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the broker's staged session helper at `bin/holosmith` and the host-owned machine build cache under `cache/buildkit`. Absolute, and must not be equal to or inside `projects_root`. |
 | `projects_root` | path | `"/var/lib/holosmith/projects"` | The projects root. Each project is a **repository directory directly inside it** (`<projects_root>/<project>` with a `.git` directory), and session worktrees are made under `<projects_root>/.worktrees/<id>`. Absolute, and must not be equal to, inside, or a parent of `data_root` — deleting data must never touch a repository. |
 | `docker_host` | string | unset | The daemon `docker -H` talks to: `unix://…`, `tcp://…` or `ssh://…`. Read by the broker and the cli service; the controller reaches the daemon only through the broker socket at `<data_root>/run/broker.sock`. Unset means the client's own default (`DOCKER_HOST`, else `unix:///var/run/docker.sock`). |
 
@@ -164,6 +164,16 @@ npm config, and gives `dockerd` the pinned proxy in its `HTTP_PROXY`/`HTTPS_PROX
 is refused, and the session network remains internal. The pinned proxy is attached on both arms of the Internet-access
 checkbox, because pinned builds are not general Internet access.
 
+A Sysbox session also mounts the host-owned machine build cache: the generic base scope's content at
+`/var/cache/holosmith/buildkit/base` and its own project's scope at `/var/cache/holosmith/buildkit/project`, read-only,
+and never another project's directory. Because BuildKit's local importer needs a writable `index.json.lock` next to
+the cache content, the broker overlays one per-session writable lock file from
+`<data>/sessions/<id>/build-cache-locks/{base,project}.lock`; the shared cache content is never written. `session-init`
+exports `HOLOSMITH_BUILD_CACHE=/var/cache/holosmith/buildkit` for the product build path when a scope is mounted, and
+the CLI reads that variable into its session settings while broker and host builds leave it unset. The session imports
+a scope only when it carries a valid BuildKit `index.json`. Host builds import and export the matching scope under
+`<data>/cache/buildkit` (ADR-0209).
+
 ### Running one command in that container
 
 `holosmith image run <project> -- <cmd>` runs one command in the image the project's sessions run, in the shape above:
@@ -248,6 +258,7 @@ with neither (ADR-0100, ADR-0157).
 | `stopped_ttl_days` | integer | `7` | Days a `stopped` session is kept before the expiry sweep deletes it and its worktree. At least 1 (ADR-0070). |
 | `min_free_gb` | integer | `20` | Free space, in whole GB, this machine must have on the data root. It is a **preflight** floor — the controller refuses to boot below it and `doctor` reports it — and the create and the resume answer `507 disk_floor`. `0` disables the floor. |
 | `session_disk_soft_gb` | integer | `40` | A per-session soft cap on the worktree and inner Docker storage (`<data>/sessions/<id>/docker`) together. Past it the session is stopped with reason `disk_quota`. **`0` is the off switch** (no watchdog). The worktree's size includes `target/` and `node_modules/`, so a large project should raise this rather than rebuild on every resume (ADR-0069); the Docker directory is counted only when it exists (ADR-0197, ADR-0205), and its built storage is kept until the session is deleted (ADR-0195, ADR-0197, ADR-0205, ADR-0206). The default is 40 because offline builds made a session's full command set normal and a Sysbox session's inner Docker storage is counted beside its worktree: a BuildKit Sysbox full-gate session measured **9.39 GiB** of worktree plus **15.90 GiB** of inner Docker storage, **25.29 GiB** together (ADR-0206). ADR-0107 raised the default from 10 to 20 when one Rust session's `target/` alone measured **9.2 GB** after `cargo build --locked`, `cargo clippy --all-targets` and `cargo test --no-run`, and **9.6 GB** after both musl release builds; against the together total of 25.29 GiB, 20 would stop the session mid-gate, while 40 leaves 14.71 GiB of headroom for the next configuration or a second full gate. |
+| `machine_build_cache_gb` | integer | `10` | The host-owned machine build cache's size cap, in whole GiB; **`0` switches the cache off**. Host builds import and export local BuildKit scopes under `<data>/cache/buildkit`: `base/` for the generic base image's layers and `projects/<project>/` for one project's recipe layers. A Sysbox session mounts `base/` and its own `projects/<project>/` content read-only at `/var/cache/holosmith/buildkit/base` and `/var/cache/holosmith/buildkit/project`, with a per-session writable `index.json.lock` overlaid, and imports only when that scope carries a valid BuildKit `index.json`; no session writes the shared cache, and the cache is host-owned and outside `session_disk_soft_gb`. Enforcement runs under the machine build lock after a successful host build (not after a skipped tag-exists build): project scopes whose project is no longer under `projects_root` are removed, then project scopes are evicted oldest last-used first until the cap is met, and the base scope is removed only if it alone exceeds the cap; stale cleanup is skipped when `projects_root` is missing or unreadable. The cache is best-effort and never fails a build: an unwritable scope gets no flags, and a cache lock/export/import failure retries once without cache flags while a recipe failure is not retried. A tag that already exists skips its build and does not refresh the cache, and `holosmith image build --force` rebuilds and repopulates an evicted scope. Classic-builder mode (`DOCKER_BUILDKIT=0`) omits the local-cache flags. The Compose service images built by `docker compose up --build` are outside this cache (ADR-0209). |
 | `project_backup` | boolean | `false` | Take one verified backup bundle of the project per day (ADR-0034). |
 
 ## Git: what a merge and a publish touch
@@ -275,8 +286,8 @@ one the file wrote:
 - Every list refuses a duplicate.
 - `owner` must be non-empty and contain no whitespace (it is a login name).
 - Three limits refuse `0` by name, because Docker reads `0` as *unlimited*: `container_cpus`, `container_memory_mb`,
-  `container_pids`. The three keys where `0` genuinely means *off* are `idle_stop_min`, `min_free_gb` and
-  `session_disk_soft_gb`.
+  `container_pids`. The four keys where `0` genuinely means *off* are `idle_stop_min`, `min_free_gb`,
+  `session_disk_soft_gb` and `machine_build_cache_gb`.
 
 ## A worked example
 
@@ -293,6 +304,7 @@ data_root = "/var/lib/holosmith/data"
 projects_root = "/var/lib/holosmith/projects"
 min_free_gb = 120
 session_disk_soft_gb = 40
+machine_build_cache_gb = 10
 
 [egress]
 allow = ["github.com"]
@@ -301,7 +313,7 @@ allow = ["github.com"]
 mcp = "readonly"
 ```
 
-The two disk numbers are different guards, and the arithmetic between them is the reason both are written out.
+The disk numbers are different guards, and the arithmetic between them is the reason all three are written out.
 `session_disk_soft_gb` is one session's own ceiling — 40 is the default, and it is what a session's normal command
 set needs, because a BuildKit Sysbox full-gate session measured 25.29 GiB over the worktree and its inner Docker
 storage together (ADR-0206), and the worktree's `target/` alone measured 9.6 GB after a full test run followed by
@@ -309,19 +321,25 @@ both musl release builds (ADR-0107) — while `min_free_gb` is a whole-disk floo
 below it. The cap is per session and `max_live_sessions` defaults to 3, so three sessions building at once hold up
 to `3 × 40 = 120 GB` of worktrees, `target/`, `node_modules/` and inner Docker storage between them: a host that
 lets them is the host that sets the floor near that sum, as this one does, and a host whose disk is smaller is a
-host that lowers `max_live_sessions` rather than either number here. The
+host that lowers `max_live_sessions` rather than any number here. `machine_build_cache_gb` bounds the shared,
+host-owned cache under the data root separately: it is outside every session's `session_disk_soft_gb`, and a
+session only reads it through its read-only mounts. The
 allow-list carries no registry host because the crates and the web app's packages are in a project's image and an
 image build needs no general network (ADR-0106); a Sysbox session's inner daemon still reaches its fixed pinned sources
 through the fixed `pinned-proxy` service, and a project that adds an unpinned dependency adds `crates.io`,
 `index.crates.io`, `static.crates.io` and `registry.npmjs.org` back (see [egress](egress.md)).
 
-**Neither disk number watches a host image.** Product and project image bytes live in the Docker daemon's storage
+**No disk number watches a host image.** Product and project image bytes live in the Docker daemon's storage
 rather than under the data root, and with `docker_host` pointing at another machine they are not on this machine at
-all: `min_free_gb` measures the data root and `session_disk_soft_gb` measures one session's worktree plus its inner
-Docker storage (`<data>/sessions/<id>/docker`), so a host image that filled the daemon's disk would be invisible to
-both. Nothing in Holosmith watches host images and no key here does — `docker system df` is the read, and `docker image
+all: `min_free_gb` measures the data root, `session_disk_soft_gb` measures one session's worktree plus its inner
+Docker storage (`<data>/sessions/<id>/docker`), and `machine_build_cache_gb` bounds only the host-owned machine build
+cache under `<data>/cache/buildkit`, so a host image that filled the daemon's disk would be invisible to all three.
+Nothing in Holosmith watches host images and no key here does — `docker system df` is the read, and `docker image
 prune` is the repair. What the image path does bound is **how many builds run at once**: one per machine, under
-`<data>/images/locks`, so a machine cannot be made to write several images' worth of layers at the same moment.
+`<data>/images/locks`, so a machine cannot be made to write several images' worth of layers at the same moment. The
+machine build cache is bounded and cleaned as described at `machine_build_cache_gb`: host builds import and export
+their matching scope, stale project scopes are removed, oldest project scopes are evicted first, and the base scope
+is removed only when it alone exceeds the cap.
 
 This repository's own project requests the Sysbox runtime, so its machine adds the operator-installed mapping and
 keeps the built-in `runc` row:

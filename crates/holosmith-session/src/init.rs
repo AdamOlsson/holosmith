@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use holosmith_core::container::WORKDIR;
+use holosmith_core::container::{BUILD_CACHE_CONTAINER_ROOT, BUILD_CACHE_ENV, WORKDIR};
 
 use crate::docker::{
-    DockerdSpec, GID_ENV, HELPER_ENV, Host, InitHost, SessionIdentity, UID_ENV, WORKDIR_ENV,
-    exit_status_sentence, home_directory_for, log_tail,
+    BUILD_CACHE_ROOT_ENV, DockerdSpec, GID_ENV, HELPER_ENV, Host, InitHost, SessionIdentity,
+    UID_ENV, WORKDIR_ENV, exit_status_sentence, home_directory_for, log_tail,
 };
 
 /// How long the inner daemon has to create and answer its socket.
@@ -31,6 +31,8 @@ pub struct InitOptions {
     pub command: Vec<OsString>,
     pub helper: PathBuf,
     pub timeout: Duration,
+    /// The mounted container build cache root, when either scope directory exists.
+    pub build_cache: Option<PathBuf>,
 }
 
 impl InitOptions {
@@ -48,12 +50,15 @@ impl InitOptions {
             .ok()
             .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
             .unwrap_or_else(|| PathBuf::from("holosmith-session"));
+        let cache_root = cache_root_from(std::env::var_os(BUILD_CACHE_ROOT_ENV));
+        let build_cache = existing_build_cache(&cache_root);
         Ok(Self {
             dockerd,
             identity,
             command: command.to_vec(),
             helper,
             timeout: SOCKET_TIMEOUT,
+            build_cache,
         })
     }
 
@@ -88,8 +93,27 @@ impl InitOptions {
         if let Some(gid) = self.identity.gid {
             environment.push((OsString::from(GID_ENV), OsString::from(gid.to_string())));
         }
+        if let Some(root) = &self.build_cache {
+            environment.push((
+                OsString::from(BUILD_CACHE_ENV),
+                root.clone().into_os_string(),
+            ));
+        }
         environment
     }
+}
+
+/// The cache root to inspect, treating an empty override as unset so it cannot become a relative path.
+fn cache_root_from(override_value: Option<OsString>) -> PathBuf {
+    override_value
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(BUILD_CACHE_CONTAINER_ROOT))
+}
+
+/// The cache root to export when at least one of its mounted scopes exists.
+fn existing_build_cache(root: &Path) -> Option<PathBuf> {
+    (root.join("base").is_dir() || root.join("project").is_dir()).then(|| root.to_path_buf())
 }
 
 /// `holosmith-session session-init -- <command...>`: run the startup and report a refusal if it cannot.
@@ -343,7 +367,53 @@ mod tests {
             ],
             helper: PathBuf::from("/usr/local/bin/holosmith"),
             timeout: Duration::from_millis(200),
+            build_cache: None,
         }
+    }
+
+    #[test]
+    fn a_session_exports_the_build_cache_only_when_a_directory_is_mounted() {
+        let mut absent = options();
+        assert!(
+            !absent
+                .child_environment()
+                .contains(&(OsString::from(BUILD_CACHE_ENV), OsString::from(""))),
+            "an absent cache exported an empty environment variable"
+        );
+        assert!(
+            !absent
+                .child_environment()
+                .iter()
+                .any(|(key, _)| key == BUILD_CACHE_ENV),
+            "a session without a mounted cache exported {BUILD_CACHE_ENV}"
+        );
+        let root = PathBuf::from("/var/cache/holosmith/buildkit");
+        absent.build_cache = Some(root.clone());
+        assert!(
+            absent
+                .child_environment()
+                .contains(&(OsString::from(BUILD_CACHE_ENV), root.into_os_string())),
+            "a mounted cache did not reach the child environment"
+        );
+        let scratch =
+            std::env::temp_dir().join(format!("holosmith-init-build-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(existing_build_cache(&scratch), None);
+        std::fs::create_dir_all(scratch.join("base")).expect("base scope");
+        assert_eq!(existing_build_cache(&scratch), Some(scratch.clone()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(
+            cache_root_from(Some(OsString::from(""))),
+            PathBuf::from(BUILD_CACHE_CONTAINER_ROOT)
+        );
+        assert_eq!(
+            cache_root_from(Some(OsString::from("/scratch/cache"))),
+            PathBuf::from("/scratch/cache")
+        );
+        assert_eq!(
+            cache_root_from(None),
+            PathBuf::from(BUILD_CACHE_CONTAINER_ROOT)
+        );
     }
 
     #[test]
