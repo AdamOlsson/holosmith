@@ -1,5 +1,8 @@
 # The session screen ends at the terminal
 
+**Amended by ADR-0210:** 11 px is now the phone's cell. On a precise-pointer desktop the cell is 13 px, read from a
+`--cell-font` custom property rather than the `CELL_FONT_PX` constant, and the session screen is capped at 120 cells.
+
 **Amended by ADR-0152:** the key row is gone, so the box is the last thing on the screen and nothing is drawn under it.
 D2's "the key row is untouched and stays where it is" and the column order it ends in — "head, meta row, drain, the
 Changes sheet, the stream's line, the pane's notice, the box, the keys" — describe the screen as it was before that
