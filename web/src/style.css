@@ -110,9 +110,15 @@
   --ansi-bright-white: #e8edfb;
   --danger: var(--ansi-red);
 
-  /* The screen's column. A phone's screen is the column and a wider window centres it: the app is one list and one
-     terminal, and a list stretched across a desktop is a line of text a reader loses their place in. */
+  /* The phone's column. A phone's screen is the column and a wider window centres it: the app is one list and one
+     terminal, and a list stretched across a desktop is a line of text a reader loses their place in. The precise-pointer
+     desktop session screen's wider cap is in the media query below (ADR-0210). */
   --column: 27.5rem;
+
+  /* The cell the emulator draws and the wide column is measured in: a phone's 11 px (ADR-0149 D3) and a
+     precise-pointer desktop's 13 px in the media query below (ADR-0210). `terminal.ts` reads this same property for
+     the emulator's font size, so the cell CSS sizes and the cell the emulator draws are one number. */
+  --cell-font: 11px;
 }
 
 /* The page is a fixed frame, and `height` is the *visible* page rather than the layout viewport, because a phone's
@@ -187,6 +193,26 @@ body {
   flex-direction: column;
   overflow: hidden;
   min-height: 0;
+}
+
+/* A precise-pointer desktop's session screen is at most 120 cells of the mono face at `--cell-font` — `ch` resolves
+   against the element's own font, so the shell carries `--mono` and `--cell-font` for the cap to measure, and
+   `.session-screen` resets the typography for the Box, Changes and notices it draws (ADR-0210). `120ch` is 120 cells,
+   `14px` is xterm's default scrollbar width that FitAddon subtracts, and `32px` is `.session-screen`'s fixed 16 px left
+   and right padding. `#app:has(> .session-screen)` matches only while the session screen is `#app`'s child, so the
+   sessions, update and error screens, the seed and the sheets keep `--column`; a touch device or a phone keeps the
+   phone column and 11 px cell, and a browser without `:has` keeps the phone column but still reads the 13 px cell from
+   `:root`. */
+@media (hover: hover) and (pointer: fine) {
+  :root {
+    --cell-font: 13px;
+  }
+
+  #app:has(> .session-screen) {
+    max-width: calc(120ch + 14px + 32px);
+    font-family: var(--mono);
+    font-size: var(--cell-font);
+  }
 }
 
 /* One screen fills the column: a fixed app bar, a body that scrolls, and whatever the screen pins to its bottom. */
@@ -837,6 +863,10 @@ select:disabled {
   flex: 1;
   min-height: 0;
   padding: 0 16px max(8px, env(safe-area-inset-bottom));
+  /* The wide cap's `--mono`/`--cell-font` on `#app` exist for `ch`; the screen's own content keeps the UI face and
+     the body's 16 px so the Box, Changes, notices and terminal pane chrome are not drawn in 13 px mono (ADR-0210). */
+  font-family: var(--ui);
+  font-size: 16px;
 }
 
 .session-screen > * {

@@ -12,7 +12,8 @@
 /** How far a finger travels before a drag is a scroll rather than a tap's wobble. */
 export const SLOP_PX = 8;
 
-/** The travel one notch is worth: about a row, which is one cell plus its leading at `terminal.ts`'s 11 px font. */
+/** The travel one notch is worth: about a row, which is one cell plus its leading at the phone's 11 px cell or a
+ * precise-pointer desktop's 13 px cell (`--cell-font`, ADR-0210), while `NOTCH_PX` stays 16. */
 export const NOTCH_PX = 16;
 
 /** How many notches a drag has earned, and the travel that did not fill one. */

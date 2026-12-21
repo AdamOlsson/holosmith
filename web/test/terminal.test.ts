@@ -276,14 +276,46 @@ test("the cell's font is the sheet's monospace stack", () => {
   assert.notEqual(light.get("--mono"), "");
 });
 
-test("the cell is smaller than the library's default, so a phone reads more of the screen", () => {
-  const light = sheet();
-  const { seam, made } = parts(640, light);
+test("the emulator's cell is the sheet's --cell-font: a phone's 11 px", () => {
+  const phone = sheet();
+  assert.equal(phone.get("--cell-font"), "11px");
+  const { seam, made } = parts(640, phone);
   open(BOX, seam);
-  // The library's own cell is 15 px, and the pane asks for 70% of it at the nearest integer. A whole number because a
-  // cell is what the emulator divides its box by, and 10.5 px is not a cell.
   assert.equal(made[0].options.fontSize, 11);
   assert.equal(Number.isInteger(made[0].options.fontSize), true);
+});
+
+test("the emulator's cell is the sheet's --cell-font: a desktop's 13 px", () => {
+  const desktop = new Map(sheet());
+  desktop.set("--cell-font", "13px");
+  const { seam, made } = parts(640, desktop);
+  open(BOX, seam);
+  assert.equal(made[0].options.fontSize, 13);
+  assert.equal(Number.isInteger(made[0].options.fontSize), true);
+});
+
+test("a --cell-font that is absent or not whole pixels falls back to the phone's 11 px", () => {
+  const absent = new Map(sheet());
+  absent.delete("--cell-font");
+  for (const declared of [absent, "13", "13.5px", "0px", "-13px", "calc(13px)", "large"]) {
+    const styles = declared instanceof Map ? declared : new Map(sheet());
+    if (typeof declared === "string") {
+      styles.set("--cell-font", declared);
+    }
+    const { seam, made } = parts(640, styles);
+    open(BOX, seam);
+    assert.equal(
+      made[0].options.fontSize,
+      11,
+      `--cell-font: ${typeof declared === "string" ? declared : "(absent)"} did not fall back to 11`,
+    );
+  }
+  // Padded whitespace is still the pixel value it spells.
+  const padded = new Map(sheet());
+  padded.set("--cell-font", " 13px ");
+  const { seam, made } = parts(640, padded);
+  open(BOX, seam);
+  assert.equal(made[0].options.fontSize, 13);
 });
 
 test("a byte written reaches the emulator unchanged, including one that is not text", () => {
