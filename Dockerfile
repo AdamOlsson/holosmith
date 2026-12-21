@@ -71,10 +71,12 @@ RUN apt-get update \
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-controller /usr/local/bin/holosmith-controller
 ENTRYPOINT ["/usr/local/bin/holosmith-controller"]
 
-# The broker: Docker CLI from Docker's Debian repository, plus the main helper binary and the broker binary.
+# The broker: Docker CLI and buildx from Docker's Debian repository, plus the main helper binary and the broker binary.
 FROM debian:${HOLOSMITH_DEBIAN_IMAGE} AS broker
 ARG HOLOSMITH_DEBIAN_IMAGE
 ARG HOLOSMITH_DOCKER_CLI_VERSION
+ARG HOLOSMITH_DOCKER_BUILDX_VERSION
+ENV DOCKER_CONFIG=/tmp/docker-config
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates coreutils curl \
  && install -m 0755 -d /etc/apt/keyrings \
@@ -88,7 +90,9 @@ RUN apt-get update \
       'Signed-By: /etc/apt/keyrings/docker.asc' \
       > /etc/apt/sources.list.d/docker.sources \
  && apt-get update \
- && apt-get install -y --no-install-recommends "docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}" \
+ && apt-get install -y --no-install-recommends \
+      "docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}" \
+      "docker-buildx-plugin=${HOLOSMITH_DOCKER_BUILDX_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith /usr/local/bin/holosmith
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-broker /usr/local/bin/holosmith-broker
@@ -102,11 +106,13 @@ COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/holosmith-proxy"]
 
-# The operator CLI: git, openssl, certificates and Docker CLI/Compose; invoked through the cli Compose profile.
+# The operator CLI: git, openssl, certificates, Docker CLI/buildx and Compose; invoked through the cli Compose profile.
 FROM debian:${HOLOSMITH_DEBIAN_IMAGE} AS cli
 ARG HOLOSMITH_DEBIAN_IMAGE
 ARG HOLOSMITH_DOCKER_CLI_VERSION
+ARG HOLOSMITH_DOCKER_BUILDX_VERSION
 ARG HOLOSMITH_DOCKER_COMPOSE_VERSION
+ENV DOCKER_CONFIG=/tmp/docker-config
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates coreutils curl git openssl \
  && install -m 0755 -d /etc/apt/keyrings \
@@ -122,6 +128,7 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       "docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}" \
+      "docker-buildx-plugin=${HOLOSMITH_DOCKER_BUILDX_VERSION}" \
       "docker-compose-plugin=${HOLOSMITH_DOCKER_COMPOSE_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith /usr/local/bin/holosmith
@@ -156,6 +163,7 @@ ENV HOLOSMITH_RUST_IMAGE=${HOLOSMITH_RUST_IMAGE} \
     HOLOSMITH_MUSL_TOOLCHAIN_SHA256=${HOLOSMITH_MUSL_TOOLCHAIN_SHA256} \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/tmp/cargo \
+    DOCKER_CONFIG=/tmp/docker-config \
     PATH=/usr/local/cargo/bin:/opt/x86_64-linux-musl-cross/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 COPY --from=rust-builder /usr/local/rustup /usr/local/rustup
 COPY --from=rust-builder /usr/local/cargo /usr/local/cargo
@@ -176,6 +184,7 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       "docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}" \
+      "docker-buildx-plugin=${HOLOSMITH_DOCKER_BUILDX_VERSION}" \
       "docker-compose-plugin=${HOLOSMITH_DOCKER_COMPOSE_VERSION}" \
  && rm -rf /var/lib/apt/lists/*
 ENTRYPOINT ["/bin/bash"]

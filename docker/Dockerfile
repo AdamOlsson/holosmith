@@ -105,6 +105,7 @@ COPY --from=rust /usr/local/cargo /usr/local/cargo
 # silently ship a static-PIE binary — one container out, the same trap.
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/tmp/cargo \
+    DOCKER_CONFIG=/tmp/docker-config \
     PATH=/usr/local/cargo/bin:/opt/x86_64-linux-musl-cross/bin:${PATH}
 
 # The programs the header names, and each one a fact some code already relies on.
