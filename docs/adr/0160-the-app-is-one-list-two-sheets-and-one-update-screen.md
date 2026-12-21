@@ -1,5 +1,9 @@
 # The app is one list, two sheets and one update screen
 
+**Amended by ADR-0210:** the one column is the phone's width. On a precise-pointer desktop the **session screen** is
+instead a centred column of at most 120 cells at a 13 px cell; the sessions screen, the Update screen, the sheets and
+the seed keep `--column: 27.5rem`.
+
 The app shipped four screens behind a text nav: Sessions (a heading per machine, a four-line row per session, an
 inline new-session form), Computers (a card per registry row, with a registration form), Service (a promotion's button
 and log), and a session's terminal. A set of phone designs was drawn for it and this is the app rebuilt to them: one

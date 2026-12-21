@@ -162,10 +162,10 @@ export type Scheme = {
  */
 export type { Visible, VisiblePage };
 
-// The cell's size in pixels, and the one number that decides how much of the pty a phone can see: the emulator divides
-// its box by a cell, so a smaller cell is more columns and more rows of the agent's screen rather than a smaller picture
-// of the same one. The library's own default is 15 px, and 70% of it is 10.5 — 11 at the nearest integer.
-const CELL_FONT_PX = 11;
+// The phone's cell, and the fallback for a `--cell-font` the sheet does not carry or does not spell as whole pixels:
+// `:root`'s own default (ADR-0149 D3, ADR-0210), so a missing property leaves the emulator the cell it had rather
+// than no cell at all. `web/test/session-screen.test.ts` pins the sheet's `:root` declaration.
+const DEFAULT_CELL_FONT_PX = 11;
 
 // Where a `wheel` event has to land, innermost first. The scroll host is the element the library registers its own wheel
 // listener on — the one that scrolls a buffer with a scrollback — and it sits inside the pane's root, whose listener is
@@ -268,7 +268,7 @@ export function open(element: HTMLElement, seam: Seam = page()): Pane {
   const emulator = new seam.terminal({
     theme: theme(palette(seam.styles)),
     fontFamily: mono(seam.styles),
-    fontSize: CELL_FONT_PX,
+    fontSize: cellFont(seam.styles),
     cursorBlink: true,
   });
   const fitter = new seam.fit();
@@ -448,4 +448,13 @@ function palette(styles: Styles): Palette {
 // by and a second stack here would be a second set of column counts for one screen.
 function mono(styles: Styles): string {
   return styles.getPropertyValue("--mono").trim() || "ui-monospace, monospace";
+}
+
+// The cell's font size in pixels, read from the sheet's `--cell-font`: 11 px on a phone and 13 px on a precise-pointer
+// desktop, where CSS also measures the session screen's cap in this same property (ADR-0210). Only positive whole
+// pixels are a cell; an absent or malformed value falls back to the phone's 11.
+function cellFont(styles: Styles): number {
+  const declared = styles.getPropertyValue("--cell-font").trim();
+  const pixels = /^([1-9]\d*)px$/.exec(declared);
+  return pixels === null ? DEFAULT_CELL_FONT_PX : Number(pixels[1]);
 }
