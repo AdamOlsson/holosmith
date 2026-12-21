@@ -916,3 +916,124 @@ export function canStartSession(projects: readonly string[]): boolean {
 // machine last said — and this sentence says so above it.
 export const STREAM_LOST =
   "this machine stopped answering: what is below is the last thing it sent before it went";
+
+// ---- the Retrospective screen (ADR-0211) --------------------------------------------------------
+//
+// One operator-triggered analysis of archived session files: its status, its trigger, its history and one report at
+// `/retrospective/<stamp>`. Everything a screen prints or compares is here, pure and tested without a browser; the
+// report's markdown is `markdown.ts`'s and its finding sections are `retro.ts`'s.
+
+export type RetroReport = {
+  stamp: string;
+  title: string;
+};
+
+export type RetroStatus = {
+  running: boolean;
+  error: string | null;
+  reports: RetroReport[];
+};
+
+export const RETRO_PATH = "/retrospective";
+export const MENU_LABEL = "Menu";
+export const RETRO_MENU_LABEL = "Retrospective";
+export const RETRO_TITLE = "Retrospective";
+export const RETRO_RUN_LABEL = "Run retrospective";
+export const RETRO_RUNNING_TEXT = "retrospective running...";
+export const RETRO_NOTHING_NEW = "nothing new to analyze";
+export const RETRO_HISTORY_EMPTY = "No retrospectives yet.";
+export const RETRO_BACK_LABEL = "Back";
+export const RETRO_COPY_TICKET_LABEL = "Copy ticket";
+export const RETRO_COPIED_LABEL = "Copied";
+export const RETRO_COPY_FAILED = "the ticket could not be copied to the clipboard";
+
+export function retrospectPath(): string {
+  return apiPath("retrospect");
+}
+
+export function retrospectReportPath(stamp: string): string {
+  return `${retrospectPath()}/reports/${encodeURIComponent(stamp)}`;
+}
+
+export function retrospectReportHref(stamp: string): string {
+  return `${RETRO_PATH}/${encodeURIComponent(stamp)}`;
+}
+
+const RETRO_STAMP = /^\d{8}T\d{6}Z$/;
+
+// The stamp from `/retrospective/<stamp>`, and null for every other address: the list itself, a retired address, a
+// stamp-shaped segment that is not one, or extra segments. The route and the screen agree on one rule.
+export function retroStampFromPath(pathname: string): string | null {
+  const segments = pathname.split("/");
+  if (
+    segments[0] !== "" ||
+    segments.length !== 3 ||
+    segments[1] !== "retrospective" ||
+    segments[2] === undefined ||
+    !RETRO_STAMP.test(segments[2])
+  ) {
+    return null;
+  }
+  return segments[2];
+}
+
+export function retroRunningText(running: boolean): string | null {
+  return running ? RETRO_RUNNING_TEXT : null;
+}
+
+export function retroRunDisabled(running: boolean, posting: boolean): boolean {
+  return running || posting;
+}
+
+export function retroOutcome(reason: string | null): string | null {
+  return reason === "nothing_new" ? RETRO_NOTHING_NEW : null;
+}
+
+// A report's title, with the stamp standing in when the server gave none: the history row always has a second line,
+// and an untitled report is still one that exists.
+export function retroReportTitle(report: RetroReport): string {
+  const title = report.title.trim();
+  return title === "" ? report.stamp : title;
+}
+
+// The report's stamp as the operator's own clock reads it: `YYYY-MM-DD HH:mm` in the browser's local zone, with no
+// locale-dependent `toLocaleString`. A stamp that is not the fixed UTC shape is returned unchanged rather than
+// guessed at.
+export function retroHistoryTime(stamp: string): string {
+  const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(stamp);
+  if (match === null) {
+    return stamp;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const at = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    Number.isNaN(at.getTime()) ||
+    at.getUTCFullYear() !== year ||
+    at.getUTCMonth() !== month - 1 ||
+    at.getUTCDate() !== day ||
+    at.getUTCHours() !== hour ||
+    at.getUTCMinutes() !== minute ||
+    at.getUTCSeconds() !== second
+  ) {
+    return stamp;
+  }
+  return `${pad4(at.getFullYear())}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())} ${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function pad4(value: number): string {
+  return String(value).padStart(4, "0");
+}
+
+// The copy button's accessible name: the visible word is the same on every finding, and the heading says which one.
+export function retroCopyLabel(heading: string): string {
+  return `Copy ticket for ${heading}`;
+}

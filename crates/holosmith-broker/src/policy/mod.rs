@@ -10,6 +10,7 @@ pub mod mounts;
 #[path = "mounts-whitelist.rs"]
 pub mod mounts_whitelist;
 pub mod networks;
+pub mod retrospect;
 pub mod runtimes;
 pub mod session;
 pub mod storage;

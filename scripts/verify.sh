@@ -88,6 +88,9 @@ controller_cases=(
   case_delete_keeps
   case_stopped_expiry
   case_pwa
+  case_retrospect_api
+  case_retrospect_trigger
+  case_retrospect_screen
   case_idle_stop
   case_drain
   case_drain_restart
@@ -6198,6 +6201,239 @@ case_pwa() {
   rm -rf "$root"
   stop_controller
   start_controller
+}
+
+# The Retrospective API on the shipped controller: the status JSON's exact shape and newest-first report listing,
+# archived and non-stamp files excluded, a current report's markdown bytes and content type, the fixed 404 envelope
+# for absent/invalid/archived stamps, and boot removing leftover run staging while leaving reports and archive.
+#
+# It boots its own isolated data root because the listing and boot cleanup are the subject: the shared boot's reports
+# directory is not the fixture's, and cleanup_at_boot deletes staging before the listener answers. No daemon, no
+# network and no python3 are needed — the stub backend never reaches the trigger.
+case_retrospect_api() {
+  local name=case_retrospect_api response root data config excluded
+  stop_controller
+  root="$WORK/retrospect-api-$$"
+  data="$root/data"
+  config="$WORK/config-retrospect-api.toml"
+  rm -rf "$root"
+  mkdir -p "$root/projects" "$data/retrospect/archive" "$data/retrospect/run/out" ||
+    fail "$name/mkdir" "could not create $root"
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$data" "$root/projects" >"$config"
+  {
+    printf '# Faster turns\n\n## Findings\n\nbody — with unicode\n' >"$data/retrospect/20260102T030405Z.md"
+    printf '# Older report\n' >"$data/retrospect/20260101T000000Z.md"
+    printf '# Archived report\n' >"$data/retrospect/archive/20250101T000000Z.md"
+    printf '# Ignored\n' >"$data/retrospect/not-a-stamp.md"
+    printf 'junk\n' >"$data/retrospect/run/out/leftover"
+  } || fail "$name/seed" "could not seed $data/retrospect"
+  start_controller "$config" "$data"
+
+  # 1. Status: running false, no error, newest-first current reports only, and the staging directory boot removed.
+  fetch "${name}_status" GET /api/retrospect "Host: 127.0.0.1" ||
+    fail "${name}_status/no_answer" "GET /api/retrospect did not answer"
+  response="$(answer "${name}_status")"
+  expect_status "${name}_status" "$response" 200
+  expect_header "${name}_status" "$response" "Content-Type" "application/json"
+  check "${name}_status/body" \
+    '{"running":false,"error":null,"reports":[{"stamp":"20260102T030405Z","title":"Faster turns"},{"stamp":"20260101T000000Z","title":"Older report"}]}' \
+    "$(cat "$WORK/responses/${name}_status.body")"
+  for excluded in 20250101T000000Z 'Archived report' not-a-stamp Ignored; do
+    if grep -qF -- "$excluded" "$WORK/responses/${name}_status.body"; then
+      fail "${name}_status/excluded" "the status listing carries excluded '$excluded'"
+    fi
+    assertions=$((assertions + 1))
+  done
+  [ ! -e "$data/retrospect/run" ] ||
+    fail "$name/staging" "boot left Retrospective staging at $data/retrospect/run"
+  assertions=$((assertions + 1))
+  if ! { [ -f "$data/retrospect/20260102T030405Z.md" ] &&
+    [ -f "$data/retrospect/20260101T000000Z.md" ] &&
+    [ -f "$data/retrospect/archive/20250101T000000Z.md" ]; }; then
+    fail "$name/reports" "boot cleanup removed report files instead of only staging"
+  fi
+  assertions=$((assertions + 1))
+
+  # 2. One current report: exact bytes and the markdown content type.
+  fetch "${name}_report" GET /api/retrospect/reports/20260102T030405Z "Host: 127.0.0.1" ||
+    fail "${name}_report/no_answer" "GET /api/retrospect/reports/20260102T030405Z did not answer"
+  response="$(answer "${name}_report")"
+  expect_status "${name}_report" "$response" 200
+  expect_header "${name}_report" "$response" "Content-Type" "text/markdown; charset=utf-8"
+  cmp -s "$WORK/responses/${name}_report.body" "$data/retrospect/20260102T030405Z.md" ||
+    fail "${name}_report/bytes" "the served report is not the seeded markdown byte for byte"
+  assertions=$((assertions + 1))
+
+  # 3. A valid stamp with no current report: the fixed 404 envelope and sentence.
+  fetch "${name}_absent" GET /api/retrospect/reports/20260103T000000Z "Host: 127.0.0.1" ||
+    fail "${name}_absent/no_answer" "GET /api/retrospect/reports/20260103T000000Z did not answer"
+  response="$(answer "${name}_absent")"
+  expect_status "${name}_absent" "$response" 404
+  expect_header "${name}_absent" "$response" "Content-Type" "application/json"
+  expect_code "${name}_absent" "$response" not_found
+  grep -qF -- '"message":"there is no retrospective report with that stamp"' \
+    "$WORK/responses/${name}_absent.body" ||
+    fail "${name}_absent/message" "the unknown-report envelope has the wrong sentence: $(cat "$WORK/responses/${name}_absent.body")"
+  assertions=$((assertions + 1))
+
+  # 4. An invalid stamp is the same envelope and leaks no path segment back.
+  fetch "${name}_invalid" GET /api/retrospect/reports/not-a-stamp "Host: 127.0.0.1" ||
+    fail "${name}_invalid/no_answer" "GET /api/retrospect/reports/not-a-stamp did not answer"
+  response="$(answer "${name}_invalid")"
+  expect_status "${name}_invalid" "$response" 404
+  expect_header "${name}_invalid" "$response" "Content-Type" "application/json"
+  expect_code "${name}_invalid" "$response" not_found
+  grep -qF -- '"message":"there is no retrospective report with that stamp"' \
+    "$WORK/responses/${name}_invalid.body" ||
+    fail "${name}_invalid/message" "the invalid-stamp envelope has the wrong sentence: $(cat "$WORK/responses/${name}_invalid.body")"
+  assertions=$((assertions + 1))
+  if grep -qF -- 'not-a-stamp' "$WORK/responses/${name}_invalid.body"; then
+    fail "${name}_invalid/leak" "the invalid-stamp envelope echoed the requested stamp"
+  fi
+  assertions=$((assertions + 1))
+
+  # 5. An archived report is not a current report, even though the file is on disk.
+  fetch "${name}_archived" GET /api/retrospect/reports/20250101T000000Z "Host: 127.0.0.1" ||
+    fail "${name}_archived/no_answer" "GET /api/retrospect/reports/20250101T000000Z did not answer"
+  response="$(answer "${name}_archived")"
+  expect_status "${name}_archived" "$response" 404
+  expect_header "${name}_archived" "$response" "Content-Type" "application/json"
+  expect_code "${name}_archived" "$response" not_found
+  grep -qF -- '"message":"there is no retrospective report with that stamp"' \
+    "$WORK/responses/${name}_archived.body" ||
+    fail "${name}_archived/message" "the archived-report envelope has the wrong sentence: $(cat "$WORK/responses/${name}_archived.body")"
+  assertions=$((assertions + 1))
+
+  rm -rf "$root"
+  rm -f "$config"
+  stop_controller
+  start_controller
+}
+
+# The trigger route on the shipped controller: the mutating guards apply to it and its first precondition (the
+# broker-backed backend) answers 409 retrospect_unavailable with the fixed sentence, rolling running back to false
+# and leaving no files under <data>/retrospect. The stub backend's broker_client() is None, so the refusal is
+# deterministic with no Docker, broker, checkout, archive or key.
+case_retrospect_trigger() {
+  local name=case_retrospect_trigger response root data config
+  stop_controller
+  root="$WORK/retrospect-trigger-$$"
+  data="$root/data"
+  config="$WORK/config-retrospect-trigger.toml"
+  rm -rf "$root"
+  mkdir -p "$root/projects" || fail "$name/mkdir" "could not create $root"
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\nidle_stop_min = 0\n' \
+    "$owner" "$data" "$root/projects" >"$config"
+  start_controller "$config" "$data"
+
+  # 1. The trigger's first precondition refuses before touching checkout, archive, key, ledger or scan.
+  fetch_body "${name}_trigger" POST /api/retrospect "" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_trigger/no_answer" "POST /api/retrospect did not answer"
+  response="$(answer "${name}_trigger")"
+  expect_status "${name}_trigger" "$response" 409
+  expect_header "${name}_trigger" "$response" "Content-Type" "application/json"
+  expect_code "${name}_trigger" "$response" retrospect_unavailable
+  grep -qF -- '"message":"this run has no broker-backed backend, so a Retrospective cannot start a container: run the controller with the Docker backend and the broker service up"' \
+    "$WORK/responses/${name}_trigger.body" ||
+    fail "${name}_trigger/message" "the unavailable sentence is not the contract's: $(cat "$WORK/responses/${name}_trigger.body")"
+  assertions=$((assertions + 1))
+
+  # 2. The refusal rolled the in-memory run back and wrote no report.
+  fetch "${name}_status" GET /api/retrospect "Host: 127.0.0.1" ||
+    fail "${name}_status/no_answer" "GET /api/retrospect did not answer"
+  response="$(answer "${name}_status")"
+  expect_status "${name}_status" "$response" 200
+  check "${name}_status/body" '{"running":false,"error":null,"reports":[]}' \
+    "$(cat "$WORK/responses/${name}_status.body")"
+
+  # 3. The route is behind the same four guards as every other mutating API call.
+  fetch_body "${name}_no_origin" POST /api/retrospect "" \
+    "Host: 127.0.0.1" "Content-Type: application/json" \
+    "X-Holosmith-Client: 1" "Tailscale-User-Login: $owner" ||
+    fail "${name}_no_origin/no_answer" "POST /api/retrospect did not answer"
+  response="$(answer "${name}_no_origin")"
+  expect_status "${name}_no_origin" "$response" 403
+  expect_code "${name}_no_origin" "$response" bad_origin
+
+  fetch_body "${name}_no_client" POST /api/retrospect "" \
+    "Host: 127.0.0.1" "Origin: $control_origin" "Content-Type: application/json" \
+    "Tailscale-User-Login: $owner" ||
+    fail "${name}_no_client/no_answer" "POST /api/retrospect did not answer"
+  response="$(answer "${name}_no_client")"
+  expect_status "${name}_no_client" "$response" 403
+  expect_code "${name}_no_client" "$response" bad_client
+
+  # 4. The refused trigger left no Retrospective directory behind: no ledger and no staging were written.
+  [ ! -e "$data/retrospect" ] ||
+    fail "$name/leftovers" "the refused trigger left state under $data/retrospect"
+  assertions=$((assertions + 1))
+
+  rm -rf "$root"
+  rm -f "$config"
+  stop_controller
+  start_controller
+}
+
+# The shipped app shell and built bundle for the restored menu and Retrospective screens: `/retrospective` and a
+# report's own address are the shell byte for byte with no-cache, the hashed asset is immutable, and the bundle
+# carries the menu, screen labels and structural ids of ADR-0211's screen. It uses the shared stub boot like
+# `case_session_screen`: no browser, and the markdown renderer's rules stay in `web/test/` under `npm test`.
+case_retrospect_screen() {
+  local name=case_retrospect_screen response asset needle
+  fetch "$name" GET /retrospective "Host: 127.0.0.1" ||
+    fail "$name/no_answer" "GET /retrospective did not answer"
+  response="$(answer "$name")"
+  expect_status "$name" "$response" 200
+  expect_header "$name" "$response" "Content-Type" "text/html; charset=utf-8"
+  expect_header "$name" "$response" "Cache-Control" "no-cache"
+  [ -f web/dist/index.html ] ||
+    fail "$name/index_html" "web/dist/index.html is missing: run scripts/build.sh"
+  cmp -s "$WORK/responses/$name.body" web/dist/index.html ||
+    fail "$name/index_html" "GET /retrospective is not this tree's web/dist/index.html"
+  assertions=$((assertions + 1))
+
+  fetch "${name}_report" GET /retrospective/20260102T030405Z "Host: 127.0.0.1" ||
+    fail "${name}_report/no_answer" "GET /retrospective/20260102T030405Z did not answer"
+  response="$(answer "${name}_report")"
+  expect_status "${name}_report" "$response" 200
+  cmp -s "$WORK/responses/${name}_report.body" web/dist/index.html ||
+    fail "${name}_report/index_html" "the report address is not this tree's web/dist/index.html"
+  assertions=$((assertions + 1))
+
+  asset="$(sed -n 's/.*src="\([^"]*\.js\)".*/\1/p' web/dist/index.html | head -1)"
+  [ -n "$asset" ] || fail "$name/asset" "the shell names no script to fetch"
+  fetch "${name}_asset" GET "$asset" "Host: 127.0.0.1" ||
+    fail "${name}_asset/no_answer" "GET $asset did not answer"
+  response="$(answer "${name}_asset")"
+  expect_status "${name}_asset" "$response" 200
+  cmp -s "$WORK/responses/${name}_asset.body" "web/dist$asset" ||
+    fail "${name}_asset/bytes" "the served bundle is not this tree's web/dist$asset"
+  assertions=$((assertions + 1))
+  expect_header "${name}_asset" "$response" "Cache-Control" "public, max-age=31536000, immutable"
+
+  for needle in \
+    'retrospective running...' \
+    'Run retrospective' \
+    'nothing new to analyze' \
+    'No retrospectives yet.' \
+    'Copy ticket' \
+    'Retrospective' \
+    'Menu' \
+    '/retrospective' \
+    'id="app-menu"' \
+    '"retro-running"' \
+    '"retro-run-row"' \
+    '"retro-list"' \
+    '"retro-item"' \
+    'error retro-copy-error' \
+    'copy-ticket'; do
+    grep -qF -- "$needle" "$WORK/responses/${name}_asset.body" ||
+      fail "${name}_asset/needles" "the served bundle does not carry $needle"
+    assertions=$((assertions + 1))
+  done
 }
 
 # the idle stop. A session left alone stops costing money, and it is the artifact's *own*

@@ -233,8 +233,9 @@ The web app has its own gate:
 cd web && npm ci && npm test && npm run build
 ```
 
-The app is one dark surface: the sessions list and one session's terminal, with the two bottom sheets and no
-navigation but the app bar's mark, wordmark and version (ADR-0160). A screen's words are `copy.ts`'s, and `npm test` —
+The app is one dark surface with four screens: the sessions list, one session's terminal, the Retrospective screen
+the app bar menu opens, and a report at `/retrospective/<stamp>` — with the two bottom sheets and no navigation but
+the app bar's mark, wordmark, version and menu (ADR-0160, ADR-0211). A screen's words are `copy.ts`'s, and `npm test` —
 the only gate with no browser in it — is what can see a sentence; the faces and the mark are files under `web/public`,
 vendored rather than depended on, because a new npm package is a rebuild of the image this project's sessions run in.
 

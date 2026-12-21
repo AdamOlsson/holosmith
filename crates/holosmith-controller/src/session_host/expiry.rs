@@ -299,6 +299,11 @@ mod tests {
                 drain: crate::drain::Control::new(),
                 merges: Merges::new(),
                 tools: Tools::default(),
+                retrospect: crate::retrospect::Retrospective::new(
+                    dir.0.join("data"),
+                    dir.0.join("projects"),
+                    None,
+                ),
             },
             stub,
         )

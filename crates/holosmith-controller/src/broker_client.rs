@@ -98,6 +98,10 @@ fn operation_timeout(operation: &Operation) -> Duration {
         | Operation::BuildProjectImage { .. }
         | Operation::BuildCompanionImage { .. }
         | Operation::CreateCompanion { .. } => BUILD_TIMEOUT,
+        // The broker bounds the run itself; the client waits long enough for its cleanup and reply.
+        Operation::RunRetrospect => {
+            Duration::from_secs(holosmith_core::retrospect::RUN_TIMEOUT_SECS.saturating_add(60))
+        }
         _ => DEFAULT_TIMEOUT,
     }
 }
@@ -406,6 +410,8 @@ fn operation_label(operation: &Operation) -> &'static str {
         Operation::Inspect { .. } => "inspect",
         Operation::Exists { .. } => "exists",
         Operation::SelfTest => "self test",
+        Operation::RunRetrospect => "run retrospect",
+        Operation::CleanupRetrospect => "cleanup retrospect",
     }
 }
 
@@ -690,6 +696,11 @@ impl FakeBroker {
                 result: SelfTestOutcome::Passed,
                 diagnostics: Vec::new(),
             },
+            Operation::RunRetrospect => Outcome::Retrospect {
+                exit_code: 0,
+                diagnostics: String::new(),
+            },
+            Operation::CleanupRetrospect => Outcome::Ok,
         }
     }
 

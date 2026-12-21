@@ -252,6 +252,13 @@ pub const PUSH_REJECTED: &str = "push_rejected";
 /// code is therefore one word on one status rather than two codes whose sentences would describe one fix twice.
 pub const DISK_FLOOR: &str = "disk_floor";
 
+/// A Retrospective trigger arrived while one was already running.
+pub const RETROSPECT_RUNNING: &str = "retrospect_running";
+
+/// A Retrospective trigger hit a missing precondition (broker backend, checkout, archive, provider key or a
+/// corrupt coverage ledger).
+pub const RETROSPECT_UNAVAILABLE: &str = "retrospect_unavailable";
+
 /// The body of every error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorBody {
@@ -754,6 +761,31 @@ impl ApiError {
             StatusCode::INTERNAL_SERVER_ERROR,
             INTERNAL,
             "the server could not complete the request",
+        )
+    }
+
+    /// What a Retrospective trigger answers while a run is already in progress.
+    pub fn retrospect_running() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            RETROSPECT_RUNNING,
+            "a Retrospective is already running; wait for it to finish before starting another",
+        )
+    }
+
+    /// What a Retrospective trigger answers when a precondition is missing.
+    ///
+    /// The message is the caller's, for [`Self::no_worktree`]'s reason: each precondition names its own repair.
+    pub fn retrospect_unavailable(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::CONFLICT, RETROSPECT_UNAVAILABLE, message)
+    }
+
+    /// What a request for a report that is not a current report answers.
+    pub fn unknown_report() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            NOT_FOUND,
+            "there is no retrospective report with that stamp",
         )
     }
 

@@ -33,6 +33,7 @@ use crate::http::health::{self, Health};
 use crate::http::merge;
 use crate::http::projects;
 use crate::http::publish;
+use crate::http::retrospect;
 use crate::http::sessions;
 use crate::http::streams;
 use crate::http::terminal;
@@ -100,6 +101,8 @@ pub struct AppState {
     /// `unsafe`, so a test cannot `set_var` a `PATH`, and a shim it wrote is the only way to put a machine's
     /// answer under a test's control. The production value is the program's name, which `PATH` resolves.
     pub tools: crate::preflight::Tools,
+    /// The Retrospective: one in-memory run state, the report list and the broker adapter a run uses.
+    pub retrospect: crate::retrospect::Retrospective,
 }
 
 impl AppState {
@@ -501,6 +504,9 @@ pub fn router(state: AppState) -> Routes {
     let projects_list_state = Arc::clone(&state);
     let project_create_state = Arc::clone(&state);
     let terminal_state = Arc::clone(&state);
+    let retrospect_status_state = Arc::clone(&state);
+    let retrospect_trigger_state = Arc::clone(&state);
+    let retrospect_report_state = Arc::clone(&state);
     let routes = Routes::new()
         .get("/api/health", move || {
             let state = Arc::clone(&health_state);
@@ -691,6 +697,25 @@ pub fn router(state: AppState) -> Routes {
             move |body: Result<Bytes, BytesRejection>| {
                 let state = Arc::clone(&project_create_state);
                 async move { projects::create(&state, body).await }
+            },
+        )
+        // The Retrospective: status is a read, the trigger mutates (so every guard applies), and one current
+        // report's markdown is read at its own address. The report path is a `Result` for the neighbours'
+        // reason: a non-UTF-8 segment is not a current report and must answer the 404 envelope.
+        .get("/api/retrospect", move || {
+            let state = Arc::clone(&retrospect_status_state);
+            async move { retrospect::status_route(&state) }
+        })
+        .post("/api/retrospect", move || {
+            let state = Arc::clone(&retrospect_trigger_state);
+            async move { retrospect::trigger_route(&state).await }
+        })
+        .get(
+            "/api/retrospect/reports/{stamp}",
+            move |stamp: Result<Path<String>, PathRejection>| {
+                let state = Arc::clone(&retrospect_report_state);
+                let stamp = stamp.map(|Path(stamp)| stamp).unwrap_or_default();
+                async move { retrospect::report_route(&state, &stamp) }
             },
         );
 

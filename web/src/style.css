@@ -276,6 +276,80 @@ body {
   color: var(--ink-muted);
 }
 
+/* The inert Retrospective running text: immediately after the version, and never a control. It may truncate on a
+   narrow bar, while the gear stays whole. */
+.retro-running {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-bar-spacer {
+  flex: 1;
+}
+
+/* The gear and its menu (ADR-0211). The button is the design's 34-pixel square; the menu is absolutely positioned
+   under it, so the bar keeps its height whatever the menu says. */
+.gear-wrap {
+  position: relative;
+  flex: none;
+}
+
+.gear {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.gear[aria-expanded="true"] {
+  border-color: var(--line-bright);
+  background: var(--card-raised);
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 198px;
+  padding: 6px;
+  border: 1px solid var(--line-bright);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-family: var(--ui);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--hover);
+}
+
 /* ---- the eyebrow, and the body each screen scrolls -------------------------------------------- */
 
 .eyebrow {
@@ -544,6 +618,198 @@ button:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--action);
   outline-offset: 2px;
+}
+
+/* ---- the Retrospective list and report (ADR-0211) --------------------------------------------- */
+
+.retro-run-row {
+  padding: 0 16px 10px;
+}
+
+.retro-notice,
+.retro-error {
+  margin: 0 16px 10px;
+}
+
+.retro-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.retro-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: inherit;
+  text-decoration: none;
+}
+
+.retro-item:hover,
+.retro-item:focus-visible {
+  background: var(--card-raised);
+}
+
+.retro-item-title {
+  font-family: var(--sans);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.retro-item-time {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.back-link {
+  display: inline-block;
+  padding: 4px 16px 0;
+  color: var(--ink-muted);
+  font-family: var(--ui);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.back-link:hover {
+  color: var(--ink);
+}
+
+.markdown {
+  padding: 4px 16px 24px;
+  font-family: var(--ui);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: 1.1em 0 0.4em;
+  font-family: var(--sans);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.markdown h1 {
+  font-size: 24px;
+}
+
+.markdown h2 {
+  font-size: 20px;
+}
+
+.markdown h3 {
+  font-size: 17px;
+}
+
+.markdown h4 {
+  font-size: 15px;
+}
+
+.markdown h5 {
+  font-size: 14px;
+}
+
+.markdown h6 {
+  font-size: 13px;
+}
+
+.markdown p {
+  margin: 0.65em 0;
+}
+
+.markdown ul,
+.markdown ol {
+  margin: 0.65em 0;
+  padding-left: 1.35em;
+}
+
+.markdown li {
+  margin: 0.25em 0;
+}
+
+.markdown strong {
+  font-weight: 700;
+}
+
+.markdown code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--card-raised);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.markdown pre {
+  margin: 0.8em 0;
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--log);
+}
+
+.markdown pre code {
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+}
+
+.markdown a {
+  color: var(--action);
+  text-decoration: underline;
+}
+
+.finding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 1.1em 0 0.4em;
+}
+
+.finding-head h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.copy-ticket {
+  flex: none;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-bright);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.copy-ticket:hover {
+  background: var(--hover);
+}
+
+.retro-copy-error {
+  margin: 4px 0 8px;
 }
 
 /* ---- the sheets -------------------------------------------------------------------------------- */

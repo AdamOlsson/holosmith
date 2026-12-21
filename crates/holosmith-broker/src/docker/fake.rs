@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use super::{BuildImageAnswer, BuildImageRequest, ContainerState, Docker, DockerError};
+use super::{BuildImageAnswer, BuildImageRequest, ContainerState, Docker, DockerError, OneshotRun};
 
 /// One recorded adapter call, in the shape the broker asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,9 @@ pub enum DockerCall {
     RunEphemeral {
         arguments: Vec<String>,
     },
+    RunOneshot {
+        arguments: Vec<String>,
+    },
     BuildImage {
         tag: String,
         log: Option<PathBuf>,
@@ -77,6 +80,7 @@ struct FakeState {
     calls: Vec<DockerCall>,
     build_requests: Vec<BuildImageRequest>,
     next_error: Option<String>,
+    next_remove_error: Option<String>,
     next_build_failure: Option<String>,
     arch: String,
     image_pi: BTreeMap<String, String>,
@@ -84,6 +88,10 @@ struct FakeState {
     image_probe_calls: usize,
     attach_code: i32,
     ephemeral_output: String,
+    oneshot_code: i32,
+    oneshot_output: String,
+    oneshot_timeout: bool,
+    next_oneshot_error: Option<String>,
     runtimes: BTreeSet<String>,
     device_overrides: BTreeMap<PathBuf, bool>,
 }
@@ -98,6 +106,7 @@ impl Default for FakeState {
             calls: Vec::new(),
             build_requests: Vec::new(),
             next_error: None,
+            next_remove_error: None,
             next_build_failure: None,
             arch: "amd64".to_string(),
             image_pi: BTreeMap::new(),
@@ -105,6 +114,10 @@ impl Default for FakeState {
             image_probe_calls: 0,
             attach_code: 0,
             ephemeral_output: String::new(),
+            oneshot_code: 0,
+            oneshot_output: String::new(),
+            oneshot_timeout: false,
+            next_oneshot_error: None,
             runtimes: BTreeSet::from(["runc".to_string()]),
             device_overrides: BTreeMap::new(),
         }
@@ -193,6 +206,11 @@ impl FakeDocker {
         self.lock().next_error = Some(message.to_string());
     }
 
+    /// Make the next `remove_container` call fail with `message` without consuming `fail_next`.
+    pub fn fail_next_remove(&self, message: &str) {
+        self.lock().next_remove_error = Some(message.to_string());
+    }
+
     /// Make the next image build fail, returning `text` as its captured output.
     pub fn fail_build(&self, text: &str) {
         self.lock().next_build_failure = Some(text.to_string());
@@ -267,6 +285,34 @@ impl FakeDocker {
         self.lock().ephemeral_output = text.to_string();
     }
 
+    /// Configure the exit code one `run_oneshot` run reports.
+    pub fn set_oneshot_code(&self, code: i32) {
+        self.lock().oneshot_code = code;
+    }
+
+    /// Configure the bounded output one `run_oneshot` run reports.
+    pub fn set_oneshot_output(&self, text: &str) {
+        self.lock().oneshot_output = text.to_string();
+    }
+
+    /// Make the next `run_oneshot` call fail with `message` without consuming `fail_next`.
+    pub fn fail_next_oneshot(&self, message: &str) {
+        self.lock().next_oneshot_error = Some(message.to_string());
+    }
+
+    /// Make `run_oneshot` report its bound expiring (`Ok(None)`).
+    pub fn set_oneshot_timeout(&self, timeout: bool) {
+        self.lock().oneshot_timeout = timeout;
+    }
+
+    /// The arguments of the first `run_oneshot` call, if one was recorded.
+    pub fn run_oneshot_args(&self) -> Option<Vec<String>> {
+        self.calls().into_iter().find_map(|call| match call {
+            DockerCall::RunOneshot { arguments } => Some(arguments),
+            _ => None,
+        })
+    }
+
     fn take_error(
         &self,
         state: &mut FakeState,
@@ -322,6 +368,9 @@ impl Docker for FakeDocker {
 
     fn remove_container(&self, name: &str) -> Result<bool, DockerError> {
         let mut state = self.lock();
+        if let Some(sentence) = state.next_remove_error.take() {
+            return Err(DockerError::new("remove container", sentence));
+        }
         if let Some(sentence) = state.next_error.take() {
             return Err(DockerError::new("remove container", sentence));
         }
@@ -557,6 +606,30 @@ impl Docker for FakeDocker {
             arguments: arguments.to_vec(),
         });
         Ok(state.ephemeral_output.clone())
+    }
+
+    fn run_oneshot(
+        &self,
+        arguments: &[String],
+        _timeout: Duration,
+    ) -> Result<Option<OneshotRun>, DockerError> {
+        let mut state = self.lock();
+        if let Some(sentence) = state.next_oneshot_error.take() {
+            return Err(DockerError::new("run container", sentence));
+        }
+        if let Some(sentence) = state.next_error.take() {
+            return Err(DockerError::new("run container", sentence));
+        }
+        state.calls.push(DockerCall::RunOneshot {
+            arguments: arguments.to_vec(),
+        });
+        if state.oneshot_timeout {
+            return Ok(None);
+        }
+        Ok(Some(OneshotRun {
+            code: state.oneshot_code,
+            output: state.oneshot_output.clone(),
+        }))
     }
 
     fn start_attached(&self, name: &str) -> Result<super::AttachedProcess, DockerError> {

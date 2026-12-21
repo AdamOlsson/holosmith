@@ -30,6 +30,7 @@ import {
   HOME_PATH,
   KEEP_LABEL,
   LIVE_STATES,
+  MENU_LABEL,
   MODELS,
   NETWORK_HINT,
   NEW_PROJECT_TITLE,
@@ -37,6 +38,15 @@ import {
   NO_SESSIONS_YET,
   NOTHING_COMMITTED,
   RESUME_LABEL,
+  RETRO_BACK_LABEL,
+  RETRO_COPIED_LABEL,
+  RETRO_COPY_FAILED,
+  RETRO_COPY_TICKET_LABEL,
+  RETRO_HISTORY_EMPTY,
+  RETRO_MENU_LABEL,
+  RETRO_PATH,
+  RETRO_RUN_LABEL,
+  RETRO_TITLE,
   STRATEGIES,
   THINKING_OPTIONS,
   autoResumeOnEnter,
@@ -69,6 +79,15 @@ import {
   resumeFailure,
   resumeRetry,
   resumeSessionLabel,
+  retroCopyLabel,
+  retroHistoryTime,
+  retroOutcome,
+  retroReportTitle,
+  retroRunDisabled,
+  retroRunningText,
+  retrospectPath,
+  retrospectReportHref,
+  retrospectReportPath,
   rowMeta,
   sessionActionPath,
   sessionHref,
@@ -82,8 +101,14 @@ import {
   type Merged,
   type Published,
   type ResumeFailure,
+  type RetroReport,
+  type RetroStatus,
   type SessionState,
 } from "./copy";
+// The Retrospective report's local renderer and finding splitter (ADR-0211): no dependency, and all report text is
+// untrusted.
+import { renderMarkdown } from "./markdown";
+import { findingCopyText, levelThreeHeadings } from "./retro";
 // The pane's emulator, and the app's only import of it: every other module knows one by its eight functions
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
@@ -320,6 +345,14 @@ function glyphOf(shape: Glyph, width: number, height: number): SVGSVGElement {
   return svg;
 }
 
+const GEAR: Glyph = {
+  box: "0 0 24 24",
+  stroke: 1.8,
+  d:
+    "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" +
+    "M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z",
+};
+
 const TRASH: Glyph = {
   box: "0 0 16 16",
   stroke: 1.4,
@@ -347,12 +380,19 @@ const PLUS: Glyph = { box: "0 0 24 24", stroke: 1.8, d: "M12 4.5v15M4.5 12h15" }
 
 // ---- the app bar -------------------------------------------------------------------------------
 
-// Every screen but the session screen draws this: the mark, the wordmark and the version this machine runs. The
-// session screen draws nothing (ADR-0153) — it is the terminal. There is no gear or menu: with no second destination,
-// a gear would open nothing.
+// Every screen but the session screen draws this: the mark and wordmark home, the version this machine runs, the
+// inert running text while a Retrospective is active, and the gear whose one item opens the Retrospective screen
+// (ADR-0211). The session screen draws nothing (ADR-0153) — it is the terminal.
 //
-// **The mark and the wordmark are one link home** (ADR-0161).
-function appBar(health: Health): HTMLElement {
+// **The mark and the wordmark are one link home** (ADR-0161). The menu's document listeners are the bar's and are
+// removed by `dispose()`, which every screen composes into its `live` disposer so swaps never accumulate them.
+type AppBar = {
+  element: HTMLElement;
+  setRunning: (running: boolean) => void;
+  dispose: () => void;
+};
+
+function appBar(health: Health, initialRunning: boolean): AppBar {
   const bar = make("header", "app-bar");
 
   const home = document.createElement("a");
@@ -373,9 +413,241 @@ function appBar(health: Health): HTMLElement {
   home.append(brand, name);
 
   const version = make("span", "version", health.version);
+  const runningText = retroRunningText(initialRunning);
+  const running = make("span", "retro-running", runningText ?? "");
+  running.hidden = runningText === null;
 
-  bar.append(home, version);
-  return bar;
+  const spacer = make("span", "app-bar-spacer");
+
+  const gearWrap = make("div", "gear-wrap");
+  const gear = make("button", "gear");
+  gear.type = "button";
+  gear.setAttribute("aria-label", MENU_LABEL);
+  gear.setAttribute("aria-haspopup", "menu");
+  gear.setAttribute("aria-expanded", "false");
+  gear.setAttribute("aria-controls", "app-menu");
+  gear.append(glyphOf(GEAR, 16, 16));
+
+  const menu = make("div", "menu");
+  menu.id = "app-menu";
+  menu.setAttribute("role", "menu");
+  menu.hidden = true;
+  const item = document.createElement("a");
+  item.className = "menu-item";
+  item.href = RETRO_PATH;
+  item.setAttribute("role", "menuitem");
+  item.textContent = RETRO_MENU_LABEL;
+  onPress(item, RETRO_PATH);
+  menu.append(item);
+
+  const close = (): void => {
+    if (menu.hidden) {
+      return;
+    }
+    menu.hidden = true;
+    gear.setAttribute("aria-expanded", "false");
+  };
+
+  gear.addEventListener("click", (event) => {
+    // The document's own listener closes the menu on the next click anywhere; a click on the gear is the one that
+    // must not close what it just opened.
+    event.stopPropagation();
+    const opening = menu.hidden;
+    menu.hidden = !opening;
+    gear.setAttribute("aria-expanded", opening ? "true" : "false");
+    // A keyboard opens the menu and lands on its one item; a thumb opens it and reads it.
+    if (opening && event.detail === 0) {
+      item.focus();
+    }
+  });
+  gear.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+      return;
+    }
+    event.preventDefault();
+    if (menu.hidden) {
+      menu.hidden = false;
+      gear.setAttribute("aria-expanded", "true");
+    }
+    item.focus();
+  });
+  item.addEventListener("click", close);
+
+  const onDocumentClick = (): void => close();
+  const onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || menu.hidden) {
+      return;
+    }
+    close();
+    gear.focus();
+  };
+  document.addEventListener("click", onDocumentClick);
+  document.addEventListener("keydown", onDocumentKeyDown);
+
+  gearWrap.append(gear, menu);
+  bar.append(home, version, running, spacer, gearWrap);
+
+  return {
+    element: bar,
+    setRunning: (next: boolean): void => {
+      const text = retroRunningText(next);
+      running.textContent = text ?? "";
+      running.hidden = text === null;
+    },
+    dispose: (): void => {
+      document.removeEventListener("click", onDocumentClick);
+      document.removeEventListener("keydown", onDocumentKeyDown);
+    },
+  };
+}
+
+// ---- Retrospective status, polling and clipboard (ADR-0211) ------------------------------------
+
+const RETRO_POLL_MS = 1500;
+
+// The status answer, with the report list normalised so a malformed entry or a missing key cannot break a screen. A
+// response without a boolean `running` is not a status answer at all.
+async function fetchRetroStatus(): Promise<Answer<RetroStatus>> {
+  const answer = await getJson<unknown>(retrospectPath());
+  if (!answer.ok) {
+    return answer;
+  }
+  const raw = answer.value;
+  if (typeof raw !== "object" || raw === null) {
+    return { ok: false, code: "unreachable", message: "the retrospective status answer was malformed" };
+  }
+  const data = raw as { running?: unknown; error?: unknown; reports?: unknown };
+  if (typeof data.running !== "boolean") {
+    return { ok: false, code: "unreachable", message: "the retrospective status answer was malformed" };
+  }
+  const reports: RetroReport[] = [];
+  if (Array.isArray(data.reports)) {
+    for (const entry of data.reports) {
+      if (typeof entry !== "object" || entry === null) {
+        continue;
+      }
+      const stamp = (entry as { stamp?: unknown }).stamp;
+      const title = (entry as { title?: unknown }).title;
+      if (typeof stamp === "string" && typeof title === "string") {
+        reports.push({ stamp, title });
+      }
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      running: data.running,
+      error: typeof data.error === "string" ? data.error : null,
+      reports,
+    },
+  };
+}
+
+// One report's markdown, with the same envelope fallback as every other read: a 404 keeps the backend's own sentence.
+async function fetchMarkdown(stamp: string): Promise<Answer<string>> {
+  try {
+    const response = await fetch(retrospectReportPath(stamp), {
+      headers: { accept: "text/markdown" },
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      const envelope = envelopeOf(text);
+      return {
+        ok: false,
+        code: envelope?.code ?? "internal",
+        message: envelope?.message ?? (text.trim() !== "" ? text.trim() : response.statusText),
+      };
+    }
+    return { ok: true, value: text };
+  } catch (error) {
+    return { ok: false, code: "unreachable", message: String(error) };
+  }
+}
+
+// One timeout chain, never `setInterval`: a tick cannot overlap the one before it, a dropped request retries while the
+// run is still active, and the returned disposer makes any in-flight answer a no-op.
+function startRetroPolling(
+  initial: RetroStatus,
+  onStatus: (status: RetroStatus) => void,
+  onFailure: (message: string) => void,
+): () => void {
+  if (!initial.running) {
+    return () => {};
+  }
+  let stopped = false;
+  let inFlight = false;
+  let timer: number | null = null;
+
+  const schedule = (): void => {
+    if (stopped) {
+      return;
+    }
+    timer = window.setTimeout(() => {
+      timer = null;
+      void tick();
+    }, RETRO_POLL_MS);
+  };
+
+  const tick = async (): Promise<void> => {
+    if (stopped || inFlight) {
+      return;
+    }
+    inFlight = true;
+    const answer = await fetchRetroStatus();
+    inFlight = false;
+    if (stopped) {
+      return;
+    }
+    if (answer.ok) {
+      onStatus(answer.value);
+      if (answer.value.running) {
+        schedule();
+      }
+      return;
+    }
+    onFailure(sheetFailure(answer.code, answer.message));
+    schedule();
+  };
+
+  schedule();
+  return () => {
+    stopped = true;
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+  };
+}
+
+// Copy one finding's ticket text: the platform clipboard when it exists, and a hidden read-only textarea with
+// `execCommand("copy")` when a plain-HTTP origin has no `navigator.clipboard` or refuses it.
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the textarea path.
+    }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true;
+  area.setAttribute("aria-hidden", "true");
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+  area.style.opacity = "0";
+  document.body.append(area);
+  try {
+    area.focus();
+    area.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
 }
 
 function secondsNow(): number {
@@ -518,6 +790,7 @@ type SessionsScreen = {
   addRow: (session: Session) => void;
   say: (text: string) => void;
   refresh: () => void;
+  dispose: () => void;
 };
 
 // The screen: the app bar, the eyebrow, the list, and the bar pinned to the bottom.
@@ -536,14 +809,25 @@ function sessionsScreen(
   $projects: () => string[],
   $projectAdded: (name: string) => void,
   left: () => boolean,
+  retro: RetroStatus | null,
 ): SessionsScreen {
   const screen = make("div", "screen");
   const body = make("div", "body");
   const list = make("ul", "session-list");
   list.id = "session-list";
   body.append(list);
-  const top = appBar(health);
-  screen.append(top, make("p", "eyebrow", "Sessions"), body);
+  const top = appBar(health, retro?.running ?? false);
+  screen.append(top.element, make("p", "eyebrow", "Sessions"), body);
+  // A status read that failed is non-fatal here: the list still draws, the running text stays hidden and no poll
+  // starts. Once running, a dropped poll is retried by the poller at the same interval.
+  const stopPoll =
+    retro === null
+      ? () => {}
+      : startRetroPolling(
+          retro,
+          (status) => top.setRunning(status.running),
+          () => {},
+        );
 
   const say = (text: string): void => {
     const existing = body.querySelector<HTMLElement>(".notice");
@@ -605,7 +889,17 @@ function sessionsScreen(
     list.prepend(sessionRow(session, health.machine_name));
   };
 
-  return { element: screen, list, addRow, say, refresh };
+  return {
+    element: screen,
+    list,
+    addRow,
+    say,
+    refresh,
+    dispose: () => {
+      stopPoll();
+      top.dispose();
+    },
+  };
 }
 
 // The machine bar's other action, MCP, is scaffolding this build has no route behind: MCP is one machine-level key and
@@ -1532,13 +1826,29 @@ type ChangesSheet = {
 // The headers every mutating request carries (the guards read the content type as well).
 const JSON_HEADERS = { "content-type": "application/json", "x-holosmith-client": "1" };
 
+// One error envelope, whichever shape a body carries: the standard `{ code, message }` at the top level and a
+// nested `{ error: { code, message } }` both read the same way.
+function envelopeFrom(value: unknown): ErrorEnvelope | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const body = value as { code?: unknown; message?: unknown; error?: unknown };
+  if (typeof body.code === "string" && typeof body.message === "string") {
+    return { code: body.code, message: body.message };
+  }
+  if (typeof body.error === "object" && body.error !== null) {
+    const nested = body.error as { code?: unknown; message?: unknown };
+    if (typeof nested.code === "string" && typeof nested.message === "string") {
+      return { code: nested.code, message: nested.message };
+    }
+  }
+  return null;
+}
+
 // A refusal read from a body that may not be JSON at all — the diff route answers `text/plain` when it answers.
 function envelopeOf(text: string): ErrorEnvelope | null {
   try {
-    const body = JSON.parse(text) as Partial<ErrorEnvelope>;
-    return typeof body.code === "string" && typeof body.message === "string"
-      ? { code: body.code, message: body.message }
-      : null;
+    return envelopeFrom(JSON.parse(text));
   } catch {
     return null;
   }
@@ -2490,6 +2800,394 @@ function sessionScreen(
   };
 }
 
+// ---- the Retrospective screens (ADR-0211) -------------------------------------------------------
+
+// `/retrospective`: the Run button at the top and the last ten reports below it. The app bar carries the running
+// text and polls only while a run is active; a POST that starts or refuses refreshes the status once so the button,
+// text and history describe what the machine now says.
+function retrospectiveScreen(health: Health, statusAnswer: Answer<RetroStatus>): () => void {
+  const initial = statusAnswer.ok ? statusAnswer.value : null;
+  const bar = appBar(health, initial?.running ?? false);
+
+  const screen = make("div", "screen");
+  const body = make("div", "body");
+  const runRow = make("div", "retro-run-row");
+  const runButton = make("button", "button button-primary", RETRO_RUN_LABEL);
+  runButton.type = "button";
+  runButton.setAttribute("aria-label", RETRO_RUN_LABEL);
+  runRow.append(runButton);
+
+  const notice = make("p", "notice retro-notice");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  const error = make("p", "error retro-error");
+  error.hidden = true;
+  const empty = make("p", "empty", RETRO_HISTORY_EMPTY);
+  const list = make("ul", "retro-list");
+  list.hidden = true;
+  body.append(runRow, notice, error, empty, list);
+  screen.append(bar.element, make("p", "eyebrow", RETRO_TITLE), body);
+
+  if (app !== null) {
+    app.replaceChildren(screen);
+  }
+
+  let shownStatus: RetroStatus | null = initial;
+  let known = statusAnswer.ok;
+  let posting = false;
+  let stopped = false;
+  let polling = false;
+  let stopPoll: () => void = () => {};
+  let backendError: string | null = null;
+  let localError: string | null = null;
+  let localKind: "status" | "post" | null = null;
+  let lastReportKey: string | null = null;
+
+  function updateError(): void {
+    const text = backendError ?? localError;
+    error.textContent = text ?? "";
+    error.hidden = text === null;
+  }
+
+  function setLocalError(kind: "status" | "post", text: string): void {
+    localKind = kind;
+    localError = text;
+    updateError();
+  }
+
+  function clearLocalError(): void {
+    localKind = null;
+    localError = null;
+    updateError();
+  }
+
+  function showNotice(text: string): void {
+    notice.textContent = text;
+    notice.hidden = false;
+  }
+
+  function clearNotice(): void {
+    notice.textContent = "";
+    notice.hidden = true;
+  }
+
+  function syncRun(): void {
+    runButton.disabled = !known || retroRunDisabled(shownStatus?.running ?? false, posting);
+  }
+
+  function renderHistory(reports: RetroReport[]): void {
+    const key = reports.map((report) => `${report.stamp}\u0000${report.title}`).join("\u0001");
+    if (key === lastReportKey) {
+      return;
+    }
+    lastReportKey = key;
+    list.replaceChildren();
+    if (reports.length === 0) {
+      list.hidden = true;
+      empty.hidden = false;
+      return;
+    }
+    list.hidden = false;
+    empty.hidden = true;
+    for (const report of reports) {
+      const item = document.createElement("a");
+      item.className = "retro-item";
+      const href = retrospectReportHref(report.stamp);
+      item.href = href;
+      onPress(item, href);
+      item.append(
+        make("span", "retro-item-title", retroReportTitle(report)),
+        make("span", "retro-item-time", retroHistoryTime(report.stamp)),
+      );
+      const entry = document.createElement("li");
+      entry.append(item);
+      list.append(entry);
+    }
+  }
+
+  function onPolled(status: RetroStatus): void {
+    applyStatus(status);
+  }
+
+  function onPollFailure(message: string): void {
+    if (stopped) {
+      return;
+    }
+    setLocalError("status", message);
+  }
+
+  function applyStatus(next: RetroStatus, fromStatus = true): void {
+    if (stopped) {
+      return;
+    }
+    known = true;
+    shownStatus = next;
+    if (fromStatus && localKind === "status") {
+      localKind = null;
+      localError = null;
+    }
+    backendError = next.error;
+    bar.setRunning(next.running);
+    updateError();
+    renderHistory(next.reports);
+    syncRun();
+    if (next.running) {
+      if (!polling) {
+        polling = true;
+        stopPoll = startRetroPolling(next, onPolled, onPollFailure);
+      }
+    } else if (polling) {
+      polling = false;
+      const stop = stopPoll;
+      stopPoll = () => {};
+      stop();
+    }
+  }
+
+  async function refreshStatus(reportFailure: boolean): Promise<RetroStatus | null> {
+    const answer = await fetchRetroStatus();
+    if (stopped) {
+      return null;
+    }
+    if (!answer.ok) {
+      if (reportFailure) {
+        setLocalError("status", sheetFailure(answer.code, answer.message));
+      }
+      return null;
+    }
+    applyStatus(answer.value);
+    return answer.value;
+  }
+
+  async function startRetro(): Promise<void> {
+    if (runButton.disabled || retroRunDisabled(shownStatus?.running ?? false, posting)) {
+      return;
+    }
+    posting = true;
+    syncRun();
+    clearNotice();
+    clearLocalError();
+    try {
+      // The guard refuses a mutating request without a JSON content type; the route takes no fields, so `{}`.
+      const response = await fetch(retrospectPath(), {
+        method: "POST",
+        headers: { accept: "application/json", ...JSON_HEADERS },
+        body: "{}",
+      });
+      const text = await response.text();
+      if (stopped) {
+        return;
+      }
+      if (!response.ok) {
+        const envelope = envelopeOf(text);
+        const code = envelope?.code ?? "internal";
+        const message =
+          envelope?.message ?? (text.trim() !== "" ? text.trim() : response.statusText);
+        setLocalError("post", sheetFailure(code, message));
+        await refreshStatus(false);
+        return;
+      }
+      let body: unknown = null;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
+      const record =
+        typeof body === "object" && body !== null
+          ? (body as { started?: unknown; reason?: unknown })
+          : null;
+      if (record?.started === true) {
+        bar.setRunning(true);
+        if (shownStatus !== null) {
+          shownStatus = { ...shownStatus, running: true };
+        }
+        syncRun();
+        const refreshed = await refreshStatus(true);
+        if (stopped) {
+          return;
+        }
+        if (refreshed === null) {
+          const fallback: RetroStatus = {
+            running: true,
+            error: null,
+            reports: shownStatus?.reports ?? [],
+          };
+          applyStatus(fallback, false);
+        }
+        return;
+      }
+      if (record?.started === false) {
+        const reason = typeof record.reason === "string" ? record.reason : null;
+        showNotice(
+          retroOutcome(reason) ??
+            `the retrospective did not start${reason === null ? "" : `: ${reason}`}`,
+        );
+        await refreshStatus(true);
+        return;
+      }
+      await refreshStatus(true);
+    } catch (failure) {
+      if (stopped) {
+        return;
+      }
+      setLocalError("post", sheetFailure("unreachable", String(failure)));
+      await refreshStatus(false);
+    } finally {
+      if (!stopped) {
+        posting = false;
+        syncRun();
+      }
+    }
+  }
+
+  runButton.addEventListener("click", () => {
+    void startRetro();
+  });
+
+  if (statusAnswer.ok) {
+    applyStatus(statusAnswer.value);
+  } else {
+    setLocalError("status", sheetFailure(statusAnswer.code, statusAnswer.message));
+  }
+  syncRun();
+
+  return () => {
+    stopped = true;
+    const stop = stopPoll;
+    stopPoll = () => {};
+    stop();
+    bar.dispose();
+  };
+}
+
+// `/retrospective/<stamp>`: the report rendered by the local escaping markdown renderer, with a copy-ticket button
+// per `### R...` finding. A failed read still draws the bar and the back link with the error; a status read failure
+// or poll error never replaces the report.
+function reportScreen(
+  health: Health,
+  stamp: string,
+  statusAnswer: Answer<RetroStatus>,
+  reportAnswer: Answer<string>,
+): () => void {
+  const status = statusAnswer.ok ? statusAnswer.value : null;
+  const report = status?.reports.find((entry) => entry.stamp === stamp) ?? null;
+  const bar = appBar(health, status?.running ?? false);
+
+  const screen = make("div", "screen");
+  const body = make("div", "body");
+  const back = document.createElement("a");
+  back.className = "back-link";
+  back.href = RETRO_PATH;
+  back.textContent = RETRO_BACK_LABEL;
+  onPress(back, RETRO_PATH);
+  body.append(back);
+  screen.append(
+    bar.element,
+    make("p", "eyebrow", report !== null ? retroReportTitle(report) : RETRO_TITLE),
+    body,
+  );
+
+  if (app !== null) {
+    app.replaceChildren(screen);
+  }
+
+  let stopped = false;
+  let stopPoll: () => void = () => {};
+  const timers = new Set<number>();
+
+  function onPolled(next: RetroStatus): void {
+    if (stopped) {
+      return;
+    }
+    bar.setRunning(next.running);
+    if (!next.running) {
+      const stop = stopPoll;
+      stopPoll = () => {};
+      stop();
+    }
+  }
+
+  if (status !== null && status.running) {
+    stopPoll = startRetroPolling(status, onPolled, () => {});
+  }
+
+  if (!reportAnswer.ok) {
+    body.append(make("p", "error", sheetFailure(reportAnswer.code, reportAnswer.message)));
+  } else {
+    const article = make("article", "markdown");
+    article.innerHTML = renderMarkdown(reportAnswer.value);
+    body.append(article);
+
+    const headings = Array.from(article.querySelectorAll<HTMLHeadingElement>("h3"));
+    const sourceHeadings = levelThreeHeadings(reportAnswer.value);
+    const copyError = make("p", "error retro-copy-error", RETRO_COPY_FAILED);
+    copyError.hidden = true;
+    for (let sourceHeadingIndex = 0; sourceHeadingIndex < sourceHeadings.length; sourceHeadingIndex += 1) {
+      const finding = sourceHeadings[sourceHeadingIndex]!.finding;
+      if (finding === null) {
+        continue;
+      }
+      const heading = headings[sourceHeadingIndex];
+      if (heading === undefined) {
+        continue;
+      }
+      const head = make("div", "finding-head");
+      const button = make("button", "copy-ticket", RETRO_COPY_TICKET_LABEL);
+      button.type = "button";
+      button.setAttribute("aria-label", retroCopyLabel(finding.heading));
+      let reset: number | null = null;
+      button.addEventListener("click", () => {
+        void (async () => {
+          const copied = await copyToClipboard(findingCopyText(finding));
+          if (stopped) {
+            return;
+          }
+          if (!copied) {
+            copyError.hidden = false;
+            head.after(copyError);
+            return;
+          }
+          copyError.hidden = true;
+          button.textContent = RETRO_COPIED_LABEL;
+          if (reset !== null) {
+            window.clearTimeout(reset);
+            timers.delete(reset);
+            reset = null;
+          }
+          reset = window.setTimeout(() => {
+            if (reset !== null) {
+              timers.delete(reset);
+            }
+            reset = null;
+            if (!stopped) {
+              button.textContent = RETRO_COPY_TICKET_LABEL;
+            }
+          }, 1500);
+          timers.add(reset);
+        })();
+      });
+      const parent = heading.parentNode;
+      if (parent !== null) {
+        parent.insertBefore(head, heading);
+      }
+      head.append(heading, button);
+    }
+  }
+
+  return () => {
+    stopped = true;
+    const stop = stopPoll;
+    stopPoll = () => {};
+    stop();
+    for (const timer of timers) {
+      window.clearTimeout(timer);
+    }
+    timers.clear();
+    bar.dispose();
+  };
+}
+
 // ---- the shell ---------------------------------------------------------------------------------
 
 // `GET /api/projects`: the names this machine's projects root holds, sorted. A wrapper rather than a bare array, so a
@@ -2507,11 +3205,16 @@ function renderFailure(code: string, message: string): void {
 async function getJson<T>(path: string): Promise<Answer<T>> {
   try {
     const response = await fetch(path, { headers: { accept: "application/json" } });
+    const text = await response.text();
     if (!response.ok) {
-      const envelope = (await response.json()) as ErrorEnvelope;
-      return { ok: false, code: envelope.code, message: envelope.message };
+      const envelope = envelopeOf(text);
+      return {
+        ok: false,
+        code: envelope?.code ?? "internal",
+        message: envelope?.message ?? (text.trim() !== "" ? text.trim() : response.statusText),
+      };
     }
-    return { ok: true, value: (await response.json()) as T };
+    return { ok: true, value: JSON.parse(text) as T };
   } catch (error) {
     return { ok: false, code: "unreachable", message: String(error) };
   }
@@ -2521,7 +3224,11 @@ async function getJson<T>(path: string): Promise<Answer<T>> {
 //
 // `own` is the list answer `draw` already asked for, beside the health one: the screen's own read is the load's, so
 // the second round trip a load used to spend waiting for health is gone (ADR-0181).
-async function home(health: Health, own: Answer<SessionList>): Promise<void> {
+async function home(
+  health: Health,
+  own: Answer<SessionList>,
+  retro: Answer<RetroStatus>,
+): Promise<void> {
   if (!own.ok) {
     renderFailure(own.code, own.message);
     return;
@@ -2548,12 +3255,14 @@ async function home(health: Health, own: Answer<SessionList>): Promise<void> {
     projects,
     (name) => named.push(name),
     () => left,
+    retro.ok ? retro.value : null,
   );
   if (app !== null) {
     app.replaceChildren(screen.element);
   }
   live = () => {
     left = true;
+    screen.dispose();
   };
   if (own.value.sessions.length === 0) {
     screen.list.append(make("li", "empty", NO_SESSIONS_YET));
@@ -2617,10 +3326,39 @@ async function draw(address: string, mine: number): Promise<void> {
     live = sessionScreen(machine.value, session.value);
     return;
   }
+  if (screen.name === "retrospective") {
+    const [machine, retro] = await Promise.all([health, fetchRetroStatus()]);
+    if (!ownsPage(mine)) {
+      return;
+    }
+    if (!machine.ok) {
+      renderFailure(machine.code, machine.message);
+      return;
+    }
+    live = retrospectiveScreen(machine.value, retro);
+    return;
+  }
+  if (screen.name === "report") {
+    const [machine, retro, report] = await Promise.all([
+      health,
+      fetchRetroStatus(),
+      fetchMarkdown(screen.stamp),
+    ]);
+    if (!ownsPage(mine)) {
+      return;
+    }
+    if (!machine.ok) {
+      renderFailure(machine.code, machine.message);
+      return;
+    }
+    live = reportScreen(machine.value, screen.stamp, retro, report);
+    return;
+  }
   // Everything else — including retired addresses — is the sessions screen.
-  const [machine, own] = await Promise.all([
+  const [machine, own, retro] = await Promise.all([
     health,
     getJson<SessionList>(apiPath("sessions")),
+    fetchRetroStatus(),
   ]);
   if (!ownsPage(mine)) {
     return;
@@ -2629,7 +3367,7 @@ async function draw(address: string, mine: number): Promise<void> {
     renderFailure(machine.code, machine.message);
     return;
   }
-  await home(machine.value, own);
+  await home(machine.value, own, retro);
 }
 
 // One press that changes the screen, drawn by the page rather than loaded: the drawn screen lets go, the address's

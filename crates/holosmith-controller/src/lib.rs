@@ -27,6 +27,7 @@ pub mod preflight;
 pub mod progress;
 pub mod projectfile;
 pub mod projects;
+pub mod retrospect;
 pub mod selftest;
 pub mod serve;
 pub mod session_host;

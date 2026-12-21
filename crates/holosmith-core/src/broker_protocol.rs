@@ -102,6 +102,10 @@ pub enum Operation {
     },
     /// Measure this machine's container network isolation.
     SelfTest,
+    /// Run one Retrospective container to completion and clean up its network/container.
+    RunRetrospect,
+    /// Remove any leftover Retrospective container/network and detach key-proxy from its network.
+    CleanupRetrospect,
 }
 
 /// A session-owned network a request may name.
@@ -265,6 +269,12 @@ pub enum Outcome {
     Built {
         sentence: String,
         images: Vec<String>,
+    },
+    Retrospect {
+        exit_code: i32,
+        /// Bounded tail of the container's output/stderr for a runtime error sentence.
+        #[serde(default)]
+        diagnostics: String,
     },
     Refused {
         code: String,
@@ -675,6 +685,8 @@ mod tests {
                 subject: ExistsSubject::Image,
                 name: "holosmith-base:0.1.0".to_string(),
             },
+            Operation::RunRetrospect,
+            Operation::CleanupRetrospect,
         ];
         for operation in operations {
             let request = Request { id: 9, operation };
@@ -739,6 +751,10 @@ mod tests {
                 sentence: "built hs-a:abc".to_string(),
                 images: vec!["hs-a:abc".to_string()],
             },
+            Outcome::Retrospect {
+                exit_code: 0,
+                diagnostics: "done".to_string(),
+            },
             Outcome::Refused {
                 code: "unknown_runtime".to_string(),
                 sentence: "no runtime named x".to_string(),
@@ -780,6 +796,47 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&reply).expect("serialises"),
             r#"{"id":2,"outcome":{"outcome":"storage_size","kib":12345}}"#
+        );
+    }
+
+    #[test]
+    fn retrospect_operations_and_outcome_use_their_fixed_wire_tags() {
+        let run = Request {
+            id: 1,
+            operation: Operation::RunRetrospect,
+        };
+        assert_eq!(
+            serde_json::to_string(&run).expect("serialises"),
+            r#"{"id":1,"operation":{"kind":"run_retrospect"}}"#
+        );
+        let cleanup = Request {
+            id: 2,
+            operation: Operation::CleanupRetrospect,
+        };
+        assert_eq!(
+            serde_json::to_string(&cleanup).expect("serialises"),
+            r#"{"id":2,"operation":{"kind":"cleanup_retrospect"}}"#
+        );
+        let reply = Reply {
+            id: 3,
+            outcome: Outcome::Retrospect {
+                exit_code: 4,
+                diagnostics: "last line".to_string(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&reply).expect("serialises"),
+            r#"{"id":3,"outcome":{"outcome":"retrospect","exit_code":4,"diagnostics":"last line"}}"#
+        );
+        let defaulted: Reply =
+            serde_json::from_str(r#"{"id":4,"outcome":{"outcome":"retrospect","exit_code":0}}"#)
+                .expect("diagnostics defaults");
+        assert_eq!(
+            defaulted.outcome,
+            Outcome::Retrospect {
+                exit_code: 0,
+                diagnostics: String::new(),
+            }
         );
     }
 }

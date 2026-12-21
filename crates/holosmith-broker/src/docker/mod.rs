@@ -55,6 +55,13 @@ pub struct ContainerState {
     pub running: bool,
 }
 
+/// One completed bounded one-shot container run: its exit code and a bounded combined output tail.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OneshotRun {
+    pub code: i32,
+    pub output: String,
+}
+
 /// What one image build is handed as its context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildSource {
@@ -134,6 +141,14 @@ pub trait Docker: Send + Sync {
     /// Run one trusted ephemeral helper container to completion under a bound, answering its trimmed stdout.
     fn run_ephemeral(&self, arguments: &[String], timeout: Duration)
     -> Result<String, DockerError>;
+    /// Run one container to completion under a bound, answering its exit code and bounded combined output tail.
+    ///
+    /// `Ok(None)` means the bound expired and the child was killed; a non-zero exit is still `Ok(Some(_))`.
+    fn run_oneshot(
+        &self,
+        arguments: &[String],
+        timeout: Duration,
+    ) -> Result<Option<OneshotRun>, DockerError>;
     /// The host runtimes the daemon offers (`docker info`'s `.Runtimes` keys).
     fn runtimes(&self) -> Result<Vec<String>, DockerError>;
     /// Whether a device path is present on this host, where the daemon can see it.

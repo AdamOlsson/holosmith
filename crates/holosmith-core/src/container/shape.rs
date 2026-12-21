@@ -113,13 +113,21 @@ impl SessionShape {
     /// A dropped capability set is what makes remount and unmount impossible, and `no-new-privileges` is what
     /// keeps a setuid binary in the worktree from getting one back.
     pub fn hardening(&self) -> Vec<String> {
+        self.hardening_at(WORKDIR)
+    }
+
+    /// The same hardening flags with an explicit container working directory.
+    ///
+    /// A Retrospective's one writable mount is `/out` and it has no worktree, so it shares the capability and
+    /// privilege hardening while naming its own working directory.
+    pub fn hardening_at(&self, workdir: &str) -> Vec<String> {
         [
             "--cap-drop",
             "ALL",
             "--security-opt",
             "no-new-privileges",
             "--workdir",
-            WORKDIR,
+            workdir,
         ]
         .map(str::to_string)
         .to_vec()

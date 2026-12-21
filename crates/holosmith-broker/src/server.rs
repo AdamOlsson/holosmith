@@ -13,6 +13,8 @@ use holosmith_core::broker_protocol::{
     SessionRequest, StreamMessage,
 };
 
+use holosmith_core::retrospect as shared;
+
 use crate::containers::{companion, session};
 use crate::docker::{ContainerState, Docker, DockerError};
 use crate::images::{self, BuildError};
@@ -218,7 +220,134 @@ impl Broker {
                     diagnostics: run.diagnostics,
                 })
             }
+            Operation::RunRetrospect => self.run_retrospect(),
+            Operation::CleanupRetrospect => self.cleanup_retrospect(),
         }
+    }
+
+    /// Ensure the Retrospective's base image is present, building the embedded base when it is the configured one.
+    fn ensure_retrospect_image(&self) -> Result<(), Refusal> {
+        let image = &self.settings.config.base_image;
+        if self.docker.image_exists(image).map_err(docker_refusal)? {
+            return Ok(());
+        }
+        if *image == images::base_image() {
+            let artifact = self.artifact()?;
+            let images = images::PortImages(self.docker.as_ref());
+            let container_settings =
+                crate::containers::ContainerSettings::of(&self.settings.config);
+            let mut silent = crate::progress::Silent;
+            images::imagebuild::ensure_base(
+                &images,
+                &container_settings,
+                images::imagebuild::Currency::Missing,
+                &mut silent,
+                &artifact,
+            )
+            .map_err(build_refusal)?;
+        }
+        if !self.docker.image_exists(image).map_err(docker_refusal)? {
+            return Err(Refusal::new(
+                "image_missing",
+                format!(
+                    "the image {image} is not on this machine and could not be built, so the Retrospective has no base image to run"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run the Retrospective cleanup on a best-effort path, making a failure visible on the broker's stderr
+    /// instead of discarding it.
+    fn cleanup_retrospect_best_effort(&self, when: &str) {
+        if let Err(error) = self.cleanup_retrospect_resources() {
+            eprintln!(
+                "holosmith-broker: the Retrospective cleanup {when} failed: {}",
+                error.sentence
+            );
+        }
+    }
+
+    /// Remove the Retrospective's container, detach `key-proxy` and remove its fixed network.
+    ///
+    /// Absent resources are ordinary answers (`false`), not failures. A Docker error is aggregated so a failure
+    /// to remove one resource does not skip the other two.
+    fn cleanup_retrospect_resources(&self) -> Result<(), Refusal> {
+        let mut failures = Vec::new();
+        if let Err(error) = self.docker.remove_container(shared::CONTAINER_NAME) {
+            failures.push(format!("container ({})", error.operation));
+        }
+        if let Err(error) = self
+            .docker
+            .leave_network(shared::NETWORK_NAME, crate::proxies::KEY_PROXY_NAME)
+        {
+            failures.push(format!("key-proxy detach ({})", error.operation));
+        }
+        if let Err(error) = self.docker.remove_network(shared::NETWORK_NAME) {
+            failures.push(format!("network ({})", error.operation));
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                "docker_failed",
+                format!(
+                    "the Docker daemon could not clean up every Retrospective resource: {}",
+                    failures.join("; ")
+                ),
+            ))
+        }
+    }
+
+    fn run_retrospect(&self) -> Result<Outcome, Refusal> {
+        let container = crate::containers::RetrospectContainer::build(&self.settings)?;
+        let key_state = self
+            .docker
+            .container_state(crate::proxies::KEY_PROXY_NAME)
+            .map_err(docker_refusal)?;
+        policy::retrospect::check_key_proxy(key_state.exists, key_state.running)?;
+        self.ensure_retrospect_image()?;
+        // A stale container or network from a killed run would hold the fixed names; best effort before launch.
+        self.cleanup_retrospect_best_effort("before launch");
+        self.docker
+            .create_network(shared::NETWORK_NAME, true)
+            .map_err(docker_refusal)?;
+        if let Err(error) = self.docker.join_network(
+            shared::NETWORK_NAME,
+            crate::proxies::KEY_PROXY_NAME,
+            crate::proxies::KEY_PROXY_ALIAS,
+        ) {
+            self.cleanup_retrospect_best_effort("after a failed key-proxy attach");
+            return Err(docker_refusal(error));
+        }
+        let run = self.docker.run_oneshot(
+            &container.run_args(),
+            Duration::from_secs(shared::RUN_TIMEOUT_SECS),
+        );
+        // Always tear down on every outcome; a cleanup failure must not mask a completed run's result because
+        // boot cleanup retries leaked fixed names.
+        self.cleanup_retrospect_best_effort("after the run");
+        match run {
+            Ok(Some(result)) => Ok(Outcome::Retrospect {
+                exit_code: result.code,
+                diagnostics: result.output,
+            }),
+            Ok(None) => Err(Refusal::new(
+                "retrospect_timeout",
+                format!(
+                    "the Retrospective container did not finish within {}s and was stopped",
+                    shared::RUN_TIMEOUT_SECS
+                ),
+            )),
+            Err(error) => Err(docker_refusal(error)),
+        }
+    }
+
+    fn cleanup_retrospect(&self) -> Result<Outcome, Refusal> {
+        policy::networks::validate_name(shared::CONTAINER_NAME)?;
+        policy::networks::validate_name(shared::NETWORK_NAME)?;
+        self.cleanup_retrospect_resources()?;
+        Ok(Outcome::Ok)
     }
 
     fn ping(&self) -> Result<Outcome, Refusal> {

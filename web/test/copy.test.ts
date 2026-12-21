@@ -36,6 +36,28 @@ import {
   RESUME_ATTEMPTS,
   RESUME_BACKOFF_MS,
   RESUME_LABEL,
+  RETRO_BACK_LABEL,
+  RETRO_COPIED_LABEL,
+  RETRO_COPY_FAILED,
+  RETRO_COPY_TICKET_LABEL,
+  RETRO_HISTORY_EMPTY,
+  RETRO_MENU_LABEL,
+  RETRO_NOTHING_NEW,
+  RETRO_PATH,
+  RETRO_RUN_LABEL,
+  RETRO_RUNNING_TEXT,
+  RETRO_TITLE,
+  MENU_LABEL,
+  retroCopyLabel,
+  retroHistoryTime,
+  retroOutcome,
+  retroReportTitle,
+  retroRunDisabled,
+  retroRunningText,
+  retroStampFromPath,
+  retrospectPath,
+  retrospectReportHref,
+  retrospectReportPath,
   RUNNING_MERGE_REASON,
   STARTING_NOTICE,
   STREAM_LOST,
@@ -1015,4 +1037,84 @@ test("a session's action is spelled once", () => {
 
 test("a stream lost to the machine says it stopped answering", () => {
   assert.match(STREAM_LOST, /stopped answering/);
+});
+
+// ---- the Retrospective screen's copy, paths and time rule (ADR-0211) ---------------------------
+
+test("the retrospective paths and history addresses are the API's and the screen's", () => {
+  assert.equal(retrospectPath(), "/api/retrospect");
+  assert.equal(retrospectReportPath("20240607T081509Z"), "/api/retrospect/reports/20240607T081509Z");
+  assert.equal(retrospectReportHref("20240607T081509Z"), "/retrospective/20240607T081509Z");
+  // The report path encodes its stamp once, as every path's dynamic segment does.
+  assert.equal(retrospectReportPath("a/b"), "/api/retrospect/reports/a%2Fb");
+  assert.equal(retrospectReportHref("a/b"), "/retrospective/a%2Fb");
+  assert.equal(RETRO_PATH, "/retrospective");
+});
+
+test("a report address carries only a fixed UTC stamp, and every other shape is not a report", () => {
+  assert.equal(retroStampFromPath("/retrospective/20240607T081509Z"), "20240607T081509Z");
+  for (const path of [
+    "/retrospective",
+    "/retrospective/",
+    "/retrospective/not-a-stamp",
+    "/retrospective/20240607T081509",
+    "/retrospective/20240607T081509Z/extra",
+    "/retrospective/20240607T081509Zx",
+    "/sessions/20240607T081509Z",
+  ]) {
+    assert.equal(retroStampFromPath(path), null, path);
+  }
+});
+
+test("the running text is shown only while a run is active, and it is inert copy", () => {
+  assert.equal(RETRO_RUNNING_TEXT, "retrospective running...");
+  assert.equal(retroRunningText(true), RETRO_RUNNING_TEXT);
+  assert.equal(retroRunningText(false), null);
+  // The remaining retrospective words are the screen's fixed labels.
+  assert.equal(MENU_LABEL, "Menu");
+  assert.equal(RETRO_MENU_LABEL, "Retrospective");
+  assert.equal(RETRO_TITLE, "Retrospective");
+  assert.equal(RETRO_RUN_LABEL, "Run retrospective");
+  assert.equal(RETRO_NOTHING_NEW, "nothing new to analyze");
+  assert.equal(RETRO_HISTORY_EMPTY, "No retrospectives yet.");
+  assert.equal(RETRO_BACK_LABEL, "Back");
+  assert.equal(RETRO_COPY_TICKET_LABEL, "Copy ticket");
+  assert.equal(RETRO_COPIED_LABEL, "Copied");
+  assert.equal(RETRO_COPY_FAILED, "the ticket could not be copied to the clipboard");
+});
+
+test("Run is disabled while a run is active or a POST is in flight", () => {
+  assert.equal(retroRunDisabled(false, false), false);
+  assert.equal(retroRunDisabled(true, false), true);
+  assert.equal(retroRunDisabled(false, true), true);
+  assert.equal(retroRunDisabled(true, true), true);
+});
+
+test("only the nothing_new answer has a sentence of its own", () => {
+  assert.equal(retroOutcome("nothing_new"), RETRO_NOTHING_NEW);
+  assert.equal(retroOutcome(null), null);
+  assert.equal(retroOutcome("something_else"), null);
+  assert.equal(retroOutcome(""), null);
+});
+
+test("a report's title trims, and falls back to its stamp when empty", () => {
+  assert.equal(retroReportTitle({ stamp: "20240607T081509Z", title: "  A title  " }), "A title");
+  assert.equal(retroReportTitle({ stamp: "20240607T081509Z", title: "" }), "20240607T081509Z");
+  assert.equal(retroReportTitle({ stamp: "20240607T081509Z", title: "   " }), "20240607T081509Z");
+});
+
+test("a report's stamp is shown in the browser's local date and time, and invalid input is unchanged", () => {
+  // Built from local getters, so the rule is measured without pinning a timezone.
+  const at = new Date(Date.UTC(2024, 5, 7, 8, 15, 9));
+  const pad = (value: number, width = 2): string => String(value).padStart(width, "0");
+  const expected = `${pad(at.getFullYear(), 4)}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  assert.equal(retroHistoryTime("20240607T081509Z"), expected);
+  for (const invalid of ["not-a-stamp", "20240607T081509", "20241301T000000Z", ""]) {
+    assert.equal(retroHistoryTime(invalid), invalid, invalid);
+  }
+});
+
+test("a copy button's accessible name carries the finding heading", () => {
+  assert.equal(retroCopyLabel("R1 — duplicated prompt"), "Copy ticket for R1 — duplicated prompt");
+  assert.notEqual(retroCopyLabel("R1"), retroCopyLabel("R2"));
 });

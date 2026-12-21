@@ -158,10 +158,20 @@ test("the shell's seed is the app bar rather than a placeholder", () => {
   ]) {
     assert.ok(shell.includes(needle), `the seed does not carry ${needle}`);
   }
-  // The gear and its update destination are retired: the seed carries no gear, settings affordance or spacer.
-  assert.ok(!shell.includes('class="gear"'), "the seed still carries a gear");
+  // The restored app bar menu (ADR-0211): the gear, its spacer and the Retrospective item at `/retrospective`.
+  for (const needle of [
+    'class="gear"',
+    'aria-haspopup="menu"',
+    'aria-label="Menu"',
+    'aria-controls="app-menu"',
+    '<span class="app-bar-spacer"></span>',
+    'class="menu"',
+    'href="/retrospective"',
+    ">Retrospective</a>",
+  ]) {
+    assert.ok(shell.includes(needle), `the seed does not carry ${needle}`);
+  }
   assert.ok(!shell.includes('aria-label="Settings"'), "the seed still carries a settings control");
-  assert.ok(!shell.includes('<span class="app-bar-spacer">'), "the seed still carries the gear's spacer");
   // The banner the seed used to be: a bare heading over the word `Loading…`, which is what read as broken markup.
   assert.ok(!shell.includes("Loading…"), "the seed still paints Loading…");
   assert.ok(!shell.includes("<h1>Holosmith</h1>"), "the seed is still a bare heading");

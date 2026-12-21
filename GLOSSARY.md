@@ -953,6 +953,27 @@ _Avoid_: Forbidden branch, reserved ref
 Whether a session's diff changes CI configuration or a hook directory, which warrants a warning before publish. One constant (`changes::CI_PATHS`) and one predicate (`changes::touches_ci`, which the Changes sheet's publish warning reads — the **Publish** route itself reads none of it, because a route that carried a flag it never computed would be claiming a diff it did not look at): directory prefixes (`.github/`, `.gitlab/`, `.circleci/`, `.buildkite/`, `.woodpecker/`, `.husky/`, `.githooks/`) and file names matched on the last path segment (`.gitlab-ci.yml`, `.travis.yml`, `Jenkinsfile`, …). An **added** file counts like a modified one; `.git/hooks` is not in the set because a diff can never contain it.
 _Avoid_: CI flag, risk flag
 
+### Retrospective
+
+**Retrospective**:
+The operator-triggered analysis of the Holosmith project's archived session files that proposes Holosmith-owned
+changes to reduce token usage and wall-clock time, and one execution of that analysis.
+_Avoid_: Retrospect, audit, scan
+
+**Archived session file**:
+One pi session JSONL kept under a Session record's `transcript/`, and the unit a Retrospective analyzes.
+_Avoid_: Transcript (retired), log (that is the Session log), recording
+
+**Retrospective report**:
+The local markdown file `<data>/retrospect/<UTC stamp>.md` a Retrospective writes, holding findings with evidence and
+ticket-ready blocks, Coverage and Session metrics; ten are kept and the oldest is moved to the archive directory.
+_Avoid_: Analysis, summary, digest
+
+**Retrospective screen**:
+The app screen at `/retrospective` that holds the Run trigger and the history of the last ten Retrospective reports;
+one report is drawn at `/retrospective/<UTC stamp>`.
+_Avoid_: Retrospect page, reports page, update screen
+
 ### Network and credentials
 
 **Egress network**:

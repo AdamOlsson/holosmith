@@ -32,13 +32,15 @@
     <!-- The seed: the app bar `main.ts`'s `appBar` draws, and nothing else. It is what a browser paints between this
          document and the first screen `main.ts` draws, and a reload is no longer the only way to arrive here — a cold
          load, a home-screen launch and a shared link all start with this body (ADR-0181). So it is the bar rather than
-         a placeholder: the mark and the wordmark, on the same surface, in the column `#app` sets.
+         a placeholder: the mark, the wordmark and the gear whose `Retrospective` menu item opens `/retrospective`, on
+         the same surface, in the column `#app` sets.
 
-         The version is missing on purpose: it is a fact about `/api/health` and a static file cannot hold one. The
-         bar's literals are `main.ts`'s, copied by hand because this file is outside the bundle and cannot import
-         them: the wordmark `Holosmith` and the mark's `/logo.png`. The gear and its update destination are retired, so
-         the seed carries no gear or spacer. The app's own bar replaces this one at the first draw, so a drift between
-         the two paints for a moment and no longer. -->
+         The version and the running text are missing on purpose: they are facts about `/api/health` and the run
+         status, and a static file cannot hold either. The bar's literals are `main.ts`'s, copied by hand because this
+         file is outside the bundle and cannot import them: the wordmark `Holosmith`, the gear's accessible name
+         `Menu`, the menu item `Retrospective` and its `/retrospective` address, the mark's `/logo.png`, and the gear's
+         glyph, which is `GEAR`'s one path written out. The app's own bar replaces this one at the first draw, so a drift
+         between the two paints for a moment and no longer. -->
     <main id="app">
       <div class="screen">
         <header class="app-bar">
@@ -47,6 +49,34 @@
               >Holosmith</span
             ></a
           >
+          <span class="app-bar-spacer"></span>
+          <div class="gear-wrap">
+            <button
+              class="gear"
+              type="button"
+              aria-label="Menu"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="app-menu"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+              </svg>
+            </button>
+            <div class="menu" id="app-menu" role="menu" hidden>
+              <a class="menu-item" href="/retrospective" role="menuitem">Retrospective</a>
+            </div>
+          </div>
         </header>
       </div>
     </main>

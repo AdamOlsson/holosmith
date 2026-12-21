@@ -11,6 +11,7 @@ pub mod health;
 mod merge;
 mod projects;
 mod publish;
+pub mod retrospect;
 mod sessions;
 mod streams;
 // `pub(crate)`: the route table is the only caller, and the module's constants are the pane's own vocabulary.

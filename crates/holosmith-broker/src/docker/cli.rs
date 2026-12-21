@@ -14,7 +14,7 @@
 //! socket or a TCP endpoint is written, the preflight reads the same value, and an inherited
 //! `DOCKER_HOST` would be a second opinion about a machine the config already described.
 
-use super::{ContainerState, Docker as DockerPort, DockerError as PortError};
+use super::{ContainerState, Docker as DockerPort, DockerError as PortError, OneshotRun};
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -621,6 +621,87 @@ impl Docker {
             text,
         }))
     }
+
+    /// Run one container to completion under a bound, capturing combined stdout/stderr in a temporary file.
+    ///
+    /// Same capture shape as [`Self::run_captured`]: a file rather than pipes so a chatty container cannot
+    /// deadlock a reader, stdin `/dev/null`, polled with a deadline that kills the child. Unlike a build, a
+    /// non-zero exit is an ordinary answer (`Some(OneshotRun)` with its code); `Ok(None)` is the bound expiring.
+    pub fn oneshot_captured(
+        &self,
+        arguments: &[String],
+        timeout: std::time::Duration,
+    ) -> Result<Option<OneshotRun>, DockerError> {
+        let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let path = capture_path();
+        let capture = std::fs::File::create(&path).map_err(|error| {
+            DockerError::new(
+                &borrowed,
+                format!(
+                    "the container's output could not be captured in {} ({error})",
+                    path.display()
+                ),
+            )
+        })?;
+        let stderr = capture.try_clone().map_err(|error| {
+            DockerError::new(
+                &borrowed,
+                format!("the container's output file could not be shared ({error})"),
+            )
+        })?;
+        let mut child = self
+            .command()
+            .args(&borrowed)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(capture))
+            .stderr(std::process::Stdio::from(stderr))
+            .spawn()
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&path);
+                DockerError::new(
+                    &borrowed,
+                    format!("the docker command could not be run ({error})"),
+                )
+            })?;
+        let deadline = std::time::Instant::now() + timeout;
+        let finished = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&path);
+                    return Err(DockerError::new(
+                        &borrowed,
+                        format!("the docker command could not be waited on ({error})"),
+                    ));
+                }
+            }
+        };
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        let Some(status) = finished else {
+            return Ok(None);
+        };
+        Ok(Some(OneshotRun {
+            code: status.code().unwrap_or(-1),
+            output: oneshot_tail(&bytes),
+        }))
+    }
+}
+
+/// The last bounded slice of a one-shot container's combined output, lossily decoded.
+const ONESHOT_TAIL_BYTES: usize = 8 * 1024;
+
+fn oneshot_tail(bytes: &[u8]) -> String {
+    let start = bytes.len().saturating_sub(ONESHOT_TAIL_BYTES);
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
 /// The `docker build` argument vector for one semantic request.
@@ -897,7 +978,12 @@ impl DockerPort for Docker {
     }
 
     fn remove_container(&self, name: &str) -> Result<bool, PortError> {
-        Ok(Docker::remove_container(self, name))
+        if !self.succeeds(&["container", "inspect", name]) {
+            return Ok(false);
+        }
+        self.run(&["rm", "--force", name])
+            .map(|_| true)
+            .map_err(|error| port_error("remove container", error))
     }
 
     fn stop_container(&self, name: &str) -> Result<bool, PortError> {
@@ -936,7 +1022,12 @@ impl DockerPort for Docker {
     }
 
     fn remove_network(&self, name: &str) -> Result<bool, PortError> {
-        Ok(Docker::remove_network(self, name))
+        if !self.succeeds(&["network", "inspect", name]) {
+            return Ok(false);
+        }
+        self.run(&["network", "rm", name])
+            .map(|_| true)
+            .map_err(|error| port_error("remove network", error))
     }
 
     fn network_exists(&self, name: &str) -> Result<bool, PortError> {
@@ -949,7 +1040,34 @@ impl DockerPort for Docker {
     }
 
     fn leave_network(&self, network: &str, container: &str) -> Result<bool, PortError> {
-        Ok(Docker::leave_network(self, network, container))
+        if !self.succeeds(&["network", "inspect", network]) {
+            return Ok(false);
+        }
+        let text = self
+            .run(&[
+                "network",
+                "inspect",
+                "--format",
+                "{{json .Containers}}",
+                network,
+            ])
+            .map_err(|error| port_error("leave network", error))?;
+        let endpoints: Option<std::collections::BTreeMap<String, serde_json::Value>> =
+            serde_json::from_str(text.trim()).map_err(|error| {
+                PortError::new(
+                    "leave network",
+                    format!("the network's endpoints were not JSON ({error})"),
+                )
+            })?;
+        let attached = endpoints.unwrap_or_default().values().any(|endpoint| {
+            endpoint.get("Name").and_then(serde_json::Value::as_str) == Some(container)
+        });
+        if !attached {
+            return Ok(false);
+        }
+        self.run(&["network", "disconnect", "--force", network, container])
+            .map(|_| true)
+            .map_err(|error| port_error("leave network", error))
     }
 
     fn list_networks(&self, prefix: &str) -> Result<Vec<String>, PortError> {
@@ -1077,6 +1195,15 @@ impl DockerPort for Docker {
             ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    fn run_oneshot(
+        &self,
+        arguments: &[String],
+        timeout: std::time::Duration,
+    ) -> Result<Option<OneshotRun>, PortError> {
+        self.oneshot_captured(arguments, timeout)
+            .map_err(|error| port_error("run container", error))
     }
 
     fn runtimes(&self) -> Result<Vec<String>, PortError> {
@@ -1345,5 +1472,110 @@ mod tests {
             "a forced build imported a cache: {arguments:?}"
         );
         assert_eq!(arguments.last().map(String::as_str), Some("-"));
+    }
+
+    struct StubDocker {
+        root: PathBuf,
+        docker: Docker,
+    }
+
+    impl Drop for StubDocker {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn stub_docker(label: &str, script: &str) -> StubDocker {
+        let root = std::env::temp_dir().join(format!(
+            "holosmith-broker-docker-stub-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("stub directory");
+        let program = root.join("docker");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("stub script");
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut permissions = std::fs::metadata(&program)
+            .expect("stub metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&program, permissions).expect("stub permissions");
+        StubDocker {
+            root,
+            docker: Docker {
+                host: None,
+                program,
+            },
+        }
+    }
+
+    #[test]
+    fn cleanup_port_calls_report_failed_removal_instead_of_absent_resources() {
+        let stub = stub_docker(
+            "cleanup",
+            r#"case "$1 $2" in
+  "container inspect")
+    case "$3" in
+      present|stuck) exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  "rm --force")
+    case "$3" in
+      present) exit 0 ;;
+      stuck) echo "Error response from daemon: cannot remove" >&2; exit 1 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  "network inspect")
+    if [ "$3" = "--format" ]; then
+      case "$5" in
+        attached) printf '%s\n' '{"id":{"Name":"key-proxy"}}' ;;
+        unattached) printf '%s\n' '{}' ;;
+        *) exit 1 ;;
+      esac
+      exit 0
+    fi
+    case "$3" in
+      n-present|n-stuck|attached|unattached) exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  "network rm")
+    case "$3" in
+      n-present) exit 0 ;;
+      n-stuck) echo "Error response from daemon: active endpoints" >&2; exit 1 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  "network disconnect")
+    echo "Error response from daemon: disconnect failed" >&2
+    exit 1
+    ;;
+  *) exit 1 ;;
+esac"#,
+        );
+        let docker = &stub.docker;
+        assert!(!DockerPort::remove_container(docker, "absent").expect("absent container"));
+        assert!(DockerPort::remove_container(docker, "present").expect("removed container"));
+        let error = DockerPort::remove_container(docker, "stuck").expect_err("failed removal");
+        assert_eq!(error.operation, "remove container");
+
+        assert!(!DockerPort::remove_network(docker, "n-absent").expect("absent network"));
+        assert!(DockerPort::remove_network(docker, "n-present").expect("removed network"));
+        let error = DockerPort::remove_network(docker, "n-stuck").expect_err("failed removal");
+        assert_eq!(error.operation, "remove network");
+
+        assert!(
+            !DockerPort::leave_network(docker, "unattached", "key-proxy")
+                .expect("unattached key-proxy")
+        );
+        let error = DockerPort::leave_network(docker, "attached", "key-proxy")
+            .expect_err("failed disconnect");
+        assert_eq!(error.operation, "leave network");
     }
 }

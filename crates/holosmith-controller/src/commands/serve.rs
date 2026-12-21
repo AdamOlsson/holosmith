@@ -302,6 +302,16 @@ pub fn run(args: ServeArgs) -> ExitCode {
         // the insert's transaction, and the thread that does it is not the async runtime's (ADR-0140). The handle is
         // cloned into the backend, which is where the producer is, and into the state, which is where a replay reads it.
         let recording = recording::spawn(Arc::clone(&database), RecordingOptions::default());
+        let backends = Backends::for_run(
+            backend,
+            crate::container::ContainerSettings::of(&loaded.config),
+            recording.clone(),
+        );
+        let retrospect = crate::retrospect::Retrospective::new(
+            loaded.config.data_root.clone(),
+            loaded.config.projects_root.clone(),
+            backends.broker_client(),
+        );
         let state = AppState {
             config: loaded.config.clone(),
             runtime,
@@ -312,11 +322,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
             // The panes attached to terminals: the same registry, because a pane is one connection to one session,
             // and its own count and grid (ADR-0138, ADR-0139).
             panes: StreamRegistry::new(),
-            backend: Backends::for_run(
-                backend,
-                crate::container::ContainerSettings::of(&loaded.config),
-                recording,
-            ),
+            backend: backends,
             // One flag per process, shared by every clone of this state: the socket's task sets it and the
             // handlers read it. Never persisted — a restart is exactly what it exists to precede.
             drain: crate::drain::Control::new(),
@@ -326,6 +332,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
             // the floor measures the data root on the request path, with the same `df` this boot's
             // preflight used: the machine's own program, resolved through `PATH`, which a test swaps for a shim.
             tools,
+            retrospect,
         };
         // The **startup reconcile** (V9): what a `kill -9` left behind, put right **before any
         // policy or request can read a row**. It is awaited rather than spawned, and both reasons are
@@ -349,6 +356,9 @@ pub fn run(args: ServeArgs) -> ExitCode {
             "the startup reconcile is running"
         );
         state.reconciler().run().await;
+        // Leftover Retrospective staging and container resources from a killed process are cleared before
+        // serving; boot cleanup warns and never fails the boot.
+        state.retrospect.cleanup_at_boot().await;
         // Built before the state is handed to the router, because the sweeper is a task rather than a
         // route: `None` means `idle_stop_min = 0` turned it off. Both facts are `debug` lines and not
         // banner lines: the startup contract is the seven startup lines, and a policy's own state is

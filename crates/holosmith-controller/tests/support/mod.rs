@@ -17,6 +17,7 @@ use holosmith_controller::drain::Control;
 use holosmith_controller::git::merge::Merges;
 use holosmith_controller::http::{App, AppState, Guards, RequestCounter, Routes};
 use holosmith_controller::preflight;
+use holosmith_controller::retrospect::Retrospective;
 use holosmith_controller::runtime::{Backend, Runtime};
 use holosmith_controller::serve::{self, ServeOptions};
 use holosmith_controller::state::db::{self, Database, OpenOptions};
@@ -118,6 +119,11 @@ pub fn state() -> AppState {
         drain: Control::new(),
         merges: Merges::new(),
         tools: preflight::Tools::default(),
+        retrospect: Retrospective::new(
+            config.data_root.clone(),
+            config.projects_root.clone(),
+            None,
+        ),
     }
 }
 
@@ -173,6 +179,8 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
     let recording = recording_handle(Arc::clone(&database));
     let stub = slow_stub();
     stub.recording(recording.clone());
+    let retrospect =
+        Retrospective::new(config.data_root.clone(), config.projects_root.clone(), None);
     AppState {
         config,
         runtime: Runtime::started(Backend::Stub),
@@ -185,7 +193,14 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
         drain: Control::new(),
         merges: Merges::new(),
         tools: preflight::Tools::default(),
+        retrospect,
     }
+}
+
+/// The same state with the Retrospective handle replaced (an HTTP test injecting a scripted broker).
+pub fn with_retrospect(mut state: AppState, retrospect: Retrospective) -> AppState {
+    state.retrospect = retrospect;
+    state
 }
 
 /// The writer handle for a state's database. The tests that use it emit no events, so the
@@ -960,4 +975,198 @@ pub fn worktrees(dir: &Path) -> Vec<String> {
         .into_iter()
         .map(|path| path.display().to_string())
         .collect()
+}
+
+// ---- scripted Retrospective broker -------------------------------------------------
+
+/// The staging observation a scripted broker takes when it receives `RunRetrospect`.
+#[derive(Debug, Clone, Default)]
+pub struct StagingView {
+    pub staging_exists: bool,
+    pub prompt: Option<String>,
+    pub models: Option<String>,
+    pub settings: Option<String>,
+    pub report_copies: Vec<String>,
+}
+
+/// What the scripted broker does for one `RunRetrospect`.
+#[derive(Debug, Clone)]
+pub struct ScriptPlan {
+    pub exit_code: i32,
+    pub diagnostics: String,
+    pub report: Option<String>,
+    pub coverage: Option<String>,
+}
+
+impl Default for ScriptPlan {
+    fn default() -> Self {
+        Self {
+            exit_code: 0,
+            diagnostics: String::new(),
+            report: Some("# Retrospective\n".to_string()),
+            coverage: None,
+        }
+    }
+}
+
+/// A `BrokerPort` test adapter that records every request and scripts the Retrospective run's staging files.
+#[derive(Debug)]
+pub struct ScriptBroker {
+    data_root: PathBuf,
+    plan: Mutex<ScriptPlan>,
+    operations: Mutex<Vec<holosmith_core::broker_protocol::Operation>>,
+    view: Mutex<Option<StagingView>>,
+    gate: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
+    run_calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptBroker {
+    pub fn new(data_root: impl Into<PathBuf>) -> Self {
+        Self {
+            data_root: data_root.into(),
+            plan: Mutex::new(ScriptPlan::default()),
+            operations: Mutex::new(Vec::new()),
+            view: Mutex::new(None),
+            gate: Mutex::new(None),
+            run_calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    pub fn set_plan(&self, plan: ScriptPlan) {
+        *self.plan.lock().expect("plan lock") = plan;
+    }
+
+    pub fn view(&self) -> Option<StagingView> {
+        self.view.lock().expect("view lock").clone()
+    }
+
+    pub fn operations(&self) -> Vec<holosmith_core::broker_protocol::Operation> {
+        self.operations.lock().expect("ops lock").clone()
+    }
+
+    pub fn run_calls(&self) -> usize {
+        self.run_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Hold the next Retrospective run until the returned notification is triggered once.
+    pub fn pause_run(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        *self.gate.lock().expect("gate lock") = Some(std::sync::Arc::clone(&notify));
+        notify
+    }
+
+    fn capture(&self) -> StagingView {
+        let data_root = &self.data_root;
+        let staging = holosmith_core::retrospect::staging(data_root);
+        let out = holosmith_core::retrospect::out_dir(data_root);
+        let reports = holosmith_core::retrospect::reports_snapshot(data_root);
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
+        let mut report_copies: Vec<String> = std::fs::read_dir(&reports)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        report_copies.sort();
+        StagingView {
+            staging_exists: staging.exists(),
+            prompt: read(&out.join(holosmith_core::retrospect::PROMPT_FILE)),
+            models: read(&holosmith_core::retrospect::pi_home(data_root).join("models.json")),
+            settings: read(&holosmith_core::retrospect::pi_home(data_root).join("settings.json")),
+            report_copies,
+        }
+    }
+}
+
+impl holosmith_controller::broker_client::BrokerPort for ScriptBroker {
+    fn request<'a>(
+        &'a self,
+        operation: holosmith_core::broker_protocol::Operation,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        holosmith_core::broker_protocol::Outcome,
+                        holosmith_controller::broker_client::BrokerError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            self.operations
+                .lock()
+                .expect("ops lock")
+                .push(operation.clone());
+            match operation {
+                holosmith_core::broker_protocol::Operation::RunRetrospect => {
+                    self.run_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    *self.view.lock().expect("view lock") = Some(self.capture());
+                    let gate = self.gate.lock().expect("gate lock").clone();
+                    if let Some(gate) = gate {
+                        gate.notified().await;
+                        *self.gate.lock().expect("gate lock") = None;
+                    }
+                    let plan = self.plan.lock().expect("plan lock").clone();
+                    let out = holosmith_core::retrospect::out_dir(&self.data_root);
+                    if plan.exit_code == 0 {
+                        let _ = std::fs::create_dir_all(&out);
+                        if let Some(report) = plan.report {
+                            let _ = std::fs::write(
+                                out.join(holosmith_core::retrospect::REPORT_FILE),
+                                report,
+                            );
+                        }
+                        if let Some(coverage) = plan.coverage {
+                            let _ = std::fs::write(
+                                out.join(holosmith_core::retrospect::COVERAGE_FILE),
+                                coverage,
+                            );
+                        }
+                    }
+                    Ok(holosmith_core::broker_protocol::Outcome::Retrospect {
+                        exit_code: plan.exit_code,
+                        diagnostics: plan.diagnostics,
+                    })
+                }
+                holosmith_core::broker_protocol::Operation::CleanupRetrospect => {
+                    Ok(holosmith_core::broker_protocol::Outcome::Ok)
+                }
+                other => Err(holosmith_controller::broker_client::BrokerError::new(
+                    "unsupported",
+                    format!("the scripted broker does not answer {other:?}"),
+                )),
+            }
+        })
+    }
+
+    fn attach<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        holosmith_controller::broker_client::StreamConnection,
+                        holosmith_controller::broker_client::BrokerError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            Err(holosmith_controller::broker_client::BrokerError::new(
+                "unsupported",
+                format!("the scripted broker has no terminal for {session_id}"),
+            ))
+        })
+    }
+}
+
+/// A state for Retrospective API tests: the given roots' database and the supplied handle.
+pub fn retrospective_state(dir: &TempDir, config: Config, retrospect: Retrospective) -> AppState {
+    with_retrospect(state_in(dir, config), retrospect)
 }

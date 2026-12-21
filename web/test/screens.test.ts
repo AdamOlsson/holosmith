@@ -5,8 +5,9 @@
 // somewhere sane and that back/forward feels right are a phone's measurements, which no gate may have (ADR-0018's
 // rule); these are the rules the swap is made of.
 //
-// The app has two screens: `/` is the sessions list and `/sessions/<id>` is one session's terminal. Retired addresses
-// from the single-machine change fall back to the sessions screen.
+// The app has four screens: `/` is the sessions list, `/sessions/<id>` is one session's terminal, `/retrospective` is
+// the retrospective list and `/retrospective/<stamp>` is one report (ADR-0211). Retired addresses and invalid report
+// stamps fall back to the sessions screen.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -54,4 +55,29 @@ test("a press onto the screen already drawn rewrites the address instead of read
   assert.equal(navigationOf("/update", "/"), "replace");
   // A retired machine-qualified session address is the sessions screen, so pressing home rewrites it and reads nothing.
   assert.equal(navigationOf("/hosts/local/sessions/abc123", "/"), "replace");
+});
+
+test("the retrospective list and a report are their own screens", () => {
+  assert.deepEqual(screenFor("/retrospective"), { name: "retrospective" });
+  assert.deepEqual(screenFor("/retrospective/"), { name: "retrospective" });
+  assert.deepEqual(screenFor("/retrospective/20240607T081509Z"), {
+    name: "report",
+    stamp: "20240607T081509Z",
+  });
+  // Invalid stamps and extra segments are not a report, and fall back to the sessions screen.
+  assert.deepEqual(screenFor("/retrospective/not-a-stamp"), { name: "sessions" });
+  assert.deepEqual(screenFor("/retrospective/20240607T081509Z/extra"), { name: "sessions" });
+});
+
+test("a press between the retrospective screens pushes, and a trailing slash canonicalises", () => {
+  assert.equal(navigationOf("/", "/retrospective"), "push");
+  assert.equal(navigationOf("/retrospective", "/"), "push");
+  assert.equal(navigationOf("/retrospective", "/retrospective/20240607T081509Z"), "push");
+  assert.equal(navigationOf("/retrospective/20240607T081509Z", "/retrospective"), "push");
+  assert.equal(
+    navigationOf("/retrospective/20240607T081509Z", "/retrospective/20240701T000000Z"),
+    "push",
+  );
+  assert.equal(navigationOf("/retrospective", "/retrospective"), "noop");
+  assert.equal(navigationOf("/retrospective/", "/retrospective"), "replace");
 });
