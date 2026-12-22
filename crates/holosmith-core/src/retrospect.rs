@@ -54,8 +54,8 @@ pub const REPORTS_ARCHIVE: &str = "archive";
 pub const REPORTS_KEEP: usize = 10;
 /// A `partial` file is retried until it has been attempted this many times in total.
 pub const PARTIAL_ATTEMPT_CAP: u32 = 2;
-/// The shared bound on one Retrospective container run, in seconds.
-pub const RUN_TIMEOUT_SECS: u64 = 3600;
+/// The shared bound on one Retrospective container run, in seconds: twelve hours.
+pub const RUN_TIMEOUT_SECS: u64 = 12 * 60 * 60;
 
 /// `<data>/retrospect`: the Retrospective's own directory.
 pub fn root(data_root: &Path) -> PathBuf {
@@ -142,6 +142,7 @@ mod tests {
         assert_eq!(THINKING, "high");
         assert_eq!(REPORTS_KEEP, 10);
         assert_eq!(PARTIAL_ATTEMPT_CAP, 2);
+        assert_eq!(RUN_TIMEOUT_SECS, 12 * 60 * 60);
     }
 
     #[test]
