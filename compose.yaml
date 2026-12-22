@@ -69,6 +69,9 @@ services:
     network_mode: none
     user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
     command: ["--config", "/var/lib/holosmith/config.toml", "--helper", "/usr/local/bin/holosmith", "--product-binary", "/usr/local/bin/holosmith"]
+    environment:
+      HOLOSMITH_DEPLOYMENT_ROOT: ${PWD}
+      HOME: ${HOME}
     volumes:
       - /var/lib/holosmith:/var/lib/holosmith
       - type: bind
@@ -78,6 +81,12 @@ services:
         bind:
           create_host_path: false
       - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${PWD}
+        target: /deployment
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD", "/usr/local/bin/holosmith-broker", "--config", "/var/lib/holosmith/config.toml", "--healthcheck"]
       interval: 10s
@@ -230,3 +239,13 @@ services:
     volumes:
       - ${PWD}:${PWD}
       - /var/run/docker.sock:/var/run/docker.sock
+
+  updater:
+    image: holosmith-updater:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: updater
+      args: *build-args
+    profiles: ["updater"]
+    container_name: updater

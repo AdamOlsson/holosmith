@@ -23,6 +23,7 @@ use holosmith_controller::serve::{self, ServeOptions};
 use holosmith_controller::state::db::{self, Database, OpenOptions};
 use holosmith_controller::state::events::{self, EventWriter, StreamRegistry, WriterOptions};
 use holosmith_controller::state::recording::{self, Recording, RecordingOptions};
+use holosmith_controller::update::Update;
 use holosmith_controller::version::VersionInfo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -124,6 +125,7 @@ pub fn state() -> AppState {
             config.projects_root.clone(),
             None,
         ),
+        update: Update::new(config.data_root.clone(), None),
     }
 }
 
@@ -181,6 +183,7 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
     stub.recording(recording.clone());
     let retrospect =
         Retrospective::new(config.data_root.clone(), config.projects_root.clone(), None);
+    let update = Update::new(config.data_root.clone(), None);
     AppState {
         config,
         runtime: Runtime::started(Backend::Stub),
@@ -194,12 +197,19 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
         merges: Merges::new(),
         tools: preflight::Tools::default(),
         retrospect,
+        update,
     }
 }
 
 /// The same state with the Retrospective handle replaced (an HTTP test injecting a scripted broker).
 pub fn with_retrospect(mut state: AppState, retrospect: Retrospective) -> AppState {
     state.retrospect = retrospect;
+    state
+}
+
+/// The same state with the Update handle replaced (an HTTP test injecting a scripted or fake broker).
+pub fn with_update(mut state: AppState, update: Update) -> AppState {
+    state.update = update;
     state
 }
 
@@ -1169,4 +1179,9 @@ impl holosmith_controller::broker_client::BrokerPort for ScriptBroker {
 /// A state for Retrospective API tests: the given roots' database and the supplied handle.
 pub fn retrospective_state(dir: &TempDir, config: Config, retrospect: Retrospective) -> AppState {
     with_retrospect(state_in(dir, config), retrospect)
+}
+
+/// A state for Update API tests: the given roots' database and the supplied update handle.
+pub fn update_state(dir: &TempDir, config: Config, update: Update) -> AppState {
+    with_update(state_in(dir, config), update)
 }

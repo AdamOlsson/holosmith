@@ -57,9 +57,9 @@ that vendors content copies the recipe's two `sha256sum` clauses and writes a sc
 | `summary` | `case_gate_summary` | seconds | this run's last line in every shape, the selected-run sentence, counts, `SKIP` honesty, and the `image build`/`image run` site accounting |
 | `cleanup` | `case_gate_cleanup` | seconds | the cleanup script's contract: marker, stale record, lock fallback, and a registered worktree this host cannot see skipped rather than refused |
 | `selection` | `case_gate_selection` | seconds | the selection itself: `--list` against `case_*`, tiers against case bodies, the refusals, selected-run footer and `SKIP <phase>:` lines |
-| `build` | `scripts/build.sh` | minutes | `scripts/build-web.sh` (`npm ci` when needed, `npm test` and the Vite build), the five role binaries in `dist/<triple>/` with their `.sha256` files, and `scripts/check-static.sh` (statically linked, empty `readelf -d`, version/tag/commit, and the empty-root container run). `scripts/build.sh` is a test helper here, never a Compose image build |
+| `build` | `scripts/build.sh` | minutes | `scripts/build-web.sh` (`npm ci` when needed, `npm test` and the Vite build), the workspace binaries in `dist/<triple>/` with their `.sha256` files, and `scripts/check-static.sh` (statically linked, empty `readelf -d`, version/tag/commit, and the empty-root container run). `scripts/build.sh` is a test helper here, never a Compose image build |
 | `embed` | `scripts/check-embed.sh` | under a minute | app present, app absent (placeholder), app required and absent (red) |
-| `controller` | `phase_controller`: every `controller` case against `dist/<host-triple>/holosmith-controller` and `holosmith-broker` beside the `holosmith` CLI | several minutes | the shipped controller and broker serve: boot, API, events, container paths, proxies, Compose stack, schema refusal |
+| `controller` | `phase_controller`: every `controller` case against `dist/<host-triple>/holosmith-controller`, `holosmith-broker` and `holosmith-updater` beside the `holosmith` CLI | several minutes | the shipped controller and broker serve: boot, API, events, container paths, proxies, Compose stack, schema refusal, and the updater binary over a real archive |
 
 A full green run's last line on a host, or in a Sysbox session whose inner daemon answers `docker info`, is
 `verify: <n> assertions, ok`. A selected run prints a sentence above its last line naming what it did not run and ends
@@ -145,10 +145,10 @@ or row an earlier one left; a case that depends on an earlier one needs both nam
 
 ## The controller phase
 
-The phase starts a shared stub-backed `holosmith-controller` boot (with `holosmith-broker` and the `holosmith` CLI in
-`dist/<host-triple>/`) under `$WORK` on a random port with `backend = "stub"`, and runs the cases in order. A case
-whose subject needs a real daemon or its own data root boots its own controller, and its own broker only when its
-backend is daemon-backed. A stub-backed case that boots its own controller starts no broker, and a case with no server
+The phase starts a shared stub-backed `holosmith-controller` boot (with `holosmith-broker`, `holosmith-updater` and
+the `holosmith` CLI in `dist/<host-triple>/`) under `$WORK` on a random port with `backend = "stub"`, and runs the cases
+in order. A case whose subject needs a real daemon or its own data root boots its own controller, and its own broker only
+when its backend is daemon-backed. A stub-backed case that boots its own controller starts no broker, and a case with no server
 subject (such as `case_project_file`) boots neither. Every shared API request is a `/dev/tcp` fetch: no curl, no jq.
 Each case prints `ok <case>` only once it passed, so the log names the check behind every verdict.
 
@@ -164,7 +164,8 @@ Each case prints `ok <case>` only once it passed, so the log names the check beh
 | docker backend | `case_broker_daemon`, `case_docker_preflight`, `case_container_mounts`, `case_agent_launch`, `case_terminal_chunks`, `case_terminal_pane`, `case_docker_resume`, `case_reconcile`, `case_reconcile_orphans`, `case_network_selftest`, `case_companions`, `case_controller_no_docker`, `case_root_refusal` | the broker's own socket and session operations on a real daemon, the preflight, the hardened `.git` mounts on a real daemon, an agent launch whose container's main process is the terminal's helper (`pty --protocol 1 -- pi …`), the terminal's recorded chunks, a pane on a real pty — typed bytes and the command they run, a resize read back with `stty size`, a reconnect's replay, a resume from the seq a pane drew, two panes at two widths, and the pane a stopped session ends and a resume brings back (`case_terminal_pane`, ADR-0144) — a resume, reconcile and its orphan sweep, the isolation self-test, fixture companions, a controller with no Docker socket or CLI, and a root container refusal |
 | proxies | `case_key_proxy`, `case_key_proxy_request`, `case_mcp_proxy`, `case_mcp_proxy_request`, `case_egress_proxy`, `case_pinned_proxy`, `case_internet_toggle` | `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` by their bytes (with a stand-in `openssl`), the Internet-access toggle on two real networks, and the fixed names and aliases the broker attaches |
 | doctor and disk | `case_doctor_quick`, `case_runtime_device_catalogues`, `case_doctor_tool_key`, `case_doctor_full`, `case_project_file`, `case_disk_floor`, `case_disk_quota` | `--quick`, the runtime/device catalogue lines doctor prints through the artifact and the broker policy case for `--runtime`/`--device`/`--group-add` and refusals, the tool-key and `linear` findings, `--full`, doctor's reading of a project's `holosmith.toml` and its resolved project tags, the disk floor and the disk quota |
-| images and builds | `case_image_fetch`, `case_base_image_fetch`, `case_images`, `case_compose_stack`, `case_project_image`, `case_project_image_failure`, `case_base_image_lazy`, `case_session_build`, `case_image_run`, `case_build_cache` | the lazily built base image and this repository's own project image through the CLI, each pinned fetch classified as exit 4 rather than a broken recipe, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent, a build in a session's shape on a fixture project, `holosmith image run`, the host machine build cache's export, import gate and `--force` bypass on a real daemon, and `case_compose_stack`: a real Compose build of the root Dockerfile's five image targets (`controller`, `broker`, `proxy`, `cli`, `workspace`), a workspace toolchain smoke (`cargo`, `rustc`, `node`, `npm`, the musl cross compiler, `openssl`, `docker compose`, `python3`, `rg`), and a start from a generated override that asserts controller/broker healthchecks, fixed proxy mounts and security, and negative healthchecks |
+| updater | `case_update` | the updater binary over a real git archive with a stand-in `docker` CLI and health answer: ignores the dirty working tree and checked-out branch, no-ops when local `master` equals the recorded deployment, builds its own image first, requires a fresh healthy controller, records the deployed commit, and rebuilds the previous commit on a failed update |
+| images and builds | `case_image_fetch`, `case_base_image_fetch`, `case_images`, `case_compose_stack`, `case_project_image`, `case_project_image_failure`, `case_base_image_lazy`, `case_session_build`, `case_image_run`, `case_build_cache` | the lazily built base image and this repository's own project image through the CLI, each pinned fetch classified as exit 4 rather than a broken recipe, a project's own image built by the first session that needs it and not rebuilt by the next two, a recipe that does not build leaving its tail on the row and its whole log on disk, the base image rebuilt when a session finds it absent, a build in a session's shape on a fixture project, `holosmith image run`, the host machine build cache's export, import gate and `--force` bypass on a real daemon, and `case_compose_stack`: a real Compose build of the root Dockerfile's six image targets (`controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`), a workspace toolchain smoke (`cargo`, `rustc`, `node`, `npm`, the musl cross compiler, `openssl`, `docker compose`, `python3`, `rg`), and a start from a generated override that asserts controller/broker healthchecks, fixed proxy mounts and security, and negative healthchecks |
 
 ### A gate boot is another machine
 
@@ -178,7 +179,7 @@ cannot leave them for the next run.
 
 `case_compose_stack` never collides with a live stack: it writes a generated Compose override with a unique project
 name, a unique host root mapped to `/var/lib/holosmith`, a unique host port and a unique network name (and prefixed
-container names when any fixed-name service container exists), builds the five root Dockerfile targets through
+container names when any fixed-name service container exists), builds the six root Dockerfile targets through
 Compose, runs the workspace toolchain smoke, starts the stack, asserts controller and broker healthchecks and the four
 proxy containers' running state, mounts and security, and removes its own project, root and networks through its trap.
 The gate sweeps its own containers and networks at its start and in its `EXIT` trap, so a killed run's leftovers are
@@ -191,7 +192,7 @@ timing table is recorded here, and costs move with the image layer cache and the
 
 | Case | Why |
 | --- | --- |
-| `case_compose_stack` | builds the root Dockerfile's five image targets (`controller`, `broker`, `proxy`, `cli`, `workspace`) through Compose, runs the workspace toolchain smoke and starts the stack; the layer cache answers most of it after the first run, while the musl toolchain and web build dominate a cold one |
+| `case_compose_stack` | builds the root Dockerfile's six image targets (`controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`) through Compose, runs the workspace toolchain smoke and starts the stack; the layer cache answers most of it after the first run, while the musl toolchain and web build dominate a cold one |
 | `case_images` | builds the base and this repository's own project image through the CLI and asks them container questions; the base arm removes and rebuilds the base tag, and the project arm removes its content-addressed tag and takes the cache-allowed build path (`--force` only when a container holds a tag). With BuildKit's default attestation suppressed, a cached base rebuild keeps its image ID, so the project's unchanged layers stay `CACHED`; a first build or a changed recipe still does the apt/npm/musl/crate network work |
 | `case_build_cache` | three host-mode builds of one small fixture recipe over the base: an export, a cache-importing reuse and a `--force` rebuild; it removes stale `hs-cacheprobe` tags at start, removes its tag before reuse, and removes it at end |
 | `case_idle_stop` | `idle_stop_min` is whole minutes, so the sweeper is measured at its one-minute floor |
@@ -217,14 +218,15 @@ A `SKIP` with its reason is a fact about *this machine*, never a defect in the t
 | a Docker daemon | the container, isolation, image and build cases, the session's terminal with a pane on it, the broker daemon cases, and `case_compose_stack` (which also needs the Docker Compose plugin) |
 | `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the container cases that use a stand-in agent image and the terminal cases |
 | python3 | the cases that read a database or speak a socket by hand, `case_terminal_pane` and `case_compose_stack` |
+| `git` and `tar` | `case_update`, which builds and extracts a local git archive for the updater binary (its own guard prints `SKIP` when either is absent) |
 | a network for one pinned base | the image builds whose base, project image or musl toolchain fetches a pinned source: a host that cannot fetch ends the run with exit 4 and `UNREACHABLE <case>`, neither a red tree nor a quiet `SKIP` |
 | a path short enough for `AF_UNIX` | cases whose sockets are under a deep checkout; each prints `SKIP … the socket path is <n> bytes and AF_UNIX caps one at 107` rather than failing |
 
 ## Four traps, in the order they bite
 
 1. **`--no-build` measures whatever is already in `dist/`.** The controller cases are facts about that artifact and its
-   sibling controller and broker binaries, so an artifact built before the newest change can report an older schema or
-   fail against the current tree. A full run runs `test` before `build` and then the `controller` phase, so its cases
+   sibling controller, broker and updater binaries, so an artifact built before the newest change can report an older
+   schema or fail against the current tree. A full run runs `test` before `build` and then the `controller` phase, so its cases
    measure the artifact the `build` phase just wrote; after a change, a `--no-build` run is repaired by
    `scripts/build.sh` by hand. `--no-build` also skips `web` as well as `build` and `embed`.
 2. **A stale artifact is red.** `scripts/check-static.sh` compares the artifact's `git_tag` and `commit` with this

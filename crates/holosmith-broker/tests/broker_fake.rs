@@ -13,7 +13,7 @@ use holosmith_broker::policy::runtimes::RuntimeCatalog;
 use holosmith_broker::{Broker, Settings};
 use holosmith_core::broker_protocol::{
     CompanionRequest, ExistsSubject, InspectSubject, MountSource, MountSpec, NetworkKind,
-    Operation, Outcome, ProxyKind, Reply, Request, SessionRequest,
+    Operation, Outcome, ProxyKind, Reply, Request, SessionRequest, UPDATER_CONTAINER_NAME,
 };
 use holosmith_core::config::{Config, Egress, Linear, LinearMcp};
 
@@ -50,6 +50,12 @@ impl Machine {
         let helper = root.join("holosmith");
         std::fs::write(&helper, b"#!/bin/sh\nexit 0\n").expect("helper file");
         std::fs::write(root.join("config.toml"), "").expect("config file");
+        let deployment = root.join("deployment");
+        let home = root.join("home");
+        std::fs::create_dir_all(&deployment).expect("deployment checkout");
+        std::fs::write(deployment.join("compose.yaml"), "name: holosmith\n").expect("compose file");
+        std::fs::create_dir_all(deployment.join(".git")).expect(".git directory");
+        std::fs::create_dir_all(&home).expect("home");
         let config = Config {
             data_root: data,
             projects_root: projects,
@@ -62,8 +68,9 @@ impl Machine {
             },
             ..Config::default()
         };
-        let settings = Settings::new(config, helper);
+        let settings = Settings::new(config, helper).with_update_environment(deployment, home);
         let fake = FakeDocker::new();
+        fake.insert_image("holosmith-updater:local");
         let broker = Broker::new(settings.clone(), Arc::new(fake.clone()));
         Self {
             root,
@@ -2930,5 +2937,343 @@ fn inner_docker_storage_persists_across_stop_and_container_replacement() {
     assert!(
         marker.exists(),
         "replacing the session container removed the inner Docker storage"
+    );
+}
+
+#[test]
+fn launch_updater_composes_the_fixed_ephemeral_container_and_creates_the_update_directory() {
+    let machine = Machine::new("updater-launch");
+    let reply = machine.request(1, Operation::LaunchUpdater);
+    assert_eq!(
+        reply,
+        Reply {
+            id: 1,
+            outcome: Outcome::Started {
+                name: UPDATER_CONTAINER_NAME.to_string(),
+            },
+        }
+    );
+    let update_dir = machine.settings.config.data_root.join("update");
+    assert!(update_dir.is_dir(), "the update directory was not created");
+    let calls = machine.fake.calls();
+    let detached: Vec<Vec<String>> = calls
+        .iter()
+        .filter_map(|call| match call {
+            DockerCall::RunDetached { name, arguments } if name == UPDATER_CONTAINER_NAME => {
+                Some(arguments.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(detached.len(), 1, "{calls:?}");
+    let (uid, gid) =
+        holosmith_core::container::owner_of(&machine.settings.config.data_root).expect("owner");
+    let deployment = machine
+        .settings
+        .update
+        .as_ref()
+        .expect("update environment")
+        .deployment_root
+        .clone();
+    let home = machine
+        .settings
+        .update
+        .as_ref()
+        .expect("update environment")
+        .home
+        .clone();
+    assert_eq!(
+        detached[0],
+        vec![
+            "run".to_string(),
+            "--rm".to_string(),
+            "--detach".to_string(),
+            "--name".to_string(),
+            "holosmith-updater".to_string(),
+            "--network".to_string(),
+            "host".to_string(),
+            "--cap-drop".to_string(),
+            "ALL".to_string(),
+            "--security-opt".to_string(),
+            "no-new-privileges".to_string(),
+            "--user".to_string(),
+            format!("{uid}:{gid}"),
+            "-v".to_string(),
+            "/var/run/docker.sock:/var/run/docker.sock".to_string(),
+            "-v".to_string(),
+            format!("{}:/deploy:ro", deployment.display()),
+            "-v".to_string(),
+            format!("{}:/var/lib/holosmith/data/update", update_dir.display()),
+            "--env".to_string(),
+            format!("HOME={}", home.display()),
+            "--env".to_string(),
+            format!("PWD={}", deployment.display()),
+            "holosmith-updater:local".to_string(),
+            "--apply".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn launch_updater_refuses_while_the_container_exists() {
+    let machine = Machine::new("updater-running");
+    for running in [true, false] {
+        machine
+            .fake
+            .insert_container(UPDATER_CONTAINER_NAME, running);
+        machine.fake.clear_calls();
+        let (code, sentence) = machine.refused(Operation::LaunchUpdater);
+        assert_eq!(code, "update_running", "running={running}");
+        assert!(sentence.contains(UPDATER_CONTAINER_NAME), "{sentence}");
+        assert!(sentence.contains("already in progress"), "{sentence}");
+        assert!(
+            !machine
+                .fake
+                .calls()
+                .iter()
+                .any(|call| matches!(call, DockerCall::RunDetached { .. })),
+            "an existing updater container still launched another: {:?}",
+            machine.fake.calls()
+        );
+    }
+}
+
+#[test]
+fn launch_updater_refuses_when_unconfigured_or_the_image_is_missing() {
+    let mut unconfigured = Machine::new("updater-unconfigured");
+    unconfigured.reconfigure(|settings| settings.update = None);
+    let (code, sentence) = unconfigured.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "update_unconfigured");
+    assert!(sentence.contains("HOLOSMITH_DEPLOYMENT_ROOT"), "{sentence}");
+    assert!(
+        !unconfigured
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RunDetached { .. })),
+        "an unconfigured broker launched the updater: {:?}",
+        unconfigured.fake.calls()
+    );
+
+    let mut missing_image = Machine::new("updater-missing-image");
+    missing_image.fake = FakeDocker::new();
+    missing_image.broker = Broker::new(
+        missing_image.settings.clone(),
+        Arc::new(missing_image.fake.clone()),
+    );
+    let (code, sentence) = missing_image.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "update_image_missing");
+    assert!(
+        sentence.contains("docker compose --profile updater build updater"),
+        "{sentence}"
+    );
+    assert!(
+        !missing_image
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RunDetached { .. })),
+        "a missing image still launched the updater: {:?}",
+        missing_image.fake.calls()
+    );
+}
+
+#[test]
+fn launch_updater_does_not_widen_the_session_mount_whitelist() {
+    let machine = Machine::new("updater-whitelist");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.mounts = vec![MountSpec {
+        host: PathBuf::from("/var/run/docker.sock"),
+        at: PathBuf::from("/var/run/docker.sock"),
+        read_only: false,
+        source: MountSource::File,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "mount_not_allowed");
+
+    assert!(matches!(
+        machine.request(2, Operation::LaunchUpdater).outcome,
+        Outcome::Started { .. }
+    ));
+    let launched = machine
+        .fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, DockerCall::RunDetached { arguments, .. } if arguments.iter().any(|word| word.contains("docker.sock"))));
+    assert!(launched, "the fixed updater launch lost its socket mount");
+}
+
+#[test]
+fn launch_updater_refuses_docker_failed_when_container_inspect_fails() {
+    let machine = Machine::new("updater-container-inspect-fails");
+    machine
+        .fake
+        .fail_next("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
+    let (code, sentence) = machine.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(!sentence.contains("Cannot connect"), "{sentence}");
+    assert!(
+        !machine.settings.config.data_root.join("update").exists(),
+        "a failed container check created the updater directory"
+    );
+    assert!(
+        !machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RunDetached { .. })),
+        "a failed container check still ran the updater: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn launch_updater_refuses_docker_failed_when_image_inspect_fails() {
+    let machine = Machine::new("updater-image-inspect-fails");
+    machine.fake.fail_next_image_exists(
+        "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+    );
+    let (code, sentence) = machine.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(!sentence.contains("Cannot connect"), "{sentence}");
+    assert!(
+        !sentence.contains("not on this machine"),
+        "a daemon failure was reported as a missing image: {sentence}"
+    );
+    assert!(
+        !machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RunDetached { .. })),
+        "a failed image check still ran the updater: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn exists_container_refuses_docker_failed_when_container_inspect_fails() {
+    let machine = Machine::new("exists-container-inspect-fails");
+    machine
+        .fake
+        .fail_next("permission denied while trying to connect");
+    let reply = machine.request(
+        3,
+        Operation::Exists {
+            subject: ExistsSubject::Container,
+            name: UPDATER_CONTAINER_NAME.to_string(),
+        },
+    );
+    match reply.outcome {
+        Outcome::Refused { code, sentence, .. } => {
+            assert_eq!(code, "docker_failed");
+            assert!(!sentence.contains("permission denied"), "{sentence}");
+        }
+        other => panic!("expected a docker refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn concurrent_updater_launches_serialise_to_one_started_and_one_update_running() {
+    let machine = Machine::new("updater-concurrent");
+    machine
+        .fake
+        .set_run_detached_delay(std::time::Duration::from_millis(100));
+    let broker = Arc::new(Broker::new(
+        machine.settings.clone(),
+        Arc::new(machine.fake.clone()),
+    ));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let threads: Vec<_> = (0..2)
+        .map(|index| {
+            let broker = Arc::clone(&broker);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                broker.handle(Request {
+                    id: index + 1,
+                    operation: Operation::LaunchUpdater,
+                })
+            })
+        })
+        .collect();
+    let replies: Vec<Reply> = threads
+        .into_iter()
+        .map(|thread| thread.join().expect("launch thread"))
+        .collect();
+    let started = replies
+        .iter()
+        .filter(|reply| matches!(&reply.outcome, Outcome::Started { name } if name == UPDATER_CONTAINER_NAME))
+        .count();
+    let running = replies
+        .iter()
+        .filter(|reply| {
+            matches!(&reply.outcome, Outcome::Refused { code, .. } if code == "update_running")
+        })
+        .count();
+    assert_eq!((started, running), (1, 1), "{replies:?}");
+    let detached = machine
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, DockerCall::RunDetached { .. }))
+        .count();
+    assert_eq!(
+        detached,
+        1,
+        "two concurrent launches reached docker run: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn a_failed_updater_launch_does_not_remove_a_running_container() {
+    let machine = Machine::new("updater-failure-running");
+    machine
+        .fake
+        .fail_next_run_detached("the container name is already in use", Some(true));
+    let (code, sentence) = machine.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(
+        machine.fake.container_exists(UPDATER_CONTAINER_NAME),
+        "a failed launch removed a running container: {:?}",
+        machine.fake.calls()
+    );
+    assert!(machine.fake.container_running(UPDATER_CONTAINER_NAME));
+    assert!(
+        !machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RemoveContainer { .. })),
+        "a failed launch removed a running container: {:?}",
+        machine.fake.calls()
+    );
+    let (code, _) = machine.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "update_running");
+}
+
+#[test]
+fn a_failed_updater_launch_removes_the_stopped_container_it_left() {
+    let machine = Machine::new("updater-failure-stopped");
+    machine
+        .fake
+        .fail_next_run_detached("the container could not start", Some(false));
+    let (code, sentence) = machine.refused(Operation::LaunchUpdater);
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert!(
+        !machine.fake.container_exists(UPDATER_CONTAINER_NAME),
+        "a failed launch left its stopped container behind: {:?}",
+        machine.fake.calls()
+    );
+    assert!(
+        machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RemoveContainer { name } if name == UPDATER_CONTAINER_NAME)),
+        "the stopped container was not removed: {:?}",
+        machine.fake.calls()
     );
 }

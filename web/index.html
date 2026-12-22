@@ -38,7 +38,8 @@
          The version and the running text are missing on purpose: they are facts about `/api/health` and the run
          status, and a static file cannot hold either. The bar's literals are `main.ts`'s, copied by hand because this
          file is outside the bundle and cannot import them: the wordmark `Holosmith`, the gear's accessible name
-         `Menu`, the menu item `Retrospective` and its `/retrospective` address, the mark's `/logo.png`, and the gear's
+         `Menu`, the menu items `Retrospective` and `Update` (the first at its `/retrospective` address, the second a
+         button that opens the Update sheet, as `appBar` draws them), the mark's `/logo.png`, and the gear's
          glyph, which is `GEAR`'s one path written out. The app's own bar replaces this one at the first draw, so a drift
          between the two paints for a moment and no longer. -->
     <main id="app">
@@ -75,6 +76,7 @@
             </button>
             <div class="menu" id="app-menu" role="menu" hidden>
               <a class="menu-item" href="/retrospective" role="menuitem">Retrospective</a>
+              <button class="menu-item" type="button" id="app-menu-update" role="menuitem">Update</button>
             </div>
           </div>
         </header>

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use holosmith_core::broker_protocol::{
     MAX_FRAME_BYTES, Operation, Outcome, Reply, Request, SelfTestOutcome, StreamMessage,
+    UPDATER_CONTAINER_NAME,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -102,6 +103,8 @@ fn operation_timeout(operation: &Operation) -> Duration {
         Operation::RunRetrospect => {
             Duration::from_secs(holosmith_core::retrospect::RUN_TIMEOUT_SECS.saturating_add(60))
         }
+        // The broker's detached launch is bounded by its own 90 s start timeout.
+        Operation::LaunchUpdater => Duration::from_secs(120),
         _ => DEFAULT_TIMEOUT,
     }
 }
@@ -412,6 +415,7 @@ fn operation_label(operation: &Operation) -> &'static str {
         Operation::SelfTest => "self test",
         Operation::RunRetrospect => "run retrospect",
         Operation::CleanupRetrospect => "cleanup retrospect",
+        Operation::LaunchUpdater => "launch updater",
     }
 }
 
@@ -701,6 +705,9 @@ impl FakeBroker {
                 diagnostics: String::new(),
             },
             Operation::CleanupRetrospect => Outcome::Ok,
+            Operation::LaunchUpdater => Outcome::Started {
+                name: UPDATER_CONTAINER_NAME.to_string(),
+            },
         }
     }
 

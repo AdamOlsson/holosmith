@@ -6,6 +6,7 @@ members = [
     "crates/holosmith-proxy",
     "crates/holosmith-session",
     "crates/holosmith-cli",
+    "crates/holosmith-updater",
 ]
 resolver = "3"
 

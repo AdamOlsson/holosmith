@@ -465,8 +465,12 @@ impl Docker {
     ///
     /// Asked before a label read and before a session's or companion's image check: an absent image is "not built
     /// yet", and only a daemon that cannot answer at all is an error. `container_exists`'s shape, one object over.
-    pub fn image_exists(&self, image: &str) -> bool {
-        self.succeeds(&["image", "inspect", image])
+    pub fn image_exists(&self, image: &str) -> Result<bool, DockerError> {
+        match self.run(&["image", "inspect", image]) {
+            Ok(_) => Ok(true),
+            Err(error) if not_found(&error.sentence) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// One `docker image inspect --format` field, as Go's template syntax spells it.
@@ -766,6 +770,16 @@ fn first_line(stderr: &str, code: Option<i32>) -> String {
     }
 }
 
+/// Whether Docker's first line is its "no such object" answer rather than a failure to answer.
+///
+/// The CLI exits non-zero for both an absent object and a daemon it could not reach, so the one distinction is
+/// Docker's own `No such …` sentence; every other failure is a Docker error the caller must propagate.
+fn not_found(sentence: &str) -> bool {
+    sentence.contains("No such container")
+        || sentence.contains("No such image")
+        || sentence.contains("No such object")
+}
+
 /// A fresh path for one build's captured output, unique to this process and this run.
 ///
 /// In the temp directory rather than beside the artifact: a build's output is hundreds of lines nobody keeps,
@@ -991,17 +1005,20 @@ impl DockerPort for Docker {
     }
 
     fn container_state(&self, name: &str) -> Result<ContainerState, PortError> {
-        if !self.succeeds(&["container", "inspect", name]) {
-            return Ok(ContainerState::default());
-        }
-        let running = self
-            .run(&["inspect", "--format", "{{.State.Running}}", name])
-            .map_err(|error| port_error("inspect container", error))?
-            .trim()
-            == "true";
+        let text = match self.run(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            name,
+        ]) {
+            Ok(text) => text,
+            Err(error) if not_found(&error.sentence) => return Ok(ContainerState::default()),
+            Err(error) => return Err(port_error("inspect container", error)),
+        };
         Ok(ContainerState {
             exists: true,
-            running,
+            running: text.trim() == "true",
         })
     }
 
@@ -1096,14 +1113,14 @@ impl DockerPort for Docker {
     }
 
     fn image_exists(&self, image: &str) -> Result<bool, PortError> {
-        Ok(Docker::image_exists(self, image))
+        Docker::image_exists(self, image).map_err(|error| port_error("inspect image", error))
     }
 
     fn image_labels(
         &self,
         image: &str,
     ) -> Result<Option<std::collections::BTreeMap<String, String>>, PortError> {
-        if !Docker::image_exists(self, image) {
+        if !Docker::image_exists(self, image).map_err(|error| port_error("inspect image", error))? {
             return Ok(None);
         }
         let text = self
@@ -1474,9 +1491,14 @@ mod tests {
         assert_eq!(arguments.last().map(String::as_str), Some("-"));
     }
 
+    /// Serialises the tests that write and exec a stub script: a fork in one can inherit the other's write
+    /// descriptor for the moment before exec and make the second exec fail with ETXTBSY.
+    static STUB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     struct StubDocker {
         root: PathBuf,
         docker: Docker,
+        _serial: std::sync::MutexGuard<'static, ()>,
     }
 
     impl Drop for StubDocker {
@@ -1486,6 +1508,9 @@ mod tests {
     }
 
     fn stub_docker(label: &str, script: &str) -> StubDocker {
+        let serial = STUB_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!(
             "holosmith-broker-docker-stub-{label}-{}-{}",
             std::process::id(),
@@ -1510,6 +1535,7 @@ mod tests {
                 host: None,
                 program,
             },
+            _serial: serial,
         }
     }
 
@@ -1577,5 +1603,60 @@ esac"#,
         let error = DockerPort::leave_network(docker, "attached", "key-proxy")
             .expect_err("failed disconnect");
         assert_eq!(error.operation, "leave network");
+    }
+
+    #[test]
+    fn container_and_image_existence_distinguish_absent_from_a_daemon_failure() {
+        let stub = stub_docker(
+            "absent-vs-failed",
+            r#"case "$1 $2" in
+  "container inspect")
+    case "$5" in
+      present) printf '%s\n' true; exit 0 ;;
+      stopped) printf '%s\n' false; exit 0 ;;
+      absent) echo "Error response from daemon: No such container: absent" >&2; exit 1 ;;
+      *) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;
+    esac
+    ;;
+  "image inspect")
+    case "$3" in
+      present:tag) exit 0 ;;
+      absent:tag) echo "Error response from daemon: No such image: absent:tag" >&2; exit 1 ;;
+      *) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac"#,
+        );
+        let docker = &stub.docker;
+        assert_eq!(
+            DockerPort::container_state(docker, "present").expect("present container"),
+            ContainerState {
+                exists: true,
+                running: true,
+            }
+        );
+        assert_eq!(
+            DockerPort::container_state(docker, "stopped").expect("stopped container"),
+            ContainerState {
+                exists: true,
+                running: false,
+            }
+        );
+        assert_eq!(
+            DockerPort::container_state(docker, "absent").expect("absent container"),
+            ContainerState::default()
+        );
+        let error = DockerPort::container_state(docker, "unreachable")
+            .expect_err("daemon failure is not absence");
+        assert_eq!(error.operation, "inspect container");
+        assert!(error.sentence.contains("Cannot connect"), "{error}");
+
+        assert!(DockerPort::image_exists(docker, "present:tag").expect("present image"));
+        assert!(!DockerPort::image_exists(docker, "absent:tag").expect("absent image"));
+        let error = DockerPort::image_exists(docker, "unreachable:tag")
+            .expect_err("daemon failure is not a missing image");
+        assert_eq!(error.operation, "inspect image");
+        assert!(error.sentence.contains("Cannot connect"), "{error}");
     }
 }

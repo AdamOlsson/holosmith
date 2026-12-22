@@ -560,7 +560,7 @@ fn nothing_that_builds_the_artifact_names_the_second_triple() {
 
 #[test]
 fn a_release_build_writes_all_role_binaries_their_digests_and_the_commit() {
-    // The release build is one path for all five role binaries: the copy loop, the digest beside each and the
+    // The release build is one path for all six role binaries: the copy loop, the digest beside each and the
     // commit the binary reports are the build script's own, measured here with a cargo that only writes files.
     let tree = Tree::new("build-script-roles");
     let shims = Shims::new(&tree);
@@ -583,7 +583,7 @@ target=""
 for arg in "$@"; do case "$arg" in x86_64-unknown-linux-musl) target="$arg" ;; esac; done
 if [ -n "${CARGO_LOG:-}" ]; then printf '%s\n' "${HOLOSMITH_GIT_COMMIT:-}" >"$CARGO_LOG"; fi
 mkdir -p "target/$target/release"
-for name in holosmith holosmith-controller holosmith-proxy holosmith-session holosmith-broker; do
+for name in holosmith holosmith-controller holosmith-proxy holosmith-session holosmith-broker holosmith-updater; do
   printf '#!/bin/sh\nexit 0\n' >"target/$target/release/$name"
   chmod 0755 "target/$target/release/$name"
 done"#;
@@ -612,6 +612,7 @@ done"#;
         "holosmith-proxy",
         "holosmith-session",
         "holosmith-broker",
+        "holosmith-updater",
     ];
     for role in roles {
         let binary = dist.join(role);

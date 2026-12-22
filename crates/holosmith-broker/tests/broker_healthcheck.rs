@@ -169,6 +169,12 @@ fn starting_the_broker_stages_the_helper_under_the_data_root() {
     let config = config_in(&dir);
     let source = dir.path().join("holosmith-source");
     std::fs::write(&source, b"staged helper bytes").expect("helper source");
+    let deployment = dir.path().join("deployment");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&deployment).expect("deployment checkout");
+    std::fs::write(deployment.join("compose.yaml"), "name: test\n").expect("compose file");
+    std::fs::create_dir_all(deployment.join(".git")).expect(".git directory");
+    std::fs::create_dir_all(&home).expect("home");
     let data = dir.path().join("data");
     let socket = data.join("run/broker.sock");
     let expected = holosmith_core::container::session_helper_path(&data);
@@ -183,6 +189,8 @@ fn starting_the_broker_stages_the_helper_under_the_data_root() {
             "--product-binary",
             source.to_str().expect("UTF-8 temp path"),
         ])
+        .env("HOLOSMITH_DEPLOYMENT_ROOT", &deployment)
+        .env("HOME", &home)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -209,6 +217,23 @@ fn starting_the_broker_stages_the_helper_under_the_data_root() {
         std::fs::read(&expected).expect("staged helper is readable"),
         b"staged helper bytes"
     );
+}
+
+#[test]
+fn starting_the_broker_without_the_deployment_environment_refuses() {
+    let dir = TempDir::new("missing-update-env");
+    let config = config_in(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_holosmith-broker"))
+        .args(["--config", config.to_str().expect("UTF-8 temp path")])
+        .env_remove("HOLOSMITH_DEPLOYMENT_ROOT")
+        .env_remove("HOME")
+        .output()
+        .expect("the broker binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("HOLOSMITH_DEPLOYMENT_ROOT"), "{stderr}");
+    assert!(stderr.contains("HOME"), "{stderr}");
+    assert!(stderr.contains("restart the broker"), "{stderr}");
 }
 
 #[test]

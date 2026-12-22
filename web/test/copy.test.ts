@@ -64,6 +64,16 @@ import {
   STOPPED_NOTICE,
   STRATEGIES as STRATEGY_WORDS,
   THINKING_OPTIONS,
+  UPDATE_BUTTON_LABEL,
+  UPDATE_FAILED_TEXT,
+  UPDATE_IDLE_TEXT,
+  UPDATE_LOG_LINES,
+  UPDATE_MENU_LABEL,
+  UPDATE_POLL_MS,
+  UPDATE_ROLLED_BACK_TEXT,
+  UPDATE_RUNNING_TEXT,
+  UPDATE_SUCCEEDED_TEXT,
+  UPDATE_TITLE,
   apiPath,
   autoResumeOnEnter,
   canStartSession,
@@ -112,8 +122,19 @@ import {
   stoppedNotice,
   streamPath,
   targetOptions,
+  updateButtonDisabled,
+  updateCommitLine,
+  updateLogPath,
+  updateLogTail,
+  updateMessage,
+  updatePath,
+  updatePolling,
+  updatePreviousLine,
+  updateStatusText,
+  shortCommit,
   type Changes,
   type SessionState,
+  type UpdateReport,
 } from "../src/copy.ts";
 
 test("a row offers Resume in exactly the two states the transition table resumes from", () => {
@@ -1117,4 +1138,106 @@ test("a report's stamp is shown in the browser's local date and time, and invali
 test("a copy button's accessible name carries the finding heading", () => {
   assert.equal(retroCopyLabel("R1 — duplicated prompt"), "Copy ticket for R1 — duplicated prompt");
   assert.notEqual(retroCopyLabel("R1"), retroCopyLabel("R2"));
+});
+
+// ---- the Update sheet's copy, paths and rules (ADR-0212) --------------------------------------
+
+function updateReport(overrides: Partial<UpdateReport> = {}): UpdateReport {
+  return {
+    status: "idle",
+    commit: null,
+    previous_commit: null,
+    started_at: null,
+    finished_at: null,
+    message: null,
+    ...overrides,
+  };
+}
+
+test("the update paths are the API's and the sheet's words are fixed", () => {
+  assert.equal(updatePath(), "/api/update");
+  assert.equal(updateLogPath(), "/api/update/log");
+  assert.equal(UPDATE_MENU_LABEL, "Update");
+  assert.equal(UPDATE_TITLE, "Update");
+  assert.equal(UPDATE_BUTTON_LABEL, "Update");
+  assert.equal(UPDATE_IDLE_TEXT, "No update has run on this machine yet.");
+  assert.equal(UPDATE_RUNNING_TEXT, "Update running...");
+  assert.equal(UPDATE_SUCCEEDED_TEXT, "Update complete.");
+  assert.equal(UPDATE_FAILED_TEXT, "Update failed.");
+  assert.equal(
+    UPDATE_ROLLED_BACK_TEXT,
+    "Update failed and the previous version was restored.",
+  );
+  assert.equal(UPDATE_POLL_MS, 1500);
+  assert.equal(UPDATE_LOG_LINES, 40);
+});
+
+test("the status line names waiting, every known status and a forward-compatible unknown word", () => {
+  assert.equal(updateStatusText(null, true), UPDATE_RUNNING_TEXT);
+  assert.equal(updateStatusText(updateReport({ status: "succeeded" }), true), UPDATE_RUNNING_TEXT);
+  assert.equal(updateStatusText(null, false), UPDATE_IDLE_TEXT);
+  assert.equal(updateStatusText(updateReport(), false), UPDATE_IDLE_TEXT);
+  assert.equal(updateStatusText(updateReport({ status: "running" }), false), UPDATE_RUNNING_TEXT);
+  assert.equal(
+    updateStatusText(updateReport({ status: "succeeded" }), false),
+    UPDATE_SUCCEEDED_TEXT,
+  );
+  assert.equal(updateStatusText(updateReport({ status: "failed" }), false), UPDATE_FAILED_TEXT);
+  assert.equal(
+    updateStatusText(updateReport({ status: "rolled_back" }), false),
+    UPDATE_ROLLED_BACK_TEXT,
+  );
+  assert.equal(updateStatusText(updateReport({ status: "newer-word" }), false), UPDATE_FAILED_TEXT);
+});
+
+test("a commit line is short and hidden when there is no commit", () => {
+  assert.equal(shortCommit(null), null);
+  assert.equal(shortCommit(""), null);
+  assert.equal(shortCommit("abc"), "abc");
+  assert.equal(shortCommit("abcdef1234567890"), "abcdef1");
+  assert.equal(updateCommitLine(null), null);
+  assert.equal(updateCommitLine(updateReport()), null);
+  assert.equal(updateCommitLine(updateReport({ commit: "" })), null);
+  assert.equal(updateCommitLine(updateReport({ commit: "abcdef1234567890" })), "commit abcdef1");
+  assert.equal(updatePreviousLine(null), null);
+  assert.equal(updatePreviousLine(updateReport({ previous_commit: "def5678" })), "previous def5678");
+  assert.equal(updatePreviousLine(updateReport({ previous_commit: "" })), null);
+});
+
+test("Update is disabled while a run is active, posting or waiting", () => {
+  assert.equal(updateButtonDisabled(null, false, false), false);
+  assert.equal(updateButtonDisabled(updateReport(), false, false), false);
+  assert.equal(updateButtonDisabled(updateReport({ status: "succeeded" }), false, false), false);
+  assert.equal(updateButtonDisabled(updateReport({ status: "failed" }), false, false), false);
+  assert.equal(updateButtonDisabled(updateReport({ status: "running" }), false, false), true);
+  assert.equal(updateButtonDisabled(updateReport({ status: "succeeded" }), true, false), true);
+  assert.equal(updateButtonDisabled(updateReport({ status: "succeeded" }), false, true), true);
+});
+
+test("polling runs while waiting or while the report says running", () => {
+  assert.equal(updatePolling(null, true), true);
+  assert.equal(updatePolling(updateReport({ status: "running" }), false), true);
+  assert.equal(updatePolling(updateReport({ status: "running" }), true), true);
+  assert.equal(updatePolling(null, false), false);
+  assert.equal(updatePolling(updateReport(), false), false);
+  assert.equal(updatePolling(updateReport({ status: "succeeded" }), false), false);
+  assert.equal(updatePolling(updateReport({ status: "failed" }), false), false);
+});
+
+test("the log tail keeps the last lines and preserves an empty log", () => {
+  assert.equal(updateLogTail(""), "");
+  assert.equal(updateLogTail("one\ntwo\n"), "one\ntwo\n");
+  assert.equal(updateLogTail("one\ntwo\nthree", 2), "two\nthree");
+  assert.equal(updateLogTail("one\ntwo\nthree", 0), "");
+  const lines = Array.from({ length: UPDATE_LOG_LINES + 5 }, (_, index) => `line ${index}`);
+  const tail = updateLogTail(lines.join("\n"));
+  assert.equal(tail, lines.slice(5).join("\n"));
+  assert.ok(!tail.includes("line 0\n"), "the head survived the bound");
+});
+
+test("the report message is trimmed and hidden when empty", () => {
+  assert.equal(updateMessage(null), null);
+  assert.equal(updateMessage(updateReport()), null);
+  assert.equal(updateMessage(updateReport({ message: "   " })), null);
+  assert.equal(updateMessage(updateReport({ message: "  deployed abc  " })), "deployed abc");
 });

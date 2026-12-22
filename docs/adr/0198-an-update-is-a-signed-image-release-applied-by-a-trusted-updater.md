@@ -1,5 +1,9 @@
 # An update is a signed image release applied by a trusted updater container
 
+**Superseded by ADR-0212:** the machine updates by building the local `master` of its deployment checkout in an
+ephemeral `holosmith-updater` container; the signed release manifest, pinned signing key and GitHub candidate flow
+are not restored.
+
 An update used to read a local checkout's `master`, run the candidate tree's own gate, switch the release link and
 restart a systemd unit. The machine now updates from a signed release published on GitHub: the browser asks the
 latest stable release of `[update] repository`, verifies its manifest against `[update] public_key`, and requests a

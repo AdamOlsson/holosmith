@@ -18,7 +18,7 @@ See [requirements](docs/requirements.md) for what each dependency is for.
 
 ## Quick start
 
-Run from a clone of this repository. The stack lives at fixed root `/var/lib/holosmith`. Compose mounts that same absolute path into `controller`, `broker` and `cli`. The four proxies mount only read-only `config.toml`, plus `data/secrets` for `key-proxy` and `mcp-proxy`. The `workspace` service mounts the checkout and the Docker socket.
+Run every deployment command from a clone's project root. That clone is the **deployment checkout**: an update builds its local `master` and ignores uncommitted changes. The stack lives at fixed root `/var/lib/holosmith`. Compose mounts that same absolute path into `controller`, `broker` and `cli`. The four proxies mount only read-only `config.toml`, plus `data/secrets` for `key-proxy` and `mcp-proxy`. The `workspace` service mounts the checkout and the Docker socket; the broker mounts the checkout read-only to validate it for the updater.
 
 Clone and set `.env`:
 
@@ -53,9 +53,10 @@ git config --global --get user.name >/dev/null || git config --global user.name 
 git config --global --get user.email >/dev/null || git config --global user.email "you@example.com"
 ```
 
-Build the CLI and store the provider key before starting the stack:
+Build the updater and CLI images, and store the provider key before starting the stack:
 
 ```bash
+docker compose --profile updater build updater
 docker compose --profile cli build cli
 docker compose --profile cli run --rm cli holosmith key set opencode-go
 ```
@@ -105,7 +106,7 @@ sudo chown -R "$HOLOSMITH_UID:$HOLOSMITH_GID" /var/lib/holosmith
 Fixed layout `/var/lib/holosmith`:
 
 - `/var/lib/holosmith/config.toml`: machine settings, 0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`.
-- `/var/lib/holosmith/data`: database, session directories, archives, run sockets and the host-owned machine build cache under `cache/buildkit` (mounted read-only into Sysbox sessions, bounded by `machine_build_cache_gb = 10` by default, `0` off).
+- `/var/lib/holosmith/data`: database, session directories, archives, run sockets, the update report/state/log under `update/`, and the host-owned machine build cache under `cache/buildkit` (mounted read-only into Sysbox sessions, bounded by `machine_build_cache_gb = 10` by default, `0` off).
 - `/var/lib/holosmith/data/secrets`: 0700, owned by `HOLOSMITH_UID:HOLOSMITH_GID`, holds `keys.toml` mode 0600 from `holosmith key set`.
 - `/var/lib/holosmith/projects`: cloned repositories, with session worktrees under `.worktrees/`.
 
@@ -127,10 +128,11 @@ Stack:
 docker compose ps                                  # service state
 docker compose logs -f controller broker           # follow logs
 docker compose up -d --build                       # rebuild service images and replace the stack
+docker compose --profile updater build updater     # rebuild the updater image after a manual update
 docker compose down                                # stop and remove the stack; /var/lib/holosmith persists
 ```
 
-Update by checking out the new tree and running `docker compose up -d --build`. Running sessions drop with no drain wait. Data at `/var/lib/holosmith` stays until you delete it.
+Update either by pressing **Update** in the app bar menu (the ephemeral updater container archives local `master`, rebuilds the stack, polls health, and rolls back to the recorded previous commit on failure) or by hand: check out the new tree on `master` and run `docker compose up -d --build`. Running sessions drop with no drain wait. Data at `/var/lib/holosmith` and the update report under `/var/lib/holosmith/data/update/` persist until you delete them.
 
 Operator commands run through the profile-gated `cli` service, which mounts config, state, projects, git credentials and Docker socket:
 
@@ -151,7 +153,7 @@ docker compose --profile cli run --rm cli holosmith image run <project> -- <cmd>
 
 ## Building and testing
 
-The root `Dockerfile` builds all five Compose service images from the targets in `compose.yaml`: `controller`, `broker`, `proxy`, `cli`, `workspace`. Builder images and inputs are pinned in `compose.yaml`'s `x-build-args`. No host Rust, Node or musl toolchain is needed. The images build the web app and binaries directly. `scripts/build.sh` is only a test helper inside the workspace image.
+The root `Dockerfile` builds the Compose service images from the targets in `compose.yaml`: `controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`. Builder images and inputs are pinned in `compose.yaml`'s `x-build-args`. No host Rust, Node or musl toolchain is needed. The images build the web app and binaries directly. `scripts/build.sh` is only a test helper inside the workspace image.
 
 Full gate, run in the workspace Compose service:
 
@@ -173,7 +175,7 @@ scripts/gate-quick.sh --list
 
 The workspace image carries the pinned Rust, Node and musl toolchain and operator tools. It is the checkout/CI image, not an offline session image. Inside a Sysbox session whose inner daemon answers `docker info`, `scripts/verify.sh` runs the full gate there. A plain `runc` session has no daemon and runs only the daemon-free half.
 
-There is no release artifact, release tree or promotion path. The deployed stack is the Compose services built from a checkout. [AGENTS.md](AGENTS.md) has the repository rules.
+There is no release artifact, signed release manifest, release tree or promotion path. The deployed stack is the Compose services built from the deployment checkout's local `master`. [AGENTS.md](AGENTS.md) has the repository rules.
 
 ## Next steps
 

@@ -7,7 +7,7 @@ A single-operator system that runs coding agents in containers on machines you o
 ### Compose deployment
 
 **Compose service**:
-One top-level entry in the repository's `compose.yaml`: the unit Compose builds and starts. The stack has controller, broker and four proxy services, plus the profile-gated cli and workspace services.
+One top-level entry in the repository's `compose.yaml`: the unit Compose builds and starts. The stack has controller, broker and four proxy services, plus the profile-gated cli, workspace and updater services.
 _Avoid_: Role image, container group
 
 **Image target**:
@@ -25,6 +25,18 @@ _Avoid_: Host CLI, admin binary
 **Workspace service**:
 The profile-gated Compose service built from the pinned Rust, Node and musl toolchain image; it runs tests and the full gate from a checkout without a host toolchain. `scripts/build.sh` survives only as a test helper inside it.
 _Avoid_: Dev container, build host
+
+**Deployment checkout**:
+The host clone of the Holosmith repository whose project root every deployment command runs from. An **Update** builds the local `master` of its deployment checkout.
+_Avoid_: Source tree, install dir, deploy directory
+
+**Updater**:
+The ephemeral container the broker launches to apply an **Update**. It is its own binary and image, has its own Compose service, and holds the host Docker socket for the duration of one update.
+_Avoid_: Update container, deploy script
+
+**Deployment state**:
+The last successful **Deployment checkout** commit recorded after an **Update**, from which **Rollback** rebuilds the previous stack.
+_Avoid_: Release state, backup
 
 ### Machines and roles
 
@@ -61,7 +73,7 @@ Retired as a separate role. A machine that runs sessions is simply a **machine**
 _Avoid_: Worker, agent host, runner
 
 **Deploy**:
-Building the Compose service images from a checkout and starting the single-machine stack with `docker compose up -d --build`. There is no deploy script, release tree, install/repair/upgrade/rollback mode, remote deploy or dry-run; updating replaces the stack and drops running sessions.
+Building the Compose service images from a checkout and starting the single-machine stack with `docker compose up -d --build`. There is no deploy script, release tree, install/repair/upgrade mode, remote deploy or dry-run; an **Update** replaces the stack and drops running sessions.
 _Avoid_: Setup, provisioning, bootstrap, onboarding, install script, rollout
 
 **Service user**:
@@ -87,8 +99,8 @@ Retired with the deploy script and the hub/server/both roles.
 _Avoid_: Partial deploy, role upgrade, half-install
 
 **Deploy report**:
-Retired with the deploy script and the browser updater.
-_Avoid_: Update report, promotion report
+Retired with the deploy script.
+_Avoid_: Promotion report
 
 **Tier**:
 What measuring one of the gate's cases needs: `sandbox` needs no Docker daemon, so a daemon-free session's container
@@ -257,8 +269,16 @@ screen**. The counts, the reach and skew sentences and the version comparison we
 _Avoid_: Machines page, hosts page, fleet view, nodes
 
 **Update screen**:
-Retired with the browser updater and the update API; updating is replacing the Compose stack from a checkout.
+Retired with the old browser updater and update API; the **Update sheet** is a bottom sheet, not a screen, and `/update` stays retired.
 _Avoid_: Service screen, deploy screen, promote page, release page
+
+**Update sheet**:
+The bottom sheet the app bar's **Update** item opens: it shows the **Update report** and log and offers the press that starts the **Updater**.
+_Avoid_: Update screen, deploy sheet
+
+**Update report**:
+The record under `<data_root>/update/report.json` of the latest **Update** attempt: its status, commit, previous commit, start and finish times, and message.
+_Avoid_: Deploy report, promotion report
 
 **Terminal keys** (retired):
 The row of keys that used to sit under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that
@@ -1260,15 +1280,15 @@ Retired with the release tree; nothing is switched by symlink and Compose names 
 _Avoid_: Pointer, live link, symlink target
 
 **Candidate**:
-Retired with the browser updater and deploy-script promotion path.
+Retired with the signed release manifest and deploy-script promotion path.
 _Avoid_: Source, target, pending release
 
 **Promotion**:
-Retired with the deploy script, signed release manifest and browser updater.
+Retired with the deploy script and signed release manifest.
 _Avoid_: Deploy, rollout, release
 
 **Update**:
-Replacing the Compose stack from a checkout, typically `docker compose up -d --build` or updated image references. Running sessions are dropped; there is no drain, no browser update flow and no candidate tree.
+Replacing the Compose stack from the **Deployment checkout**'s local `master`, typically `docker compose up -d --build`, either by hand or through the **Updater**. Running sessions are dropped; there is no drain and no candidate tree.
 _Avoid_: Self-update, promote, rebuild
 
 **Could not verify** (retired):
@@ -1282,7 +1302,7 @@ Retired with the release tree and deploy script.
 _Avoid_: Cleanup, rotation, retention, garbage collection
 
 **Rollback**:
-Retired with the release tree and deploy script; returning to an earlier checkout or image set is an ordinary Compose replacement that drops running sessions.
+Restoring the previous **Deployment state** by rebuilding its recorded commit from local git history when an **Update** fails to come up.
 _Avoid_: Revert, downgrade
 
 **Smoke run** (retired):
@@ -1317,8 +1337,9 @@ tree needs is a project's recipe and not a product image (ADR-0126): the project
 lazily by the container step of the first session that needs it and by `holosmith image build`, under a per-image lock
 and the machine's, with its whole log at `<data>/images/<repository>.log` (ADR-0124). Either shape has the internet and
 the session it produces does not. The Compose stack's service images — `holosmith-controller:local`,
-`holosmith-broker:local`, `holosmith-proxy:local`, `holosmith:local` and `holosmith-workspace:local` — are not these:
-`docker compose up -d --build` builds them from the root `Dockerfile` targets and `compose.yaml`'s `x-build-args`.
+`holosmith-broker:local`, `holosmith-proxy:local`, `holosmith:local`, `holosmith-workspace:local` and
+`holosmith-updater:local` — are not these: `docker compose up -d --build` builds them from the root `Dockerfile`
+targets and `compose.yaml`'s `x-build-args`.
 There is no product proxy image and no product build verb.
 Its machine names are `images::Kind`, `images::ensure`, `images::Input`, `images::base_image`,
 `projectimage::{resolve, Build}` and `imagebuild::{ensure, ensure_base}`.

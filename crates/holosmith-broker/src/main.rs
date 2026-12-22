@@ -1,6 +1,6 @@
 //! Broker role: serve the semantic broker interface on this machine's Unix socket.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -95,6 +95,28 @@ fn main() -> ExitCode {
             }
         };
     }
+    let deployment_mount = Path::new(holosmith_broker::policy::update::DEPLOYMENT_MOUNT);
+    let deployment_root = std::env::var_os("HOLOSMITH_DEPLOYMENT_ROOT");
+    let home = std::env::var_os("HOME");
+    let deployment_checkout = if deployment_mount.is_dir() {
+        deployment_mount.to_path_buf()
+    } else {
+        deployment_root
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| deployment_mount.to_path_buf())
+    };
+    let update = match holosmith_broker::policy::update::update_environment(
+        deployment_root.as_deref(),
+        home.as_deref(),
+        &deployment_checkout,
+    ) {
+        Ok(update) => update,
+        Err(sentence) => {
+            eprintln!("holosmith-broker: {sentence}");
+            return ExitCode::from(1);
+        }
+    };
     let exe = match std::env::current_exe() {
         Ok(path) => path,
         Err(error) => {
@@ -144,7 +166,9 @@ fn main() -> ExitCode {
         }
     };
     let docker_host = config.docker_host.clone();
-    let settings = Settings::new(config, staged_helper).with_product_binary(product);
+    let settings = Settings::new(config, staged_helper)
+        .with_product_binary(product)
+        .with_update_environment(update.deployment_root, update.home);
     let broker = Arc::new(Broker::new(
         settings,
         Arc::new(HostDocker::new(docker_host)),

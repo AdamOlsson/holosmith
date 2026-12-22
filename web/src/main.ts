@@ -49,6 +49,10 @@ import {
   RETRO_TITLE,
   STRATEGIES,
   THINKING_OPTIONS,
+  UPDATE_BUTTON_LABEL,
+  UPDATE_MENU_LABEL,
+  UPDATE_POLL_MS,
+  UPDATE_TITLE,
   autoResumeOnEnter,
   apiPath,
   canStartSession,
@@ -97,6 +101,15 @@ import {
   STREAM_LOST,
   targetOptions,
   streamPath,
+  updateButtonDisabled,
+  updateCommitLine,
+  updateLogPath,
+  updateLogTail,
+  updateMessage,
+  updatePath,
+  updatePolling,
+  updatePreviousLine,
+  updateStatusText,
   type Changes,
   type Merged,
   type Published,
@@ -104,6 +117,7 @@ import {
   type RetroReport,
   type RetroStatus,
   type SessionState,
+  type UpdateReport,
 } from "./copy";
 // The Retrospective report's local renderer and finding splitter (ADR-0211): no dependency, and all report text is
 // untrusted.
@@ -438,7 +452,11 @@ function appBar(health: Health, initialRunning: boolean): AppBar {
   item.setAttribute("role", "menuitem");
   item.textContent = RETRO_MENU_LABEL;
   onPress(item, RETRO_PATH);
-  menu.append(item);
+  const updateItem = make("button", "menu-item", UPDATE_MENU_LABEL);
+  updateItem.type = "button";
+  updateItem.id = "app-menu-update";
+  updateItem.setAttribute("role", "menuitem");
+  menu.append(item, updateItem);
 
   const close = (): void => {
     if (menu.hidden) {
@@ -455,7 +473,7 @@ function appBar(health: Health, initialRunning: boolean): AppBar {
     const opening = menu.hidden;
     menu.hidden = !opening;
     gear.setAttribute("aria-expanded", opening ? "true" : "false");
-    // A keyboard opens the menu and lands on its one item; a thumb opens it and reads it.
+    // A keyboard opens the menu and lands on its first item; a thumb opens it and reads it.
     if (opening && event.detail === 0) {
       item.focus();
     }
@@ -472,6 +490,10 @@ function appBar(health: Health, initialRunning: boolean): AppBar {
     item.focus();
   });
   item.addEventListener("click", close);
+  updateItem.addEventListener("click", () => {
+    close();
+    openUpdateSheet();
+  });
 
   const onDocumentClick = (): void => close();
   const onDocumentKeyDown = (event: KeyboardEvent): void => {
@@ -1267,6 +1289,284 @@ function textWell(name: string, id: string, placeholder: string, extra: string):
   input.setAttribute("autocapitalize", "none");
   input.setAttribute("autocorrect", "off");
   return input;
+}
+
+// ---- the Update sheet (ADR-0212) --------------------------------------------------------------
+
+// The server's six-key report, checked defensively: a response without a string `status` is not a report, and every
+// optional field becomes null unless it has the type the contract names. A newer updater's unknown status word is kept
+// as a string; `updateStatusText` decides how it reads.
+function normalizeUpdateReport(raw: unknown): UpdateReport | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const data = raw as Record<string, unknown>;
+  if (typeof data.status !== "string") {
+    return null;
+  }
+  return {
+    status: data.status,
+    commit: typeof data.commit === "string" ? data.commit : null,
+    previous_commit: typeof data.previous_commit === "string" ? data.previous_commit : null,
+    started_at:
+      typeof data.started_at === "number" && Number.isFinite(data.started_at)
+        ? data.started_at
+        : null,
+    finished_at:
+      typeof data.finished_at === "number" && Number.isFinite(data.finished_at)
+        ? data.finished_at
+        : null,
+    message: typeof data.message === "string" ? data.message : null,
+  };
+}
+
+// A native `<dialog>` sheet opened from the app bar menu. The report and log are read on open and polled only while a
+// run is known to be active; a controller restart during an update makes the polls fail without dropping the last
+// report, and the timer keeps retrying until the restarted controller answers with the report from disk.
+function openUpdateSheet(): void {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.id = "update-sheet";
+  dialog.tabIndex = -1;
+  dialog.setAttribute("aria-label", UPDATE_TITLE);
+
+  const body = make("div", "sheet-body");
+  const statusLine = make("p", "sheet-sentence update-status");
+  statusLine.setAttribute("role", "status");
+  const facts = make("div", "update-facts");
+  const commitLine = make("p", "update-fact");
+  commitLine.hidden = true;
+  const previousLine = make("p", "update-fact");
+  previousLine.hidden = true;
+  facts.append(commitLine, previousLine);
+  const messageLine = make("p", "sheet-sentence update-message");
+  messageLine.hidden = true;
+  const logBlock = make("pre", "update-log");
+  logBlock.hidden = true;
+  const errorLine = make("p", "notice update-error");
+  errorLine.setAttribute("role", "status");
+  errorLine.hidden = true;
+  const button = make("button", "button button-primary", UPDATE_BUTTON_LABEL);
+  button.type = "button";
+  const closeButton = make("button", "button button-secondary", CLOSE_LABEL);
+  closeButton.type = "button";
+  closeButton.addEventListener("click", () => {
+    dialog.close();
+  });
+
+  body.append(
+    make("h2", "sheet-title", UPDATE_TITLE),
+    statusLine,
+    facts,
+    messageLine,
+    logBlock,
+    errorLine,
+    button,
+    closeButton,
+  );
+  dialog.append(make("div", "sheet-handle"), body);
+
+  let report: UpdateReport | null = null;
+  let logText = "";
+  let waiting = false;
+  let posting = false;
+  let stopped = false;
+  let inFlight = false;
+  let timer: number | null = null;
+  let errorText: string | null = null;
+  let errorSource: "status" | "action" | null = null;
+
+  function render(): void {
+    statusLine.textContent = updateStatusText(report, waiting);
+    const commit = updateCommitLine(report);
+    commitLine.textContent = commit ?? "";
+    commitLine.hidden = commit === null;
+    const previous = updatePreviousLine(report);
+    previousLine.textContent = previous ?? "";
+    previousLine.hidden = previous === null;
+    const message = updateMessage(report);
+    messageLine.textContent = message ?? "";
+    messageLine.hidden = message === null;
+    const tail = updateLogTail(logText);
+    logBlock.textContent = tail;
+    logBlock.hidden = tail === "";
+    errorLine.textContent = errorText ?? "";
+    errorLine.hidden = errorText === null;
+    button.disabled = updateButtonDisabled(report, posting, waiting);
+  }
+
+  function clearTimer(): void {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function schedule(): void {
+    if (stopped || timer !== null || inFlight) {
+      return;
+    }
+    timer = window.setTimeout(() => {
+      timer = null;
+      void refresh();
+    }, UPDATE_POLL_MS);
+  }
+
+  async function refresh(): Promise<void> {
+    if (stopped || inFlight) {
+      return;
+    }
+    inFlight = true;
+    let nextReport: UpdateReport | null = null;
+    let statusFailure: string | null = null;
+    const answer = await getJson<unknown>(updatePath());
+    if (stopped) {
+      inFlight = false;
+      return;
+    }
+    if (answer.ok) {
+      nextReport = normalizeUpdateReport(answer.value);
+      if (nextReport === null) {
+        statusFailure = sheetFailure("internal", "the update report answer was malformed");
+      }
+    } else {
+      statusFailure = sheetFailure(answer.code, answer.message);
+    }
+    if (nextReport !== null) {
+      report = nextReport;
+      waiting = false;
+      if (errorSource === "status") {
+        errorText = null;
+        errorSource = null;
+      }
+      try {
+        const logResponse = await fetch(updateLogPath(), { headers: { accept: "text/plain" } });
+        if (stopped) {
+          inFlight = false;
+          return;
+        }
+        if (logResponse.ok) {
+          logText = await logResponse.text();
+        } else {
+          const text = await logResponse.text();
+          if (logText === "") {
+            statusFailure = refusalLine(logResponse.status, text);
+          }
+        }
+      } catch (failure) {
+        if (stopped) {
+          inFlight = false;
+          return;
+        }
+        if (logText === "") {
+          statusFailure = sheetFailure("unreachable", String(failure));
+        }
+      }
+    }
+    inFlight = false;
+    if (stopped) {
+      return;
+    }
+    if (statusFailure !== null) {
+      errorText = statusFailure;
+      errorSource = "status";
+    }
+    render();
+    if (updatePolling(report, waiting)) {
+      schedule();
+    }
+  }
+
+  async function startUpdate(): Promise<void> {
+    if (button.disabled || posting) {
+      return;
+    }
+    posting = true;
+    waiting = false;
+    errorText = null;
+    errorSource = null;
+    render();
+    try {
+      const response = await fetch(updatePath(), {
+        method: "POST",
+        headers: { accept: "application/json", ...JSON_HEADERS },
+        body: "{}",
+      });
+      const text = await response.text();
+      if (stopped) {
+        return;
+      }
+      if (!response.ok) {
+        const envelope = envelopeOf(text);
+        const code = envelope?.code ?? "internal";
+        const message =
+          envelope?.message ?? (text.trim() !== "" ? text.trim() : response.statusText);
+        errorText = sheetFailure(code, message);
+        errorSource = "action";
+        if (code === "update_running") {
+          posting = false;
+          await refresh();
+          return;
+        }
+        return;
+      }
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      const record =
+        typeof parsed === "object" && parsed !== null
+          ? (parsed as { started?: unknown })
+          : null;
+      if (record?.started === true) {
+        waiting = true;
+        report = null;
+        logText = "";
+        posting = false;
+        render();
+        await refresh();
+        return;
+      }
+      errorText = sheetFailure("internal", "the update did not start");
+      errorSource = "action";
+    } catch (failure) {
+      if (stopped) {
+        return;
+      }
+      errorText = sheetFailure("unreachable", String(failure));
+      errorSource = "action";
+    } finally {
+      if (!stopped) {
+        posting = false;
+        render();
+        if (updatePolling(report, waiting)) {
+          schedule();
+        }
+      }
+    }
+  }
+
+  button.addEventListener("click", () => {
+    void startUpdate();
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) {
+      dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    stopped = true;
+    clearTimer();
+  });
+  dismissOnClose(dialog);
+
+  document.body.append(dialog);
+  dialog.showModal();
+  render();
+  button.focus();
+  void refresh();
 }
 
 // ---- the delete sheet --------------------------------------------------------------------------

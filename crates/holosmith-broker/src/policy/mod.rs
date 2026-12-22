@@ -14,6 +14,7 @@ pub mod retrospect;
 pub mod runtimes;
 pub mod session;
 pub mod storage;
+pub mod update;
 pub mod worktree;
 
 /// A policy refusal: a stable machine code and a sentence for an operator, never Docker stderr.

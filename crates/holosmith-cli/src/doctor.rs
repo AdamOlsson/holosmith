@@ -154,7 +154,7 @@ impl Machine for Docker {
     }
 
     fn image_exists(&self, image: &str) -> bool {
-        Docker::image_exists(self, image)
+        Docker::image_exists(self, image).unwrap_or(false)
     }
 
     fn runtimes(&self) -> Result<Vec<String>, String> {

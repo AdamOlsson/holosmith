@@ -57,11 +57,11 @@ GATE_CLIPPY=(cargo clippy --all-targets -- -D warnings)
 # shellcheck disable=SC2034
 GATE_WEB=(scripts/build-web.sh)
 
-# Every role binary this workspace produces: the host CLI, the controller, the proxies, the session helper and the
-# broker. One list, because `scripts/build.sh` copies them and
+# Every role binary this workspace produces: the host CLI, the controller, the proxies, the session helper, the
+# broker and the updater. One list, because `scripts/build.sh` copies them and
 # `scripts/check-static.sh` asserts them from the same names — a new role crate is one edit here.
 # shellcheck disable=SC2034
-role_binaries=(holosmith holosmith-controller holosmith-proxy holosmith-session holosmith-broker)
+role_binaries=(holosmith holosmith-controller holosmith-proxy holosmith-session holosmith-broker holosmith-updater)
 
 # Read one pinned value from compose.yaml's top-level x-build-args anchor. One reader for every script that needs
 # a pin (build.sh and gate-quick.sh), so compose.yaml stays the tracked source and no script parses a second format.

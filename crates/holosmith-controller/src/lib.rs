@@ -34,5 +34,6 @@ pub mod session_host;
 #[cfg(test)]
 mod sql;
 pub mod state;
+pub mod update;
 pub mod version;
 pub mod web;

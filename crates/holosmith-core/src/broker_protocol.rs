@@ -10,6 +10,10 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+/// The fixed container name of the ephemeral updater: both the broker's launch and the controller's
+/// stale-running check name it.
+pub const UPDATER_CONTAINER_NAME: &str = "holosmith-updater";
+
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -106,6 +110,8 @@ pub enum Operation {
     RunRetrospect,
     /// Remove any leftover Retrospective container/network and detach key-proxy from its network.
     CleanupRetrospect,
+    /// Launch the fixed ephemeral updater container; the broker composes every flag, mount and env value.
+    LaunchUpdater,
 }
 
 /// A session-owned network a request may name.
@@ -687,6 +693,7 @@ mod tests {
             },
             Operation::RunRetrospect,
             Operation::CleanupRetrospect,
+            Operation::LaunchUpdater,
         ];
         for operation in operations {
             let request = Request { id: 9, operation };
@@ -797,6 +804,22 @@ mod tests {
             serde_json::to_string(&reply).expect("serialises"),
             r#"{"id":2,"outcome":{"outcome":"storage_size","kib":12345}}"#
         );
+    }
+
+    #[test]
+    fn the_updater_launch_is_fieldless_and_carries_no_argv_or_mount() {
+        let request = Request {
+            id: 1,
+            operation: Operation::LaunchUpdater,
+        };
+        let json = serde_json::to_string(&request).expect("serialises");
+        assert_eq!(json, r#"{"id":1,"operation":{"kind":"launch_updater"}}"#);
+        for forbidden in ["argv", "mount", "flag", "env", "socket"] {
+            assert!(!json.contains(forbidden), "{forbidden} leaked: {json}");
+        }
+        let read: Request = serde_json::from_str(&json).expect("reads back");
+        assert_eq!(read, request);
+        assert_eq!(UPDATER_CONTAINER_NAME, "holosmith-updater");
     }
 
     #[test]

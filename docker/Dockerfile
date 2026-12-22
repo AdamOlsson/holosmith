@@ -217,6 +217,8 @@ COPY crates/holosmith-cli/Cargo.toml /tmp/vendor-src/crates/holosmith-cli/
 COPY crates/holosmith-cli/src/lib.rs crates/holosmith-cli/src/main.rs /tmp/vendor-src/crates/holosmith-cli/src/
 COPY crates/holosmith-broker/Cargo.toml /tmp/vendor-src/crates/holosmith-broker/
 COPY crates/holosmith-broker/src/main.rs /tmp/vendor-src/crates/holosmith-broker/src/
+COPY crates/holosmith-updater/Cargo.toml /tmp/vendor-src/crates/holosmith-updater/
+COPY crates/holosmith-updater/src/lib.rs crates/holosmith-updater/src/main.rs /tmp/vendor-src/crates/holosmith-updater/src/
 COPY web/package.json web/package-lock.json /tmp/web/
 
 # `cargo vendor --locked`: the lock's crates and only those, because a vendored crate set that is not the lock's is a

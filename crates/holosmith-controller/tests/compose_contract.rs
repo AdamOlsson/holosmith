@@ -142,6 +142,7 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         ("pinned-proxy", "proxy", "holosmith-proxy:local", false),
         ("cli", "cli", "holosmith:local", true),
         ("workspace", "workspace", "holosmith-workspace:local", true),
+        ("updater", "updater", "holosmith-updater:local", true),
     ];
     for (name, target, image, profiled) in services {
         let block = service(&compose, name);
@@ -252,11 +253,13 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         "controller mounts the Docker socket:\n{controller}"
     );
 
-    // Broker: no network, socket mounted, helper/product binary, healthcheck.
+    // Broker: no network, socket mounted, deployment checkout read-only, operator environment, helper/product binary,
+    // healthcheck.
     let broker = service(&compose, "broker");
     for needle in [
         "network_mode: none\n",
         "user: \"${HOLOSMITH_UID}:${HOLOSMITH_GID}\"\n",
+        "environment:\n      HOLOSMITH_DEPLOYMENT_ROOT: ${PWD}\n      HOME: ${HOME}\n",
         "/var/run/docker.sock:/var/run/docker.sock\n",
         "\"--helper\", \"/usr/local/bin/holosmith\", \"--product-binary\", \"/usr/local/bin/holosmith\"",
         "/usr/local/bin/holosmith-broker\", \"--config\", \"/var/lib/holosmith/config.toml\", \"--healthcheck\"",
@@ -271,8 +274,8 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
             &broker,
             "/var/lib/holosmith/config.toml",
             "/var/lib/holosmith/config.toml",
-        ),
-        "broker config mount does not refuse a missing host path:\n{broker}"
+        ) && has_strict_bind(&broker, "${PWD}", "/deployment"),
+        "broker config or deployment checkout mount does not refuse a missing host path:\n{broker}"
     );
 
     let cli = service(&compose, "cli");
@@ -307,12 +310,37 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
             "workspace lacks {needle:?}:\n{workspace}"
         );
     }
+    // Updater: profile-gated build target only; the broker launches its own fixed ephemeral container.
+    let updater = service(&compose, "updater");
+    assert!(
+        updater.contains("profiles: [\"updater\"]\n"),
+        "updater profile gate:\n{updater}"
+    );
+    for forbidden in [
+        "restart:",
+        "volumes:",
+        "network_mode:",
+        "command:",
+        "healthcheck:",
+    ] {
+        assert!(
+            !updater.contains(forbidden),
+            "updater service must not carry {forbidden}:\n{updater}"
+        );
+    }
 }
 
 #[test]
-fn the_root_dockerfile_builds_the_five_targets_without_pinned_values_or_build_sh() {
+fn the_root_dockerfile_builds_the_six_targets_without_pinned_values_or_build_sh() {
     let dockerfile = read("Dockerfile");
-    for target in ["controller", "broker", "proxy", "cli", "workspace"] {
+    for target in [
+        "controller",
+        "broker",
+        "proxy",
+        "cli",
+        "workspace",
+        "updater",
+    ] {
         assert!(
             dockerfile
                 .lines()
@@ -368,6 +396,28 @@ fn the_root_dockerfile_builds_the_five_targets_without_pinned_values_or_build_sh
         "ENTRYPOINT [\"/bin/bash\"]",
     ] {
         assert!(dockerfile.contains(needle), "workspace lacks {needle}");
+    }
+    let updater_at = dockerfile
+        .find(" AS updater\n")
+        .expect("root Dockerfile has no updater target");
+    let updater = &dockerfile[updater_at..];
+    let updater_end = updater.find("\nFROM ").unwrap_or(updater.len());
+    let updater = &updater[..updater_end];
+    for needle in [
+        "COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-updater /usr/local/bin/holosmith-updater",
+        "ENTRYPOINT [\"/usr/local/bin/holosmith-updater\"]",
+        "\"docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}\"",
+        "\"docker-buildx-plugin=${HOLOSMITH_DOCKER_BUILDX_VERSION}\"",
+        "\"docker-compose-plugin=${HOLOSMITH_DOCKER_COMPOSE_VERSION}\"",
+        "ca-certificates",
+        " git ",
+        " tar ",
+        "apt-get purge -y --auto-remove curl",
+    ] {
+        assert!(
+            updater.contains(needle),
+            "updater target lacks {needle}:\n{updater}"
+        );
     }
     // No literal pinned value appears in the Dockerfile; only ARG/ENV names.
     let compose = read("compose.yaml");

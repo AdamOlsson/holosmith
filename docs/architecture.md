@@ -22,33 +22,37 @@ actually comes from. [Back to README](../README.md).
 
 fixed Compose proxy services on the non-internal egress network:
   egress-proxy · key-proxy · mcp-proxy · pinned-proxy
-profile-gated services: cli (operator CLI) · workspace (tests and full gate)
+profile-gated services: cli (operator CLI) · workspace (tests and full gate) · updater (builds the updater image)
 ```
 
 **The broker is the only Docker seam.** The controller talks to `holosmith-broker` over a Unix socket with semantic
 requests (session image, network, session container, companions, attach stream, container lifecycle) and never holds
 the Docker socket or runs `docker`; the broker validates policy, composes containers and owns the host Docker adapter.
 The controller still owns rows, events, git worktrees and recorded terminal chunks, and attaches each session's stdio
-through the broker's stream (ADR-0191, ADR-0194). The broker stages its embedded `holosmith` helper at
+through the broker's stream (ADR-0191, ADR-0194). The broker also launches the ephemeral `holosmith-updater` container
+for an update; that one broker-composed request is the sole exception that may mount the host Docker socket, and it
+cannot name arbitrary mounts or flags. The broker stages its embedded `holosmith` helper at
 `<data_root>/bin/holosmith`, the host-visible path a session mounts read-only and the controller names in its requests
 (ADR-0203).
 
 **One Compose stack.** `compose.yaml` describes one single-machine stack: `controller`, `broker`, the four proxy
-services, and the profile-gated `cli` and `workspace` services. Service names, container names, the proxies' fixed
-names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) and the `egress` network name are fixed by the
-deployment rather than composed from config prefixes. The root `Dockerfile` builds each service image in its own
-target (`controller`, `broker`, `proxy`, `cli`, `workspace`), and local images use fixed `:local` tags. The pinned
-builder images and build inputs live in `compose.yaml`'s top-level `x-build-args`; the Dockerfiles declare `ARG`
-names and repeat no pinned value. The controller and broker expose `--healthcheck` modes used by Compose
+services, and the profile-gated `cli`, `workspace` and `updater` services. Service names, container names, the
+proxies' fixed names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) and the `egress` network name are
+fixed by the deployment rather than composed from config prefixes. The root `Dockerfile` builds each service image in
+its own target (`controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`), and local images use fixed `:local`
+tags. The pinned builder images and build inputs live in `compose.yaml`'s top-level `x-build-args`; the Dockerfiles
+declare `ARG` names and repeat no pinned value. The controller and broker expose `--healthcheck` modes used by Compose
 healthchecks; the four proxies rely on `restart: unless-stopped`.
 
-**The repository root is fixed layout.** `/var/lib/holosmith` holds `config.toml`, `data/` (including the host-owned machine build cache under `data/cache/buildkit`) and `projects/`; Compose
-mounts that same absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the
-host Docker daemon, while the four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and
-`mcp-proxy`) and `workspace` mounts the checkout and the Docker socket. `.env` carries only `HOLOSMITH_UID` and
-`HOLOSMITH_GID`. The operator runs the CLI through the profile-gated `cli` service (`docker compose --profile cli run
---rm cli holosmith ...`); stack state, logs and teardown are Compose commands (`ps`, `logs`, `down`). There is no
-hub, multi-machine forwarding, host registry, `role` key, deploy script, release tree or browser updater (ADR-0201).
+****The repository root is fixed layout.** `/var/lib/holosmith` holds `config.toml`, `data/` (including the host-owned machine build cache under `data/cache/buildkit`) and `projects/`; update state lives under `data/update/`. Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
+`HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the broker and mounts the checkout read-only at `/deployment` for
+validation. Compose mounts the same absolute `/var/lib/holosmith` path into `controller`, `broker` and `cli` because
+the broker passes session paths to the host Docker daemon, while the four proxies mount only `config.toml` read-only
+(plus `data/secrets` for `key-proxy` and `mcp-proxy`) and `workspace` mounts the checkout and the Docker socket.
+`.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`. The operator runs the CLI through the profile-gated `cli`
+service (`docker compose --profile cli run --rm cli holosmith ...`); stack state, logs and teardown are Compose
+commands (`ps`, `logs`, `down`). There is no hub, multi-machine forwarding, host registry, `role` key, deploy script,
+release tree or signed release manifest (ADR-0201, ADR-0212).
 
 **Sessions are a state machine.** A create answers `202` and the provisioner walks `starting → idle` (or `error`),
 creating the network, worktree, container and agent. Resume, delete, idle-stop, drain, disk cap and expiry all apply
@@ -114,11 +118,16 @@ the broker: the base first, the project's tag after, one build at a time per mac
 `<data>/images` and the failure's tail on the row; `holosmith image build` prewarms them from the cli service
 ([project-file](project-file.md), ADR-0123, ADR-0124, ADR-0189).
 
-**The Compose lifecycle is the machine's lifecycle.** Updating is `docker compose up -d --build` from an updated
-checkout: Compose rebuilds and replaces the services, running sessions are dropped and no drain is performed. Data
-stays under `/var/lib/holosmith` until the operator deletes it; a schema mismatch is refused and requires the operator
-to delete and recreate the data directory explicitly. There is no release tree, `current` symlink, promotion,
-rollback or remote deploy path.
+**The Compose lifecycle is the machine's lifecycle.** An update builds the deployment checkout's local `master` and
+replaces the stack with `docker compose up -d --build`; this can be run by hand or pressed in the app's **Update**
+sheet, where the broker launches the ephemeral `holosmith-updater` container. The updater archives `refs/heads/master`
+into scratch (ignoring uncommitted changes), rebuilds its own image then the core stack, requires a fresh controller
+container id and healthy controller/broker healthchecks, records the deployed commit under
+`<data_root>/update/deployment.json`, and rebuilds the recorded previous commit when the new stack fails to come up.
+Running sessions are dropped and no drain is performed. Data stays under `/var/lib/holosmith` until the operator
+deletes it; a schema mismatch is refused and requires the operator to delete and recreate the data directory
+explicitly. There is no release tree, `current` symlink, promotion, signed manifest, synthetic rollback image tag or
+remote deploy path (ADR-0212).
 
 **A project is a repository directly inside `projects_root`** with a real `.git` directory; submodules and
 `extensions.worktreeConfig` are refused with `422 git_not_directory`, because those are the shapes that cannot be
@@ -126,5 +135,5 @@ mounted safely. Worktrees are made under `<projects_root>/.worktrees/<id>`. The 
 project's directory name, the model and thinking level, and whether the session gets Internet access. Holosmith
 publishes no route to a port a session's own process listens on: the control listener is the whole of its surface
 (ADR-0151), and an agent's dev server is reachable only the way it would be without Holosmith. The web app has two
-screens — the sessions list at `/` and one session's terminal at `/sessions/<id>` — with no update screen and no
-machines view.
+screens — the sessions list at `/` and one session's terminal at `/sessions/<id>` — with no `/update` route, no update
+screen and no machines view; **Update** is a sheet from the app bar menu.

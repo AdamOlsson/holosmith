@@ -1037,3 +1037,112 @@ function pad4(value: number): string {
 export function retroCopyLabel(heading: string): string {
   return `Copy ticket for ${heading}`;
 }
+
+// ---- the Update sheet (ADR-0212) ---------------------------------------------------------------
+//
+// The app bar menu's second item opens a sheet over the current screen: the updater's report, its log tail and the
+// one press that asks the broker to launch the fixed ephemeral updater. Every sentence and rule is here, pure and
+// tested without a browser; `main.ts` is the sheet itself.
+
+export type UpdateStatus = "idle" | "running" | "succeeded" | "failed" | "rolled_back";
+
+export type UpdateReport = {
+  status: string;
+  commit: string | null;
+  previous_commit: string | null;
+  started_at: number | null;
+  finished_at: number | null;
+  message: string | null;
+};
+
+export const UPDATE_MENU_LABEL = "Update";
+export const UPDATE_TITLE = "Update";
+export const UPDATE_BUTTON_LABEL = "Update";
+export const UPDATE_IDLE_TEXT = "No update has run on this machine yet.";
+export const UPDATE_RUNNING_TEXT = "Update running...";
+export const UPDATE_SUCCEEDED_TEXT = "Update complete.";
+export const UPDATE_FAILED_TEXT = "Update failed.";
+export const UPDATE_ROLLED_BACK_TEXT =
+  "Update failed and the previous version was restored.";
+export const UPDATE_POLL_MS = 1500;
+export const UPDATE_LOG_LINES = 40;
+
+export function updatePath(): string {
+  return apiPath("update");
+}
+
+export function updateLogPath(): string {
+  return apiPath("update/log");
+}
+
+// A commit id as the Update sheet shows it: seven characters or nothing, because a null or empty value names no
+// commit and the line that prints it is hidden rather than left reading `commit `.
+export function shortCommit(commit: string | null): string | null {
+  if (commit === null || commit === "") {
+    return null;
+  }
+  return commit.slice(0, 7);
+}
+
+// What the sheet's status line says. `waiting` is a `202 started` whose report has not arrived yet; an unknown word
+// from a newer updater reads as a failure while its message and log still show.
+export function updateStatusText(report: UpdateReport | null, waiting: boolean): string {
+  if (waiting) {
+    return UPDATE_RUNNING_TEXT;
+  }
+  if (report === null || report.status === "idle") {
+    return UPDATE_IDLE_TEXT;
+  }
+  switch (report.status) {
+    case "running":
+      return UPDATE_RUNNING_TEXT;
+    case "succeeded":
+      return UPDATE_SUCCEEDED_TEXT;
+    case "failed":
+      return UPDATE_FAILED_TEXT;
+    case "rolled_back":
+      return UPDATE_ROLLED_BACK_TEXT;
+    default:
+      return UPDATE_FAILED_TEXT;
+  }
+}
+
+export function updateCommitLine(report: UpdateReport | null): string | null {
+  const short = report === null ? null : shortCommit(report.commit);
+  return short === null ? null : `commit ${short}`;
+}
+
+export function updatePreviousLine(report: UpdateReport | null): string | null {
+  const short = report === null ? null : shortCommit(report.previous_commit);
+  return short === null ? null : `previous ${short}`;
+}
+
+export function updateButtonDisabled(
+  report: UpdateReport | null,
+  posting: boolean,
+  waiting: boolean,
+): boolean {
+  return posting || waiting || report?.status === "running";
+}
+
+export function updatePolling(report: UpdateReport | null, waiting: boolean): boolean {
+  return waiting || report?.status === "running";
+}
+
+// The last `lines` of the log text, joined with the newlines they arrived with. An empty log is the empty string, and a
+// log shorter than the bound is the whole log.
+export function updateLogTail(text: string, lines = UPDATE_LOG_LINES): string {
+  if (text === "" || lines <= 0) {
+    return "";
+  }
+  return text.split("\n").slice(-lines).join("\n");
+}
+
+// The report's plain message, trimmed, or null when there is none to show.
+export function updateMessage(report: UpdateReport | null): string | null {
+  if (report === null || report.message === null) {
+    return null;
+  }
+  const trimmed = report.message.trim();
+  return trimmed === "" ? null : trimmed;
+}

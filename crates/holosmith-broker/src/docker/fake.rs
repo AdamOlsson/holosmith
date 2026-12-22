@@ -81,6 +81,9 @@ struct FakeState {
     build_requests: Vec<BuildImageRequest>,
     next_error: Option<String>,
     next_remove_error: Option<String>,
+    next_image_error: Option<String>,
+    next_detached_error: Option<(String, Option<bool>)>,
+    run_detached_delay: Duration,
     next_build_failure: Option<String>,
     arch: String,
     image_pi: BTreeMap<String, String>,
@@ -107,6 +110,9 @@ impl Default for FakeState {
             build_requests: Vec::new(),
             next_error: None,
             next_remove_error: None,
+            next_image_error: None,
+            next_detached_error: None,
+            run_detached_delay: Duration::ZERO,
             next_build_failure: None,
             arch: "amd64".to_string(),
             image_pi: BTreeMap::new(),
@@ -209,6 +215,22 @@ impl FakeDocker {
     /// Make the next `remove_container` call fail with `message` without consuming `fail_next`.
     pub fn fail_next_remove(&self, message: &str) {
         self.lock().next_remove_error = Some(message.to_string());
+    }
+
+    /// Make the next `image_exists` call fail with `message` without consuming `fail_next`.
+    pub fn fail_next_image_exists(&self, message: &str) {
+        self.lock().next_image_error = Some(message.to_string());
+    }
+
+    /// Make the next `run_detached` call fail with `message`; `leaving` optionally inserts a container of that
+    /// running state before the error, as a racing competitor or a partially started launch would.
+    pub fn fail_next_run_detached(&self, message: &str, leaving: Option<bool>) {
+        self.lock().next_detached_error = Some((message.to_string(), leaving));
+    }
+
+    /// Pause `run_detached` before it records the container, widening a concurrency window for a test.
+    pub fn set_run_detached_delay(&self, delay: Duration) {
+        self.lock().run_detached_delay = delay;
     }
 
     /// Make the next image build fail, returning `text` as its captured output.
@@ -523,6 +545,9 @@ impl Docker for FakeDocker {
 
     fn image_exists(&self, image: &str) -> Result<bool, DockerError> {
         let mut state = self.lock();
+        if let Some(sentence) = state.next_image_error.take() {
+            return Err(DockerError::new("inspect image", sentence));
+        }
         self.take_error(&mut state, "inspect image")?;
         Ok(state.images.contains(image))
     }
@@ -581,7 +606,17 @@ impl Docker for FakeDocker {
         arguments: &[String],
         _timeout: Duration,
     ) -> Result<(), DockerError> {
+        let delay = self.lock().run_detached_delay;
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut state = self.lock();
+        if let Some((sentence, leaving)) = state.next_detached_error.take() {
+            if let Some(running) = leaving {
+                state.containers.insert(name.to_string(), running);
+            }
+            return Err(DockerError::new("run container", sentence));
+        }
         if let Some(sentence) = state.next_error.take() {
             return Err(DockerError::new("run container", sentence));
         }

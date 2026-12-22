@@ -497,14 +497,14 @@ impl Images for Docker {
     }
 
     fn image_exists(&self, image: &str) -> Result<bool, String> {
-        Ok(Docker::image_exists(self, image))
+        Docker::image_exists(self, image).map_err(|error| error.to_string())
     }
 
     fn labels(&self, image: &str) -> Result<Option<BTreeMap<String, String>>, String> {
         // Existence first, so that "not there" is an answer and a daemon that cannot answer is not mistaken for
         // it: an image whose label read fails *after* the daemon said it exists is a machine problem, which is
         // an `Err` here and a sentence for the operator.
-        if !Docker::image_exists(self, image) {
+        if !Docker::image_exists(self, image).map_err(|error| error.to_string())? {
             return Ok(None);
         }
         Docker::image_inspect(self, image, "{{json .Config.Labels}}")

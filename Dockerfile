@@ -133,6 +133,36 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith /usr/local/bin/holosmith
 
+# The updater: git, Docker CLI/buildx/Compose and certificates; launched ephemerally by the broker.
+# `curl` only fetches the Docker key at build time and is purged so the runtime image has no source-fetching client.
+FROM debian:${HOLOSMITH_DEBIAN_IMAGE} AS updater
+ARG HOLOSMITH_DEBIAN_IMAGE
+ARG HOLOSMITH_DOCKER_CLI_VERSION
+ARG HOLOSMITH_DOCKER_BUILDX_VERSION
+ARG HOLOSMITH_DOCKER_COMPOSE_VERSION
+ENV DOCKER_CONFIG=/tmp/docker-config
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates coreutils curl git tar \
+ && install -m 0755 -d /etc/apt/keyrings \
+ && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+ && chmod a+r /etc/apt/keyrings/docker.asc \
+ && printf '%s\n' \
+      'Types: deb' \
+      'URIs: https://download.docker.com/linux/debian' \
+      'Suites: bookworm' \
+      'Components: stable' \
+      'Signed-By: /etc/apt/keyrings/docker.asc' \
+      > /etc/apt/sources.list.d/docker.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      "docker-ce-cli=${HOLOSMITH_DOCKER_CLI_VERSION}" \
+      "docker-buildx-plugin=${HOLOSMITH_DOCKER_BUILDX_VERSION}" \
+      "docker-compose-plugin=${HOLOSMITH_DOCKER_COMPOSE_VERSION}" \
+ && apt-get purge -y --auto-remove curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-updater /usr/local/bin/holosmith-updater
+ENTRYPOINT ["/usr/local/bin/holosmith-updater"]
+
 # The workspace: the pinned Rust, Node and musl toolchain plus the operator tools, with no checkout baked in.
 FROM node:${HOLOSMITH_NODE_IMAGE} AS workspace
 ARG HOLOSMITH_RUST_IMAGE

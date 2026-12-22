@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use holosmith_core::broker_protocol::{
     ExistsSubject, InspectSubject, NetworkKind, Operation, Outcome, ProxyKind, Reply, Request,
-    SessionRequest, StreamMessage,
+    SessionRequest, StreamMessage, UPDATER_CONTAINER_NAME,
 };
 
 use holosmith_core::retrospect as shared;
@@ -49,6 +49,8 @@ pub struct Broker {
     progress: Arc<Mutex<HashMap<String, String>>>,
     /// The two launch facts already probed for an image, so a routine start does not run two containers for them.
     image_facts: Mutex<HashMap<String, (String, bool)>>,
+    /// Serialises an updater launch: the exists-check and the detached run are one decision across connections.
+    update_launch: Mutex<()>,
 }
 
 /// The image-build progress sink: one phrase per project, read by `Operation::ImageProgress`.
@@ -73,6 +75,7 @@ impl Broker {
             docker,
             progress: Arc::new(Mutex::new(HashMap::new())),
             image_facts: Mutex::new(HashMap::new()),
+            update_launch: Mutex::new(()),
         }
     }
 
@@ -222,6 +225,7 @@ impl Broker {
             }
             Operation::RunRetrospect => self.run_retrospect(),
             Operation::CleanupRetrospect => self.cleanup_retrospect(),
+            Operation::LaunchUpdater => self.launch_updater(),
         }
     }
 
@@ -348,6 +352,75 @@ impl Broker {
         policy::networks::validate_name(shared::NETWORK_NAME)?;
         self.cleanup_retrospect_resources()?;
         Ok(Outcome::Ok)
+    }
+
+    fn launch_updater(&self) -> Result<Outcome, Refusal> {
+        if self.settings.update.is_none() {
+            return Err(policy::update::unconfigured_refusal());
+        }
+        let _launch = self
+            .update_launch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self
+            .docker
+            .container_state(UPDATER_CONTAINER_NAME)
+            .map_err(docker_refusal)?;
+        if state.exists {
+            return Err(Refusal::new(
+                "update_running",
+                format!(
+                    "the updater container {UPDATER_CONTAINER_NAME} already exists, so an update is already in \
+                     progress: wait for it to finish before starting another"
+                ),
+            ));
+        }
+        let update_dir = self
+            .settings
+            .config
+            .data_root
+            .join(policy::update::UPDATE_DIR);
+        std::fs::create_dir_all(&update_dir).map_err(|error| {
+            Refusal::new(
+                "update_dir_failed",
+                format!(
+                    "the updater directory {} could not be created ({error}): check the data root and try again",
+                    update_dir.display()
+                ),
+            )
+        })?;
+        if !self
+            .docker
+            .image_exists(policy::update::UPDATER_IMAGE)
+            .map_err(docker_refusal)?
+        {
+            return Err(Refusal::new(
+                "update_image_missing",
+                format!(
+                    "the updater image {} is not on this machine, so the update cannot start: build it with \
+                     `docker compose --profile updater build updater` and press again",
+                    policy::update::UPDATER_IMAGE
+                ),
+            ));
+        }
+        let container = crate::containers::UpdaterContainer::build(&self.settings)?;
+        if let Err(error) =
+            self.docker
+                .run_detached(&container.name, &container.run_args(), START_TIMEOUT)
+        {
+            // Only a stopped container this launch left behind is ours to remove; a running one is a live updater
+            // (possibly started just before the CLI answered), which a failed launch must never kill.
+            if let Ok(state) = self.docker.container_state(&container.name)
+                && state.exists
+                && !state.running
+            {
+                let _ = self.docker.remove_container(&container.name);
+            }
+            return Err(docker_refusal(error));
+        }
+        Ok(Outcome::Started {
+            name: container.name,
+        })
     }
 
     fn ping(&self) -> Result<Outcome, Refusal> {

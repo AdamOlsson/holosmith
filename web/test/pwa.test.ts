@@ -158,7 +158,8 @@ test("the shell's seed is the app bar rather than a placeholder", () => {
   ]) {
     assert.ok(shell.includes(needle), `the seed does not carry ${needle}`);
   }
-  // The restored app bar menu (ADR-0211): the gear, its spacer and the Retrospective item at `/retrospective`.
+  // The restored app bar menu (ADR-0211, ADR-0212): the gear, its spacer and both items — Retrospective at
+  // `/retrospective` and the Update button that opens the sheet in `appBar`.
   for (const needle of [
     'class="gear"',
     'aria-haspopup="menu"',
@@ -168,6 +169,8 @@ test("the shell's seed is the app bar rather than a placeholder", () => {
     'class="menu"',
     'href="/retrospective"',
     ">Retrospective</a>",
+    'id="app-menu-update"',
+    'role="menuitem">Update</button>',
   ]) {
     assert.ok(shell.includes(needle), `the seed does not carry ${needle}`);
   }

@@ -1,5 +1,8 @@
 # Docker Compose builds role binaries and owns the single-machine stack
 
+**Amended by ADR-0212:** the updater, web update flow and rollback return in the local-master form; the signed
+release manifest, release tree, deploy script and remote deploy remain removed.
+
 The host deployed binaries that a script built and copied into thin role images, kept a release tree with a `current`
 symlink, supported upgrade, rollback, remote deploys and a signed browser updater, and divided machines into hub, server
 and both roles. None of that is preserved: there are no existing installations to migrate, the deploy script is removed,

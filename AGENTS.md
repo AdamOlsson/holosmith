@@ -46,9 +46,10 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `crates/holosmith-proxy/src/` | Proxy binary (`holosmith-proxy`): egress, key, MCP and pinned-source proxies and the key store |
 | `crates/holosmith-session/src/` | Session helper (`holosmith-session`): pty helper, Docker shim, Sysbox `session-init`, fake pi |
 | `crates/holosmith-session/tests/` | Session helper tests |
+| `crates/holosmith-updater/src/` | Updater binary (`holosmith-updater`): archives the deployment checkout's local `master`, rebuilds the Compose stack, polls health, and rolls back to the recorded previous commit |
 | `crates/holosmith-cli/src/` | Operator CLI (`holosmith` binary): version, config, key, doctor, project, image, proxy, drain, container helpers, pty; `tests/` holds CLI integration tests and `tests/golden/` the golden config fixture |
-| `compose.yaml` | The single-machine Compose stack: services `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`, profile-gated `cli` and `workspace`; fixed `egress` network; top-level `x-build-args` is the one tracked pin source |
-| `Dockerfile` | Multi-stage root Dockerfile with targets `controller`, `broker`, `proxy`, `cli`, `workspace`; it declares ARG names and repeats no pinned value |
+| `compose.yaml` | The single-machine Compose stack: services `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`, profile-gated `cli`, `workspace` and `updater`; fixed `egress` network; top-level `x-build-args` is the one tracked pin source |
+| `Dockerfile` | Multi-stage root Dockerfile with targets `controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`; it declares ARG names and repeats no pinned value |
 | `.env.example` | The two `.env` values: `HOLOSMITH_UID` and `HOLOSMITH_GID` |
 | `VERSION` | The single semantic version source, read into the binaries |
 | `holosmith.toml` | This repository's own **project file**: names its recipe `docker/Dockerfile` and requests `runtime = "sysbox"` |
@@ -69,7 +70,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 ## Build and gates
 
 The workspace is Rust 2024, `rust-version = "1.100"`: the shared `holosmith-core` library, the controller, broker, proxy,
-session and cli crates. `unsafe_code` is denied and `unwrap_used` is warned; CI treats warnings as errors. The denial
+session, cli and updater crates. `unsafe_code` is denied and `unwrap_used` is warned; CI treats warnings as errors. The denial
 has exactly one bound exception: the pty helper's syscall module, `crates/holosmith-session/src/pty.rs`, where each
 item that needs a system call carries `#[expect(unsafe_code)]` — so an allowance that stops being used fails the build,
 and no other file has one (ADR-0136).
@@ -96,8 +97,9 @@ indicative costs are in `docs/gate.md`.
 <name>`, `--no-build`, `--keep`, and detached runs logged to `target/verify.log`. Selected runs print a sentence above
 their last line naming what did not run and end `verify: <n> assertions over <k> of <m> cases, ok`; they are never the
 proof. `--list` is the authoritative case vocabulary. The gate includes `case_compose_stack` (a real Compose build of
-the root Dockerfile's five image targets and a start with a generated override, a workspace toolchain smoke and the
-controller/broker healthchecks) and `case_schema_mismatch` (the single-schema refusal).
+the root Dockerfile's six image targets and a start with a generated override, a workspace toolchain smoke and the
+controller/broker healthchecks), `case_update` (the updater binary over a real git archive with a stand-in Docker
+CLI) and `case_schema_mismatch` (the single-schema refusal).
 
 A worker runs none of `cargo test` or `scripts/verify.sh` itself. The worker gate is:
 
@@ -162,7 +164,7 @@ container names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) and t
 `egress` network alone: cases own their fixture proxies and clean up only what they created, and the Compose smoke case
 uses a generated Compose override with a unique project, a host root mapped to `/var/lib/holosmith`, a unique host port
 and a unique network name (and prefixed container names when a fixed-name service container exists) so it never
-collides with a live stack while still building and starting the root Dockerfile's five image targets, running the
+collides with a live stack while still building and starting the root Dockerfile's six image targets, running the
 workspace toolchain smoke, and asserting the controller and broker healthchecks and the four fixed proxies' mounts and
 security. The gate sweeps its own fixture containers and networks at its start and in its
 `EXIT` trap; a killed run's leftovers otherwise pin tags and make the next image case red for a reason that is not the
@@ -530,36 +532,47 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
 `compose.yaml` is the single-machine stack and its names are fixed:
 
 - Services and container names: `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`;
-  profile-gated `cli` and `workspace`. Images: `holosmith-controller:local`, `holosmith-broker:local`,
-  `holosmith-proxy:local`, `holosmith:local`, `holosmith-workspace:local`. Network: `egress` (fixed, non-internal).
+  profile-gated `cli`, `workspace` and `updater` (the updater service is built, not started, by the stack). Images:
+  `holosmith-controller:local`, `holosmith-broker:local`, `holosmith-proxy:local`, `holosmith:local`,
+  `holosmith-workspace:local`, `holosmith-updater:local`. Network: `egress` (fixed, non-internal).
 - Session names: container `s_<id>`, network `agents_<id>` (internal), companion `c_<session>_<name>`, self-test probe
   network `holosmith-selftest`, proxy aliases `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`.
 - `x-build-args` at the top of `compose.yaml` is the one tracked source for pinned builder images and build inputs
   (rust, node, alpine/debian bases, pi and subagents versions, Docker packages, musl toolchain URL and SHA-256). The
   Dockerfiles declare `ARG` names and repeat no value; the workspace target exports the values as `ENV`; the binary's
   embedded pins read the same compose values when built (ADR-0201).
-- The root `Dockerfile` targets are `controller`, `broker`, `proxy`, `cli` and `workspace`, and each service image
-  contains only the binary and runtime tools it needs. The `controller` image has git, openssl and certificates and no
-  Docker socket; the `broker` image holds the main `holosmith` helper/product binary, `holosmith-broker` and Docker CLI
-  and has the healthcheck, staging the helper at `<data_root>/bin/holosmith` for sessions to mount; the `proxy` image
-  holds `holosmith-proxy` on Alpine with openssl and certificates; the `cli`
+- The root `Dockerfile` targets are `controller`, `broker`, `proxy`, `cli`, `workspace` and `updater`, and each
+  service image contains only the binary and runtime tools it needs. The `controller` image has git, openssl and
+  certificates and no Docker socket; the `broker` image holds the main `holosmith` helper/product binary,
+  `holosmith-broker` and Docker CLI and has the healthcheck, staging the helper at `<data_root>/bin/holosmith` for
+  sessions to mount; the `proxy` image holds `holosmith-proxy` on Alpine with openssl and certificates; the `cli`
   image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
-  musl toolchain plus the operator tools. No service build calls `scripts/build.sh`.
+  musl toolchain plus the operator tools; the `updater` image holds `holosmith-updater`, git, Docker CLI, buildx and
+  Compose and no source-fetching client. No service build calls `scripts/build.sh`.
 - `controller` and `broker` expose `--healthcheck`: the controller probes `/api/health` through its loaded config and
   validates the five-key payload (`name`, `version`, `uptime_s`, `machine_name`, `draining`); the broker connects to its
   configured Unix socket (`<data_root>/run/broker.sock`) with a bounded timeout and expects a Ping/Pong answer. Proxies
   have no healthcheck and use `restart: unless-stopped`.
-- Fixed layout `/var/lib/holosmith`: `config.toml`, `data/`, `data/secrets/` (0700), `projects/`. `.env` carries only
-  `HOLOSMITH_UID` and `HOLOSMITH_GID`. Compose mounts the same absolute `/var/lib/holosmith` path into `controller`,
-  `broker` and `cli`; the four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and
-  `mcp-proxy`), and `workspace` mounts the checkout and the Docker socket. Config and git credentials bind read-only
-  with `create_host_path: false`, so the operator creates them first.
+- Fixed layout `/var/lib/holosmith`: `config.toml`, `data/`, `data/secrets/` (0700), `projects/`; update state lives
+  under `data/update/`. `.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`. Every deployment command runs from the
+  deployment checkout's project root; Compose passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the
+  broker, and mounts the deployment checkout read-only at `/deployment` for validation. Compose mounts the same
+  absolute `/var/lib/holosmith` path into `controller`, `broker` and `cli`; the four proxies mount only `config.toml`
+  read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker
+  socket. Config and git credentials bind read-only with `create_host_path: false`, so the operator creates them
+  first.
 - `key-proxy` and `mcp-proxy` mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches
   existing proxy containers to a session network under their aliases; it never starts or replaces proxies.
-- Updates are replacing the stack from a checkout: `docker compose up -d --build`. Running sessions are dropped and no
-  drain is performed. There is no release tree, `current` symlink, promotion, rollback, remote deploy, updater, browser
-  update API or systemd unit. The database's single-schema refusal is a manual delete-and-recreate operation by the
-  operator, never automatic.
+- Updates are replacing the stack by hand with `docker compose up -d --build` from the deployment checkout, or from
+  the app through the ephemeral `holosmith-updater` container. The updater archives the local `master` (ignoring
+  uncommitted changes), rebuilds its own image then the core stack, polls health, records the deployed commit under
+  `data/update/deployment.json`, and rebuilds the recorded previous commit when the new stack fails. Running sessions
+  are dropped and no drain is performed. A browser press is `POST /api/update`, status is `GET /api/update` and its
+  log `GET /api/update/log`; the app's app bar menu opens the Update sheet. There is no release tree, `current`
+  symlink, promotion, remote deploy, signed manifest, systemd unit, or synthetic rollback image tag. The updater
+  container is the one container request allowed to mount the host Docker socket; it is broker-composed and fixed,
+  and its name is the single-flight lock. The database's single-schema refusal is a manual delete-and-recreate
+  operation by the operator, never automatic; a schema bump makes the update fail health and roll back.
 - Image subcommand: `holosmith image build <project>`, `holosmith image build --base`, `holosmith image build --force`,
   `holosmith image run <project> -- <cmd>`. Base and project images are lazily built by the broker, not Compose services;
   there is no product image build verb.
@@ -586,10 +599,10 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   comments, docs or tests — `crates/holosmith-controller/tests/pin_single_source.rs` and
   `crates/holosmith-core/tests/version_pin_single_source.rs` fail if it appears in a second tracked file. There is no
   pin file under `pins/` other than `pins/pinned-hosts.txt`, which is the runtime allow-list and not a build pin.
-- The workspace root has six members, so commands from the root name the package they mean: the CLI is `-p
+- The workspace root has seven members, so commands from the root name the package they mean: the CLI is `-p
   holosmith-cli` (`cargo run -p holosmith-cli -- version`), the controller is `-p holosmith-controller`, the broker is
-  `-p holosmith-broker`, the proxy is `-p holosmith-proxy`, the session helper is `-p holosmith-session`, and the shared
-  library is `-p holosmith-core`.
+  `-p holosmith-broker`, the proxy is `-p holosmith-proxy`, the session helper is `-p holosmith-session`, the updater
+  is `-p holosmith-updater`, and the shared library is `-p holosmith-core`.
 - **The fetch-nothing proof** of a project image: `cargo fetch --locked`, then a release build under `docker run
   --network none` in that project image. `scripts/check-static.sh` also rejects a `source = "git+…"` entry in
   `Cargo.lock`. It covers cargo only: the binary embeds the web app, so a cargo-only build of a clone without
@@ -599,7 +612,9 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
 ## Invariants an agent must not break
 
 - **One Compose stack, fixed names.** One machine runs `controller`, `broker`, the four fixed proxies and the
-  profile-gated `cli`/`workspace` services; there is no hub, server/both role, prefix config or multi-machine forwarding.
+  profile-gated `cli`/`workspace` services; the profile-gated `updater` service exists to build the updater image and
+  the broker launches its fixed-name container ephemerally for an update; there is no hub, server/both role, prefix
+  config or multi-machine forwarding.
 - **The event log is the source of truth for a session's *state*, and the terminal's record is the source of truth for
   what the agent printed.** One writer commits batches to SQLite (WAL, `synchronous=FULL`), then broadcasts; the log
   carries `session.status` and `error` and nothing else. Do not add a second writer or bypass the transition table in

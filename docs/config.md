@@ -63,7 +63,7 @@ applied to every route but the health probe.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the broker's staged session helper at `bin/holosmith` and the host-owned machine build cache under `cache/buildkit`. Absolute, and must not be equal to or inside `projects_root`. |
+| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the update report/state/log under `update/`, the broker's staged session helper at `bin/holosmith` and the host-owned machine build cache under `cache/buildkit`. Absolute, and must not be equal to or inside `projects_root`. |
 | `projects_root` | path | `"/var/lib/holosmith/projects"` | The projects root. Each project is a **repository directory directly inside it** (`<projects_root>/<project>` with a `.git` directory), and session worktrees are made under `<projects_root>/.worktrees/<id>`. Absolute, and must not be equal to, inside, or a parent of `data_root` — deleting data must never touch a repository. |
 | `docker_host` | string | unset | The daemon `docker -H` talks to: `unix://…`, `tcp://…` or `ssh://…`. Read by the broker and the cli service; the controller reaches the daemon only through the broker socket at `<data_root>/run/broker.sock`. Unset means the client's own default (`DOCKER_HOST`, else `unix:///var/run/docker.sock`). |
 
@@ -84,8 +84,8 @@ rename and a file mount would pin the old inode (ADR-0050).
 | `container_memory_mb` | integer | `4096` | MiB of memory per session container. At least 1. |
 | `container_pids` | integer | `512` | Process count per session container. At least 1. |
 
-The root `Dockerfile` builds the five Compose service images (`controller`, `broker`, `proxy`, `cli`, `workspace`)
-directly; the base and project images remain lazily built by the broker, not Compose services. `holosmith image build
+The root `Dockerfile` builds the six Compose service images (`controller`, `broker`, `proxy`, `cli`, `workspace`,
+`updater`) directly; the base and project images remain lazily built by the broker, not Compose services. `holosmith image build
 --base` and `holosmith image build <project>` are the lazy build verbs; there is no separate product build verb.
 
 ### Host runtimes and devices
@@ -355,7 +355,9 @@ sysbox = "sysbox-runc"
 The stack mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker` and `cli`, and mounts
 `config.toml` read-only inside it with `create_host_path: false`. The four proxies mount only `config.toml` read-only
 (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker socket.
-`.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`.
+Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
+`HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the broker, and mounts the deployment checkout read-only at `/deployment`
+for validation. `.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`.
 
 The operator creates the fixed layout before `docker compose up -d --build`, owned by `HOLOSMITH_UID:HOLOSMITH_GID`:
 `/var/lib/holosmith`, `/var/lib/holosmith/projects`, `/var/lib/holosmith/data` and
@@ -366,8 +368,12 @@ service; the key and MCP proxies mount `/var/lib/holosmith/data/secrets` read-on
 must exist before the stack starts and must never be a missing file mount.
 
 There is no deploy script, release tree or install mode, and no Holosmith systemd unit. Updating is replacing the
-stack from a checkout: `docker compose up -d --build` rebuilds the service images and starts them; running sessions are
-dropped, and no drain is performed. Data persists under `/var/lib/holosmith` until the operator deletes it. The
+stack from the deployment checkout's local `master`: `docker compose up -d --build` rebuilds the service images and
+starts them, or the app's **Update** sheet asks the broker to launch the ephemeral `holosmith-updater` container,
+which archives local `master` (ignoring uncommitted changes), builds the updater image then the stack, waits for
+healthy controller and broker, records the deployed commit under `data/update/deployment.json`, and rebuilds the
+recorded previous commit on failure. Running sessions are dropped, and no drain is performed. No `[update]` config key
+is read. Data persists under `/var/lib/holosmith` until the operator deletes it. The
 database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`): a
 missing or empty database creates the schema and records the version; a database recording another version refuses
 with:
@@ -389,7 +395,7 @@ machine still carries finds the answer.
 | Gone | What to write instead |
 |---|---|
 | `role` | Nothing; every machine runs the one single-machine Compose stack (ADR-0201). |
-| `[update] enabled`, `[update] repository`, `[update] public_key`, `[update] source` | Nothing; the browser updater, signed manifest and candidate flow are removed (ADR-0201). |
+| `[update] enabled`, `[update] repository`, `[update] public_key`, `[update] source` | Nothing; the signed release manifest, pinned signing key and candidate flow are removed (ADR-0198, ADR-0201). The updater builds the deployment checkout's local `master` and reads no update config (ADR-0212). |
 | `keep_releases` | Nothing; there is no release tree (ADR-0201). |
 | the host-registry seed path and peer allow-list keys | Nothing; the host registry and hub forwarding are removed (ADR-0201). |
 | the session and network name prefix keys | Nothing; service, container and network names are fixed (ADR-0201). |

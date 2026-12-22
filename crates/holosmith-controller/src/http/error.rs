@@ -259,6 +259,12 @@ pub const RETROSPECT_RUNNING: &str = "retrospect_running";
 /// corrupt coverage ledger).
 pub const RETROSPECT_UNAVAILABLE: &str = "retrospect_unavailable";
 
+/// An update trigger arrived while the fixed updater container already exists.
+pub const UPDATE_RUNNING: &str = "update_running";
+
+/// An update trigger could not launch the updater (no broker backend or a broker refusal).
+pub const UPDATE_UNAVAILABLE: &str = "update_unavailable";
+
 /// The body of every error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorBody {
@@ -778,6 +784,20 @@ impl ApiError {
     /// The message is the caller's, for [`Self::no_worktree`]'s reason: each precondition names its own repair.
     pub fn retrospect_unavailable(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(StatusCode::CONFLICT, RETROSPECT_UNAVAILABLE, message)
+    }
+
+    /// What a press answers while an updater container already exists.
+    ///
+    /// The message is the caller's: the broker's sentence names the fixed container already in progress.
+    pub fn update_running(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::CONFLICT, UPDATE_RUNNING, message)
+    }
+
+    /// What a press answers when the updater could not be launched.
+    ///
+    /// The message is the caller's: the broker's refusal carries its own repair.
+    pub fn update_unavailable(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(StatusCode::CONFLICT, UPDATE_UNAVAILABLE, message)
     }
 
     /// What a request for a report that is not a current report answers.

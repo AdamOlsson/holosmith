@@ -1,0 +1,21 @@
+[package]
+name = "holosmith-updater"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Updater role: build local master and replace the Compose stack, with rollback."
+
+[lib]
+name = "holosmith_updater"
+path = "src/lib.rs"
+
+[[bin]]
+name = "holosmith-updater"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

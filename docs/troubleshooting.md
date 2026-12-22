@@ -83,7 +83,8 @@ start the stack again and store the provider/tool keys again with `key set`.
 
 ## Updating and stopping the stack
 
-Updating is pulling or checking out the new tree and replacing the stack:
+Update from the deployment checkout's local `master` either by hand or from the app. By hand, check out `master` and
+replace the stack:
 
 ```bash
 git pull
@@ -91,10 +92,21 @@ docker compose up -d --build
 ```
 
 The Compose service images are rebuilt and replaced; running sessions are dropped and no drain wait is performed. Data
-under `/var/lib/holosmith` persists. `docker compose down` stops and removes the stack's services, containers and
-networks; it does not delete `/var/lib/holosmith` unless the operator deletes it. There is no rollback or release-tree
-command: returning to an earlier checkout or image set is another `docker compose up -d --build`, which also drops
-running sessions.
+under `/var/lib/holosmith` persists. Build the updater image with
+`docker compose --profile updater build updater` when you update the tree manually so the next press from the app uses
+the new updater.
+
+From the app, open **Update** in the app bar menu and press the button. The broker launches the ephemeral
+`holosmith-updater` container, which archives the deployment checkout's local `refs/heads/master` (ignoring
+uncommitted changes and the checked-out branch), rebuilds its own image then the core stack, waits for a fresh healthy
+controller and `--wait`-healthy broker, and writes the report and log under `/var/lib/holosmith/data/update/`. If the
+build or health check fails and a previous deployment commit is recorded in `data/update/deployment.json`, it rebuilds
+that commit from local git history and brings the old stack back; the report says `rolled_back`. The first updater run
+has no previous state and reports `failed` without a rollback. A schema mismatch in the new commit is a failed health
+check and rolls back: the database is never migrated or deleted automatically.
+
+`docker compose down` stops and removes the stack's services, containers and networks; it does not delete
+`/var/lib/holosmith` unless the operator deletes it. There is no release tree or synthetic rollback image tag.
 
 ## Running verification in a workspace or Sysbox session
 

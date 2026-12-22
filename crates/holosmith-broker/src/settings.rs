@@ -44,6 +44,15 @@ impl Default for ProductInfo {
     }
 }
 
+/// The operator environment the broker received for the ephemeral updater.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateEnvironment {
+    /// Host deployment checkout path (`HOLOSMITH_DEPLOYMENT_ROOT`, `${PWD}`), mounted at `/deploy`.
+    pub deployment_root: PathBuf,
+    /// The operator's host `HOME`, passed as the updater container's `HOME`.
+    pub home: PathBuf,
+}
+
 /// One broker machine: the config, the host-visible file a session mounts as its helper, the source artifact the
 /// product-image builds archive, the logical catalogs and the fixed paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +70,9 @@ pub struct Settings {
     pub product: ProductInfo,
     /// The host Docker socket. No container a caller names may mount this path.
     pub docker_socket: PathBuf,
+    /// Present when the broker was started with a validated deployment environment. `None` in unit tests
+    /// that build `Settings::new`; `LaunchUpdater` refuses `update_unconfigured` in that state.
+    pub update: Option<UpdateEnvironment>,
 }
 
 impl Settings {
@@ -76,12 +88,22 @@ impl Settings {
             devices,
             product: ProductInfo::default(),
             docker_socket: PathBuf::from("/var/run/docker.sock"),
+            update: None,
         }
     }
 
     /// Use `product_binary` as the binary the product images archive.
     pub fn with_product_binary(mut self, path: PathBuf) -> Self {
         self.product_binary = path;
+        self
+    }
+
+    /// Provide the operator deployment environment the ephemeral updater receives.
+    pub fn with_update_environment(mut self, deployment_root: PathBuf, home: PathBuf) -> Self {
+        self.update = Some(UpdateEnvironment {
+            deployment_root,
+            home,
+        });
         self
     }
 

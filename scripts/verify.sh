@@ -119,6 +119,7 @@ controller_cases=(
   case_image_fetch
   case_base_image_fetch
   case_images
+  case_update
   case_compose_stack
   case_project_file
   case_project_image
@@ -4887,6 +4888,849 @@ PY
   start_controller
 }
 
+# case_update: the updater binary over a real local git archive with a stand-in `docker` CLI (ADR-0212 D5). The
+# stand-in records every docker call's argv, cwd and HOME/PWD from its own environment, captures the scratch trees it
+# sees, and fails on marker files; the case covers the invocation guard, the local-master export ignoring the checkout's
+# dirty state and branch, the already-current no-op, every failure arm, the fresh-controller and health gates, and
+# rollback. It needs no Docker daemon: the only docker on PATH is the stand-in in the case's work dir.
+case_update() {
+  local name=case_update root="$WORK/update-$$"
+  local updater="${artifact%/*}/holosmith-updater" bin markers home deploy update real_update real_root
+  local rc=0 master previous new missing deployment_before arm marker service
+  local update_previous="" update_new=""
+  if ! command -v git >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
+    skip 'SKIP %s: no git/tar to build and extract a real archive\n' "$name"
+    return 0
+  fi
+  [ -x "$updater" ] || fail "$name/binary" "missing $updater beside the artifact: run scripts/build.sh"
+  rm -rf "$root"
+  mkdir -p "$root/bin" "$root/markers" "$root/home" || fail "$name/mkdir" "could not create $root"
+  real_root="$(cd "$root" && pwd -P)"
+  bin="$root/bin"
+  markers="$root/markers"
+  home="$root/home"
+
+  cat >"$bin/docker" <<'SHIM'
+#!/bin/sh
+dir="$FAKE_DOCKER_DIR"
+if [ -z "$dir" ]; then
+  echo "FAKE_DOCKER_DIR not set" >&2
+  exit 90
+fi
+cwd="$(pwd -P)"
+home_env="$(tr '\000' '\n' < "/proc/$$/environ" | sed -n 's/^HOME=//p')"
+pwd_env="$(tr '\000' '\n' < "/proc/$$/environ" | sed -n 's/^PWD=//p')"
+{
+  printf 'argv='
+  for arg in "$@"; do printf '[%s]' "$arg"; done
+  printf ' cwd=%s home=%s pwd=%s\n' "$cwd" "$home_env" "$pwd_env"
+} >> "$dir/calls.log"
+{
+  printf 'cwd=%s' "$cwd"
+  for file in marker.txt state.txt .env compose.yaml other.txt dirty.txt untracked.txt; do
+    if [ -f "$cwd/$file" ]; then
+      printf ' %s=' "$file"
+      tr '\n' ';' < "$cwd/$file"
+    else
+      printf ' %s=<absent>' "$file"
+    fi
+  done
+  printf '\n'
+} >> "$dir/captures.log"
+if [ "$1" = "compose" ]; then
+  case "$2" in
+    --profile)
+      if [ -f "$dir/fail_updater_build" ]; then
+        echo "updater image build failed" >&2
+        exit 1
+      fi
+      if [ -f "$dir/fail_rollback_build" ] && [ -f "$dir/up_failed" ]; then
+        echo "rollback image build failed" >&2
+        exit 1
+      fi
+      echo "updater image built"
+      exit 0
+      ;;
+    up)
+      n=0
+      if [ -f "$dir/up_count" ]; then
+        n="$(cat "$dir/up_count")"
+      fi
+      n=$((n + 1))
+      echo "$n" > "$dir/up_count"
+      if [ "$n" -eq 1 ]; then
+        if [ -f "$dir/fail_up" ]; then
+          touch "$dir/up_failed"
+          echo "new stack up failed" >&2
+          exit 1
+        fi
+      elif [ -f "$dir/fail_rollback_up" ]; then
+        echo "rollback stack up failed" >&2
+        exit 1
+      fi
+      touch "$dir/up_done"
+      echo "compose up completed"
+      exit 0
+      ;;
+    logs)
+      if [ -f "$dir/fail_logs" ]; then
+        echo "compose logs unavailable" >&2
+        exit 1
+      fi
+      echo "controller-log-line"
+      echo "broker-log-line"
+      exit 0
+      ;;
+    *)
+      echo "fake docker: unknown compose invocation: $*" >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ "$1" = "inspect" ]; then
+  if [ "$2" = "--format" ] && [ "$3" = "{{.Id}}" ] && [ "$4" = "controller" ]; then
+    if [ ! -f "$dir/up_done" ]; then
+      if [ -f "$dir/fail_old_controller_id" ]; then
+        echo "No such object: controller" >&2
+        exit 1
+      fi
+      if [ -f "$dir/empty_old_controller_id" ]; then
+        exit 0
+      fi
+    fi
+    if [ -f "$dir/missing_controller_id" ]; then
+      echo "No such object: controller" >&2
+      exit 1
+    fi
+    if [ -f "$dir/same_controller_id" ]; then
+      echo "old-controller-id"
+    elif [ -f "$dir/up_done" ]; then
+      echo "new-controller-id"
+    else
+      echo "old-controller-id"
+    fi
+    exit 0
+  fi
+  if [ "$2" = "--format" ] && [ "$3" = "{{.State.Health.Status}}" ]; then
+    service="$4"
+    if [ -f "$dir/health_missing" ]; then
+      echo "health status unavailable" >&2
+      exit 1
+    fi
+    if [ "$service" = "controller" ] && [ -f "$dir/unhealthy_controller" ]; then
+      echo "unhealthy"
+      exit 0
+    fi
+    if [ "$service" = "broker" ] && [ -f "$dir/unhealthy_broker" ]; then
+      echo "unhealthy"
+      exit 0
+    fi
+    echo "healthy"
+    exit 0
+  fi
+  echo "fake docker: unknown inspect invocation: $*" >&2
+  exit 2
+fi
+echo "fake docker: unknown command: $*" >&2
+exit 2
+SHIM
+  chmod 0755 "$bin/docker" || fail "$name/shim" "could not make the stand-in docker executable"
+
+  reset_fake() {
+    rm -rf "$markers"
+    mkdir -p "$markers" || fail "$name/markers" "could not recreate $markers"
+  }
+  use_update() {
+    update="$root/$1"
+    real_update="$real_root/$1"
+  }
+  reset_update() {
+    rm -rf "$update"
+  }
+  invoke_updater() {
+    local deploy_dir="$1" status=0
+    env PATH="$bin:$PATH" FAKE_DOCKER_DIR="$markers" HOME="$home" PWD="$deploy_dir" \
+      "$updater" --apply --deploy-root "$deploy_dir" --update-dir "$update" \
+      >"$root/run.out" 2>"$root/run.err" || status=$?
+    return "$status"
+  }
+  update_git() {
+    local dir="$1"
+    shift
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      git -C "$dir" "$@"
+  }
+  init_repo() {
+    local dir="$1"
+    rm -rf "$dir"
+    mkdir -p "$dir" || fail "$name/git" "could not create $dir"
+    update_git "$dir" init --quiet -b master || fail "$name/git" "git init failed in $dir"
+    update_git "$dir" config user.name "Updater Gate" || fail "$name/git" "could not set user.name"
+    update_git "$dir" config user.email "updater@example.invalid" || fail "$name/git" "could not set user.email"
+    update_git "$dir" config commit.gpgsign false || fail "$name/git" "could not disable commit signing"
+  }
+  make_master_repo() {
+    local dir="$1" marker="$2"
+    init_repo "$dir"
+    printf '%s\n' "$marker" >"$dir/marker.txt"
+    printf 'master-state\n' >"$dir/state.txt"
+    update_git "$dir" add -A || fail "$name/git" "could not stage the master fixture"
+    update_git "$dir" commit --quiet -m master || fail "$name/git" "could not commit master"
+    printf 'HOLOSMITH_UID=1000\nHOLOSMITH_GID=1000\n' >"$dir/.env"
+  }
+  make_two_commit_repo() {
+    local dir="$1"
+    init_repo "$dir"
+    printf 'previous-marker\n' >"$dir/marker.txt"
+    printf 'previous-state\n' >"$dir/state.txt"
+    update_git "$dir" add -A || fail "$name/git" "could not stage the previous commit"
+    update_git "$dir" commit --quiet -m previous || fail "$name/git" "could not commit previous"
+    update_previous="$(update_git "$dir" rev-parse HEAD)" || fail "$name/git" "could not read the previous commit"
+    printf 'new-marker\n' >"$dir/marker.txt"
+    printf 'new-state\n' >"$dir/state.txt"
+    update_git "$dir" add -A || fail "$name/git" "could not stage the new commit"
+    update_git "$dir" commit --quiet -m new || fail "$name/git" "could not commit new"
+    update_new="$(update_git "$dir" rev-parse HEAD)" || fail "$name/git" "could not read the new commit"
+    printf 'HOLOSMITH_UID=42\nHOLOSMITH_GID=42\n' >"$dir/.env"
+  }
+  write_deployment() {
+    local commit="$1"
+    mkdir -p "$update" || fail "$name/deployment" "could not create $update"
+    printf '{\n  "commit": "%s"\n}\n' "$commit" >"$update/deployment.json"
+  }
+  file_digest() {
+    sha256sum "$1" 2>/dev/null | cut -d' ' -f1 || true
+  }
+  report_value() {
+    local raw
+    raw="$(sed -n "s/^  \"$1\": //p" "$update/report.json" 2>/dev/null | head -n 1 || true)"
+    raw="${raw%,}"
+    printf '%s' "$raw"
+  }
+  report_string() {
+    local raw
+    raw="$(report_value "$1")"
+    raw="${raw#\"}"
+    raw="${raw%\"}"
+    printf '%s' "$raw"
+  }
+  deployment_commit() {
+    local raw
+    raw="$(sed -n 's/^  "commit": //p' "$update/deployment.json" 2>/dev/null | head -n 1 || true)"
+    raw="${raw%,}"
+    raw="${raw#\"}"
+    raw="${raw%\"}"
+    printf '%s' "$raw"
+  }
+  call_count() {
+    if [ -f "$markers/calls.log" ]; then
+      wc -l <"$markers/calls.log" | tr -d '[:space:]'
+    else
+      printf '0'
+    fi
+  }
+  call_line() {
+    sed -n "$1p" "$markers/calls.log" 2>/dev/null || true
+  }
+  expect_call() {
+    local index="$1" fragment="$2" assertion="$3" line
+    line="$(call_line "$index")"
+    case "$line" in
+      *"$fragment"*) assertions=$((assertions + 1)) ;;
+      *) fail "$assertion" "call $index is '$line', missing '$fragment': $(cat "$markers/calls.log" 2>/dev/null)" ;;
+    esac
+  }
+  check_call_environment() {
+    local assertion="$1" line cwd n=0
+    [ -s "$markers/calls.log" ] || fail "$assertion/absent" "the stand-in docker calls log is empty or missing"
+    while IFS= read -r line; do
+      n=$((n + 1))
+      case "$line" in
+        *" home=$home pwd=$deploy"*) ;;
+        *) fail "$assertion/env/$n" "call $n did not carry HOME=$home and PWD=$deploy: $line" ;;
+      esac
+      cwd="${line#* cwd=}"
+      cwd="${cwd%% home=*}"
+      case "$cwd" in
+        "$real_update"/scratch/*) ;;
+        *) fail "$assertion/cwd/$n" "call $n ran outside $real_update/scratch: $line" ;;
+      esac
+      assertions=$((assertions + 2))
+    done <"$markers/calls.log"
+    [ "$n" -gt 0 ] || fail "$assertion/empty" "the stand-in docker calls log has no calls"
+    assertions=$((assertions + 1))
+  }
+  capture_line_with() {
+    local assertion="$1" needle="$2" line matched=0
+    shift 2
+    [ -f "$markers/captures.log" ] || fail "$assertion" "no captures.log was written"
+    while IFS= read -r line; do
+      case "$line" in
+        *"$needle"*)
+          matched=1
+          while [ $# -gt 0 ]; do
+            case "$line" in
+              *"$1"*) ;;
+              *) fail "$assertion" "capture line '$line' missing '$1'" ;;
+            esac
+            shift
+          done
+          break
+          ;;
+      esac
+    done <"$markers/captures.log"
+    [ "$matched" -eq 1 ] || fail "$assertion" "no capture line contains '$needle': $(cat "$markers/captures.log" 2>/dev/null)"
+    assertions=$((assertions + 1))
+  }
+  log_contains() {
+    local assertion="$1" snippet="$2"
+    grep -qF -- "$snippet" "$update/update.log" 2>/dev/null ||
+      fail "$assertion" "update.log does not contain '$snippet': $(tail -n 20 "$update/update.log" 2>/dev/null)"
+    assertions=$((assertions + 1))
+  }
+  expect_no_scratch() {
+    local assertion="$1"
+    [ ! -e "$update/scratch" ] || fail "$assertion" "the updater left $update/scratch behind"
+    assertions=$((assertions + 1))
+  }
+  expect_no_docker_calls() {
+    local assertion="$1"
+    [ ! -s "$markers/calls.log" ] || fail "$assertion" "the updater called docker: $(cat "$markers/calls.log")"
+    assertions=$((assertions + 1))
+  }
+
+  # 1. The invocation guard: no --apply is exit 2 with usage, before the update directory or any docker call exists.
+  reset_fake
+  use_update guard
+  reset_update
+  rc=0
+  env PATH="$bin:$PATH" FAKE_DOCKER_DIR="$markers" HOME="$home" PWD="$root/guard-deploy" \
+    "$updater" --deploy-root "$root/guard-deploy" --update-dir "$update" \
+    >"$root/run.out" 2>"$root/run.err" || rc=$?
+  check "$name/guard/exit" 2 "$rc"
+  grep -qF 'usage: holosmith-updater --apply' "$root/run.err" ||
+    fail "$name/guard/usage" "the refusal did not print usage: $(cat "$root/run.err")"
+  assertions=$((assertions + 1))
+  [ ! -e "$update" ] || fail "$name/guard/update-dir" "the refusal created $update"
+  assertions=$((assertions + 1))
+  expect_no_docker_calls "$name/guard/docker"
+
+  # 2. Success: local master is archived ignoring the checked-out branch and dirty working tree.
+  reset_fake
+  use_update success
+  reset_update
+  deploy="$root/success-repo"
+  make_master_repo "$deploy" "master-A"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  update_git "$deploy" checkout --quiet -b other || fail "$name/git" "could not create branch other"
+  printf 'other-B\n' >"$deploy/marker.txt"
+  printf 'other-only\n' >"$deploy/other.txt"
+  update_git "$deploy" add -A || fail "$name/git" "could not stage the other branch"
+  update_git "$deploy" commit --quiet -m "other B" || fail "$name/git" "could not commit other B"
+  printf 'dirty working tree\n' >"$deploy/state.txt"
+  printf 'untracked\n' >"$deploy/untracked.txt"
+  printf 'dirty-only\n' >"$deploy/dirty.txt"
+  printf 'HOLOSMITH_UID=1234\nHOLOSMITH_GID=5678\n' >"$deploy/.env"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/success/exit" 0 "$rc"
+  check "$name/success/status" succeeded "$(report_string status)"
+  check "$name/success/commit" "$master" "$(report_string commit)"
+  check "$name/success/previous" null "$(report_value previous_commit)"
+  check "$name/success/message" "updated to ${master:0:7}" "$(report_string message)"
+  case "$(report_value finished_at)" in
+    '' | null | *[!0-9]*) fail "$name/success/finished" "report.json has no numeric finished_at: $(cat "$update/report.json")" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  check "$name/success/deployment" "$master" "$(deployment_commit)"
+  log_contains "$name/success/log/docker" '$ docker compose --profile updater build updater'
+  log_contains "$name/success/log/git" '$ git '
+  log_contains "$name/success/log/tar" '$ tar '
+  log_contains "$name/success/log/build" 'updater image built'
+  log_contains "$name/success/log/up" 'compose up completed'
+  check "$name/success/calls" 6 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/success/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/success/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/success/calls/3"
+  expect_call 4 '[inspect][--format][{{.Id}}][controller]' "$name/success/calls/4"
+  expect_call 5 '[inspect][--format][{{.State.Health.Status}}][controller]' "$name/success/calls/5"
+  expect_call 6 '[inspect][--format][{{.State.Health.Status}}][broker]' "$name/success/calls/6"
+  check_call_environment "$name/success"
+  capture_line_with "$name/success/capture" "marker.txt=master-A;" \
+    "state.txt=master-state;" ".env=HOLOSMITH_UID=1234;HOLOSMITH_GID=5678;" \
+    "other.txt=<absent>" "dirty.txt=<absent>" "untracked.txt=<absent>"
+  expect_no_scratch "$name/success/scratch"
+
+  # 3. Already current: local master equals the recorded deployment, so no docker call runs and the state is unchanged.
+  reset_fake
+  printf 'stale log line\n' >"$update/update.log"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/current/exit" 0 "$rc"
+  check "$name/current/status" succeeded "$(report_string status)"
+  check "$name/current/commit" "$master" "$(report_string commit)"
+  check "$name/current/previous" "\"$master\"" "$(report_value previous_commit)"
+  check "$name/current/message" "already at ${master:0:7}" "$(report_string message)"
+  case "$(report_value finished_at)" in
+    '' | null | *[!0-9]*) fail "$name/current/finished" "report.json has no numeric finished_at: $(cat "$update/report.json")" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  check "$name/current/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  expect_no_docker_calls "$name/current/docker"
+  if grep -qF 'stale log line' "$update/update.log"; then
+    fail "$name/current/log/stale" "the stale log line survived the run: $(cat "$update/update.log")"
+  fi
+  assertions=$((assertions + 1))
+  log_contains "$name/current/log/message" "already at ${master:0:7}"
+  expect_no_scratch "$name/current/scratch"
+
+  # 4. No local refs/heads/master: fail before any docker call or deployment record.
+  reset_fake
+  use_update no-master
+  reset_update
+  deploy="$root/no-master-repo"
+  init_repo "$deploy"
+  printf 'other\n' >"$deploy/marker.txt"
+  update_git "$deploy" add -A || fail "$name/git" "could not stage the no-master fixture"
+  update_git "$deploy" commit --quiet -m other || fail "$name/git" "could not commit the no-master fixture"
+  update_git "$deploy" branch -m master other-branch || fail "$name/git" "could not rename master away"
+  printf 'HOLOSMITH_UID=1000\n' >"$deploy/.env"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/no-master/exit" 1 "$rc"
+  check "$name/no-master/status" failed "$(report_string status)"
+  check "$name/no-master/commit" null "$(report_value commit)"
+  check "$name/no-master/previous" null "$(report_value previous_commit)"
+  case "$(report_string message)" in
+    *'refs/heads/master'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/no-master/message" "the failure does not name refs/heads/master: $(report_string message)" ;;
+  esac
+  [ ! -e "$update/deployment.json" ] || fail "$name/no-master/deployment" "a failed resolve wrote deployment.json"
+  assertions=$((assertions + 1))
+  expect_no_docker_calls "$name/no-master/docker"
+  log_contains "$name/no-master/log" 'rev-parse'
+  expect_no_scratch "$name/no-master/scratch"
+
+  # 5. Updater image build failure: no rollback, deployment state kept, controller/broker logs appended.
+  reset_fake
+  use_update build-fail
+  reset_update
+  deploy="$root/build-fail-repo"
+  make_two_commit_repo "$deploy"
+  previous="$update_previous"
+  new="$update_new"
+  write_deployment "$previous"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  touch "$markers/fail_updater_build"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/build-fail/exit" 1 "$rc"
+  check "$name/build-fail/status" failed "$(report_string status)"
+  check "$name/build-fail/commit" "$new" "$(report_string commit)"
+  check "$name/build-fail/previous" "\"$previous\"" "$(report_value previous_commit)"
+  check "$name/build-fail/message" "update to ${new:0:7} failed: updater image build failed" "$(report_string message)"
+  check "$name/build-fail/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  check "$name/build-fail/calls" 2 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/build-fail/calls/1"
+  expect_call 2 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/build-fail/calls/2"
+  if grep -qF '[compose][up]' "$markers/calls.log"; then
+    fail "$name/build-fail/up" "a build failure ran compose up: $(cat "$markers/calls.log")"
+  fi
+  assertions=$((assertions + 1))
+  log_contains "$name/build-fail/log/failure" 'updater image build failed'
+  log_contains "$name/build-fail/log/controller" 'controller-log-line'
+  log_contains "$name/build-fail/log/broker" 'broker-log-line'
+  expect_no_scratch "$name/build-fail/scratch"
+
+  # 5b. A logs failure does not replace the update failure reason.
+  reset_fake
+  use_update build-fail-logs
+  reset_update
+  deploy="$root/build-fail-logs-repo"
+  make_two_commit_repo "$deploy"
+  previous="$update_previous"
+  new="$update_new"
+  write_deployment "$previous"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  touch "$markers/fail_updater_build" "$markers/fail_logs"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/build-fail-logs/exit" 1 "$rc"
+  check "$name/build-fail-logs/status" failed "$(report_string status)"
+  check "$name/build-fail-logs/commit" "$new" "$(report_string commit)"
+  check "$name/build-fail-logs/previous" "\"$previous\"" "$(report_value previous_commit)"
+  check "$name/build-fail-logs/message" "update to ${new:0:7} failed: updater image build failed" "$(report_string message)"
+  check "$name/build-fail-logs/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  check "$name/build-fail-logs/calls" 2 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/build-fail-logs/calls/1"
+  expect_call 2 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/build-fail-logs/calls/2"
+  if grep -qF '[compose][up]' "$markers/calls.log"; then
+    fail "$name/build-fail-logs/up" "a build failure ran compose up: $(cat "$markers/calls.log")"
+  fi
+  assertions=$((assertions + 1))
+  log_contains "$name/build-fail-logs/log/failure" 'updater image build failed'
+  log_contains "$name/build-fail-logs/log/logs" 'could not append the controller and broker logs: compose logs unavailable'
+  expect_no_scratch "$name/build-fail-logs/scratch"
+
+  # 6. First update's compose up failure has no previous deployment state to roll back to.
+  reset_fake
+  use_update first-fail
+  reset_update
+  deploy="$root/first-fail-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  touch "$markers/fail_up"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/first-fail/exit" 1 "$rc"
+  check "$name/first-fail/status" failed "$(report_string status)"
+  check "$name/first-fail/commit" "$master" "$(report_string commit)"
+  check "$name/first-fail/previous" null "$(report_value previous_commit)"
+  check "$name/first-fail/message" \
+    "update to ${master:0:7} failed: new stack up failed; there is no previous deployment state to roll back to" \
+    "$(report_string message)"
+  [ ! -e "$update/deployment.json" ] || fail "$name/first-fail/deployment" "a failed first update wrote deployment.json"
+  assertions=$((assertions + 1))
+  check "$name/first-fail/calls" 4 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/first-fail/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/first-fail/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/first-fail/calls/3"
+  expect_call 4 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/first-fail/calls/4"
+  check "$name/first-fail/builds" 1 "$(grep -cF '[compose][--profile][updater][build][updater]' "$markers/calls.log" || true)"
+  check "$name/first-fail/ups" 1 "$(grep -cF '[compose][up]' "$markers/calls.log" || true)"
+  expect_no_scratch "$name/first-fail/scratch"
+
+  # 7. Fresh controller id gate: an unchanged id fails before any health inspect.
+  reset_fake
+  use_update same-id
+  reset_update
+  deploy="$root/same-id-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  touch "$markers/same_controller_id"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/same-id/exit" 1 "$rc"
+  check "$name/same-id/status" failed "$(report_string status)"
+  case "$(report_string message)" in
+    *'the controller container was not replaced (id old-controller-id is unchanged)'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/same-id/message" "the failure does not name the unchanged controller id: $(report_string message)" ;;
+  esac
+  if grep -qF '{{.State.Health.Status}}' "$markers/calls.log"; then
+    fail "$name/same-id/health" "an unchanged controller id still ran a health inspect: $(cat "$markers/calls.log")"
+  fi
+  assertions=$((assertions + 1))
+  [ ! -e "$update/deployment.json" ] || fail "$name/same-id/deployment" "an unchanged controller id wrote deployment.json"
+  assertions=$((assertions + 1))
+  expect_no_scratch "$name/same-id/scratch"
+
+  # 7b. Old controller id inspect failure is logged and the update still succeeds with the fresh id.
+  reset_fake
+  use_update old-id-fail
+  reset_update
+  deploy="$root/old-id-fail-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  touch "$markers/fail_old_controller_id"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/old-id-fail/exit" 0 "$rc"
+  check "$name/old-id-fail/status" succeeded "$(report_string status)"
+  check "$name/old-id-fail/commit" "$master" "$(report_string commit)"
+  check "$name/old-id-fail/previous" null "$(report_value previous_commit)"
+  check "$name/old-id-fail/message" "updated to ${master:0:7}" "$(report_string message)"
+  check "$name/old-id-fail/deployment" "$master" "$(deployment_commit)"
+  check "$name/old-id-fail/calls" 6 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/old-id-fail/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/old-id-fail/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/old-id-fail/calls/3"
+  expect_call 4 '[inspect][--format][{{.Id}}][controller]' "$name/old-id-fail/calls/4"
+  expect_call 5 '[inspect][--format][{{.State.Health.Status}}][controller]' "$name/old-id-fail/calls/5"
+  expect_call 6 '[inspect][--format][{{.State.Health.Status}}][broker]' "$name/old-id-fail/calls/6"
+  log_contains "$name/old-id-fail/log" 'could not read the old controller container id: No such object: controller'
+  expect_no_scratch "$name/old-id-fail/scratch"
+
+  # 7c. Empty old controller id is logged and the update still succeeds with the fresh id.
+  reset_fake
+  use_update empty-old-id
+  reset_update
+  deploy="$root/empty-old-id-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  touch "$markers/empty_old_controller_id"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/empty-old-id/exit" 0 "$rc"
+  check "$name/empty-old-id/status" succeeded "$(report_string status)"
+  check "$name/empty-old-id/commit" "$master" "$(report_string commit)"
+  check "$name/empty-old-id/previous" null "$(report_value previous_commit)"
+  check "$name/empty-old-id/message" "updated to ${master:0:7}" "$(report_string message)"
+  check "$name/empty-old-id/deployment" "$master" "$(deployment_commit)"
+  check "$name/empty-old-id/calls" 6 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/empty-old-id/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/empty-old-id/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/empty-old-id/calls/3"
+  expect_call 4 '[inspect][--format][{{.Id}}][controller]' "$name/empty-old-id/calls/4"
+  expect_call 5 '[inspect][--format][{{.State.Health.Status}}][controller]' "$name/empty-old-id/calls/5"
+  expect_call 6 '[inspect][--format][{{.State.Health.Status}}][broker]' "$name/empty-old-id/calls/6"
+  log_contains "$name/empty-old-id/log" 'the old controller container id was empty'
+  expect_no_scratch "$name/empty-old-id/scratch"
+
+  # 7d. Missing controller id: the old-id inspect failure is logged and the new-id inspect failure fails the update.
+  reset_fake
+  use_update missing-id
+  reset_update
+  deploy="$root/missing-id-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  touch "$markers/missing_controller_id"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/missing-id/exit" 1 "$rc"
+  check "$name/missing-id/status" failed "$(report_string status)"
+  check "$name/missing-id/commit" "$master" "$(report_string commit)"
+  check "$name/missing-id/previous" null "$(report_value previous_commit)"
+  check "$name/missing-id/message" \
+    "update to ${master:0:7} failed: could not read the new controller container id: No such object: controller; there is no previous deployment state to roll back to" \
+    "$(report_string message)"
+  [ ! -e "$update/deployment.json" ] || fail "$name/missing-id/deployment" "a failed id gate wrote deployment.json"
+  assertions=$((assertions + 1))
+  check "$name/missing-id/calls" 5 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/missing-id/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/missing-id/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/missing-id/calls/3"
+  expect_call 4 '[inspect][--format][{{.Id}}][controller]' "$name/missing-id/calls/4"
+  expect_call 5 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/missing-id/calls/5"
+  log_contains "$name/missing-id/log/old-id" 'could not read the old controller container id: No such object: controller'
+  expect_no_scratch "$name/missing-id/scratch"
+
+  # 8. Health gate: compose up exits 0, but an unhealthy service fails the update and never rolls back.
+  deploy="$root/health-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  for arm in unhealthy_controller:controller unhealthy_broker:broker; do
+    marker="${arm%%:*}"
+    service="${arm#*:}"
+    reset_fake
+    use_update "health-$service"
+    reset_update
+    touch "$markers/$marker"
+    rc=0
+    invoke_updater "$deploy" || rc=$?
+    check "$name/health/$service/exit" 1 "$rc"
+    check "$name/health/$service/status" failed "$(report_string status)"
+    check "$name/health/$service/commit" "$master" "$(report_string commit)"
+    check "$name/health/$service/previous" null "$(report_value previous_commit)"
+    check "$name/health/$service/message" \
+      "update to ${master:0:7} failed: $service health check failed: health status was \`unhealthy\` instead of \`healthy\`; there is no previous deployment state to roll back to" \
+      "$(report_string message)"
+    [ ! -e "$update/deployment.json" ] || fail "$name/health/$service/deployment" "a failed health gate wrote deployment.json"
+    assertions=$((assertions + 1))
+    check "$name/health/$service/builds" 1 "$(grep -cF '[compose][--profile][updater][build][updater]' "$markers/calls.log" || true)"
+    check "$name/health/$service/ups" 1 "$(grep -cF '[compose][up]' "$markers/calls.log" || true)"
+    expect_no_scratch "$name/health/$service/scratch"
+  done
+
+  # 8b. A failed health inspect keeps the original health error and never rolls back.
+  reset_fake
+  use_update health-missing
+  reset_update
+  deploy="$root/health-missing-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  touch "$markers/health_missing"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/health-missing/exit" 1 "$rc"
+  check "$name/health-missing/status" failed "$(report_string status)"
+  check "$name/health-missing/commit" "$master" "$(report_string commit)"
+  check "$name/health-missing/previous" null "$(report_value previous_commit)"
+  check "$name/health-missing/message" \
+    "update to ${master:0:7} failed: controller health check failed: health status unavailable; there is no previous deployment state to roll back to" \
+    "$(report_string message)"
+  [ ! -e "$update/deployment.json" ] || fail "$name/health-missing/deployment" "a failed health gate wrote deployment.json"
+  assertions=$((assertions + 1))
+  check "$name/health-missing/calls" 6 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/health-missing/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/health-missing/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/health-missing/calls/3"
+  expect_call 4 '[inspect][--format][{{.Id}}][controller]' "$name/health-missing/calls/4"
+  expect_call 5 '[inspect][--format][{{.State.Health.Status}}][controller]' "$name/health-missing/calls/5"
+  expect_call 6 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/health-missing/calls/6"
+  check "$name/health-missing/builds" 1 "$(grep -cF '[compose][--profile][updater][build][updater]' "$markers/calls.log" || true)"
+  check "$name/health-missing/ups" 1 "$(grep -cF '[compose][up]' "$markers/calls.log" || true)"
+  expect_no_scratch "$name/health-missing/scratch"
+
+  # 9. Failed compose up with a recorded previous deployment rolls back to that commit and reports rolled_back.
+  reset_fake
+  use_update rollback
+  reset_update
+  deploy="$root/rollback-repo"
+  make_two_commit_repo "$deploy"
+  previous="$update_previous"
+  new="$update_new"
+  write_deployment "$previous"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  touch "$markers/fail_up"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/rollback/exit" 1 "$rc"
+  check "$name/rollback/status" rolled_back "$(report_string status)"
+  check "$name/rollback/commit" "$new" "$(report_string commit)"
+  check "$name/rollback/previous" "\"$previous\"" "$(report_value previous_commit)"
+  check "$name/rollback/message" \
+    "update to ${new:0:7} failed: new stack up failed; rolled back to ${previous:0:7}" \
+    "$(report_string message)"
+  check "$name/rollback/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  check "$name/rollback/calls" 8 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/rollback/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/rollback/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/rollback/calls/3"
+  expect_call 4 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/rollback/calls/4"
+  expect_call 5 '[compose][--profile][updater][build][updater]' "$name/rollback/calls/5"
+  expect_call 6 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/rollback/calls/6"
+  expect_call 7 '[inspect][--format][{{.State.Health.Status}}][controller]' "$name/rollback/calls/7"
+  expect_call 8 '[inspect][--format][{{.State.Health.Status}}][broker]' "$name/rollback/calls/8"
+  check "$name/rollback/builds" 2 "$(grep -cF '[compose][--profile][updater][build][updater]' "$markers/calls.log" || true)"
+  check "$name/rollback/ups" 2 "$(grep -cF '[compose][up]' "$markers/calls.log" || true)"
+  check_call_environment "$name/rollback"
+  capture_line_with "$name/rollback/capture/new" "marker.txt=new-marker;" "state.txt=new-state;"
+  capture_line_with "$name/rollback/capture/previous" "marker.txt=previous-marker;" \
+    "state.txt=previous-state;" ".env=HOLOSMITH_UID=42;"
+  log_contains "$name/rollback/log/failure" 'new stack up failed'
+  log_contains "$name/rollback/log/controller" 'controller-log-line'
+  log_contains "$name/rollback/log/broker" 'broker-log-line'
+  log_contains "$name/rollback/log/build" 'updater image built'
+  log_contains "$name/rollback/log/up" 'compose up completed'
+  expect_no_scratch "$name/rollback/scratch"
+
+  # 10. Rollback failure keeps both errors and the recorded deployment state.
+  reset_fake
+  use_update rollback-fail
+  reset_update
+  deploy="$root/rollback-fail-repo"
+  make_two_commit_repo "$deploy"
+  previous="$update_previous"
+  new="$update_new"
+  write_deployment "$previous"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  touch "$markers/fail_up" "$markers/fail_rollback_up"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/rollback-fail/exit" 1 "$rc"
+  check "$name/rollback-fail/status" failed "$(report_string status)"
+  check "$name/rollback-fail/commit" "$new" "$(report_string commit)"
+  check "$name/rollback-fail/previous" "\"$previous\"" "$(report_value previous_commit)"
+  check "$name/rollback-fail/message" \
+    "update to ${new:0:7} failed: new stack up failed; rollback to ${previous:0:7} failed: rollback stack up failed" \
+    "$(report_string message)"
+  check "$name/rollback-fail/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  check "$name/rollback-fail/calls" 7 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/rollback-fail/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/rollback-fail/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/rollback-fail/calls/3"
+  expect_call 4 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/rollback-fail/calls/4"
+  expect_call 5 '[compose][--profile][updater][build][updater]' "$name/rollback-fail/calls/5"
+  expect_call 6 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/rollback-fail/calls/6"
+  expect_call 7 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/rollback-fail/calls/7"
+  check "$name/rollback-fail/builds" 2 "$(grep -cF '[compose][--profile][updater][build][updater]' "$markers/calls.log" || true)"
+  check "$name/rollback-fail/ups" 2 "$(grep -cF '[compose][up]' "$markers/calls.log" || true)"
+  if grep -qF '{{.State.Health.Status}}' "$markers/calls.log"; then
+    fail "$name/rollback-fail/health" "a failed rollback ran a health inspect: $(cat "$markers/calls.log")"
+  fi
+  assertions=$((assertions + 1))
+  expect_no_scratch "$name/rollback-fail/scratch"
+
+  # 10b. Rollback image build failure keeps both errors and the recorded deployment state.
+  reset_fake
+  use_update rollback-build-fail
+  reset_update
+  deploy="$root/rollback-build-fail-repo"
+  make_two_commit_repo "$deploy"
+  previous="$update_previous"
+  new="$update_new"
+  write_deployment "$previous"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  touch "$markers/fail_up" "$markers/fail_rollback_build"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/rollback-build-fail/exit" 1 "$rc"
+  check "$name/rollback-build-fail/status" failed "$(report_string status)"
+  check "$name/rollback-build-fail/commit" "$new" "$(report_string commit)"
+  check "$name/rollback-build-fail/previous" "\"$previous\"" "$(report_value previous_commit)"
+  check "$name/rollback-build-fail/message" \
+    "update to ${new:0:7} failed: new stack up failed; rollback to ${previous:0:7} failed: rollback image build failed" \
+    "$(report_string message)"
+  check "$name/rollback-build-fail/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  check "$name/rollback-build-fail/calls" 6 "$(call_count)"
+  expect_call 1 '[compose][--profile][updater][build][updater]' "$name/rollback-build-fail/calls/1"
+  expect_call 2 '[inspect][--format][{{.Id}}][controller]' "$name/rollback-build-fail/calls/2"
+  expect_call 3 '[compose][up][-d][--build][--wait][--wait-timeout][120s]' "$name/rollback-build-fail/calls/3"
+  expect_call 4 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/rollback-build-fail/calls/4"
+  expect_call 5 '[compose][--profile][updater][build][updater]' "$name/rollback-build-fail/calls/5"
+  expect_call 6 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/rollback-build-fail/calls/6"
+  check "$name/rollback-build-fail/builds" 2 "$(grep -cF '[compose][--profile][updater][build][updater]' "$markers/calls.log" || true)"
+  check "$name/rollback-build-fail/ups" 1 "$(grep -cF '[compose][up]' "$markers/calls.log" || true)"
+  if grep -qF '{{.State.Health.Status}}' "$markers/calls.log"; then
+    fail "$name/rollback-build-fail/health" "a failed rollback build ran a health inspect: $(cat "$markers/calls.log")"
+  fi
+  assertions=$((assertions + 1))
+  log_contains "$name/rollback-build-fail/log/failure" 'new stack up failed'
+  log_contains "$name/rollback-build-fail/log/rollback" 'rollback image build failed'
+  expect_no_scratch "$name/rollback-build-fail/scratch"
+
+  # 11. A previous deployment commit missing from local history refuses rollback before rebuilding anything.
+  reset_fake
+  use_update missing-previous
+  reset_update
+  deploy="$root/missing-previous-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  missing="0123456789abcdef0123456789abcdef01234567"
+  write_deployment "$missing"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  touch "$markers/fail_up"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/missing-previous/exit" 1 "$rc"
+  check "$name/missing-previous/status" failed "$(report_string status)"
+  check "$name/missing-previous/commit" "$master" "$(report_string commit)"
+  check "$name/missing-previous/previous" "\"$missing\"" "$(report_value previous_commit)"
+  check "$name/missing-previous/message" \
+    "update to ${master:0:7} failed: new stack up failed; rollback to ${missing:0:7} failed: the previous commit ${missing:0:7} is missing from the local git history" \
+    "$(report_string message)"
+  check "$name/missing-previous/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  check "$name/missing-previous/calls" 4 "$(call_count)"
+  expect_call 4 '[compose][logs][--no-color][--tail][200][controller][broker]' "$name/missing-previous/calls/4"
+  expect_no_scratch "$name/missing-previous/scratch"
+
+  # 12. Malformed deployment state fails before any docker call and is left untouched.
+  reset_fake
+  use_update malformed
+  reset_update
+  deploy="$root/malformed-repo"
+  make_master_repo "$deploy" "new-marker"
+  master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+  mkdir -p "$update" || fail "$name/malformed" "could not create $update"
+  printf '{broken' >"$update/deployment.json"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/malformed/exit" 1 "$rc"
+  check "$name/malformed/status" failed "$(report_string status)"
+  check "$name/malformed/commit" "$master" "$(report_string commit)"
+  check "$name/malformed/previous" null "$(report_value previous_commit)"
+  case "$(report_string message)" in
+    *'deployment.json'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/malformed/message" "the failure does not name deployment.json: $(report_string message)" ;;
+  esac
+  check "$name/malformed/deployment" '{broken' "$(cat "$update/deployment.json")"
+  expect_no_docker_calls "$name/malformed/docker"
+  expect_no_scratch "$name/malformed/scratch"
+
+  rm -rf "$root"
+}
+
 # case_compose_stack: build and start the real Compose stack in an isolated project. The base `compose.yaml` is the
 # production definition; a generated override keeps the fixed service definitions (targets, entrypoints, healthchecks,
 # hardening) while moving the host state, secrets, git credentials and Compose project/network to scratch names so a
@@ -4918,7 +5762,9 @@ case_compose_stack() {
   [ -n "$label" ] || label="verify-run-$$"
   compose_root="$root"
   mkdir -p "$root/lib/data/secrets" "$root/lib/projects" \
-    "$root/home/.ssh" "$root/home/.config/git" || fail "$name/mkdir" "could not create $root"
+    "$root/home/.ssh" "$root/home/.config/git" \
+    "$root/deployment/.git" || fail "$name/mkdir" "could not create $root"
+  printf 'name: holosmith-gate-deployment\n' >"$root/deployment/compose.yaml"
   version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
   tag="$("$artifact" version 2>/dev/null | sed -n 's/^git_tag //p')"
   pin="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)"
@@ -5012,6 +5858,9 @@ EOF
     cat <<EOF
     group_add:
       - "$(stat -c '%g' /var/run/docker.sock)"
+    environment:
+      HOLOSMITH_DEPLOYMENT_ROOT: $root/deployment
+      HOME: $root/home
     volumes: !override
       - type: bind
         source: $root/lib
@@ -5025,6 +5874,12 @@ EOF
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
+      - type: bind
+        source: $root/deployment
+        target: /deployment
+        read_only: true
+        bind:
+          create_host_path: false
 EOF
     for svc in egress-proxy key-proxy mcp-proxy pinned-proxy; do
       service_head "$svc"
@@ -5109,15 +5964,55 @@ EOF
   [ "$status" -eq 0 ] || fail "$name/config" "docker compose config refused the isolated stack: $(tail -10 "$root/config.log")"
 
   status=0
-  run_build "$name" "$root/build.log" compose_run --profile cli --profile workspace \
-    build controller broker egress-proxy cli workspace || status=$?
+  run_build "$name" "$root/build.log" compose_run --profile cli --profile workspace --profile updater \
+    build controller broker egress-proxy cli workspace updater || status=$?
   check "$name/build/exit" 0 "$status"
   [ "$status" -eq 0 ] || fail "$name/build" "docker compose build failed: $(tail -20 "$root/build.log")"
-  for image in holosmith-controller:local holosmith-broker:local holosmith-proxy:local holosmith:local holosmith-workspace:local; do
+  for image in holosmith-controller:local holosmith-broker:local holosmith-proxy:local holosmith:local holosmith-workspace:local holosmith-updater:local; do
     docker image inspect "$image" >/dev/null 2>&1 ||
       fail "$name/build/image" "docker compose build left no $image"
     assertions=$((assertions + 1))
   done
+
+  # The updater image carries only its binary and the tools it runs: git, tar, the Docker CLI with compose and buildx,
+  # certificates, and no source-fetching curl. Its fixed entrypoint is the binary, which refuses to run without --apply.
+  out="$(docker image inspect --format '{{json .Config.Entrypoint}}' holosmith-updater:local 2>/dev/null | tr -d '\r')"
+  case "$out" in
+    *'/usr/local/bin/holosmith-updater'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/updater/image/entrypoint" "updater image entrypoint is not /usr/local/bin/holosmith-updater: $out" ;;
+  esac
+  status=0
+  docker run --rm --network none --label "org.holosmith.gate.run=$label" \
+    --user "$(id -u):$(id -g)" --entrypoint /bin/sh holosmith-updater:local -c '
+      command -v holosmith-updater >/dev/null &&
+      command -v git >/dev/null &&
+      command -v tar >/dev/null &&
+      command -v docker >/dev/null &&
+      docker compose version >/dev/null &&
+      docker buildx version >/dev/null &&
+      test -s /etc/ssl/certs/ca-certificates.crt &&
+      ! command -v curl >/dev/null
+    ' >"$root/updater-smoke.log" 2>&1 || status=$?
+  check "$name/updater/image/smoke" 0 "$status"
+  [ "$status" -eq 0 ] || fail "$name/updater/image/smoke" "updater image smoke failed: $(tail -20 "$root/updater-smoke.log")"
+  status=0
+  docker run --rm --network none --label "org.holosmith.gate.run=$label" \
+    --user "$(id -u):$(id -g)" holosmith-updater:local >"$root/updater-apply.log" 2>&1 || status=$?
+  check "$name/updater/image/apply-required" 2 "$status"
+  grep -qF 'usage: holosmith-updater --apply' "$root/updater-apply.log" ||
+    fail "$name/updater/image/apply-required" "the updater entrypoint without --apply did not print usage: $(cat "$root/updater-apply.log")"
+  assertions=$((assertions + 1))
+  compose_run config --services >"$root/services.log" 2>&1 ||
+    fail "$name/updater/profile/config" "docker compose config --services failed: $(tail -10 "$root/services.log")"
+  if grep -qxF updater "$root/services.log"; then
+    fail "$name/updater/profile/gated" "the updater service is listed without --profile updater: $(cat "$root/services.log")"
+  fi
+  assertions=$((assertions + 1))
+  compose_run --profile updater config --services >"$root/services-updater.log" 2>&1 ||
+    fail "$name/updater/profile/config-updater" "docker compose --profile updater config --services failed: $(tail -10 "$root/services-updater.log")"
+  grep -qxF updater "$root/services-updater.log" ||
+    fail "$name/updater/profile/listed" "the updater service is not listed under --profile updater: $(cat "$root/services-updater.log")"
+  assertions=$((assertions + 1))
 
   status=0
   compose_run --profile workspace run --rm --no-deps -e HOME=/tmp workspace -c \
@@ -7461,7 +8356,22 @@ case "${1:-} ${2:-}" in
       *) printf 'amd64\n' ;;
     esac
     ;;
-  "image inspect") exit 1 ;;
+  "image inspect")
+    # Absence, not a daemon failure: the product classifies image_exists only on Docker's own `No such image` sentence.
+    image=""
+    want=""
+    shift 2
+    for arg in "$@"; do
+      if [ -n "$want" ]; then want=""; continue; fi
+      case "$arg" in
+        --format | -f) want=1 ;;
+        -*) ;;
+        *) image="$arg" ;;
+      esac
+    done
+    printf 'Error response from daemon: No such image: %s\n' "${image:-image}" >&2
+    exit 1
+    ;;
   "build -t")
     cat >/dev/null
     printf '%s\n' \
@@ -7486,8 +8396,9 @@ SHIM
 }
 
 # fake_pinned_package_fetch <bin dir>: the `docker` the base recipe's **pinned npm install** is measured through — the
-# architecture question answered, every `image inspect` refused so a `--force` build is the one measured, and a `build`
-# whose output is the shape BuildKit prints when that recipe's pi install fails.
+# architecture question answered, every `image inspect` answered with Docker's `No such image` sentence so the product
+# reads absence (never a daemon error) and the build is the one measured, and a `build` whose output is the shape
+# BuildKit prints when that recipe's pi install fails.
 #
 # `HS_FETCH_ARM` is which failure, and `HS_PIN_PI` is the version the printed instruction names, so the log carries the
 # version the build was handed rather than a copy of `compose.yaml's HOLOSMITH_PI_VERSION` typed into this script:
@@ -7519,7 +8430,22 @@ case "${1:-} ${2:-}" in
       *) printf 'amd64\n' ;;
     esac
     ;;
-  "image inspect") exit 1 ;;
+  "image inspect")
+    # Absence, not a daemon failure: the product classifies image_exists only on Docker's own `No such image` sentence.
+    image=""
+    want=""
+    shift 2
+    for arg in "$@"; do
+      if [ -n "$want" ]; then want=""; continue; fi
+      case "$arg" in
+        --format | -f) want=1 ;;
+        -*) ;;
+        *) image="$arg" ;;
+      esac
+    done
+    printf 'Error response from daemon: No such image: %s\n' "${image:-image}" >&2
+    exit 1
+    ;;
   "build -t")
     cat >/dev/null
     install="npm install -g --omit=dev \"@earendil-works/pi-coding-agent@${HS_PIN_PI}\" && npm cache clean --force"
@@ -7557,10 +8483,10 @@ case "${1:-} ${2:-}" in
     # Everything above is the pinned install's. Any other call is the machine's own docker when `HS_PASSTHROUGH`
     # names it: a **session create** runs real steps around its build — the worktree on the host, the session's
     # network, and the undo of whatever a failed step made — so a stand-in that refused those would fail the create
-    # at its network step, before the build this is about. `image inspect` stays refused above, which is what makes
-    # the create build the base at all: a tag the shim let through would be "already there" and nothing would be
-    # measured. Unset, a call outside the three arms is a refusal — the shape `case_base_image_fetch` measures with
-    # no daemon on the machine at all.
+    # at its network step, before the build this is about. `image inspect` stays answered not-found above, which is
+    # what makes the create build the base at all: a tag the shim let through would be "already there" and nothing
+    # would be measured. Unset, a call outside the three arms is a refusal — the shape `case_base_image_fetch`
+    # measures with no daemon on the machine at all.
     if [ -n "${HS_PASSTHROUGH:-}" ]; then
       if [ -n "$host" ]; then exec "$HS_PASSTHROUGH" -H "$host" "$@"; fi
       exec "$HS_PASSTHROUGH" "$@"
@@ -7761,10 +8687,12 @@ case "$verb $sub" in
     done
     ;;
   "container inspect")
-    [ -f "$state/containers/${3:-}" ] || {
-      printf 'Error: No such container: %s\n' "${3:-}" >&2
+    collect "--format -f" 2 "$@"
+    [ -f "$state/containers/$p1" ] || {
+      printf 'Error response from daemon: No such container: %s\n' "${p1:-}" >&2
       exit 1
     }
+    if [ -n "$fmt" ]; then field "$fmt" "$p1"; fi
     ;;
   "inspect "*)
     collect "--format -f" 1 "$@"
@@ -7777,7 +8705,7 @@ case "$verb $sub" in
   "image inspect")
     collect "--format -f" 2 "$@"
     [ -f "$state/images/$p1" ] || {
-      printf 'Error: No such image: %s\n' "$p1" >&2
+      printf 'Error response from daemon: No such image: %s\n' "$p1" >&2
       exit 1
     }
     if [ -n "$fmt" ]; then printf 'null\n'; else printf 'sha256:faked\n'; fi
@@ -12827,9 +13755,20 @@ start_broker_for() {
   broker="${artifact%/*}/holosmith-broker"
   [ -x "$broker" ] ||
     fail "$tag/broker" "the broker $broker is not beside the artifact $artifact"
+  # A direct spawn has no Compose `/deployment` mount, so the broker validates the fallback `HOLOSMITH_DEPLOYMENT_ROOT`
+  # path: a scratch checkout with a `compose.yaml` and `.git`, plus an absolute `HOME`, never the operator's checkout.
+  # Caveat: the broker still prefers an existing `/deployment` directory over `HOLOSMITH_DEPLOYMENT_ROOT` (it checks
+  # `deployment_mount.is_dir()` first), so a host that carries `/deployment` makes the broker validate that path
+  # instead of this fixture; such a host must provide a valid checkout there or the broker refuses to start, and no
+  # environment variable in this function can override that precedence.
+  local deployment="$WORK/gate-deployment" home="$WORK/gate-home"
+  mkdir -p "$deployment/.git" "$home" ||
+    fail "$tag/broker" "could not create the broker's update environment fixture under $WORK"
+  printf 'name: holosmith-gate\n' >"$deployment/compose.yaml"
   : >"$WORK/$tag.broker.out"
   : >"$WORK/$tag.broker.err"
-  "$broker" --config "$config" --data-dir "$data" \
+  HOLOSMITH_DEPLOYMENT_ROOT="$deployment" HOME="$home" \
+    "$broker" --config "$config" --data-dir "$data" \
     --helper "$artifact" --product-binary "$artifact" \
     >"$WORK/$tag.broker.out" 2>"$WORK/$tag.broker.err" &
   local pid=$!
@@ -14274,7 +15213,7 @@ phase_controller() {
   artifact="$repo_root/dist/$host_target/holosmith"
   [ -x "$artifact" ] ||
     fail "controller/artifact" "missing dist/$host_target/holosmith: run scripts/build.sh"
-  for role_bin in holosmith-controller holosmith-broker; do
+  for role_bin in holosmith-controller holosmith-broker holosmith-updater; do
     [ -x "${artifact%/*}/$role_bin" ] ||
       fail "controller/artifact" "missing dist/$host_target/$role_bin: run scripts/build.sh"
   done

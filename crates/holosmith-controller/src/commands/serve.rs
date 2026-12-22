@@ -312,6 +312,8 @@ pub fn run(args: ServeArgs) -> ExitCode {
             loaded.config.projects_root.clone(),
             backends.broker_client(),
         );
+        let update =
+            crate::update::Update::new(loaded.config.data_root.clone(), backends.broker_client());
         let state = AppState {
             config: loaded.config.clone(),
             runtime,
@@ -333,6 +335,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
             // preflight used: the machine's own program, resolved through `PATH`, which a test swaps for a shim.
             tools,
             retrospect,
+            update,
         };
         // The **startup reconcile** (V9): what a `kill -9` left behind, put right **before any
         // policy or request can read a row**. It is awaited rather than spawned, and both reasons are

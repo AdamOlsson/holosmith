@@ -304,6 +304,7 @@ mod tests {
                     dir.0.join("projects"),
                     None,
                 ),
+                update: crate::update::Update::new(dir.0.join("data"), None),
             },
             stub,
         )

@@ -35,16 +35,20 @@ for tests and the full gate.
 ## The Compose stack
 
 The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whose targets are `controller`, `broker`,
-`proxy`, `cli` and `workspace`. Compose builds and starts the stack:
+`proxy`, `cli`, `workspace` and `updater`. Compose builds and starts the stack:
 
 - `controller` runs the control listener, state, HTTP API and embedded app. It mounts `/var/lib/holosmith`, the
   read-only config file and the host git credentials, has no Docker socket, and has a healthcheck that probes
   `/api/health` through its loaded config.
 - `broker` owns the Docker socket, runs as `HOLOSMITH_UID:HOLOSMITH_GID`, has a healthcheck that connects to its Unix
   socket (`<data_root>/run/broker.sock`) and expects a broker Ping/Pong answer, and mounts `/var/lib/holosmith`, the
-  read-only config file and `/var/run/docker.sock`. Its image carries the main `holosmith` helper binary,
-  `holosmith-broker` and the Docker CLI, and no git. It stages the helper at `<data_root>/bin/holosmith` before serving,
-  so the host Docker daemon can mount it into a session and the controller names the same path.
+  read-only config file, the read-only deployment checkout at `/deployment` and `/var/run/docker.sock`. Compose
+  passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to it, and every deployment command runs from the
+  checkout's project root; a missing `compose.yaml` or `.git` refuses the broker at startup. Its image carries the
+  main `holosmith` helper binary, `holosmith-broker` and the Docker CLI, and no git. It stages the helper at
+  `<data_root>/bin/holosmith` before serving, so the host Docker daemon can mount it into a session and the controller
+  names the same path. The broker launches the ephemeral `holosmith-updater` container for an update; that fixed,
+  broker-composed request is the one container allowed to mount the host Docker socket.
 - `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` are long-lived Compose services on the fixed `egress`
   network with fixed container names. They mount only `config.toml` read-only and read it themselves; `key-proxy` and
   `mcp-proxy` also mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches existing proxies
@@ -54,6 +58,10 @@ The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whos
 - `workspace` is a profile-gated test/developer service from the same toolchain target, mounting the checkout at its
   absolute path and the Docker socket on the host network (not `/var/lib/holosmith`); it carries the pinned toolchain
   and runs tests or the full gate without a host installation.
+- `updater` is a profile-gated service that exists to build the `holosmith-updater:local` image, not to start with the
+  stack. The binary requires `--apply`; its image carries git, the Docker CLI, buildx and Compose. The broker runs it
+  ephemerally with `--rm`, network host, the host Docker socket, the deployment checkout read-only at `/deploy` and
+  `<data_root>/update` read-write for the report, state and log.
 
 `.env` carries only the operator's numeric ids:
 
@@ -64,26 +72,31 @@ cp .env.example .env
 ```
 
 The fixed layout is `/var/lib/holosmith`: `config.toml` (0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`), `data/` and
-`data/secrets/` (0700), and `projects/`. Compose mounts the root at the same absolute path into `controller`, `broker`
-and `cli` because the broker passes session paths to the host daemon; the four proxies mount only `config.toml`
-read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker
-socket. `config.toml`, `${HOME}/.gitconfig` and the secrets directory are bind mounts whose missing host path fails the
-mount (`create_host_path: false`). Create the directories and config file first, ensure `~/.gitconfig` exists, and
-store the provider key with `docker compose --profile cli build cli` and
+`data/secrets/` (0700), `projects/`, and update state under `data/update/`. Compose mounts the root at the same
+absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the host daemon; the
+four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace`
+mounts the checkout and the Docker socket. `config.toml`, `${HOME}/.gitconfig` and the secrets directory are bind
+mounts whose missing host path fails the mount (`create_host_path: false`). Create the directories and config file
+first, ensure `~/.gitconfig` exists, build the updater and CLI images, and store the provider key with
 `docker compose --profile cli run --rm cli holosmith key set <provider>` before (or around) `docker compose up -d
 --build`.
 
 The stack starts with:
 
 ```bash
+docker compose --profile updater build updater
 docker compose up -d --build
 docker compose ps
 curl -fsS http://127.0.0.1:8080/api/health
 ```
 
 `docker compose ps` shows the services, `docker compose logs -f [service...]` follows logs, and `docker compose down`
-removes the stack. Data stays under `/var/lib/holosmith` unless the operator deletes it. Updating is running
-`docker compose up -d --build` from an updated checkout: running sessions are dropped and no drain is performed.
+removes the stack. Data stays under `/var/lib/holosmith` unless the operator deletes it. An update is either a manual
+`docker compose up -d --build` from the deployment checkout's updated `master`, or a press in the app's **Update**
+sheet: the ephemeral `holosmith-updater` archives local `master` (ignoring uncommitted changes), rebuilds its image
+then the stack, waits for a fresh healthy controller and broker, records the deployed commit under
+`data/update/deployment.json`, and rebuilds the recorded previous commit when the new stack fails. Running sessions
+are dropped and no drain is performed.
 
 The database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`). A
 missing or empty database creates the schema and records the version in one transaction; a database recording any
@@ -117,9 +130,9 @@ stored one and whether there is one at all.
 
 ## Building and testing
 
-The root `Dockerfile` builds the five Compose service images directly from the checkout with the pinned builder images
-and versions in `compose.yaml`'s `x-build-args`, the one tracked pin source; no host Rust or Node installation is
-needed for the stack. The images build the web app and the Rust workspace inside the build, label nothing for role
+The root `Dockerfile` builds the six Compose service images (`controller`, `broker`, `proxy`, `cli`, `workspace`,
+`updater`) directly from the checkout with the pinned builder images and versions in `compose.yaml`'s `x-build-args`,
+the one tracked pin source; no host Rust or Node installation is needed for the stack. The images build the web app and the Rust workspace inside the build, label nothing for role
 images, and do not call `scripts/build.sh`.
 
 Tests and the full gate run in the `workspace` service. As for every Compose service, `.env` must carry `HOLOSMITH_UID`

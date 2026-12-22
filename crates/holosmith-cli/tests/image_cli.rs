@@ -375,7 +375,7 @@ fn the_cli_selects_host_or_session_cache_mode_only_from_its_own_boundary() {
     fs::write(
         &docker,
         format!(
-            "#!/bin/sh\nif [ \"${{1:-}}\" = \"-H\" ]; then shift 2; fi\ncase \"${{1:-}}\" in\n  version) printf '{arch}\\n'; exit 0 ;;\n  image) [ \"${{2:-}}\" = \"inspect\" ] && exit 1; exit 0 ;;\n  build) printf '%s\\n' \"$*\" >> \"$FAKE_DOCKER_LOG\"; printf '#1 DONE\\n'; exit 0 ;;\nesac\nexit 0\n"
+            "#!/bin/sh\nif [ \"${{1:-}}\" = \"-H\" ]; then shift 2; fi\ncase \"${{1:-}}\" in\n  version) printf '{arch}\\n'; exit 0 ;;\n  image) if [ \"${{2:-}}\" = \"inspect\" ]; then echo \"Error response from daemon: No such image: ${{3:-image}}\" >&2; exit 1; fi; exit 0 ;;\n  build) printf '%s\\n' \"$*\" >> \"$FAKE_DOCKER_LOG\"; printf '#1 DONE\\n'; exit 0 ;;\nesac\nexit 0\n"
         ),
     )
     .expect("fake docker");
