@@ -151,7 +151,7 @@ fn success_archives_local_master_ignoring_checkout_dirty_state() {
     let expected = [
         "[compose][--profile][updater][build][updater]",
         "[inspect][--format][{{.Id}}][controller]",
-        "[compose][up][-d][--build][--wait][--wait-timeout][120s]",
+        "[compose][up][-d][--build][--wait][--wait-timeout][120]",
         "[inspect][--format][{{.Id}}][controller]",
         "[inspect][--format][{{.State.Health.Status}}][controller]",
         "[inspect][--format][{{.State.Health.Status}}][broker]",
@@ -338,10 +338,10 @@ fn up_failure_rolls_back_to_the_previous_commit() {
     let expected = [
         "[compose][--profile][updater][build][updater]",
         "[inspect][--format][{{.Id}}][controller]",
-        "[compose][up][-d][--build][--wait][--wait-timeout][120s]",
+        "[compose][up][-d][--build][--wait][--wait-timeout][120]",
         "[compose][logs][--no-color][--tail][200][controller][broker]",
         "[compose][--profile][updater][build][updater]",
-        "[compose][up][-d][--build][--wait][--wait-timeout][120s]",
+        "[compose][up][-d][--build][--wait][--wait-timeout][120]",
         "[inspect][--format][{{.State.Health.Status}}][controller]",
         "[inspect][--format][{{.State.Health.Status}}][broker]",
     ];
@@ -408,7 +408,7 @@ fn first_update_failure_has_no_previous_state_to_roll_back_to() {
     let expected = [
         "[compose][--profile][updater][build][updater]",
         "[inspect][--format][{{.Id}}][controller]",
-        "[compose][up][-d][--build][--wait][--wait-timeout][120s]",
+        "[compose][up][-d][--build][--wait][--wait-timeout][120]",
         "[compose][logs][--no-color][--tail][200][controller][broker]",
     ];
     assert_eq!(calls.len(), expected.len(), "calls={calls:#?}");
@@ -470,10 +470,10 @@ fn rollback_failure_names_both_errors_and_keeps_deployment_state() {
     let expected = [
         "[compose][--profile][updater][build][updater]",
         "[inspect][--format][{{.Id}}][controller]",
-        "[compose][up][-d][--build][--wait][--wait-timeout][120s]",
+        "[compose][up][-d][--build][--wait][--wait-timeout][120]",
         "[compose][logs][--no-color][--tail][200][controller][broker]",
         "[compose][--profile][updater][build][updater]",
-        "[compose][up][-d][--build][--wait][--wait-timeout][120s]",
+        "[compose][up][-d][--build][--wait][--wait-timeout][120]",
         "[compose][logs][--no-color][--tail][200][controller][broker]",
     ];
     assert_eq!(calls.len(), expected.len(), "calls={calls:#?}");

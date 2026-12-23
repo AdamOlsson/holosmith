@@ -170,7 +170,7 @@ mod tests {
                 "--build",
                 "--wait",
                 "--wait-timeout",
-                "120s"
+                "120"
             ]
         );
         assert_eq!(

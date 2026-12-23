@@ -17,7 +17,7 @@ pub(crate) const ROLLBACK_TREE: &str = "rollback";
 pub(crate) const ENV_FILE: &str = ".env";
 
 pub(crate) const MASTER_REF: &str = "refs/heads/master";
-pub(crate) const WAIT_TIMEOUT: &str = "120s";
+pub(crate) const WAIT_TIMEOUT: &str = "120";
 pub(crate) const LOG_TAIL_LINES: &str = "200";
 pub(crate) const TAIL_BYTES: usize = 8 * 1024;
 pub(crate) const REASON_MAX_CHARS: usize = 300;
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(report_path(dir), dir.join("report.json"));
         assert_eq!(log_path(dir), dir.join("update.log"));
         assert_eq!(MASTER_REF, "refs/heads/master");
-        assert_eq!(WAIT_TIMEOUT, "120s");
+        assert_eq!(WAIT_TIMEOUT, "120");
         assert_eq!(LOG_TAIL_LINES, "200");
     }
 

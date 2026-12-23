@@ -54,7 +54,7 @@ The updater's ordered run:
 4. Build its own image first with `docker compose --profile updater build updater`. A failure here is reported
    `failed` and stops: the core stack was not touched and no rollback is performed.
 5. Capture the current `controller` container id, then run
-   `docker compose up -d --build --wait --wait-timeout 120s`. Success requires a different controller container id
+   `docker compose up -d --build --wait --wait-timeout 120`. Success requires a different controller container id
    and healthy controller and broker healthchecks. Running sessions are dropped and no drain is performed.
 6. On success write `<data_root>/update/deployment.json` with the deployed commit and report `succeeded`.
 7. On failure after step 4 begins, append the controller and broker log tail to `update.log`. If a previous
