@@ -1,5 +1,9 @@
 # The session disk cap is 40 after a BuildKit Sysbox full gate
 
+> **Amended by ADR-0214.** A full gate run in a fresh inner daemon now seeds its stand-in test image over the base
+> image, so the missing-image `SKIP`s recorded here no longer apply, and the reconcile real arm waits for the whole
+> sweep it asserts.
+
 The per-session disk cap (`session_disk_soft_gb`) defaulted to 20 since ADR-0107, when the measured subject was one
 Rust session's `target/`. ADR-0197 and ADR-0205 made the cap count a Sysbox session's inner Docker storage
 (`<data>/sessions/<id>/docker`) beside the worktree, and ADR-0200 made a Sysbox session with an answering inner daemon

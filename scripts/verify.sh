@@ -86,6 +86,9 @@ controller_cases=(
   case_delete_without_the_client_header
   case_delete_session
   case_delete_keeps
+  # `case_images` builds the base here, before the cases that need a session image: a fresh Sysbox inner daemon has no
+  # hand-tagged `pi-agent:local`, and the gate seeds its stand-in over that base when the first case needs it.
+  case_images
   case_stopped_expiry
   case_pwa
   case_retrospect_api
@@ -118,7 +121,6 @@ controller_cases=(
   case_disk_quota
   case_image_fetch
   case_base_image_fetch
-  case_images
   case_update
   case_compose_stack
   case_tls_proxy_serve
@@ -387,6 +389,9 @@ extra_pid=""
 root_refusal_image=""
 # The throwaway image a terminal case builds for its stand-in `pi`, removed on success and by the trap on failure.
 scratch_image=""
+# The stand-in image this run seeded over the base for `$HOLOSMITH_TEST_IMAGE` when the daemon had neither the caller's
+# image nor `pi-agent:local`; removed on exit so the next run seeds from the base it just rebuilt.
+seeded_test_image=""
 # The four fixed proxy fixtures a gate boot needs, and the resources this run created for them (`ensure_gate_proxies`).
 gate_proxy_state=""
 gate_proxy_ids=""
@@ -533,6 +538,10 @@ cleanup() {
   if [ -n "$scratch_image" ]; then
     docker image rm -f "$scratch_image" >/dev/null 2>&1 || true
     scratch_image=""
+  fi
+  if [ -n "$seeded_test_image" ]; then
+    docker image rm -f "$seeded_test_image" >/dev/null 2>&1 || true
+    seeded_test_image=""
   fi
   if [ "$status" -ne 0 ] || [ "$keep" -eq 1 ]; then
     printf 'work dir kept: %s\n' "$WORK" >&2
@@ -3256,11 +3265,15 @@ reconcile_orphans_on_a_daemon() {
   controller_pid=""
   start_controller "$WORK/config-reconcile-orphans.toml" "$data"
 
-  # The sweep runs after the banner and before the first request is answered, so it is waited for: the
-  # container and the network both have to go.
+  # The sweep runs after the banner and before the first request is answered, so it is waited for: the container, the
+  # network, and the worktree, WIP ref and session directory it removes after them on the daemon all have to go before
+  # the assertions below read the same sweep.
   for _ in $(seq 1 240); do
     if ! docker inspect "$(session_container_name "$fake")" >/dev/null 2>&1 &&
-      ! docker network ls --format '{{.Name}}' | grep -qx "$(session_network_name "$fake")"; then
+      ! docker network ls --format '{{.Name}}' | grep -qx "$(session_network_name "$fake")" &&
+      [ ! -e "$projects/.worktrees/$fake" ] &&
+      ! git -C "$repo" rev-parse --verify --quiet "$wip" >/dev/null 2>&1 &&
+      [ ! -e "$data/sessions/$fake" ]; then
       break
     fi
     sleep 0.25
@@ -8928,6 +8941,55 @@ subagents_in_image="/usr/local/lib/node_modules/pi-subagents"
 # the product degrades the same way, because a session without the tool beats a session that will not start (ADR-0155).
 image_has_subagents() {
   timeout 120 docker run --rm --network none --entrypoint test "$1" -d "$subagents_in_image" >/dev/null 2>&1
+}
+
+# ensure_test_image: on a fresh Sysbox inner daemon there is no host image to tag as `pi-agent:local`, so the cases that
+# need the stand-in session image would all SKIP. Once `case_images` has built `holosmith-base:<version>`, seed an
+# stand-in over it — `sh`, `git`, `node`, the base's non-root default user, and a stub `pi` that answers the
+# pinned version and stays alive — and point `$HOLOSMITH_TEST_IMAGE` at it for this run. An explicit
+# `$HOLOSMITH_TEST_IMAGE` and an existing `pi-agent:local` are the caller's and are never replaced; with no base yet
+# (a daemon-free session, or a selected case before the base is built) the callers' own SKIP lines still apply.
+ensure_test_image() {
+  local image_version base pin root detail
+  [ -z "${HOLOSMITH_TEST_IMAGE:-}" ] || return 0
+  [ -z "${seeded_test_image:-}" ] || return 0
+  gate_daemon_answers || return 0
+  docker image inspect pi-agent:local >/dev/null 2>&1 && return 0
+  image_version="${version:-}"
+  if [ -z "$image_version" ]; then
+    image_version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
+  fi
+  [ -n "$image_version" ] || return 0
+  base="holosmith-base:$image_version"
+  docker image inspect "$base" >/dev/null 2>&1 || return 0
+  pin="$(compose_build_arg "$repo_root" HOLOSMITH_PI_VERSION)" || return 0
+  root="$repo_root/target/verify-test-image-$$"
+  rm -rf "$root"
+  mkdir -p "$root" || return 0
+  cat >"$root/pi" <<PI
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  printf '%s\\n' '$pin'
+  exit 0
+fi
+printf 'pi stand-in: running\\n'
+while :; do sleep 3600; done
+PI
+  chmod 0644 "$root/pi"
+  # `USER root` for the `COPY`; the final `USER node` is the base recipe's own non-root default user, which these cases
+  # expect a plain `docker run` of the stand-in to have.
+  printf 'FROM %s\nUSER root\nCOPY pi /usr/local/bin/pi\nRUN chmod 0755 /usr/local/bin/pi\nUSER node\n' "$base" \
+    >"$root/Dockerfile"
+  seeded_test_image="hs-verify-agent:$$"
+  if ! docker build --quiet --tag "$seeded_test_image" "$root" >"$WORK/test-image.log" 2>&1; then
+    detail="$(tail -n 5 "$WORK/test-image.log")"
+    rm -rf "$root"
+    docker image rm -f "$seeded_test_image" >/dev/null 2>&1 || true
+    seeded_test_image=""
+    fail "verify/test-image" "could not seed the test stand-in from $base: $detail"
+  fi
+  rm -rf "$root"
+  export HOLOSMITH_TEST_IMAGE="$seeded_test_image"
 }
 
 # fake_pinned_fetch <bin dir>: the `docker` a **pinned fetch that did not answer** is measured through — the daemon's
@@ -15860,6 +15922,7 @@ phase_controller() {
     done
   fi
   for case_fn in "${running[@]}"; do
+    ensure_test_image
     # A case's own standard output is captured so the loop can tell a case that measured something from one
     # that printed SKIP and returned. An `ok` for a case that skipped would log a pass for a check that never
     # ran, which is the one shape this gate may not have; nothing is swallowed, the lines are

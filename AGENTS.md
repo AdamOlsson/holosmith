@@ -271,7 +271,9 @@ Optional, and each one is a `SKIP` with a reason rather than a failure — a mac
 - **`$HOLOSMITH_TEST_IMAGE`** (default `pi-agent:local`): a Docker image with `sh`, `git` **and `node`** (the network
   self-test's probe is a node script, ADR-0044) whose default user is not root, for the daemon cases that use a
   stand-in session image (broker, container, terminal, self-test and internet-toggle). It is run
-  as the config's `base_image`, so a development machine may point that key at an image it tagged by hand. The lazily
+  as the config's `base_image`, so a development machine may point that key at an image it tagged by hand. A full gate
+  run in a fresh Sysbox inner daemon, where neither the caller's image nor `pi-agent:local` exists, seeds an unlabeled
+  stand-in over `holosmith-base:<version>` after `case_images` builds it (ADR-0214). The lazily
   built session base image is `holosmith-base:<version>`, which `base_image` defaults to (ADR-0057, ADR-0114,
   ADR-0117); this repository's own toolchain is its project image `hs-holosmith:<digest>` (ADR-0126).
 - **`dist/x86_64-unknown-linux-musl/holosmith`, or `$HOLOSMITH_TEST_HELPER` naming another** — for the cases that

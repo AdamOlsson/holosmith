@@ -226,7 +226,7 @@ A `SKIP` with its reason is a fact about *this machine*, never a defect in the t
 | --- | --- |
 | nothing beyond the artifact | the boot, guard, event-log, session-lifecycle and PWA cases — the cheap majority |
 | a Docker daemon | the container, isolation, image and build cases, the session's terminal with a pane on it, the broker daemon cases, `case_compose_stack` (which also needs the Docker Compose plugin) and `case_tls_proxy_serve` (which also needs the built `holosmith-tls:local` image) |
-| `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the container cases that use a stand-in agent image, the terminal cases, and `case_tls_proxy_serve`'s node upstream |
+| `$HOLOSMITH_TEST_IMAGE` (default `pi-agent:local`) | the container cases that use a stand-in agent image, the terminal cases, and `case_tls_proxy_serve`'s node upstream. A full run in a fresh Sysbox inner daemon seeds an stand-in over `holosmith-base:<version>` after `case_images` builds it and points the run at that tag, so these cases measure; an explicit `$HOLOSMITH_TEST_IMAGE` or existing `pi-agent:local` wins, and a daemon-free session or a run before the base exists still SKIPs naming the missing image |
 | python3 | the cases that read a database or speak a socket by hand, `case_terminal_pane`, `case_compose_stack` and `case_tls_proxy_serve` |
 | `git` and `tar` | `case_update`, which builds and extracts a local git archive for the updater binary (its own guard prints `SKIP` when either is absent) |
 | a network for one pinned base | the image builds whose base, project image or musl toolchain fetches a pinned source: a host that cannot fetch ends the run with exit 4 and `UNREACHABLE <case>`, neither a red tree nor a quiet `SKIP` |
@@ -249,7 +249,7 @@ A `SKIP` with its reason is a fact about *this machine*, never a defect in the t
    Compose uses its own generated project, root, port and network (and prefixes container names when any fixed-name
    container exists), and any fixture proxy container it creates carries a record of what it created and is removed by
    id. The daemon-facing cases still need the host's daemon, and those that use a stand-in session image need
-   `$HOLOSMITH_TEST_IMAGE`, and each `SKIP` sentence names which is missing.
+   `$HOLOSMITH_TEST_IMAGE` or the stand-in the gate seeds over the base; each `SKIP` sentence names the missing image.
 4. **Mount sources must be paths the daemon can see.** Keep scratch repositories under `target/`, never a `mktemp -d`
    under a tmpfs `/tmp`, which the daemon turns into an empty root-owned directory. A socket path must fit `AF_UNIX`'s
    107-byte cap; a deep checkout makes a case `SKIP` by name rather than fail.
@@ -306,7 +306,8 @@ been removed from the gate, ADR-0207). The run seeded an unlabeled
 stand-in image into the fresh inner daemon (`sh`, `git`, `node`, a non-root default user and a stub `pi` answering the
 pinned version) because the host's `pi-agent:local` carried an older `pi`; that unlabeled stand-in, and the fact that a
 real Sysbox session with no stand-in image seeded into its inner daemon `SKIP`s the cases needing
-`$HOLOSMITH_TEST_IMAGE`, are validation limitations (ADR-0206). Built inner Docker storage is kept until the session
+`$HOLOSMITH_TEST_IMAGE`, are validation limitations (ADR-0206); a full gate run now seeds that stand-in itself
+(ADR-0214), so the missing-image SKIPs no longer apply there. Built inner Docker storage is kept until the session
 is deleted through the broker helper (ADR-0195, ADR-0197, ADR-0205); no gate cleanup script runs. The measured wall exceeds the
 default `idle_stop_min = 30`, so a detached full gate whose output goes to a log needs `idle_stop_min = 0` or a larger
 bound, or the gate printing to the session's terminal.
