@@ -197,7 +197,7 @@ pub enum ProjectAction {
     List,
 }
 
-/// The proxies a container runs.
+/// The four session proxies a session's containers may reach, and the TLS proxy.
 #[derive(Debug, Subcommand)]
 pub enum ProxyAction {
     /// The egress proxy: the only route out of a session container.
@@ -236,6 +236,11 @@ pub enum ProxyAction {
         #[arg(long = "allow-host", value_name = "HOST")]
         allow_host: Vec<String>,
     },
+    /// The TLS proxy: terminates HTTPS on the tailnet address and forwards to the controller's loopback `control_listen`.
+    ///
+    /// Binds the `tailscale0` IPv4 address on port 443 with an internal CA whose root is exposed at
+    /// `<data_root>/tls/root.crt`; requires `control_origin` to be an `https://` origin on port 443.
+    Tls,
 }
 
 /// The container helpers.
@@ -397,5 +402,17 @@ mod tests {
             }) if key == "data_root"
         ));
         assert!(parsed(&["config", "get"]).is_err());
+    }
+
+    #[test]
+    fn proxy_tls_takes_no_subject_or_listen_flag() {
+        assert!(matches!(
+            parsed(&["proxy", "tls"]),
+            Ok(Cmd::Proxy {
+                which: ProxyAction::Tls
+            })
+        ));
+        assert!(parsed(&["proxy", "tls", "--listen", "0.0.0.0:443"]).is_err());
+        assert!(parsed(&["proxy", "tls", "extra"]).is_err());
     }
 }

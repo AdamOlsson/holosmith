@@ -33,9 +33,11 @@ service loaded.
   ADR-0157). The exception is narrow on purpose: one container, one host, the endpoints a constant table names, and the
   real key spent by the proxy and never in a session mount.
 - **Only allow-listed HTTPS is proxied.** The route out is the fixed `egress-proxy` Compose service (CONNECT/443, fixed
-  `egress` network); anything else is refused inside the session's own `--internal` network. The four proxy services
-  (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) are long-lived Compose services; the broker attaches the
-  existing containers to a session network and never starts or replaces them.
+  `egress` network); anything else is refused inside the session's own `--internal` network. The four session proxy
+  services (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) are long-lived Compose services; the broker
+  attaches the existing containers to a session network and never starts or replaces them. `tls-proxy` is not one of
+  them: it is the **TLS proxy** and is neither on the `egress` network nor attached to any session network, so it
+  changes nothing about session egress (ADR-0213).
 
 ## Pinned sources for an inner Docker daemon
 

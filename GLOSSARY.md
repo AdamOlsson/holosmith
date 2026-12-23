@@ -7,7 +7,7 @@ A single-operator system that runs coding agents in containers on machines you o
 ### Compose deployment
 
 **Compose service**:
-One top-level entry in the repository's `compose.yaml`: the unit Compose builds and starts. The stack has controller, broker and four proxy services, plus the profile-gated cli, workspace and updater services.
+One top-level entry in the repository's `compose.yaml`: the unit Compose builds and starts. The stack has controller, broker, four session proxy services and `tls-proxy`, plus the profile-gated cli, workspace and updater services.
 _Avoid_: Role image, container group
 
 **Image target**:
@@ -15,8 +15,16 @@ A named final stage of the repository Dockerfile that produces one service image
 _Avoid_: Role recipe, build job
 
 **Proxy service**:
-One of the four long-lived Compose services on the `egress` network (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) shared by all sessions. The broker attaches each existing proxy service to a session's private network; it does not start proxies.
+One of the four long-lived session proxy Compose services on the `egress` network (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) shared by all sessions. The broker attaches each existing proxy service to a session's private network; it does not start proxies. `tls-proxy` is the separate **TLS proxy** and is not a proxy service.
 _Avoid_: Sidecar, per-session proxy
+
+**TLS proxy**:
+The fixed `tls-proxy` Compose service and its `holosmith proxy tls` mode, built from the root Dockerfile's `tls` target (`holosmith-tls:local`). It binds the `tailscale0` IPv4 address on port 443 with Caddy's internal CA, derives its site hostname from `https://` `control_origin` (port 443), forwards to the controller's configured loopback `control_listen` (default `127.0.0.1:8080`), and keeps its state and exposed relative `root.crt` symlink under `<data_root>/tls`. It fails closed without the tailnet interface, a valid HTTPS/443 origin or a loopback fixed-port `control_listen`, never falls back to `0.0.0.0` or another interface, injects no `Tailscale-User-Login` header, and is neither on `egress` nor attached to any session network (ADR-0213).
+_Avoid_: Edge proxy, reverse proxy, ingress, TLS terminator, sidecar, TLS entry proxy, HTTPS entry, TLS entry mode
+
+**TLS root**:
+The public Caddy internal-CA root certificate exposed at `<data_root>/tls/root.crt`, a symlink relative to its state directory at `caddy/pki/authorities/local/root.crt`. Devices install it once as a CA; its private key stays host-only under `<data_root>/tls` (0700 directories, 0600 files). Moving the data root preserves it; deleting the data root creates a new root that devices must install again.
+_Avoid_: Certificate authority, TLS cert, key store
 
 **CLI service**:
 The profile-gated Compose service that runs the main `holosmith` CLI with the mounted state, config, projects, credentials and Docker socket for operator commands. It is invoked with `docker compose --profile cli run --rm cli ...`.
@@ -41,7 +49,7 @@ _Avoid_: Release state, backup
 ### Machines and roles
 
 **Machine**:
-One computer running the single-machine Holosmith Compose stack: controller, broker and the four proxy services.
+One computer running the single-machine Holosmith Compose stack: controller, broker, four session proxy services and `tls-proxy`.
 _Avoid_: Node, box (not for a machine: the rectangle on a session's screen is the **Box**), instance
 
 **Machine name**:
@@ -83,7 +91,7 @@ no `useradd`, no `chown` and no `sudo -u`. A sentence that needs one is describi
 _Avoid_: Service account, holosmith user, deploy user, run-as user
 
 **Root**:
-The fixed directory `/var/lib/holosmith` where the machine's state lives, owned by the operator's account: it holds `config.toml`, `data/` and `projects/`. Compose mounts that same absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the host Docker daemon; the four proxies mount only the read-only `config.toml` (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker socket.
+The fixed directory `/var/lib/holosmith` where the machine's state lives, owned by the operator's account: it holds `config.toml`, `data/` and `projects/`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the host Docker daemon and `tls-proxy` writes `<data_root>/tls`; the four session proxies mount only the read-only `config.toml` (plus `data/secrets` for `key-proxy` and `mcp-proxy`), `tls-proxy` also mounts the root read-write (and `config.toml` read-only), and `workspace` mounts the checkout and the Docker socket.
 _Avoid_: Install dir, home dir, prefix, release tree
 
 **Hub**:
@@ -997,9 +1005,9 @@ _Avoid_: Retrospect page, reports page, update screen
 ### Network and credentials
 
 **Egress network**:
-The fixed non-internal Compose network `egress` that the four **proxy service**s are attached to, so a session
+The fixed non-internal Compose network `egress` that the four session **proxy service**s are attached to, so a session
 network's only way out is through something this build controls. Compose creates it with the stack; the broker
-never creates or replaces the proxies or this network.
+never creates or replaces the proxies or this network. `tls-proxy` is not on it.
 _Avoid_: Proxy network, outbound network, dmz
 
 **Self-test**:
@@ -1152,12 +1160,13 @@ label in `web/src/main.ts`.
 _Avoid_: Network flag, online mode
 
 **Control listener**:
-The HTTP listener that serves the app and the API. The machine's only one (ADR-0151).
+The HTTP listener that serves the app and the API. The machine's only control listener (ADR-0151); it stays on loopback
+and the external HTTPS listener is the **TLS proxy** (`tls-proxy`, ADR-0213).
 _Avoid_: API port, main port
 
 **Control origin**:
-The origin of the control listener, spelled the way a browser spells it: scheme and host, plus a port only when it is not the scheme's default (`Origin::with_port`).
-_Avoid_: App URL
+The origin of the control listener, spelled the way a browser spells it: scheme and host, plus a port only when it is not the scheme's default (`Origin::with_port`). The **TLS proxy** requires this to be an `https://` origin on port 443 and derives its site hostname from it; `allowed_hosts` remains separate.
+_Avoid_: App URL, hostname
 
 **App shell**:
 The page the control listener serves at `/`: the app's name, version, uptime, machine name and draining state, read
@@ -1337,7 +1346,7 @@ tree needs is a project's recipe and not a product image (ADR-0126): the project
 lazily by the container step of the first session that needs it and by `holosmith image build`, under a per-image lock
 and the machine's, with its whole log at `<data>/images/<repository>.log` (ADR-0124). Either shape has the internet and
 the session it produces does not. The Compose stack's service images — `holosmith-controller:local`,
-`holosmith-broker:local`, `holosmith-proxy:local`, `holosmith:local`, `holosmith-workspace:local` and
+`holosmith-broker:local`, `holosmith-proxy:local`, `holosmith-tls:local`, `holosmith:local`, `holosmith-workspace:local` and
 `holosmith-updater:local` — are not these: `docker compose up -d --build` builds them from the root `Dockerfile`
 targets and `compose.yaml`'s `x-build-args`.
 There is no product proxy image and no product build verb.
@@ -1398,7 +1407,7 @@ _Avoid_: tag, label, session id
 **Doctor**:
 The deployed-stack check command: `doctor --quick` reports the composed environment's checks — `compose`, `docker`,
 `git`, `merge`, `disk`, `database`, one `project` line per project, `runtime`, `device` and `archive` — and
-`doctor --full` adds `openssl`, the network self-test, the four fixed proxy services, the configured image's pi
+`doctor --full` adds `openssl`, the network self-test, the four fixed session proxy services, the configured image's pi
 version and labels, the controller's `/api/health`, one `tool-key` line per tool and one `linear` line. Its exit code
 is non-zero iff a **finding** failed. Its machine names are `doctor::run`, `Depth`, `Tools`, `Machine` and `Report`;
 the network self-test keeps its own `selftest::Outcome`, which is the report's entry for that check and not a second

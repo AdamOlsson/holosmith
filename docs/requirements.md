@@ -3,12 +3,12 @@
 What a machine needs before it runs sessions, and what the Compose stack writes. Read this if you are preparing a
 machine, or wondering why one dependency is there. [Back to README](../README.md).
 
-Holosmith's host lifecycle is a Docker Compose deployment of `controller`, `broker` and the four proxy services under
-an operator-installed Sysbox runtime when a project requests it. There is no Holosmith systemd unit.
+Holosmith's host lifecycle is a Docker Compose deployment of `controller`, `broker`, the four session proxy services and
+`tls-proxy` under an operator-installed Sysbox runtime when a project requests it. There is no Holosmith systemd unit.
 
 | Dependency | Why |
 | --- | --- |
-| Linux with Docker Engine and the Docker Compose plugin (`docker compose`) | every session is a container on its own `--internal` network, with four fixed proxy Compose services beside it: `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` on the fixed `egress` network. The root `Dockerfile` builds the `controller`, `broker`, `proxy`, `cli` and `workspace` service images; `controller` runs on the host network and binds `127.0.0.1:8080` (or `control_listen`) with no Docker socket, and `broker` is the only service that holds `/var/run/docker.sock` |
+| Linux with Docker Engine and the Docker Compose plugin (`docker compose`) | every session is a container on its own `--internal` network, with four fixed session proxy Compose services beside it: `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` on the fixed `egress` network. The root `Dockerfile` builds the `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace` and `updater` service images; `controller` runs on the host network and binds `127.0.0.1:8080` (or `control_listen`) with no Docker socket, `broker` is the only service that holds `/var/run/docker.sock`, and the fixed **TLS proxy** (`tls-proxy`) serves HTTPS on the tailnet address when one exists |
 | Sysbox CE installed by the operator (`sysbox-runc`, `sysbox-fs`, `sysbox-mgr`) and registered as Docker runtime `sysbox-runc` | sessions whose project requests `runtime = "sysbox"` run in Sysbox containers with an inner Docker daemon local to the container (no host socket or `ssh`); plain `runc` sessions run in ordinary containers. Holosmith never installs or escalates Sysbox, and `doctor --quick` reports a configured mapping that is missing or unavailable as information while `--full` reports it as a failure |
 | git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree`. The `controller`, `cli` and `workspace` images carry git; a host checkout uses its own git for cloning and credentials |
 | a provider key | `opencode-go` (the default), `anthropic`, `openai` and nine more — a name it does not know is refused with the full list |
@@ -26,7 +26,7 @@ Optional, for reaching the machine from other devices:
 
 | Dependency | Why |
 | --- | --- |
-| Tailscale | the tailnet path: an HTTPS name and phone access from anywhere |
+| Tailscale or Headscale | the tailnet path: `tls-proxy` (the **TLS proxy**) binds `tailscale0`'s IPv4 address on port 443 with Caddy's internal CA and forwards to the controller's configured loopback `control_listen`; Headscale works because the certificate is not issued by the tailnet. Local loopback use needs neither, and exposing the machine to the open Internet or a LAN is unsupported (ADR-0213) |
 
 Nothing else is required: no host Rust, Node, musl toolchain, Python or database server, and no reverse proxy for the
 local path. The `workspace` Compose service carries the pinned Rust, Node and musl toolchain plus the operator tools
@@ -35,7 +35,7 @@ for tests and the full gate.
 ## The Compose stack
 
 The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whose targets are `controller`, `broker`,
-`proxy`, `cli`, `workspace` and `updater`. Compose builds and starts the stack:
+`proxy`, `tls`, `cli`, `workspace` and `updater`. Compose builds and starts the stack:
 
 - `controller` runs the control listener, state, HTTP API and embedded app. It mounts `/var/lib/holosmith`, the
   read-only config file and the host git credentials, has no Docker socket, and has a healthcheck that probes
@@ -49,10 +49,18 @@ The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whos
   `<data_root>/bin/holosmith` before serving, so the host Docker daemon can mount it into a session and the controller
   names the same path. The broker launches the ephemeral `holosmith-updater` container for an update; that fixed,
   broker-composed request is the one container allowed to mount the host Docker socket.
-- `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` are long-lived Compose services on the fixed `egress`
-  network with fixed container names. They mount only `config.toml` read-only and read it themselves; `key-proxy` and
-  `mcp-proxy` also mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches existing proxies
-  to a session network and never starts or replaces them.
+- `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` are long-lived session-proxy Compose services on the
+  fixed `egress` network with fixed container names. They mount only `config.toml` read-only and read it themselves;
+  `key-proxy` and `mcp-proxy` also mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches
+  existing proxies to a session network and never starts or replaces them.
+- `tls-proxy` is the fixed host-network **TLS proxy** service (`holosmith-tls:local`, built from the `tls` target). It
+  is not a session proxy and is not attached to `egress` or a session network. Its `holosmith proxy tls` mode derives
+  the site hostname from an `https://` `control_origin` on port 443, discovers the `tailscale0` IPv4 address, renders
+  Caddy's internal-CA Caddyfile under `<data_root>/tls`, exposes `<data_root>/tls/root.crt`, and forwards to the
+  configured loopback `control_listen` (default `127.0.0.1:8080`). It mounts `/var/lib/holosmith` read-write for a configurable `data_root` and `config.toml`
+  read-only, drops all capabilities then adds `NET_BIND_SERVICE` (with the image's file capability), enforces
+  `no-new-privileges`, and has no healthcheck. It fails closed without the tailnet interface, an HTTPS/443 origin or a
+  loopback fixed-port `control_listen` (ADR-0213).
 - `cli` is a profile-gated operator service: it mounts the full `/var/lib/holosmith`, config read-only, git
   credentials read-only and the Docker socket, and runs on the host network.
 - `workspace` is a profile-gated test/developer service from the same toolchain target, mounting the checkout at its
@@ -72,9 +80,10 @@ cp .env.example .env
 ```
 
 The fixed layout is `/var/lib/holosmith`: `config.toml` (0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`), `data/` and
-`data/secrets/` (0700), `projects/`, and update state under `data/update/`. Compose mounts the root at the same
-absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the host daemon; the
-four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace`
+`data/secrets/` (0700), `projects/`, update state under `data/update/`, and the TLS state under `data/tls/` (0700) with
+its exposed public **TLS root** `root.crt` symlink. Compose mounts the root at the same absolute path into `controller`,
+`broker`, `cli` and `tls-proxy` because the broker passes session paths to the host daemon; the four session proxies
+mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace`
 mounts the checkout and the Docker socket. `config.toml`, `${HOME}/.gitconfig` and the secrets directory are bind
 mounts whose missing host path fails the mount (`create_host_path: false`). Create the directories and config file
 first, ensure `~/.gitconfig` exists, build the updater and CLI images, and store the provider key with
@@ -130,7 +139,7 @@ stored one and whether there is one at all.
 
 ## Building and testing
 
-The root `Dockerfile` builds the six Compose service images (`controller`, `broker`, `proxy`, `cli`, `workspace`,
+The root `Dockerfile` builds the seven Compose service images (`controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`,
 `updater`) directly from the checkout with the pinned builder images and versions in `compose.yaml`'s `x-build-args`,
 the one tracked pin source; no host Rust or Node installation is needed for the stack. The images build the web app and the Rust workspace inside the build, label nothing for role
 images, and do not call `scripts/build.sh`.

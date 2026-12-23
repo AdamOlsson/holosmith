@@ -2,9 +2,10 @@
 
 One TOML file per machine, `/var/lib/holosmith/config.toml`, read by the controller, broker, proxies and the cli
 Compose service. The fixed layout is `/var/lib/holosmith`, with `data/` and `projects/` beneath it; Compose mounts it at
-the same absolute path into `controller`, `broker` and `cli` because the broker passes session paths to the host Docker
-daemon. The four proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and
-`workspace` mounts the checkout and the Docker socket. A missing file at the default path means the built-in defaults
+the same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the
+host Docker daemon and `tls-proxy` writes its state under the configurable `data_root`. The four session proxies
+(`key-proxy` and `mcp-proxy` also `data/secrets`) and `tls-proxy` mount `config.toml` read-only, and `tls-proxy` mounts
+the root read-write; `workspace` mounts the checkout and the Docker socket. A missing file at the default path means the built-in defaults
 for a local run; the Compose stack binds the file read-only with `create_host_path: false`, so the operator creates it
 before `docker compose up -d --build`.
 
@@ -22,7 +23,8 @@ Edit `/var/lib/holosmith/config.toml` on the host and run `config validate` thro
 stack binds `config.toml` read-only, so `config edit` inside the cli container cannot write it (and the cli image
 carries no editor). A command after a config edit needs the service that read the file restarted or recreated:
 `docker compose restart controller` for listener, backend or `[linear] mcp` settings, and
-`docker compose restart egress-proxy` (and the other proxies) when their relevant sections changed.
+`docker compose restart egress-proxy` (and the other proxies) when their relevant sections changed. A
+`control_origin`, `control_listen` or `data_root` edit that the TLS proxy reads also needs `docker compose restart tls-proxy`.
 
 Overrides are `--config PATH` for every command, `--port` and `--data-dir` for the controller, and `--admin-dir` for
 the drain socket directory. The built-in defaults, the file, and then the override apply in that order; `--port` moves
@@ -50,10 +52,10 @@ The sections below are the keys by what they decide. Types are TOML types; *dura
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `control_listen` | address | `"127.0.0.1:8080"` | The control listener: API, event streams, embedded app. Any `host:port`. Port `0` asks the kernel. |
-| `control_origin` | origin | `"http://localhost:8080"` | The origin a browser reaches the control listener on. Every request that changes something must carry one of them as its `Origin`, and it is the origin the app is told to use. `http(s)://host[:port]`, no path, query or fragment. When the host is one of the loopback names (`localhost`, `127.0.0.1`, `[::1]`), the other two are accepted as well, so a bookmark by IP works; any other host is that one origin and nothing else. The `Host` allow-list is a separate rule: `[::1]` must also be listed in `allowed_hosts` before a request carrying that `Host` is answered. |
-| `allowed_hosts` | string array | `[]` | The `Host` values this machine answers. Each is a bare name (`letters`, digits, `.`, `-`, `_`) or a bracketed IPv6 literal — no scheme, no path, no port. `localhost` and `127.0.0.1` are always allowed, so a default build serves its own app out of the box; `[::1]` is not, and a machine that wants it lists it. Duplicates are refused. |
-| `owner` | string | unset | The tailnet login requests must come from. When set, a request carrying a `Tailscale-User-Login` header must match it exactly, and two values for that header are refused. A request with no such header — direct access, not behind `tailscale serve` — passes, so this is a check on the proxy in front, not an alternative to tailnet ACLs. |
+| `control_listen` | address | `"127.0.0.1:8080"` | The control listener: API, event streams, embedded app. Any `host:port`; port `0` asks the kernel. The **TLS proxy** forwards to this address and requires a loopback address on a fixed (non-zero) port, refusing any other `control_listen`. |
+| `control_origin` | origin | `"http://localhost:8080"` | The origin a browser reaches the control listener on. Every request that changes something must carry one of them as its `Origin`, and it is the origin the app is told to use. `http(s)://host[:port]`, no path, query or fragment. When the host is one of the loopback names (`localhost`, `127.0.0.1`, `[::1]`), the other two are accepted as well, so a bookmark by IP works; any other host is that one origin and nothing else. The `Host` allow-list is a separate rule: `[::1]` must also be listed in `allowed_hosts` before a request carrying that `Host` is answered. `tls-proxy` requires an `https://` origin on port 443 and derives its one Caddy site hostname from this value; there is no second hostname key. |
+| `allowed_hosts` | string array | `[]` | The `Host` values this machine answers. Each is a bare name (`letters`, digits, `.`, `-`, `_`) or a bracketed IPv6 literal — no scheme, no path, no port. `localhost` and `127.0.0.1` are always allowed, so a default build serves its own app out of the box; `[::1]` is not, and a machine that wants it lists it. Duplicates are refused. It remains independent of `tls-proxy`'s hostname derived from `control_origin`, so the tailnet name belongs in both. |
+| `owner` | string | unset | The tailnet login requests must come from. When set, a request carrying a `Tailscale-User-Login` header must match it exactly, and two values for that header are refused. A request with no such header — direct access, or through `tls-proxy`, which injects no login header — passes, so this is a check on the proxy in front, not an alternative to tailnet ACLs. |
 | `machine_name` | string | `"local"` | What this machine calls itself: the label `/api/health` reports for this one machine's page. Lowercase letters, digits and `-`, at most 63 characters. `local` is the reserved word for *the machine whose page this is*; a multi-machine deployment no longer exists, so there is no forwarding path or registry key to match. |
 
 The four browser-facing checks — `bad_host`, `bad_origin`, `bad_client`, `bad_owner` — are decided by these keys and
@@ -63,7 +65,7 @@ applied to every route but the health probe.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the update report/state/log under `update/`, the broker's staged session helper at `bin/holosmith` and the host-owned machine build cache under `cache/buildkit`. Absolute, and must not be equal to or inside `projects_root`. |
+| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the update report/state/log under `update/`, the broker's staged session helper at `bin/holosmith`, the host-owned machine build cache under `cache/buildkit`, and the **TLS proxy**'s Caddy state under `tls/` (internal CA, certificates and private keys, 0700 directories and 0600 files) with the exposed **TLS root** `tls/root.crt` symlink. Absolute, and must not be equal to or inside `projects_root`. |
 | `projects_root` | path | `"/var/lib/holosmith/projects"` | The projects root. Each project is a **repository directory directly inside it** (`<projects_root>/<project>` with a `.git` directory), and session worktrees are made under `<projects_root>/.worktrees/<id>`. Absolute, and must not be equal to, inside, or a parent of `data_root` — deleting data must never touch a repository. |
 | `docker_host` | string | unset | The daemon `docker -H` talks to: `unix://…`, `tcp://…` or `ssh://…`. Read by the broker and the cli service; the controller reaches the daemon only through the broker socket at `<data_root>/run/broker.sock`. Unset means the client's own default (`DOCKER_HOST`, else `unix:///var/run/docker.sock`). |
 
@@ -84,7 +86,7 @@ rename and a file mount would pin the old inode (ADR-0050).
 | `container_memory_mb` | integer | `4096` | MiB of memory per session container. At least 1. |
 | `container_pids` | integer | `512` | Process count per session container. At least 1. |
 
-The root `Dockerfile` builds the six Compose service images (`controller`, `broker`, `proxy`, `cli`, `workspace`,
+The root `Dockerfile` builds the seven Compose service images (`controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`,
 `updater`) directly; the base and project images remain lazily built by the broker, not Compose services. `holosmith image build
 --base` and `holosmith image build <project>` are the lazy build verbs; there is no separate product build verb.
 
@@ -291,15 +293,15 @@ one the file wrote:
 
 ## A worked example
 
-A single machine that a browser reaches over HTTPS through a TLS terminator you run yourself (Caddy, nginx) — this
-is the shape a Headscale tailnet needs, since Headscale issues no node certificates:
+A single machine that a browser reaches over HTTPS through the built-in **TLS proxy** (`tls-proxy`) on its tailnet
+(Tailscale or Headscale) — the one supported external listener; it serves port 443 on `tailscale0`'s IPv4 address with Caddy's internal
+CA and forwards to the loopback controller:
 
 ```toml
 machine_name = "laptop"
 control_listen = "127.0.0.1:8080"
 control_origin = "https://holosmith.example.net"
 allowed_hosts = ["holosmith.example.net"]
-owner = "adamolsson"
 data_root = "/var/lib/holosmith/data"
 projects_root = "/var/lib/holosmith/projects"
 min_free_gb = 120
@@ -312,6 +314,11 @@ allow = ["github.com"]
 [linear]
 mcp = "readonly"
 ```
+
+Install the **TLS root** (`<data_root>/tls/root.crt`) once as a CA on each phone or laptop that uses the TLS proxy; the private key
+stays in `<data_root>/tls` and is never copied off the host. Automatic certificate renewal reuses the same root, and
+moving the whole data root preserves it; deleting the data root creates a new root to install again. See
+[remote access](remote-access.md) for the tailnet prerequisites and Headscale note.
 
 The disk numbers are different guards, and the arithmetic between them is the reason all three are written out.
 `session_disk_soft_gb` is one session's own ceiling — 40 is the default, and it is what a session's normal command
@@ -352,9 +359,10 @@ sysbox = "sysbox-runc"
 
 ## Compose layout, bootstrap and data
 
-The stack mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker` and `cli`, and mounts
-`config.toml` read-only inside it with `create_host_path: false`. The four proxies mount only `config.toml` read-only
-(plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker socket.
+The stack mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker`, `cli` and `tls-proxy`, and
+mounts `config.toml` read-only inside it with `create_host_path: false`. The four session proxies mount only
+`config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` also mounts the root
+read-write for its `<data_root>/tls` state, and `workspace` mounts the checkout and the Docker socket.
 Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
 `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the broker, and mounts the deployment checkout read-only at `/deployment`
 for validation. `.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`.

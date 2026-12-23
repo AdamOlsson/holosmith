@@ -1,21 +1,25 @@
-//! `holosmith proxy egress|key|mcp|pinned`: the machine's four proxies, each as a mode of this binary (spec item 2).
+//! `holosmith proxy egress|key|mcp|pinned|tls`: the four session proxies and the TLS proxy, each as a mode of
+//! this binary (spec item 2).
 //!
 //! A proxy is not a second program. The spec's "Internal subcommands, used inside containers" lists
 //! `holosmith proxy egress` and `holosmith proxy key`, and one binary means a proxy container runs the same artifact
 //! the server does — so there is nothing to build for it, nothing to keep in step, and one pinned-invariant fewer
 //! (ADR-0045). `proxy mcp` is the third and the same argument (ADR-0099), and `proxy pinned` is the
-//! fourth: its allow-list is the fixed `pins/pinned-hosts.txt`, so `--allow-host` can only narrow it.
+//! fourth: its allow-list is the fixed `pins/pinned-hosts.txt`, so `--allow-host` can only narrow it. `proxy tls`
+//! is the TLS proxy: it derives the tailnet HTTPS host and port from `control_origin`, binds and fails closed
+//! on the tailnet interface, and execs Caddy (ADR-0213).
 //!
 //! The allow-list comes from `--allow`, one domain per flag, and from the config file's `[egress] allow` when
 //! the flag is absent. The container the server starts passes the flags, because a container has no config
 //! file; a host-side run reads the operator's own list, which is what makes the demo and a `doctor` check
 //!  one command rather than two spellings of the same policy.
 //!
-//! Nothing here binds a privileged port by design: the container's listen address is `0.0.0.0:3128` because
-//! that is what [`crate::egress::DEFAULT_LISTEN`] says and what `HTTPS_PROXY` names, and a host-side run is
+//! The four session proxies never bind a privileged port: the container's listen address is `0.0.0.0:3128`
+//! because that is what [`crate::egress::DEFAULT_LISTEN`] says and what `HTTPS_PROXY` names, and a host-side run is
 //! told where to listen. The two keyed proxies are the same shape over one key store: `0.0.0.0:8080` for the key
 //! proxy ([`crate::keyproxy::DEFAULT_LISTEN`]) and `0.0.0.0:8090` for the MCP proxy
-//! ([`crate::mcpproxy::DEFAULT_LISTEN`]), with `--keys` naming the store instead of `--allow` naming a list.
+//! ([`crate::mcpproxy::DEFAULT_LISTEN`]), with `--keys` naming the store instead of `--allow` naming a list. The
+//! TLS proxy is the one mode that binds port 443, on the tailnet IPv4 address only.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -142,6 +146,17 @@ pub fn run_key(args: KeyedProxyArgs) -> ExitCode {
 /// `holosmith proxy mcp`: the MCP proxy, as a mode of this binary.
 pub fn run_mcp(args: KeyedProxyArgs) -> ExitCode {
     run_keyed(Which::Mcp, args)
+}
+
+/// What `holosmith proxy tls` takes: only the machine config it reads.
+#[derive(Debug, Clone)]
+pub struct TlsArgs {
+    pub config: Option<PathBuf>,
+}
+
+/// `holosmith proxy tls`: the TLS proxy, as a mode of this binary.
+pub fn run_tls(args: TlsArgs) -> ExitCode {
+    crate::tls::run(args.config)
 }
 
 fn run_keyed(which: Which, args: KeyedProxyArgs) -> ExitCode {

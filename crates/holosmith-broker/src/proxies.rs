@@ -1,4 +1,4 @@
-//! The four proxy containers' fixed names, aliases and ports.
+//! The four session proxy containers' fixed names, aliases and ports.
 
 use holosmith_core::broker_protocol::ProxyKind;
 use holosmith_proxy::{key, mcpproxy, pinned};
@@ -36,7 +36,7 @@ pub fn proxy_alias(kind: ProxyKind) -> &'static str {
     }
 }
 
-/// The four proxies' fixed container names, in the order `[egress, key, mcp, pinned]`.
+/// The four session proxies' fixed container names, in the order `[egress, key, mcp, pinned]`.
 pub fn names() -> [&'static str; 4] {
     [
         EGRESS_PROXY_NAME,

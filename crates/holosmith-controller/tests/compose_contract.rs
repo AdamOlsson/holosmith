@@ -108,6 +108,7 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         "HOLOSMITH_NODE_IMAGE",
         "HOLOSMITH_ALPINE_IMAGE",
         "HOLOSMITH_DEBIAN_IMAGE",
+        "HOLOSMITH_CADDY_IMAGE",
         "HOLOSMITH_PI_VERSION",
         "HOLOSMITH_SUBAGENTS_VERSION",
         "HOLOSMITH_DOCKER_CE_VERSION",
@@ -140,6 +141,7 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         ("key-proxy", "proxy", "holosmith-proxy:local", false),
         ("mcp-proxy", "proxy", "holosmith-proxy:local", false),
         ("pinned-proxy", "proxy", "holosmith-proxy:local", false),
+        ("tls-proxy", "tls", "holosmith-tls:local", false),
         ("cli", "cli", "holosmith:local", true),
         ("workspace", "workspace", "holosmith-workspace:local", true),
         ("updater", "updater", "holosmith-updater:local", true),
@@ -171,7 +173,7 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         );
     }
 
-    // Fixed egress network, only the four proxies attached.
+    // Fixed egress network, only the four session proxies attached.
     assert!(compose.contains("networks:\n  egress:\n    name: egress\n"));
     for proxy in ["egress-proxy", "key-proxy", "mcp-proxy", "pinned-proxy"] {
         let block = service(&compose, proxy);
@@ -223,6 +225,46 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
             "{proxy} listen {listen}:\n{block}"
         );
     }
+
+    // The TLS proxy: the one non-loopback listener, on the tailnet address only. Its image carries Caddy's
+    // file capability and the Compose service adds NET_BIND_SERVICE, so it binds 443 as the unprivileged uid/gid;
+    // no healthcheck, the strict read-only config bind and the root mount for a configurable data_root.
+    let tls_proxy = service(&compose, "tls-proxy");
+    for needle in [
+        "network_mode: host\n",
+        "user: \"${HOLOSMITH_UID}:${HOLOSMITH_GID}\"\n",
+        "cap_drop: [ALL]\n",
+        "cap_add: [NET_BIND_SERVICE]\n",
+        "security_opt: [\"no-new-privileges:true\"]\n",
+        "restart: unless-stopped\n",
+        "command: [\"--config\", \"/var/lib/holosmith/config.toml\", \"tls\"]\n",
+        "/var/lib/holosmith:/var/lib/holosmith\n",
+    ] {
+        assert!(
+            tls_proxy.contains(needle),
+            "tls-proxy lacks {needle:?}:\n{tls_proxy}"
+        );
+    }
+    assert!(
+        has_strict_bind(
+            &tls_proxy,
+            "/var/lib/holosmith/config.toml",
+            "/var/lib/holosmith/config.toml",
+        ),
+        "tls-proxy config mount does not refuse a missing host path:\n{tls_proxy}"
+    );
+    assert!(
+        !tls_proxy.contains("healthcheck:"),
+        "tls-proxy has a healthcheck"
+    );
+    assert!(
+        !tls_proxy.contains("networks:"),
+        "tls-proxy attaches to a Compose network:\n{tls_proxy}"
+    );
+    assert!(
+        !tls_proxy.contains("docker.sock"),
+        "tls-proxy mounts the Docker socket:\n{tls_proxy}"
+    );
 
     // Controller: host network, uid/gid, full root mount + config ro, git credentials ro, no Docker socket, healthcheck.
     let controller = service(&compose, "controller");
@@ -331,12 +373,13 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
 }
 
 #[test]
-fn the_root_dockerfile_builds_the_six_targets_without_pinned_values_or_build_sh() {
+fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_sh() {
     let dockerfile = read("Dockerfile");
     for target in [
         "controller",
         "broker",
         "proxy",
+        "tls",
         "cli",
         "workspace",
         "updater",
@@ -368,12 +411,41 @@ fn the_root_dockerfile_builds_the_six_targets_without_pinned_values_or_build_sh(
         dockerfile.contains("HOLOSMITH_REQUIRE_WEB=1"),
         "rust-builder does not require the built web app"
     );
+    // The TLS proxy: the pinned Caddy binary copied into an Alpine runtime, the holosmith-proxy binary, the
+    // tools the mode runs, and the file capability the unprivileged :443 bind needs.
+    assert!(
+        dockerfile.contains("FROM caddy:${HOLOSMITH_CADDY_IMAGE} AS caddy"),
+        "root Dockerfile has no pinned Caddy builder stage"
+    );
+    assert!(
+        dockerfile.contains("FROM alpine:${HOLOSMITH_ALPINE_IMAGE} AS tls"),
+        "root Dockerfile has no tls target on the pinned Alpine runtime"
+    );
+    let tls_at = dockerfile
+        .find("FROM alpine:${HOLOSMITH_ALPINE_IMAGE} AS tls\n")
+        .expect("root Dockerfile has no tls target");
+    let tls = &dockerfile[tls_at..];
+    let tls_end = tls.find("\nFROM ").unwrap_or(tls.len());
+    let tls = &tls[..tls_end];
+    for needle in [
+        "COPY --from=caddy /usr/bin/caddy /usr/bin/caddy",
+        "setcap cap_net_bind_service=+ep /usr/bin/caddy",
+        "COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-proxy /usr/local/bin/holosmith-proxy",
+        "ca-certificates",
+        "iproute2",
+        "libcap",
+        "USER 65534:65534",
+        "ENTRYPOINT [\"/usr/local/bin/holosmith-proxy\"]",
+    ] {
+        assert!(tls.contains(needle), "tls target lacks {needle}:\n{tls}");
+    }
     // Workspace carries the toolchain and exports every pin as ENV.
     for name in [
         "HOLOSMITH_RUST_IMAGE",
         "HOLOSMITH_NODE_IMAGE",
         "HOLOSMITH_ALPINE_IMAGE",
         "HOLOSMITH_DEBIAN_IMAGE",
+        "HOLOSMITH_CADDY_IMAGE",
         "HOLOSMITH_PI_VERSION",
         "HOLOSMITH_SUBAGENTS_VERSION",
         "HOLOSMITH_DOCKER_CE_VERSION",
@@ -426,6 +498,7 @@ fn the_root_dockerfile_builds_the_six_targets_without_pinned_values_or_build_sh(
         "HOLOSMITH_NODE_IMAGE",
         "HOLOSMITH_ALPINE_IMAGE",
         "HOLOSMITH_DEBIAN_IMAGE",
+        "HOLOSMITH_CADDY_IMAGE",
         "HOLOSMITH_PI_VERSION",
         "HOLOSMITH_SUBAGENTS_VERSION",
         "HOLOSMITH_DOCKER_CE_VERSION",

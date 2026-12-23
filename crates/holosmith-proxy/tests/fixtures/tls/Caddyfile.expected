@@ -1,0 +1,16 @@
+{
+    admin off
+    auto_https disable_redirects
+    skip_install_trust
+    servers {
+        protocols h1 h2
+    }
+}
+
+https://laptop.tailnet.ts.net {
+    bind 100.64.0.7
+    tls internal
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}

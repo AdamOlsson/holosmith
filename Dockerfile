@@ -4,6 +4,7 @@ ARG HOLOSMITH_RUST_IMAGE
 ARG HOLOSMITH_NODE_IMAGE
 ARG HOLOSMITH_ALPINE_IMAGE
 ARG HOLOSMITH_DEBIAN_IMAGE
+ARG HOLOSMITH_CADDY_IMAGE
 ARG HOLOSMITH_PI_VERSION
 ARG HOLOSMITH_SUBAGENTS_VERSION
 ARG HOLOSMITH_DOCKER_CE_VERSION
@@ -98,10 +99,28 @@ COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-broker /usr/local/bin/holosmith-broker
 ENTRYPOINT ["/usr/local/bin/holosmith-broker"]
 
-# The four proxies: Alpine with openssl and certificates only.
+# The four session proxies: Alpine with openssl and certificates only.
 FROM alpine:${HOLOSMITH_ALPINE_IMAGE} AS proxy
 ARG HOLOSMITH_ALPINE_IMAGE
 RUN apk add --no-cache ca-certificates openssl
+COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-proxy /usr/local/bin/holosmith-proxy
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/holosmith-proxy"]
+
+# The pinned Caddy binary for the TLS proxy, copied into the Alpine runtime below.
+FROM caddy:${HOLOSMITH_CADDY_IMAGE} AS caddy
+ARG HOLOSMITH_CADDY_IMAGE
+
+# The TLS proxy: Caddy's static binary plus holosmith-proxy on Alpine with iproute2 and libcap. The Compose
+# service runs unprivileged with cap_drop ALL, no-new-privileges and cap_add NET_BIND_SERVICE; measured on the
+# pinned kernel/daemon, a non-root bind of :443 with no-new-privileges needs BOTH the file capability set here and
+# the ambient NET_BIND_SERVICE, because cap_drop ALL clears the permitted set that would otherwise raise it.
+FROM alpine:${HOLOSMITH_ALPINE_IMAGE} AS tls
+ARG HOLOSMITH_ALPINE_IMAGE
+ARG HOLOSMITH_CADDY_IMAGE
+RUN apk add --no-cache ca-certificates iproute2 libcap
+COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
+RUN setcap cap_net_bind_service=+ep /usr/bin/caddy
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-proxy /usr/local/bin/holosmith-proxy
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/holosmith-proxy"]
@@ -169,6 +188,7 @@ ARG HOLOSMITH_RUST_IMAGE
 ARG HOLOSMITH_NODE_IMAGE
 ARG HOLOSMITH_ALPINE_IMAGE
 ARG HOLOSMITH_DEBIAN_IMAGE
+ARG HOLOSMITH_CADDY_IMAGE
 ARG HOLOSMITH_PI_VERSION
 ARG HOLOSMITH_SUBAGENTS_VERSION
 ARG HOLOSMITH_DOCKER_CE_VERSION
@@ -182,6 +202,7 @@ ENV HOLOSMITH_RUST_IMAGE=${HOLOSMITH_RUST_IMAGE} \
     HOLOSMITH_NODE_IMAGE=${HOLOSMITH_NODE_IMAGE} \
     HOLOSMITH_ALPINE_IMAGE=${HOLOSMITH_ALPINE_IMAGE} \
     HOLOSMITH_DEBIAN_IMAGE=${HOLOSMITH_DEBIAN_IMAGE} \
+    HOLOSMITH_CADDY_IMAGE=${HOLOSMITH_CADDY_IMAGE} \
     HOLOSMITH_PI_VERSION=${HOLOSMITH_PI_VERSION} \
     HOLOSMITH_SUBAGENTS_VERSION=${HOLOSMITH_SUBAGENTS_VERSION} \
     HOLOSMITH_DOCKER_CE_VERSION=${HOLOSMITH_DOCKER_CE_VERSION} \

@@ -69,7 +69,7 @@ pub enum Check {
     Merge,
     /// The database's schema against this binary's, read without writing it (ADR-0202).
     Database,
-    /// Whether the machine's `egress-proxy`/`key-proxy`/`mcp-proxy`/`pinned-proxy` proxies are up.
+    /// Whether the machine's four session proxies `egress-proxy`/`key-proxy`/`mcp-proxy`/`pinned-proxy` are up.
     Proxy,
     /// Whether the configured agent image runs the pinned pi.
     Image,

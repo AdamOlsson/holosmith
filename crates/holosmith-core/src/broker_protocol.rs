@@ -122,7 +122,7 @@ pub enum NetworkKind {
     Session { session_id: String },
 }
 
-/// One of the machine's four proxy containers.
+/// One of the machine's four session proxy containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyKind {

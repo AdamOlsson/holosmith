@@ -6,7 +6,7 @@
 
 Holosmith runs coding agents in isolated Docker containers on one machine you own, through a single Docker Compose
 stack, and lets you drive them from a browser or phone. The repository's root `Dockerfile` builds the Compose service
-images (`controller`, `broker`, `proxy`, `cli`, `workspace`); `compose.yaml` owns the stack, its fixed names and its
+images (`controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`); `compose.yaml` owns the stack, its fixed names and its
 pinned build inputs; `web/` is the app the controller embeds.
 
 The README is the human overview. This file is what an agent needs before changing code.
@@ -43,13 +43,13 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `crates/holosmith-controller/tests/` | Controller integration tests, including `compose_contract`; `tests/support/` holds shared helpers and `tests/fixtures/` the node fixture project |
 | `crates/holosmith-broker/src/` | Broker: the Docker socket owner, semantic broker server, session/companion/proxy containers, base image recipe (`images/base.Dockerfile`) |
 | `crates/holosmith-broker/tests/` | Broker integration and healthcheck tests |
-| `crates/holosmith-proxy/src/` | Proxy binary (`holosmith-proxy`): egress, key, MCP and pinned-source proxies and the key store |
+| `crates/holosmith-proxy/src/` | Proxy binary (`holosmith-proxy`): egress, key, MCP and pinned-source proxies, the TLS proxy (`tls`) and the key store |
 | `crates/holosmith-session/src/` | Session helper (`holosmith-session`): pty helper, Docker shim, Sysbox `session-init`, fake pi |
 | `crates/holosmith-session/tests/` | Session helper tests |
 | `crates/holosmith-updater/src/` | Updater binary (`holosmith-updater`): archives the deployment checkout's local `master`, rebuilds the Compose stack, polls health, and rolls back to the recorded previous commit |
 | `crates/holosmith-cli/src/` | Operator CLI (`holosmith` binary): version, config, key, doctor, project, image, proxy, drain, container helpers, pty; `tests/` holds CLI integration tests and `tests/golden/` the golden config fixture |
-| `compose.yaml` | The single-machine Compose stack: services `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`, profile-gated `cli`, `workspace` and `updater`; fixed `egress` network; top-level `x-build-args` is the one tracked pin source |
-| `Dockerfile` | Multi-stage root Dockerfile with targets `controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`; it declares ARG names and repeats no pinned value |
+| `compose.yaml` | The single-machine Compose stack: services `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`, `tls-proxy`, profile-gated `cli`, `workspace` and `updater`; fixed `egress` network; top-level `x-build-args` is the one tracked pin source |
+| `Dockerfile` | Multi-stage root Dockerfile with targets `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`; it declares ARG names and repeats no pinned value |
 | `.env.example` | The two `.env` values: `HOLOSMITH_UID` and `HOLOSMITH_GID` |
 | `VERSION` | The single semantic version source, read into the binaries |
 | `holosmith.toml` | This repository's own **project file**: names its recipe `docker/Dockerfile` and requests `runtime = "sysbox"` |
@@ -97,9 +97,12 @@ indicative costs are in `docs/gate.md`.
 <name>`, `--no-build`, `--keep`, and detached runs logged to `target/verify.log`. Selected runs print a sentence above
 their last line naming what did not run and end `verify: <n> assertions over <k> of <m> cases, ok`; they are never the
 proof. `--list` is the authoritative case vocabulary. The gate includes `case_compose_stack` (a real Compose build of
-the root Dockerfile's six image targets and a start with a generated override, a workspace toolchain smoke and the
-controller/broker healthchecks), `case_update` (the updater binary over a real git archive with a stand-in Docker
-CLI) and `case_schema_mismatch` (the single-schema refusal).
+the root Dockerfile's seven image targets, a workspace and tls image smoke, and a start with a generated override
+asserting the controller/broker healthchecks, the four session proxies and `tls-proxy`'s refusal and shape),
+`case_tls_proxy` (the TLS proxy over the shipped artifact with the shared stand-in `ip`/`caddy` fixtures), `case_tls_proxy_serve`
+(the built Caddy image against a node upstream for TLS, WebSocket, SSE and socket/move facts), `case_update` (the
+updater binary over a real git archive with a stand-in Docker CLI) and `case_schema_mismatch` (the single-schema
+refusal).
 
 A worker runs none of `cargo test` or `scripts/verify.sh` itself. The worker gate is:
 
@@ -158,15 +161,16 @@ column 0 and stops the run (ADR-0111). The classification is per pinned download
 whose 4 is the run's rather than the case's (ADR-0167).
 
 **A gate boot is a machine the run owns.** A boot starts its own controller state under `target/` or a case work dir,
-with fixed session names `s_<id>`, fixed network `agents_<id>`, fixed companion `c_<session>_<name>`, fixed proxy
-container names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) and the fixed probe network
+with fixed session names `s_<id>`, fixed network `agents_<id>`, fixed companion `c_<session>_<name>`, fixed session
+proxy container names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`), the fixed `tls-proxy`
+container when a case measures it, and the fixed probe network
 `holosmith-selftest`. A gate run on a machine that is serving must leave that machine's existing containers, proxies and
 `egress` network alone: cases own their fixture proxies and clean up only what they created, and the Compose smoke case
 uses a generated Compose override with a unique project, a host root mapped to `/var/lib/holosmith`, a unique host port
-and a unique network name (and prefixed container names when a fixed-name service container exists) so it never
-collides with a live stack while still building and starting the root Dockerfile's six image targets, running the
-workspace toolchain smoke, and asserting the controller and broker healthchecks and the four fixed proxies' mounts and
-security. The gate sweeps its own fixture containers and networks at its start and in its
+and a unique network name (and prefixed container names when a fixed-name service container exists, including
+`tls-proxy`) so it never collides with a live stack while still building and starting the root Dockerfile's seven image
+targets, running the workspace and tls image smokes, and asserting the controller and broker healthchecks, the four
+session proxies' mounts and security, and `tls-proxy`'s HTTP-origin refusal, mount shape and absence from `egress`. The gate sweeps its own fixture containers and networks at its start and in its
 `EXIT` trap; a killed run's leftovers otherwise pin tags and make the next image case red for a reason that is not the
 tree.
 
@@ -426,9 +430,20 @@ the service; `--backend stub` skips the provisioning checks. Facts that cost an 
   `Passed` is a debug line, `Unknown` (no image, no daemon, a probe that did not finish) one warn, and `Failed` refuses
   the boot with the sentence naming what was reached. `stub` runs neither, and the broker's selftest cases print one
   `SKIP` without a daemon.
-- **The fixed Compose proxies are long-lived.** `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` run on the
-  `egress` network; the broker only creates each session's internal network and attaches those existing containers
-  under their aliases. It never starts or replaces a proxy, and a session's delete leaves the proxies alone.
+- **The fixed Compose session proxies are long-lived.** `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` run
+  on the `egress` network; the broker only creates each session's internal network and attaches those existing
+  containers under their aliases. It never starts or replaces a proxy, and a session's delete leaves the proxies alone.
+- **The TLS proxy is a separate fixed service.** `tls-proxy` (`holosmith-tls:local`, root Dockerfile target `tls`,
+  `holosmith proxy tls`) is host-network, unprivileged (`cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` plus the
+  image's `setcap cap_net_bind_service=+ep /usr/bin/caddy` file capability, `no-new-privileges:true`), and is not a
+  session proxy or on `egress`. It derives its one site host from `https://` `control_origin` on port 443 (the default
+  `http://localhost:8080` stays valid for local controller use), discovers `tailscale0`'s single IPv4 address, fails
+  closed without it (never `0.0.0.0`, loopback or another interface), renders Caddy's internal-CA Caddyfile under
+  `<data_root>/tls`, exposes the relative `<data_root>/tls/root.crt` symlink and forwards WebSocket/SSE to the
+  configured loopback `control_listen` (default `127.0.0.1:8080`), refusing a non-loopback or port-0 `control_listen`. Operators set the same tailnet name in `allowed_hosts`, install the **TLS root** (`root.crt`) on devices, and
+  `docker compose restart controller tls-proxy` after an origin/data_root edit. It injects no `Tailscale-User-Login`
+  header, so `owner` is not enforced through it; Tailscale/Headscale and tailnet ACLs are the prerequisite. No doctor
+  check is added for it (ADR-0213).
 
 ## Measuring the credential path (V3–V5)
 
@@ -531,36 +546,37 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
 
 `compose.yaml` is the single-machine stack and its names are fixed:
 
-- Services and container names: `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`;
-  profile-gated `cli`, `workspace` and `updater` (the updater service is built, not started, by the stack). Images:
+- Services and container names: `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`,
+  `tls-proxy`; profile-gated `cli`, `workspace` and `updater` (the updater service is built, not started, by the stack). Images:
   `holosmith-controller:local`, `holosmith-broker:local`, `holosmith-proxy:local`, `holosmith:local`,
-  `holosmith-workspace:local`, `holosmith-updater:local`. Network: `egress` (fixed, non-internal).
+  `holosmith-workspace:local`, `holosmith-updater:local` and `holosmith-tls:local`. Network: `egress` (fixed, non-internal).
 - Session names: container `s_<id>`, network `agents_<id>` (internal), companion `c_<session>_<name>`, self-test probe
   network `holosmith-selftest`, proxy aliases `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`.
 - `x-build-args` at the top of `compose.yaml` is the one tracked source for pinned builder images and build inputs
-  (rust, node, alpine/debian bases, pi and subagents versions, Docker packages, musl toolchain URL and SHA-256). The
-  Dockerfiles declare `ARG` names and repeat no value; the workspace target exports the values as `ENV`; the binary's
+  (rust, node, alpine/debian bases, the Caddy pin, pi and subagents versions, Docker packages, musl toolchain URL and
+  SHA-256). The Dockerfiles declare `ARG` names and repeat no value; the workspace target exports the values as `ENV`; the binary's
   embedded pins read the same compose values when built (ADR-0201).
-- The root `Dockerfile` targets are `controller`, `broker`, `proxy`, `cli`, `workspace` and `updater`, and each
+- The root `Dockerfile` targets are `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace` and `updater`, and each
   service image contains only the binary and runtime tools it needs. The `controller` image has git, openssl and
   certificates and no Docker socket; the `broker` image holds the main `holosmith` helper/product binary,
   `holosmith-broker` and Docker CLI and has the healthcheck, staging the helper at `<data_root>/bin/holosmith` for
-  sessions to mount; the `proxy` image holds `holosmith-proxy` on Alpine with openssl and certificates; the `cli`
-  image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
+  sessions to mount; the `proxy` image holds `holosmith-proxy` on Alpine with openssl and certificates; the `tls`
+  image holds `holosmith-proxy` and the pinned Caddy binary with ca-certificates, iproute2, libcap and the
+  `cap_net_bind_service` file capability; the `cli` image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
   musl toolchain plus the operator tools; the `updater` image holds `holosmith-updater`, git, Docker CLI, buildx and
   Compose and no source-fetching client. No service build calls `scripts/build.sh`.
 - `controller` and `broker` expose `--healthcheck`: the controller probes `/api/health` through its loaded config and
   validates the five-key payload (`name`, `version`, `uptime_s`, `machine_name`, `draining`); the broker connects to its
-  configured Unix socket (`<data_root>/run/broker.sock`) with a bounded timeout and expects a Ping/Pong answer. Proxies
-  have no healthcheck and use `restart: unless-stopped`.
-- Fixed layout `/var/lib/holosmith`: `config.toml`, `data/`, `data/secrets/` (0700), `projects/`; update state lives
+  configured Unix socket (`<data_root>/run/broker.sock`) with a bounded timeout and expects a Ping/Pong answer. The
+  four session proxies and `tls-proxy` have no healthcheck and use `restart: unless-stopped`.
+- Fixed layout `/var/lib/holosmith`: `config.toml`, `data/`, `data/secrets/` (0700), `data/tls/` (0700), `projects/`; update state lives
   under `data/update/`. `.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`. Every deployment command runs from the
   deployment checkout's project root; Compose passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the
   broker, and mounts the deployment checkout read-only at `/deployment` for validation. Compose mounts the same
-  absolute `/var/lib/holosmith` path into `controller`, `broker` and `cli`; the four proxies mount only `config.toml`
-  read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace` mounts the checkout and the Docker
-  socket. Config and git credentials bind read-only with `create_host_path: false`, so the operator creates them
-  first.
+  absolute `/var/lib/holosmith` path into `controller`, `broker`, `cli` and `tls-proxy`; the four session proxies mount `config.toml`
+  read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` also mounts `config.toml` read-only and
+  writes `<data_root>/tls`, and `workspace` mounts the checkout and the Docker socket. Config and git credentials bind
+  read-only with `create_host_path: false`, so the operator creates them first.
 - `key-proxy` and `mcp-proxy` mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches
   existing proxy containers to a session network under their aliases; it never starts or replaces proxies.
 - Updates are replacing the stack by hand with `docker compose up -d --build` from the deployment checkout, or from
@@ -611,7 +627,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
 
 ## Invariants an agent must not break
 
-- **One Compose stack, fixed names.** One machine runs `controller`, `broker`, the four fixed proxies and the
+- **One Compose stack, fixed names.** One machine runs `controller`, `broker`, the four fixed session proxies,
+  `tls-proxy` (the TLS proxy, not a session proxy; ADR-0213) and the
   profile-gated `cli`/`workspace` services; the profile-gated `updater` service exists to build the updater image and
   the broker launches its fixed-name container ephemerally for an update; there is no hub, server/both role, prefix
   config or multi-machine forwarding.

@@ -3,7 +3,7 @@ name = "holosmith-proxy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Proxy role: egress, key and MCP proxies."
+description = "Proxy role: egress, key, MCP, pinned-source and TLS proxies."
 
 [lib]
 name = "holosmith_proxy"

@@ -19,13 +19,13 @@ docker compose --profile cli run --rm cli holosmith doctor --full
 ```
 
 `doctor --quick` is the default and reports the Compose plugin, Docker, git, merge trial, disk, database, project,
-runtime and device catalogue lines and archive. `doctor --full` adds the network self-test, the four fixed proxy
+runtime and device catalogue lines and archive. `doctor --full` adds the network self-test, the four fixed session proxy
 services, openssl, the base image's pi version and labels, the controller's health and the tool-key/linear checks. It
 exits 1 only on a failing finding; `unknown` and `info` are not failures.
 
 `controller` and `broker` have Compose healthchecks: `controller` probes `/api/health` through its loaded config, and
-`broker` connects to `<data_root>/run/broker.sock` and expects a Ping/Pong answer. The proxies have no healthcheck and
-use `restart: unless-stopped`.
+`broker` connects to `<data_root>/run/broker.sock` and expects a Ping/Pong answer. The four session proxies and
+`tls-proxy` have no healthcheck and use `restart: unless-stopped`.
 
 ## Compose bootstrap and ownership
 
@@ -149,7 +149,9 @@ session.
 | `403 bad_host` | the `Host` sent is not in `allowed_hosts`: add the exact name. `localhost` and `127.0.0.1` always load, `[::1]` does not |
 | `403 bad_origin` | a write whose `Origin` is not `control_origin`, character for character, port included — a scheme or port change needs the controller restarted (`docker compose restart controller`) |
 | `403 bad_client` | the request carried neither `X-Holosmith-Client: 1` nor a JSON content type: a stale tab, a script or `curl`, not the app |
-| `403 bad_owner` | `owner` is set and no matching login header arrived: unset it, or point the proxy at the right login |
+| `403 bad_owner` | `owner` is set and no matching login header arrived: unset it, or point the proxy at the right login. `tls-proxy` injects no `Tailscale-User-Login`, so through it `owner` adds no check — use tailnet ACLs |
+| `tls-proxy` restart-loops on a host with no tailnet, with `control_origin` refusing `http://` or a non-443 port, a non-loopback or port-0 `control_listen`, or with 443 in use | `tls-proxy` fails closed without `tailscale0` (Tailscale/Headscale up?) and requires `control_origin = "https://<tailnet name>"` on port 443 with the same name in `allowed_hosts` and a loopback fixed-port `control_listen`; `docker compose logs tls-proxy` names the missing interface or origin, and after fixing the config run `docker compose restart controller tls-proxy`. A non-root bind failure means the image lost its `cap_net_bind_service` file capability or Compose's `cap_add: [NET_BIND_SERVICE]` was removed from `tls-proxy` |
+| a device warns on the HTTPS tailnet name | install `<data_root>/tls/root.crt` as a trusted CA on that device once; the file is the public **TLS root** (Caddy's internal CA root) while its private key stays host-only under `<data_root>/tls`. A deleted data root creates a new root and needs a fresh install |
 | `409 cap_reached` | `max_live_sessions` reached with nothing idle to evict: stop or delete a session |
 | `507 disk_floor` | free space below `min_free_gb` on the data root: free space or lower the key, then restart the controller |
 | `422 git_not_directory` | the project has no `.git` directory, has submodules, or sets `extensions.worktreeConfig` |

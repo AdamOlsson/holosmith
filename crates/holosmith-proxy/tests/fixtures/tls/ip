@@ -1,0 +1,11 @@
+#!/bin/sh
+if [ -n "${TLS_IP_CAPTURE:-}" ]; then
+  printf '%s\n' "$*" > "$TLS_IP_CAPTURE"
+fi
+if [ -n "${TLS_IP_STDERR:-}" ]; then
+  printf '%s\n' "$TLS_IP_STDERR" >&2
+fi
+if [ -n "${TLS_IP_FILE:-}" ]; then
+  cat "$TLS_IP_FILE"
+fi
+exit "${TLS_IP_STATUS:-0}"

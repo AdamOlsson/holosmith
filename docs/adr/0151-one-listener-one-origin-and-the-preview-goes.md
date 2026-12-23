@@ -6,6 +6,11 @@ column on the registry row so a hub could forward to a peer's. ADR-0150 took the
 origin, a column and a hop that nothing in the product pointed at. This deletes all four: Holosmith is one listener, one
 origin, one port.
 
+**Amended by ADR-0213:** that one listener is the one **control listener**: the controller still binds only
+`control_listen` and serves one origin and one port. The **TLS proxy** (`tls-proxy`) is a separate fixed Compose
+service that terminates HTTPS on the `tailscale0` IPv4 address on port 443 and forwards to the configured loopback
+control listener; it adds no second controller listener, route or origin.
+
 ## What goes, and why each piece had no reader left
 
 - **The three keys** — `preview_listen`, `preview_origin`, `preview_upstream_port` — with their schema rows, setters,

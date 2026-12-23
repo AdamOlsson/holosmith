@@ -170,7 +170,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
                 "the broker preflight passed"
             );
             // One thing that needs a daemon which answered the preflight, and which a stub run does not do at
-            // all (spec item 2): the network self-test. The egress network and the four proxy containers are
+            // all (spec item 2): the network self-test. The egress network and the four session proxy containers are
             // Compose-owned long-lived services the broker only attaches to each session network.
             use crate::selftest::OutcomeComplaint as _;
             let outcome = match broker.request_blocking(Operation::SelfTest) {

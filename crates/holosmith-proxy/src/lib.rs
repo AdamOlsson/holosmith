@@ -1,4 +1,4 @@
-//! The proxy role's library: the egress, key and MCP proxies and the key store they spend.
+//! The proxy role's library: the egress, key, MCP, pinned-source and TLS proxies and the key store they spend.
 
 pub use holosmith_core::config;
 pub use holosmith_core::container;
@@ -11,5 +11,6 @@ pub mod logging;
 pub mod mcpproxy;
 pub mod pinned;
 pub mod relay;
+pub(crate) mod tls;
 pub mod tool;
 pub mod tunnel;

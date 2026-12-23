@@ -5,9 +5,13 @@ actually comes from. [Back to README](../README.md).
 
 ```text
                     phone / browser
-                          │  HTTPS (Tailscale) or plain HTTP on the LAN
+                          │  HTTPS :443 on the tailnet address
                           ▼
                  ┌────────────────────────────┐
+                 │ tls-proxy (host network)   │  Caddy internal CA on tailscale0 IPv4
+                 └──────────────┬─────────────┘
+                                │ http://<control_listen>
+                 ┌──────────────▼─────────────┐
                  │ controller (control listener) │  API + embedded PWA
                  └──────────────┬─────────────┘
                                 │ Unix socket <data_root>/run/broker.sock
@@ -20,8 +24,9 @@ actually comes from. [Back to README](../README.md).
                                                             ├─ pinned-proxy   (alias pinned-proxy, always)
                                                             └─ egress-proxy   (alias egress-proxy, when Internet access is on)
 
-fixed Compose proxy services on the non-internal egress network:
+fixed Compose session proxy services on the non-internal egress network:
   egress-proxy · key-proxy · mcp-proxy · pinned-proxy
+TLS proxy (not a session proxy, not on egress): tls-proxy
 profile-gated services: cli (operator CLI) · workspace (tests and full gate) · updater (builds the updater image)
 ```
 
@@ -35,20 +40,26 @@ cannot name arbitrary mounts or flags. The broker stages its embedded `holosmith
 `<data_root>/bin/holosmith`, the host-visible path a session mounts read-only and the controller names in its requests
 (ADR-0203).
 
-**One Compose stack.** `compose.yaml` describes one single-machine stack: `controller`, `broker`, the four proxy
-services, and the profile-gated `cli`, `workspace` and `updater` services. Service names, container names, the
-proxies' fixed names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) and the `egress` network name are
-fixed by the deployment rather than composed from config prefixes. The root `Dockerfile` builds each service image in
-its own target (`controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`), and local images use fixed `:local`
-tags. The pinned builder images and build inputs live in `compose.yaml`'s top-level `x-build-args`; the Dockerfiles
-declare `ARG` names and repeat no pinned value. The controller and broker expose `--healthcheck` modes used by Compose
-healthchecks; the four proxies rely on `restart: unless-stopped`.
+**One Compose stack.** `compose.yaml` describes one single-machine stack: `controller`, `broker`, the four session
+proxy services, the fixed TLS proxy service (`tls-proxy`) and the profile-gated `cli`, `workspace` and `updater`
+services.
+Service names, container names, the proxies' fixed names (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`),
+`tls-proxy` and the `egress` network name are fixed by the deployment rather than composed from config prefixes. The
+root `Dockerfile` builds each service image in its own target (`controller`, `broker`, `proxy`, `tls`, `cli`,
+`workspace`, `updater`), and local images use fixed `:local` tags. The pinned builder images and build inputs live in
+`compose.yaml`'s top-level `x-build-args`; the Dockerfiles declare `ARG` names and repeat no pinned value. The
+controller and broker expose `--healthcheck` modes used by Compose healthchecks; the four session proxies rely on
+`restart: unless-stopped`. `tls-proxy` is the one non-loopback listener: it binds the `tailscale0` IPv4 address on
+port 443, serves Caddy's internal-CA HTTPS and forwards to the configured loopback `control_listen` (default
+`127.0.0.1:8080`), refuses a non-loopback or port-0 `control_listen`, has no healthcheck and also relies on
+`restart: unless-stopped` (ADR-0213).
 
 ****The repository root is fixed layout.** `/var/lib/holosmith` holds `config.toml`, `data/` (including the host-owned machine build cache under `data/cache/buildkit`) and `projects/`; update state lives under `data/update/`. Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
 `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the broker and mounts the checkout read-only at `/deployment` for
 validation. Compose mounts the same absolute `/var/lib/holosmith` path into `controller`, `broker` and `cli` because
-the broker passes session paths to the host Docker daemon, while the four proxies mount only `config.toml` read-only
-(plus `data/secrets` for `key-proxy` and `mcp-proxy`) and `workspace` mounts the checkout and the Docker socket.
+the broker passes session paths to the host Docker daemon, while the four session proxies mount only `config.toml`
+read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` mounts `/var/lib/holosmith` read-write
+for a configurable `data_root` and `config.toml` read-only, and `workspace` mounts the checkout and the Docker socket.
 `.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`. The operator runs the CLI through the profile-gated `cli`
 service (`docker compose --profile cli run --rm cli holosmith ...`); stack state, logs and teardown are Compose
 commands (`ps`, `logs`, `down`). There is no hub, multi-machine forwarding, host registry, `role` key, deploy script,
@@ -79,13 +90,15 @@ changes, computes diffs, merges into a target branch, and optionally pushes; the
 operator's git credentials, so a project must be one you can push from.
 
 **Isolation is topology.** A session gets an `--internal` network (`agents_<id>`). The only routes out are the fixed
-proxy services attached by the broker: the key proxy (provider calls, with a per-session dummy key — always attached,
+four session proxy services attached by the broker: the key proxy (provider calls, with a per-session dummy key — always attached,
 because a model call works either way), the pinned-source proxy (the fixed pinned hosts an inner Docker daemon may
 reach — always attached), the MCP proxy (a tool's stored key, for the hosts `key::TOOLS` names — attached while
 `[linear] mcp` configures the session, so a network-off session reads and writes Linear and reaches nothing else),
 and, when Internet access is enabled, the egress proxy (CONNECT/443, allow-list). The checkbox is the egress proxy's
 alone (ADR-0046, ADR-0157, ADR-0199). The key and MCP proxies mount the secrets directory read-only as its owner;
-provider and tool keys never enter a session's environment or mount.
+provider and tool keys never enter a session's environment or mount. `tls-proxy` is outside this topology: it is not
+attached to session networks and only serves HTTPS on the tailnet in front of the controller's loopback listener
+(ADR-0213).
 
 **A Sysbox session has its own inner Docker daemon, and still no host socket or `ssh`.** A project whose file requests
 `runtime = "sysbox"` runs in a Sysbox system container on a host whose daemon offers `sysbox-runc`; its recipe installs

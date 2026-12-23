@@ -1,0 +1,19 @@
+#!/bin/sh
+if [ -n "${TLS_CAPTURE:-}" ]; then
+  {
+    i=0
+    for arg in "$@"; do
+      i=$((i+1))
+      printf 'arg%d=%s\n' "$i" "$arg"
+    done
+    printf 'XDG_DATA_HOME=%s\n' "${XDG_DATA_HOME-}"
+    printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-}"
+  } > "$TLS_CAPTURE"
+fi
+if [ "${TLS_CREATE_ROOT:-0}" = 1 ]; then
+  dir="${XDG_DATA_HOME}/caddy/pki/authorities/local"
+  mkdir -p "$dir"
+  printf '%s' "${TLS_ROOT_BYTES:-}" > "$dir/root.crt"
+  chmod 0600 "$dir/root.crt"
+fi
+exit "${TLS_CADDY_STATUS:-0}"

@@ -54,6 +54,9 @@ fn main() -> ExitCode {
                     allow: allow_host,
                 })
             }
+            ProxyAction::Tls => {
+                commands::proxy::run_tls(commands::proxy::TlsArgs { config: cli.config })
+            }
         },
         Cmd::Key { action } => commands::key::run(action, cli.config),
         Cmd::Doctor { full, .. } => commands::doctor::run(commands::doctor::DoctorArgs {

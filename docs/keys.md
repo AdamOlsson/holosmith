@@ -52,7 +52,8 @@ cli service is what tells you *before* a session finds out.
 
 ## What `doctor --full` says about it
 
-`doctor --full` runs the same checks as `--quick` plus openssl, the network self-test, the four fixed proxy services,
+`doctor --full` runs the same checks as `--quick` plus openssl, the network self-test, the four fixed session proxy
+services,
 the session image's pi version and labels, the controller health, one `tool-key` line per tool and one `linear` line.
 It exits 1 when a finding fails; the report is the measurement, not a gate.
 

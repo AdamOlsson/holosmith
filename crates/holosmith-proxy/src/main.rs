@@ -1,4 +1,4 @@
-//! The proxy role's binary: run the egress, key or MCP proxy in the foreground.
+//! The proxy role's binary: run the egress, key, MCP, pinned-source or TLS proxy in the foreground.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -57,6 +57,8 @@ enum Which {
         #[arg(long = "allow-host", value_name = "HOST")]
         allow_host: Vec<String>,
     },
+    /// The TLS proxy: HTTPS on the tailnet address, forwarding to the controller's loopback `control_listen`.
+    Tls,
 }
 
 fn main() -> ExitCode {
@@ -85,5 +87,6 @@ fn main() -> ExitCode {
             listen,
             allow: allow_host,
         }),
+        Which::Tls => commands::run_tls(commands::TlsArgs { config: cli.config }),
     }
 }

@@ -197,6 +197,7 @@ fn the_embedded_pins_are_the_compose_values() {
         holosmith_controller::pins::node_image().to_string(),
         compose_arg("HOLOSMITH_ALPINE_IMAGE"),
         compose_arg("HOLOSMITH_DEBIAN_IMAGE"),
+        compose_arg("HOLOSMITH_CADDY_IMAGE"),
     ];
     for image in images.drain(..) {
         let (_, digest) = image
@@ -237,12 +238,14 @@ fn no_other_tracked_file_repeats_a_pinned_value() {
         compose_arg("HOLOSMITH_CONTAINERD_VERSION"),
         compose_arg("HOLOSMITH_DOCKER_BUILDX_VERSION"),
         compose_arg("HOLOSMITH_DOCKER_COMPOSE_VERSION"),
+        compose_arg("HOLOSMITH_CADDY_IMAGE"),
     ];
     let digests: Vec<String> = [
         "HOLOSMITH_RUST_IMAGE",
         "HOLOSMITH_NODE_IMAGE",
         "HOLOSMITH_ALPINE_IMAGE",
         "HOLOSMITH_DEBIAN_IMAGE",
+        "HOLOSMITH_CADDY_IMAGE",
     ]
     .iter()
     .map(|name| {
@@ -336,6 +339,7 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
         "HOLOSMITH_NODE_IMAGE",
         "HOLOSMITH_ALPINE_IMAGE",
         "HOLOSMITH_DEBIAN_IMAGE",
+        "HOLOSMITH_CADDY_IMAGE",
         "HOLOSMITH_PI_VERSION",
         "HOLOSMITH_SUBAGENTS_VERSION",
         "HOLOSMITH_DOCKER_CE_VERSION",
@@ -391,6 +395,7 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
             compose_arg("HOLOSMITH_CONTAINERD_VERSION"),
             compose_arg("HOLOSMITH_DOCKER_BUILDX_VERSION"),
             compose_arg("HOLOSMITH_DOCKER_COMPOSE_VERSION"),
+            compose_arg("HOLOSMITH_CADDY_IMAGE"),
         ] {
             assert!(
                 !text.contains(&value),

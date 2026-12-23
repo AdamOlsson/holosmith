@@ -18,7 +18,7 @@ See [requirements](docs/requirements.md) for what each dependency is for.
 
 ## Quick start
 
-Run every deployment command from a clone's project root. That clone is the **deployment checkout**: an update builds its local `master` and ignores uncommitted changes. The stack lives at fixed root `/var/lib/holosmith`. Compose mounts that same absolute path into `controller`, `broker` and `cli`. The four proxies mount only read-only `config.toml`, plus `data/secrets` for `key-proxy` and `mcp-proxy`. The `workspace` service mounts the checkout and the Docker socket; the broker mounts the checkout read-only to validate it for the updater.
+Run every deployment command from a clone's project root. That clone is the **deployment checkout**: an update builds its local `master` and ignores uncommitted changes. The stack lives at fixed root `/var/lib/holosmith`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy`. The four session proxies mount only read-only `config.toml`, plus `data/secrets` for `key-proxy` and `mcp-proxy`; `tls-proxy` also mounts `config.toml` read-only and writes `<data_root>/tls`. The `workspace` service mounts the checkout and the Docker socket; the broker mounts the checkout read-only to validate it for the updater.
 
 Clone and set `.env`:
 
@@ -88,6 +88,8 @@ docker compose --profile cli run --rm cli holosmith project add https://github.c
 
 The command clones into `/var/lib/holosmith/projects` and prints the name the new-session form takes. Open http://localhost:8080, type that name in **New session**, choose the model and press **Start session**.
 
+To serve the app over HTTPS on a tailnet, set `control_origin` and `allowed_hosts` to the node's tailnet name, restart `controller` and `tls-proxy`, and install `/var/lib/holosmith/data/tls/root.crt` as a CA on the phone or laptop. See [remote access over a tailnet](docs/remote-access.md).
+
 If Docker refuses the socket with permission denied:
 
 ```bash
@@ -108,6 +110,7 @@ Fixed layout `/var/lib/holosmith`:
 - `/var/lib/holosmith/config.toml`: machine settings, 0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`.
 - `/var/lib/holosmith/data`: database, session directories, archives, run sockets, the update report/state/log under `update/`, and the host-owned machine build cache under `cache/buildkit` (mounted read-only into Sysbox sessions, bounded by `machine_build_cache_gb = 10` by default, `0` off).
 - `/var/lib/holosmith/data/secrets`: 0700, owned by `HOLOSMITH_UID:HOLOSMITH_GID`, holds `keys.toml` mode 0600 from `holosmith key set`.
+- `/var/lib/holosmith/data/tls`: 0700, `tls-proxy`'s Caddy state (private internal-CA key under `caddy/pki/authorities/local/`, 0600 files) and the exposed public **TLS root** `root.crt` symlink into it; install `root.crt` on devices that use the TLS proxy.
 - `/var/lib/holosmith/projects`: cloned repositories, with session worktrees under `.worktrees/`.
 
 `key-proxy` and `mcp-proxy` mount the secrets directory read-only as its owner. Never mount a missing file path.
@@ -153,7 +156,7 @@ docker compose --profile cli run --rm cli holosmith image run <project> -- <cmd>
 
 ## Building and testing
 
-The root `Dockerfile` builds the Compose service images from the targets in `compose.yaml`: `controller`, `broker`, `proxy`, `cli`, `workspace`, `updater`. Builder images and inputs are pinned in `compose.yaml`'s `x-build-args`. No host Rust, Node or musl toolchain is needed. The images build the web app and binaries directly. `scripts/build.sh` is only a test helper inside the workspace image.
+The root `Dockerfile` builds the Compose service images from the targets in `compose.yaml`: `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`. Builder images and inputs are pinned in `compose.yaml`'s `x-build-args`. No host Rust, Node or musl toolchain is needed. The images build the web app and binaries directly. `scripts/build.sh` is only a test helper inside the workspace image.
 
 Full gate, run in the workspace Compose service:
 
@@ -179,8 +182,8 @@ There is no release artifact, signed release manifest, release tree or promotion
 
 ## Next steps
 
-- [The agent cannot reach the Internet](docs/egress.md): off by default, and what pinned builds and the four proxies reach.
-- [Use it from your phone](docs/remote-access.md): LAN and tailnet.
+- [The agent cannot reach the Internet](docs/egress.md): off by default, and what pinned builds and the four session proxies reach.
+- [Use it from your phone](docs/remote-access.md): HTTPS on the tailnet through `tls-proxy`, and the **TLS root** to install.
 - [Rotate a tool key](docs/keys.md): store a new one and prove the host accepts it.
 - [Something broke](docs/troubleshooting.md): start with `doctor` through the cli service.
 - [Configuration](docs/config.md), [architecture](docs/architecture.md), [glossary](GLOSSARY.md), [decisions](docs/adr/).
