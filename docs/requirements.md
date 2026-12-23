@@ -26,7 +26,7 @@ Optional, for reaching the machine from other devices:
 
 | Dependency | Why |
 | --- | --- |
-| Tailscale or Headscale | the tailnet path: `tls-proxy` (the **TLS proxy**) binds `tailscale0`'s IPv4 address on port 443 with Caddy's internal CA and forwards to the controller's configured loopback `control_listen`; Headscale works because the certificate is not issued by the tailnet. Local loopback use needs neither, and exposing the machine to the open Internet or a LAN is unsupported (ADR-0213) |
+| Tailscale or Headscale | the tailnet path: `tls-proxy` (the **TLS proxy**) binds `tailscale0`'s IPv4 address on the non-zero port its `https://` `control_origin` names (use an unprivileged port such as 8080; it holds no capabilities) with Caddy's internal CA and forwards to the controller's configured loopback `control_listen`; Headscale works because the certificate is not issued by the tailnet. Local loopback use needs neither, and exposing the machine to the open Internet or a LAN is unsupported (ADR-0213) |
 
 Nothing else is required: no host Rust, Node, musl toolchain, Python or database server, and no reverse proxy for the
 local path. The `workspace` Compose service carries the pinned Rust, Node and musl toolchain plus the operator tools
@@ -55,12 +55,13 @@ The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whos
   existing proxies to a session network and never starts or replaces them.
 - `tls-proxy` is the fixed host-network **TLS proxy** service (`holosmith-tls:local`, built from the `tls` target). It
   is not a session proxy and is not attached to `egress` or a session network. Its `holosmith proxy tls` mode derives
-  the site hostname from an `https://` `control_origin` on port 443, discovers the `tailscale0` IPv4 address, renders
-  Caddy's internal-CA Caddyfile under `<data_root>/tls`, exposes `<data_root>/tls/root.crt`, and forwards to the
-  configured loopback `control_listen` (default `127.0.0.1:8080`). It mounts `/var/lib/holosmith` read-write for a configurable `data_root` and `config.toml`
-  read-only, drops all capabilities then adds `NET_BIND_SERVICE` (with the image's file capability), enforces
-  `no-new-privileges`, and has no healthcheck. It fails closed without the tailnet interface, an HTTPS/443 origin or a
-  loopback fixed-port `control_listen` (ADR-0213).
+  the site host and port from an `https://` `control_origin` with a valid non-zero port, discovers the `tailscale0`
+  IPv4 address, binds that address on the origin's port, renders Caddy's internal-CA Caddyfile under
+  `<data_root>/tls`, exposes `<data_root>/tls/root.crt`, and forwards to the configured loopback `control_listen`
+  (default `127.0.0.1:8080`). It mounts `/var/lib/holosmith` read-write for a configurable `data_root` and
+  `config.toml` read-only, drops all capabilities and adds none, enforces `no-new-privileges`, and has no healthcheck.
+  It fails closed without the tailnet interface, an `https://` origin on a valid non-zero port, or a loopback
+  fixed-port `control_listen`; an unprivileged port such as 8080 needs no capability (ADR-0213).
 - `cli` is a profile-gated operator service: it mounts the full `/var/lib/holosmith`, config read-only, git
   credentials read-only and the Docker socket, and runs on the host network.
 - `workspace` is a profile-gated test/developer service from the same toolchain target, mounting the checkout at its

@@ -25,17 +25,19 @@ docker compose restart controller tls-proxy
 
 1. Find this node's tailnet name (`tailscale status --json`, or the name your Headscale administrator gave the
    node). Use the bare name the browser will open, without a path or trailing dot.
-2. Put the name in `/var/lib/holosmith/config.toml`. The origin must be `https://` on port 443: `tls-proxy` takes its
-   site hostname from `control_origin` and refuses a non-HTTPS or non-443 origin. `allowed_hosts` is the controller's
-   separate `Host` allow-list, so list the same name there:
+2. Put the name and a non-zero port in `/var/lib/holosmith/config.toml`. The origin must be `https://`: `tls-proxy`
+   takes its site host and listening port from `control_origin` and refuses a non-HTTPS origin, port 0 or an invalid
+   port. It holds no capabilities, so use an unprivileged port such as 8080. `allowed_hosts` is the controller's
+   separate `Host` allow-list, so list the bare name there:
 
    ```toml
-   control_origin = "https://laptop.tailnet.ts.net"
+   control_origin = "https://laptop.tailnet.ts.net:8080"
    allowed_hosts  = ["laptop.tailnet.ts.net"]
    ```
 
 3. Start or restart the stack (`docker compose up -d --build`, or `docker compose restart controller tls-proxy` after
-   editing the file) and open `https://laptop.tailnet.ts.net` from a device on the tailnet.
+   editing the file) and open `https://laptop.tailnet.ts.net:8080` from a device on the tailnet. The tailnet ACL must
+   allow that TCP port.
 4. Install the **TLS root** on that device once. The public certificate is
    `<data_root>/tls/root.crt` (by default `/var/lib/holosmith/data/tls/root.crt`), exposed as a symlink into Caddy's
    state; its private key stays on the host under `<data_root>/tls` (mode 0700 directories, 0600 files). On a phone or
@@ -50,9 +52,10 @@ recreated with a new root, so each device must install the new `root.crt` again.
 - **Tailscale and Headscale both work.** `tls-proxy` issues its certificates from Caddy's internal CA, not from
   Tailscale's own certificate authority, so Headscale's lack of node certificates is not a limitation.
 - **Only the tailnet address is bound.** `tls-proxy` discovers the single IPv4 address of `tailscale0` and binds
-  that address on port 443. It fails closed when the interface or its IPv4 address is missing — no tailnet, no
-  listener — and never falls back to `0.0.0.0` or a LAN address. Exposing the machine to the open Internet or an
-  untrusted LAN is intentionally unsupported; use tailnet ACLs to decide which devices may reach the node.
+  that address on the port named by `control_origin`. It fails closed when the interface or its IPv4 address is
+  missing — no tailnet, no listener — and never falls back to `0.0.0.0` or a LAN address. Exposing the machine to the
+  open Internet or an untrusted LAN is intentionally unsupported; use tailnet ACLs to decide which devices may reach
+  the node.
 - **`owner` is not supplied by `tls-proxy`.** `tls-proxy` does not inject a `Tailscale-User-Login` header, so setting
   `owner` does not restrict clients through this path; rely on tailnet ACLs instead.
 - **Plain HTTP on a LAN is not a supported remote path.** The tailnet name over HTTPS with the installed root is the

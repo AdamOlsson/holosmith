@@ -226,15 +226,14 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         );
     }
 
-    // The TLS proxy: the one non-loopback listener, on the tailnet address only. Its image carries Caddy's
-    // file capability and the Compose service adds NET_BIND_SERVICE, so it binds 443 as the unprivileged uid/gid;
+    // The TLS proxy: the one non-loopback listener, on the tailnet address and the unprivileged port
+    // `control_origin` names, as an unprivileged uid/gid with all capabilities dropped and no capabilities added;
     // no healthcheck, the strict read-only config bind and the root mount for a configurable data_root.
     let tls_proxy = service(&compose, "tls-proxy");
     for needle in [
         "network_mode: host\n",
         "user: \"${HOLOSMITH_UID}:${HOLOSMITH_GID}\"\n",
         "cap_drop: [ALL]\n",
-        "cap_add: [NET_BIND_SERVICE]\n",
         "security_opt: [\"no-new-privileges:true\"]\n",
         "restart: unless-stopped\n",
         "command: [\"--config\", \"/var/lib/holosmith/config.toml\", \"tls\"]\n",
@@ -252,6 +251,10 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
             "/var/lib/holosmith/config.toml",
         ),
         "tls-proxy config mount does not refuse a missing host path:\n{tls_proxy}"
+    );
+    assert!(
+        !tls_proxy.contains("cap_add:"),
+        "tls-proxy adds a capability:\n{tls_proxy}"
     );
     assert!(
         !tls_proxy.contains("healthcheck:"),
@@ -411,8 +414,8 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
         dockerfile.contains("HOLOSMITH_REQUIRE_WEB=1"),
         "rust-builder does not require the built web app"
     );
-    // The TLS proxy: the pinned Caddy binary copied into an Alpine runtime, the holosmith-proxy binary, the
-    // tools the mode runs, and the file capability the unprivileged :443 bind needs.
+    // The TLS proxy: the pinned Caddy binary copied into an Alpine runtime, the holosmith-proxy binary and the
+    // tools the mode runs; it needs no file capability because it binds an unprivileged origin port.
     assert!(
         dockerfile.contains("FROM caddy:${HOLOSMITH_CADDY_IMAGE} AS caddy"),
         "root Dockerfile has no pinned Caddy builder stage"
@@ -429,16 +432,18 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
     let tls = &tls[..tls_end];
     for needle in [
         "COPY --from=caddy /usr/bin/caddy /usr/bin/caddy",
-        "setcap cap_net_bind_service=+ep /usr/bin/caddy",
         "COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-proxy /usr/local/bin/holosmith-proxy",
         "ca-certificates",
         "iproute2",
-        "libcap",
         "USER 65534:65534",
         "ENTRYPOINT [\"/usr/local/bin/holosmith-proxy\"]",
     ] {
         assert!(tls.contains(needle), "tls target lacks {needle}:\n{tls}");
     }
+    assert!(
+        !tls.contains("setcap") && !tls.contains("libcap"),
+        "tls target sets a capability it does not need:\n{tls}"
+    );
     // Workspace carries the toolchain and exports every pin as ENV.
     for name in [
         "HOLOSMITH_RUST_IMAGE",

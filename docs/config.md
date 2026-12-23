@@ -53,7 +53,7 @@ The sections below are the keys by what they decide. Types are TOML types; *dura
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `control_listen` | address | `"127.0.0.1:8080"` | The control listener: API, event streams, embedded app. Any `host:port`; port `0` asks the kernel. The **TLS proxy** forwards to this address and requires a loopback address on a fixed (non-zero) port, refusing any other `control_listen`. |
-| `control_origin` | origin | `"http://localhost:8080"` | The origin a browser reaches the control listener on. Every request that changes something must carry one of them as its `Origin`, and it is the origin the app is told to use. `http(s)://host[:port]`, no path, query or fragment. When the host is one of the loopback names (`localhost`, `127.0.0.1`, `[::1]`), the other two are accepted as well, so a bookmark by IP works; any other host is that one origin and nothing else. The `Host` allow-list is a separate rule: `[::1]` must also be listed in `allowed_hosts` before a request carrying that `Host` is answered. `tls-proxy` requires an `https://` origin on port 443 and derives its one Caddy site hostname from this value; there is no second hostname key. |
+| `control_origin` | origin | `"http://localhost:8080"` | The origin a browser reaches the control listener on. Every request that changes something must carry one of them as its `Origin`, and it is the origin the app is told to use. `http(s)://host[:port]`, no path, query or fragment. When the host is one of the loopback names (`localhost`, `127.0.0.1`, `[::1]`), the other two are accepted as well, so a bookmark by IP works; any other host is that one origin and nothing else. The `Host` allow-list is a separate rule: `[::1]` must also be listed in `allowed_hosts` before a request carrying that `Host` is answered. `tls-proxy` requires an `https://` origin with a valid non-zero port and derives its one Caddy site host and listening port from this value; there is no second hostname or port key. Use an unprivileged port such as 8080: `tls-proxy` holds no capabilities. |
 | `allowed_hosts` | string array | `[]` | The `Host` values this machine answers. Each is a bare name (`letters`, digits, `.`, `-`, `_`) or a bracketed IPv6 literal — no scheme, no path, no port. `localhost` and `127.0.0.1` are always allowed, so a default build serves its own app out of the box; `[::1]` is not, and a machine that wants it lists it. Duplicates are refused. It remains independent of `tls-proxy`'s hostname derived from `control_origin`, so the tailnet name belongs in both. |
 | `owner` | string | unset | The tailnet login requests must come from. When set, a request carrying a `Tailscale-User-Login` header must match it exactly, and two values for that header are refused. A request with no such header — direct access, or through `tls-proxy`, which injects no login header — passes, so this is a check on the proxy in front, not an alternative to tailnet ACLs. |
 | `machine_name` | string | `"local"` | What this machine calls itself: the label `/api/health` reports for this one machine's page. Lowercase letters, digits and `-`, at most 63 characters. `local` is the reserved word for *the machine whose page this is*; a multi-machine deployment no longer exists, so there is no forwarding path or registry key to match. |
@@ -294,13 +294,14 @@ one the file wrote:
 ## A worked example
 
 A single machine that a browser reaches over HTTPS through the built-in **TLS proxy** (`tls-proxy`) on its tailnet
-(Tailscale or Headscale) — the one supported external listener; it serves port 443 on `tailscale0`'s IPv4 address with Caddy's internal
-CA and forwards to the loopback controller:
+(Tailscale or Headscale) — the one supported external listener; it serves the port named by `control_origin` on
+`tailscale0`'s IPv4 address with Caddy's internal CA and no capabilities (an unprivileged port such as 8080) and
+forwards to the loopback controller:
 
 ```toml
 machine_name = "laptop"
 control_listen = "127.0.0.1:8080"
-control_origin = "https://holosmith.example.net"
+control_origin = "https://holosmith.example.net:8080"
 allowed_hosts = ["holosmith.example.net"]
 data_root = "/var/lib/holosmith/data"
 projects_root = "/var/lib/holosmith/projects"

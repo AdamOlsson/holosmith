@@ -434,10 +434,11 @@ the service; `--backend stub` skips the provisioning checks. Facts that cost an 
   on the `egress` network; the broker only creates each session's internal network and attaches those existing
   containers under their aliases. It never starts or replaces a proxy, and a session's delete leaves the proxies alone.
 - **The TLS proxy is a separate fixed service.** `tls-proxy` (`holosmith-tls:local`, root Dockerfile target `tls`,
-  `holosmith proxy tls`) is host-network, unprivileged (`cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` plus the
-  image's `setcap cap_net_bind_service=+ep /usr/bin/caddy` file capability, `no-new-privileges:true`), and is not a
-  session proxy or on `egress`. It derives its one site host from `https://` `control_origin` on port 443 (the default
-  `http://localhost:8080` stays valid for local controller use), discovers `tailscale0`'s single IPv4 address, fails
+  `holosmith proxy tls`) is host-network, unprivileged (`cap_drop: [ALL]`, no capabilities added or file capability,
+  `no-new-privileges:true`), and is not a session proxy or on `egress`. It derives its one site host and port from
+  `https://` `control_origin` (a valid non-zero port; use an unprivileged port such as 8080 because it holds no
+  capabilities; the default `http://localhost:8080` stays valid for local controller use), discovers `tailscale0`'s
+  single IPv4 address, binds that address on the origin's port, fails
   closed without it (never `0.0.0.0`, loopback or another interface), renders Caddy's internal-CA Caddyfile under
   `<data_root>/tls`, exposes the relative `<data_root>/tls/root.crt` symlink and forwards WebSocket/SSE to the
   configured loopback `control_listen` (default `127.0.0.1:8080`), refusing a non-loopback or port-0 `control_listen`. Operators set the same tailnet name in `allowed_hosts`, install the **TLS root** (`root.crt`) on devices, and
@@ -561,8 +562,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   certificates and no Docker socket; the `broker` image holds the main `holosmith` helper/product binary,
   `holosmith-broker` and Docker CLI and has the healthcheck, staging the helper at `<data_root>/bin/holosmith` for
   sessions to mount; the `proxy` image holds `holosmith-proxy` on Alpine with openssl and certificates; the `tls`
-  image holds `holosmith-proxy` and the pinned Caddy binary with ca-certificates, iproute2, libcap and the
-  `cap_net_bind_service` file capability; the `cli` image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
+  image holds `holosmith-proxy` and the pinned Caddy binary with ca-certificates and iproute2 and no file capability;
+  the `cli` image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
   musl toolchain plus the operator tools; the `updater` image holds `holosmith-updater`, git, Docker CLI, buildx and
   Compose and no source-fetching client. No service build calls `scripts/build.sh`.
 - `controller` and `broker` expose `--healthcheck`: the controller probes `/api/health` through its loaded config and

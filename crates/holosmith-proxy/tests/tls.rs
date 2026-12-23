@@ -99,10 +99,11 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
-fn a_non_https_or_non_443_origin_is_refused_before_tailnet_or_state() {
+fn a_non_https_or_invalid_port_origin_is_refused_before_tailnet_or_state() {
     for (index, (origin, needle)) in [
         ("http://laptop.tailnet.ts.net", "https://"),
-        ("https://laptop.tailnet.ts.net:8443", "443"),
+        ("https://laptop.tailnet.ts.net:0", "port 0"),
+        ("https://laptop.tailnet.ts.net:abc", "port"),
         ("https://laptop{evil}", "Caddy"),
     ]
     .into_iter()
@@ -306,6 +307,37 @@ fn a_valid_origin_and_tailnet_address_prepare_state_and_exec_caddy() {
     assert!(error.contains("host=laptop.tailnet.ts.net"), "{error}");
     assert!(error.contains("bind=100.64.0.7"), "{error}");
     assert!(error.contains(&tls_dir.display().to_string()), "{error}");
+}
+
+#[test]
+fn a_non_default_origin_port_is_the_served_port_and_rendered_site_address() {
+    let scratch = Scratch::new("port");
+    let bin = fake_bin(&scratch, "port");
+    let data_root = scratch.path().join("data");
+    let config = write_config(&scratch, &data_root, "https://laptop.tailnet.ts.net:8080");
+    let ip_file = fixture_path("ip-output");
+    let caddy_capture = scratch.path().join("caddy.calls");
+    let output = run_tls(
+        &config,
+        &path_with(&bin),
+        &[
+            ("TLS_IP_FILE", &ip_file.display().to_string()),
+            ("TLS_CAPTURE", &caddy_capture.display().to_string()),
+            ("TLS_CREATE_ROOT", "1"),
+            ("TLS_ROOT_BYTES", "ca-root-port"),
+        ],
+    );
+    let error = stderr(&output);
+    assert!(output.status.success(), "expected success, stderr: {error}");
+    assert!(error.contains("port=8080"), "{error}");
+    let expected = fixture_text("Caddyfile.expected").replace(
+        "https://laptop.tailnet.ts.net {",
+        "https://laptop.tailnet.ts.net:8080 {",
+    );
+    assert_eq!(
+        fs::read_to_string(data_root.join("tls/Caddyfile")).expect("the Caddyfile exists"),
+        expected
+    );
 }
 
 #[test]

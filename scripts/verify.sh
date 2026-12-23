@@ -4117,9 +4117,9 @@ case_tls_proxy() {
   chmod 0755 "$bin/ip" "$bin/caddy"
   cp "$fixtures/ip-output" "$ip_file" || fail "$name/fixture-ip-output" "could not copy the shared ip output fixture"
 
-  # A non-HTTPS or non-443 origin is refused before `ip` runs and before `<data_root>/tls` exists.
+  # A non-HTTPS, port-0 or invalid-port origin is refused before `ip` runs and before `<data_root>/tls` exists.
   i=0
-  for origin in "http://laptop.tailnet.ts.net" "https://laptop.tailnet.ts.net:8443" "https://laptop{evil}"; do
+  for origin in "http://laptop.tailnet.ts.net" "https://laptop.tailnet.ts.net:0" "https://laptop.tailnet.ts.net:abc" "https://laptop{evil}"; do
     i=$((i+1))
     printf 'control_origin = "%s"\ndata_root = "%s"\nprojects_root = "%s"\n' "$origin" "$data" "$root/projects" > "$config"
     rm -f "$capture" "$ip_capture"
@@ -4137,7 +4137,7 @@ case_tls_proxy() {
     assertions=$((assertions + 3))
   done
 
-  printf 'control_listen = "127.0.0.1:9443"\ncontrol_origin = "https://laptop.tailnet.ts.net"\ndata_root = "%s"\nprojects_root = "%s"\n' "$data" "$root/projects" > "$config"
+  printf 'control_listen = "127.0.0.1:9443"\ncontrol_origin = "https://laptop.tailnet.ts.net:8080"\ndata_root = "%s"\nprojects_root = "%s"\n' "$data" "$root/projects" > "$config"
 
   # No tailnet interface: the mode fails closed and writes no state; it never falls back to another address.
   rm -f "$capture" "$ip_capture"
@@ -4199,7 +4199,7 @@ case_tls_proxy() {
   done
   check "$name/caddy/lines" 7 "$(wc -l < "$capture" | tr -d ' ')"
   expected_caddy="$(cat "$fixtures/Caddyfile.expected")"
-  expected_caddy="${expected_caddy/127.0.0.1:8080/127.0.0.1:9443}"
+  expected_caddy="$(printf '%s\n' "$expected_caddy" | sed 's#https://laptop.tailnet.ts.net#https://laptop.tailnet.ts.net:8080#; s#127.0.0.1:8080#127.0.0.1:9443#')"
   check "$name/caddyfile" "$expected_caddy" "$(cat "$caddyfile")"
   case "$(cat "$caddyfile")" in
     *0.0.0.0*) fail "$name/caddyfile/bind" "the Caddyfile names 0.0.0.0" ;;
@@ -4224,7 +4224,7 @@ case_tls_proxy() {
 
   # Moving the whole data root keeps the relative root-certificate symlink resolving to the same bytes.
   mv "$data" "$moved" || fail "$name/move" "could not move $data to $moved"
-  printf 'control_listen = "127.0.0.1:9443"\ncontrol_origin = "https://laptop.tailnet.ts.net"\ndata_root = "%s"\nprojects_root = "%s"\n' "$moved" "$root/projects" > "$config"
+  printf 'control_listen = "127.0.0.1:9443"\ncontrol_origin = "https://laptop.tailnet.ts.net:8080"\ndata_root = "%s"\nprojects_root = "%s"\n' "$moved" "$root/projects" > "$config"
   status=0
   PATH="$bin:$PATH" TLS_IP_CAPTURE="$ip_capture" TLS_IP_FILE="$ip_file" TLS_CAPTURE="$second_capture" \
     "$artifact" --config "$config" proxy tls >"$root/out2" 2>"$root/err2" || status=$?
@@ -6206,7 +6206,7 @@ EOF
   [ "$status" -eq 0 ] || fail "$name/up" "docker compose up failed: $(tail -20 "$root/up.log")"
   compose_started=1
   # The generated smoke config deliberately leaves `control_origin` at its HTTP default, so tls-proxy refuses before
-  # touching the tailnet or port 443. This is the no-tailnet and no-443-collision design for the whole-stack smoke.
+  # touching the tailnet or binding its port. This is the no-tailnet and no-collision design for the whole-stack smoke.
   tls_deadline=$((SECONDS + 30))
   tls_log=""
   while [ "$SECONDS" -lt "$tls_deadline" ]; do
@@ -6293,18 +6293,16 @@ PY
     esac
   done
   check "$name/egress/internal" false "$(docker network inspect "${compose_project}-egress" --format '{{.Internal}}' 2>/dev/null | tr -d '\r')"
-  # The TLS proxy: exists under its fixed or prefixed name, host network, unprivileged uid/gid with the image
-  # file capability handled by Compose's NET_BIND_SERVICE, no healthcheck, scratch root rw and strict config bind,
-  # no Docker socket, and not attached to the project's egress network.
+  # The TLS proxy: exists under its fixed or prefixed name, host network, unprivileged uid/gid with all capabilities
+  # dropped and none added, no healthcheck, scratch root rw and strict config bind, no Docker socket, and not
+  # attached to the project's egress network.
   docker inspect "$tls_name" >/dev/null 2>&1 || fail "$name/tls/exists" "$tls_name does not exist"
   assertions=$((assertions + 1))
   check "$name/tls/restart" unless-stopped "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$tls_name")"
   check "$name/tls/network" host "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$tls_name")"
   check "$name/tls/user" "$(id -u):$(id -g)" "$(docker inspect --format '{{.Config.User}}' "$tls_name")"
   check "$name/tls/capdrop" '["ALL"]' "$(docker inspect --format '{{json .HostConfig.CapDrop}}' "$tls_name" | tr -d '\r')"
-  # Docker inspect reports capability names canonically with the CAP_ prefix, so Compose's NET_BIND_SERVICE is
-  # CAP_NET_BIND_SERVICE here.
-  check "$name/tls/capadd" '["CAP_NET_BIND_SERVICE"]' "$(docker inspect --format '{{json .HostConfig.CapAdd}}' "$tls_name" | tr -d '\r')"
+  check "$name/tls/capadd" null "$(docker inspect --format '{{json .HostConfig.CapAdd}}' "$tls_name" | tr -d '\r')"
   docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$tls_name" | grep -q 'no-new-privileges' ||
     fail "$name/tls/security" "$tls_name has no no-new-privileges"
   assertions=$((assertions + 1))
@@ -6364,10 +6362,10 @@ PY
 # case_tls_proxy_serve: the built Caddy image serving the internal-CA HTTPS TLS proxy for real, after `case_compose_stack`
 # built `holosmith-tls:local`. A node upstream in its own container answers `/echo`, `/ws` and streaming `/sse` on
 # loopback:8080; the tls container shares its network namespace, gets a fake `ip` on PATH returning the node
-# container's bridge IPv4 as `tailscale0`, binds that IPv4:443 with the image's Caddy, and exposes root.crt under the
-# scratch mounted `/var/lib/holosmith`. The host proves TLS verification with that root CA, Host/Origin/path
-# forwarding, WebSocket 101 and unbuffered SSE, then the TCP/UDP listening sockets and file modes, and finally moves
-# the data root and shows the same CA root and trust survive.
+# container's bridge IPv4 as `tailscale0`, binds that IPv4:8080 with the image's Caddy and no capabilities, and
+# exposes root.crt under the scratch mounted `/var/lib/holosmith`. The host proves TLS verification with that root
+# CA, Host/Origin/path forwarding, WebSocket 101 and unbuffered SSE, then the TCP/UDP listening sockets and file
+# modes, and finally moves the data root and shows the same CA root and trust survive.
 case_tls_proxy_serve() {
   # daemon-only: a real Caddy on a real tailnet-named listener, a node upstream, and WebSocket/SSE byte streams
   local name=case_tls_proxy_serve image_tls=holosmith-tls:local image="${HOLOSMITH_TEST_IMAGE:-pi-agent:local}"
@@ -6457,20 +6455,21 @@ NODE
 printf '7: tailscale0    inet %s/32 scope global tailscale0\\       valid_lft forever preferred_lft forever\n' "${HOLOSMITH_TEST_TAILNET_IP:?}"
 SH
   chmod 0755 "$fake_bin/ip"
-  printf 'control_origin = "https://holosmith.test"\nallowed_hosts = ["holosmith.test"]\ndata_root = "/var/lib/holosmith/data"\nprojects_root = "/var/lib/holosmith/projects"\n' > "$config"
+  printf 'control_origin = "https://holosmith.test:8080"\nallowed_hosts = ["holosmith.test"]\ndata_root = "/var/lib/holosmith/data"\nprojects_root = "/var/lib/holosmith/projects"\n' > "$config"
   chmod 0644 "$config"
   cat >"$root/tls-driver.py" <<'PY'
 import base64, hashlib, json, socket, ssl, sys, time
 
 node_ip, root_cert = sys.argv[1], sys.argv[2]
 HOST = "holosmith.test"
+SITE = "holosmith.test:8080"
 
 def connect(deadline):
     last = None
     while time.monotonic() < deadline:
         try:
             context = ssl.create_default_context(cafile=root_cert)
-            raw = socket.create_connection((node_ip, 443), timeout=5)
+            raw = socket.create_connection((node_ip, 8080), timeout=5)
             tls = context.wrap_socket(raw, server_hostname=HOST)
             tls.settimeout(10)
             return tls
@@ -6528,7 +6527,7 @@ def request(payload):
 # Writing a file at root.crt already proves the symlink resolved, and this context verifies both the chain and the
 # site hostname against it.
 status, headers, body = request(
-    ("GET /echo?probe=1 HTTP/1.1\r\nHost: %s\r\nOrigin: https://%s\r\nConnection: close\r\n\r\n" % (HOST, HOST)).encode()
+    ("GET /echo?probe=1 HTTP/1.1\r\nHost: %s\r\nOrigin: https://%s\r\nConnection: close\r\n\r\n" % (SITE, SITE)).encode()
 )
 payload = json.loads(body.decode())
 print("tls_verify=ok")
@@ -6546,7 +6545,7 @@ ws = connect(time.monotonic() + 30)
 try:
     ws.sendall((
         "GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (HOST, key)
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (SITE, key)
     ).encode())
     ws_data = read_until_headers(ws)
 finally:
@@ -6559,7 +6558,7 @@ print("ws_accept=" + ("ok" if ws_headers.get("sec-websocket-accept") == expected
 sock = connect(time.monotonic() + 30)
 start = time.monotonic()
 try:
-    sock.sendall(("GET /sse HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % HOST).encode())
+    sock.sendall(("GET /sse HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % SITE).encode())
     buffer = b""
     first_at = None
     second_at = None
@@ -6616,7 +6615,7 @@ PY
     --detach --name "$tls_name" --label "org.holosmith.gate.run=$label"
     --network "container:$node_name"
     --user "$(id -u):$(id -g)"
-    --cap-drop ALL --cap-add NET_BIND_SERVICE
+    --cap-drop ALL
     --security-opt no-new-privileges:true
     --mount "type=bind,source=$lib,target=/var/lib/holosmith"
     --mount "type=bind,source=$config,target=/var/lib/holosmith/config.toml,readonly"
@@ -6645,8 +6644,8 @@ PY
   check "$name/echo/status" "HTTP/1.1 200 OK" "$(sed -n 's/^echo_status=//p' "$result")"
   check "$name/echo/method" GET "$(sed -n 's/^echo_method=//p' "$result")"
   check "$name/echo/url" "/echo?probe=1" "$(sed -n 's/^echo_url=//p' "$result")"
-  check "$name/echo/host" "holosmith.test" "$(sed -n 's/^echo_host=//p' "$result")"
-  check "$name/echo/origin" "https://holosmith.test" "$(sed -n 's/^echo_origin=//p' "$result")"
+  check "$name/echo/host" "holosmith.test:8080" "$(sed -n 's/^echo_host=//p' "$result")"
+  check "$name/echo/origin" "https://holosmith.test:8080" "$(sed -n 's/^echo_origin=//p' "$result")"
   check "$name/ws/status" "HTTP/1.1 101 Switching Protocols" "$(sed -n 's/^ws_status=//p' "$result")"
   check "$name/ws/accept" ok "$(sed -n 's/^ws_accept=//p' "$result")"
   first_ms="$(sed -n 's/^sse_first_ms=//p' "$result")"
@@ -6691,23 +6690,23 @@ for fields in entries(sys.argv[2]):
     if fields[3] != "0A":
         continue
     addr_hex, port_hex = fields[1].split(":")
-    if int(port_hex, 16) == 443:
+    if int(port_hex, 16) == 8080:
         listeners.append(v4(addr_hex))
-if set(listeners) != {expected}:
-    raise SystemExit("TCP/IPv4 listeners on 443 are %r, expected only %s" % (sorted(set(listeners)), expected))
+if set(listeners) != {expected, "127.0.0.1"}:
+    raise SystemExit("TCP/IPv4 listeners on 8080 are %r, expected only %s and 127.0.0.1" % (sorted(set(listeners)), expected))
 for fields in entries(sys.argv[3]):
     if fields[3] == "0A":
         addr_hex, port_hex = fields[1].split(":")
-        if int(port_hex, 16) == 443:
-            raise SystemExit("unexpected IPv6 TCP listener on 443: %s" % v6(addr_hex))
+        if int(port_hex, 16) == 8080:
+            raise SystemExit("unexpected IPv6 TCP listener on 8080: %s" % v6(addr_hex))
 for label, path in (("UDP/IPv4", sys.argv[4]), ("UDP/IPv6", sys.argv[5])):
     for fields in entries(path):
         addr_hex, port_hex = fields[1].split(":")
-        if int(port_hex, 16) == 443:
-            raise SystemExit("unexpected %s socket on 443: %s" % (label, addr_hex))
+        if int(port_hex, 16) == 8080:
+            raise SystemExit("unexpected %s socket on 8080: %s" % (label, addr_hex))
 print("ok")
 PY
-    fail "$name/sockets" "listening sockets are not tailnet IPv4:443 only: $(cat "$root/sockets.err")"
+    fail "$name/sockets" "listening sockets are not tailnet IPv4:8080 and loopback upstream:8080: $(cat "$root/sockets.err")"
   check "$name/sockets" ok "$(cat "$root/sockets.txt")"
   check "$name/mode/tls" 700 "$(stat -c '%a' "$lib/data/tls")"
   check "$name/mode/config" 700 "$(stat -c '%a' "$lib/data/tls/config")"
@@ -6729,7 +6728,7 @@ PY
   # relative to the TLS directory, and Caddy reloads the moved PKI state.
   docker rm --force "$tls_name" >/dev/null 2>&1 || true
   mv "$lib/data" "$lib/data-moved" || fail "$name/move" "could not move $lib/data to $lib/data-moved"
-  printf 'control_origin = "https://holosmith.test"\nallowed_hosts = ["holosmith.test"]\ndata_root = "/var/lib/holosmith/data-moved"\nprojects_root = "/var/lib/holosmith/projects"\n' > "$config"
+  printf 'control_origin = "https://holosmith.test:8080"\nallowed_hosts = ["holosmith.test"]\ndata_root = "/var/lib/holosmith/data-moved"\nprojects_root = "/var/lib/holosmith/projects"\n' > "$config"
   chmod 0644 "$config"
   docker run "${tls_args[@]}" >"$root/tls-run2.log" 2>&1 ||
     fail "$name/tls/run-moved" "tls-proxy container did not start after moving the data root: $(tail -20 "$root/tls-run2.log")"
@@ -6737,7 +6736,7 @@ PY
   python3 "$root/tls-driver.py" "$node_ip" "$lib/data-moved/tls/root.crt" >"$result2" 2>"$root/tls-driver-moved.err" ||
     fail "$name/driver-moved" "TLS driver failed after moving the data root: $(cat "$root/tls-driver-moved.err") $(docker logs "$tls_name" 2>&1 | tail -10 | tr '\n' ' ')"
   check "$name/moved/tls-verify" ok "$(sed -n 's/^tls_verify=//p' "$result2")"
-  check "$name/moved/echo-host" "holosmith.test" "$(sed -n 's/^echo_host=//p' "$result2")"
+  check "$name/moved/echo-host" "holosmith.test:8080" "$(sed -n 's/^echo_host=//p' "$result2")"
   check "$name/moved/root-link" 'caddy/pki/authorities/local/root.crt' "$(readlink "$lib/data-moved/tls/root.crt")"
   cmp -s "$root/root-before.crt" "$lib/data-moved/tls/caddy/pki/authorities/local/root.crt" ||
     fail "$name/moved/root-bytes" "the internal CA root changed when the data root moved"

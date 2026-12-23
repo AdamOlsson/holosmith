@@ -111,16 +111,14 @@ ENTRYPOINT ["/usr/local/bin/holosmith-proxy"]
 FROM caddy:${HOLOSMITH_CADDY_IMAGE} AS caddy
 ARG HOLOSMITH_CADDY_IMAGE
 
-# The TLS proxy: Caddy's static binary plus holosmith-proxy on Alpine with iproute2 and libcap. The Compose
-# service runs unprivileged with cap_drop ALL, no-new-privileges and cap_add NET_BIND_SERVICE; measured on the
-# pinned kernel/daemon, a non-root bind of :443 with no-new-privileges needs BOTH the file capability set here and
-# the ambient NET_BIND_SERVICE, because cap_drop ALL clears the permitted set that would otherwise raise it.
+# The TLS proxy: Caddy's static binary plus holosmith-proxy on Alpine with iproute2. The Compose service runs
+# unprivileged with cap_drop ALL and no-new-privileges and binds the unprivileged port `control_origin` names on
+# the tailscale0 IPv4 address, so it holds no capabilities and needs no file capability.
 FROM alpine:${HOLOSMITH_ALPINE_IMAGE} AS tls
 ARG HOLOSMITH_ALPINE_IMAGE
 ARG HOLOSMITH_CADDY_IMAGE
-RUN apk add --no-cache ca-certificates iproute2 libcap
+RUN apk add --no-cache ca-certificates iproute2
 COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
-RUN setcap cap_net_bind_service=+ep /usr/bin/caddy
 COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-proxy /usr/local/bin/holosmith-proxy
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/holosmith-proxy"]

@@ -205,7 +205,6 @@ services:
     network_mode: host
     user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
     command: ["--config", "/var/lib/holosmith/config.toml", "tls"]
     volumes:

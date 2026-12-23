@@ -5,7 +5,7 @@ actually comes from. [Back to README](../README.md).
 
 ```text
                     phone / browser
-                          │  HTTPS :443 on the tailnet address
+                          │  HTTPS on the control_origin port, tailnet address
                           ▼
                  ┌────────────────────────────┐
                  │ tls-proxy (host network)   │  Caddy internal CA on tailscale0 IPv4
@@ -50,7 +50,8 @@ root `Dockerfile` builds each service image in its own target (`controller`, `br
 `compose.yaml`'s top-level `x-build-args`; the Dockerfiles declare `ARG` names and repeat no pinned value. The
 controller and broker expose `--healthcheck` modes used by Compose healthchecks; the four session proxies rely on
 `restart: unless-stopped`. `tls-proxy` is the one non-loopback listener: it binds the `tailscale0` IPv4 address on
-port 443, serves Caddy's internal-CA HTTPS and forwards to the configured loopback `control_listen` (default
+the non-zero port its `https://` `control_origin` names (use an unprivileged port such as 8080; it holds no
+capabilities), serves Caddy's internal-CA HTTPS and forwards to the configured loopback `control_listen` (default
 `127.0.0.1:8080`), refuses a non-loopback or port-0 `control_listen`, has no healthcheck and also relies on
 `restart: unless-stopped` (ADR-0213).
 
