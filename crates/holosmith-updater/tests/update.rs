@@ -50,8 +50,10 @@ fn cli_refusals_exit_two_without_touching_state_or_docker() {
         vec!["--apply", "--unknown"],
         vec!["--apply", "--deploy-root"],
         vec!["--apply", "--update-dir"],
+        vec!["--apply", "--config"],
         vec!["--apply", "--deploy-root", "one", "--deploy-root", "two"],
         vec!["--apply", "--update-dir", "one", "--update-dir", "two"],
+        vec!["--apply", "--config", "one", "--config", "two"],
         vec!["--apply", "positional"],
     ];
     for args in cases {
@@ -97,6 +99,8 @@ fn missing_home_or_pwd_is_an_invocation_error_naming_the_variable() {
             .arg(tree.path())
             .arg("--update-dir")
             .arg(&update_dir)
+            .arg("--config")
+            .arg(fake.config_path())
             .output()
             .expect("updater runs");
         assert_eq!(output.status.code(), Some(1), "{variable}");
@@ -767,6 +771,8 @@ fn relative_deploy_root_and_update_dir_are_resolved_to_absolute_paths() {
         .arg("repo")
         .arg("--update-dir")
         .arg("update")
+        .arg("--config")
+        .arg(fake.config_path())
         .output()
         .expect("updater runs");
     assert_eq!(
@@ -1007,6 +1013,159 @@ fn old_controller_id_failure_or_absence_is_tolerated_when_new_id_appears() {
                 .iter()
                 .any(|call| call.contains("{{.State.Health.Status}}")),
             "{label}: {calls:#?}"
+        );
+        assert!(!update_dir.join("scratch").exists(), "{label}");
+    }
+}
+
+#[test]
+fn gpu_overlay_config_selects_the_matching_compose_files_only_for_compose_up() {
+    for (backend, overlay) in [
+        ("vulkan", "compose.vulkan.yaml"),
+        ("rocm", "compose.rocm.yaml"),
+    ] {
+        let fake = FakeDocker::new(&format!("overlay-{backend}"));
+        let (tree, master) = master_repo(&format!("overlay-{backend}-repo"), "m");
+        fake.write_config(&format!("[dictation]\ngpu = \"{backend}\"\n"));
+        let update_dir = fake.update_dir();
+
+        let output = fake.run_update(tree.path(), &update_dir);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{backend}: stderr={}",
+            stderr_of(&output)
+        );
+        assert_eq!(read_report(&update_dir).status, Status::Succeeded);
+        assert_eq!(read_deployment(&update_dir).commit, master);
+
+        let calls = fake.calls();
+        let expected_up = format!(
+            "[compose][-f][compose.yaml][-f][{overlay}][up][-d][--build][--wait][--wait-timeout][120]"
+        );
+        let expected = [
+            "[compose][--profile][updater][build][updater]".to_string(),
+            "[inspect][--format][{{.Id}}][controller]".to_string(),
+            expected_up,
+            "[inspect][--format][{{.Id}}][controller]".to_string(),
+            "[inspect][--format][{{.State.Health.Status}}][controller]".to_string(),
+            "[inspect][--format][{{.State.Health.Status}}][broker]".to_string(),
+        ];
+        assert_eq!(calls.len(), expected.len(), "{backend}: calls={calls:#?}");
+        for (call, fragment) in calls.iter().zip(&expected) {
+            assert!(
+                call.contains(fragment),
+                "{backend}: call {call} missing {fragment}"
+            );
+        }
+        assert!(
+            calls
+                .iter()
+                .filter(|call| !call.contains("[compose][-f]"))
+                .all(|call| !call.contains(overlay)),
+            "{backend}: the overlay reached a non-up call: {calls:#?}"
+        );
+    }
+}
+
+#[test]
+fn gpu_overlay_config_is_used_by_rollback_too() {
+    let fake = FakeDocker::new("overlay-rollback");
+    let (tree, previous, new_master) = repo_with_previous_and_new("overlay-rollback-repo");
+    let update_dir = fake.update_dir();
+    write_deployment(&update_dir, &previous);
+    fake.write_config("[dictation]\ngpu = \"vulkan\"\n");
+    fake.mark("fail_up");
+
+    let output = fake.run_update(tree.path(), &update_dir);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr={}",
+        stderr_of(&output)
+    );
+    let report = read_report(&update_dir);
+    assert_eq!(report.status, Status::RolledBack);
+    assert_eq!(report.commit.as_deref(), Some(new_master.as_str()));
+    assert_eq!(report.previous_commit.as_deref(), Some(previous.as_str()));
+
+    let calls = fake.calls();
+    let overlay_up = "[compose][-f][compose.yaml][-f][compose.vulkan.yaml][up][-d][--build][--wait][--wait-timeout][120]";
+    let expected = [
+        "[compose][--profile][updater][build][updater]".to_string(),
+        "[inspect][--format][{{.Id}}][controller]".to_string(),
+        overlay_up.to_string(),
+        "[compose][logs][--no-color][--tail][200][controller][broker]".to_string(),
+        "[compose][--profile][updater][build][updater]".to_string(),
+        overlay_up.to_string(),
+        "[inspect][--format][{{.State.Health.Status}}][controller]".to_string(),
+        "[inspect][--format][{{.State.Health.Status}}][broker]".to_string(),
+    ];
+    assert_eq!(calls.len(), expected.len(), "calls={calls:#?}");
+    for (call, fragment) in calls.iter().zip(&expected) {
+        assert!(call.contains(fragment), "call {call} missing {fragment}");
+    }
+}
+
+#[test]
+fn malformed_or_unknown_dictation_gpu_fails_closed_before_docker_and_keeps_state() {
+    for (label, body) in [
+        ("unknown", "[dictation]\ngpu = \"cuda\"\n"),
+        ("malformed", "dictation = { gpu = 1 }\n"),
+        (
+            "duplicate",
+            "[dictation]\ngpu = \"vulkan\"\ngpu = \"rocm\"\n",
+        ),
+    ] {
+        let fake = FakeDocker::new(&format!("bad-config-{label}"));
+        let (tree, previous, new_master) =
+            repo_with_previous_and_new(&format!("bad-config-{label}-repo"));
+        let update_dir = fake.update_dir();
+        write_deployment(&update_dir, &previous);
+        let deployment_before =
+            fs::read_to_string(update_dir.join("deployment.json")).expect("deployment before");
+        fake.write_config(body);
+
+        let output = fake.run_update(tree.path(), &update_dir);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{label}: stderr={}",
+            stderr_of(&output)
+        );
+        let report = read_report(&update_dir);
+        assert_eq!(report.status, Status::Failed, "{label}");
+        assert_eq!(
+            report.commit.as_deref(),
+            Some(new_master.as_str()),
+            "{label}"
+        );
+        assert_eq!(
+            report.previous_commit.as_deref(),
+            Some(previous.as_str()),
+            "{label}"
+        );
+        assert!(
+            report.message.contains("dictation") && report.message.contains("gpu"),
+            "{label}: {}",
+            report.message
+        );
+        assert!(
+            report
+                .message
+                .contains(&fake.config_path().display().to_string()),
+            "{label}: {}",
+            report.message
+        );
+        assert_eq!(
+            fs::read_to_string(update_dir.join("deployment.json")).expect("deployment after"),
+            deployment_before,
+            "{label}"
+        );
+        assert!(
+            fake.calls().is_empty(),
+            "{label}: calls={:#?}",
+            fake.calls()
         );
         assert!(!update_dir.join("scratch").exists(), "{label}");
     }

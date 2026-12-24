@@ -5,11 +5,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::config::ComposeOverlay;
 use crate::docker;
 use crate::git;
 use crate::log;
 use crate::paths::{
-    DEFAULT_DEPLOY_ROOT, DEFAULT_UPDATE_DIR, NEW_TREE, ROLLBACK_TREE, ScratchGuard,
+    DEFAULT_CONFIG, DEFAULT_DEPLOY_ROOT, DEFAULT_UPDATE_DIR, NEW_TREE, ROLLBACK_TREE, ScratchGuard,
 };
 use crate::report::{self, Conclusion, Deployment, Report, Status};
 
@@ -19,6 +20,7 @@ use crate::report::{self, Conclusion, Deployment, Report, Status};
 pub struct Settings {
     pub deploy_root: PathBuf,
     pub update_dir: PathBuf,
+    pub config: PathBuf,
     pub home: OsString,
     pub pwd: OsString,
 }
@@ -29,26 +31,33 @@ impl Settings {
     pub fn new(
         deploy_root: PathBuf,
         update_dir: PathBuf,
+        config: PathBuf,
         home: OsString,
         pwd: OsString,
     ) -> Result<Self, String> {
         Ok(Self {
             deploy_root: absolute_path("deployment root", deploy_root)?,
             update_dir: absolute_path("update directory", update_dir)?,
+            config: absolute_path("config file", config)?,
             home,
             pwd,
         })
     }
 
     /// Use the fixed container defaults unless overridden, and read `HOME` and `PWD` from the process environment.
-    pub fn from_process(deploy: Option<PathBuf>, update: Option<PathBuf>) -> Result<Self, String> {
+    pub fn from_process(
+        deploy: Option<PathBuf>,
+        update: Option<PathBuf>,
+        config: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let deploy_root = deploy.unwrap_or_else(|| PathBuf::from(DEFAULT_DEPLOY_ROOT));
         let update_dir = update.unwrap_or_else(|| PathBuf::from(DEFAULT_UPDATE_DIR));
+        let config = config.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG));
         let home = std::env::var_os("HOME")
             .ok_or_else(|| "the updater needs HOME in its environment".to_string())?;
         let pwd = std::env::var_os("PWD")
             .ok_or_else(|| "the updater needs PWD in its environment".to_string())?;
-        Self::new(deploy_root, update_dir, home, pwd)
+        Self::new(deploy_root, update_dir, config, home, pwd)
     }
 }
 
@@ -100,6 +109,18 @@ pub fn apply(settings: &Settings) -> Result<Status, String> {
         return conclude(settings, started_at, Conclusion::AlreadyCurrent { commit });
     }
 
+    let overlay = match crate::config::read(&settings.config) {
+        Ok(overlay) => overlay,
+        Err(reason) => {
+            let conclusion = Conclusion::Failed {
+                commit: Some(commit),
+                previous: previous_commit,
+                reason,
+            };
+            return conclude(settings, started_at, conclusion);
+        }
+    };
+
     let running = Report::running(commit.clone(), previous_commit.clone(), started_at);
     report::write_report(&settings.update_dir, &running)?;
 
@@ -147,8 +168,9 @@ pub fn apply(settings: &Settings) -> Result<Status, String> {
         started_at,
         commit: &commit,
         previous: previous_commit.as_deref(),
+        overlay,
     };
-    if let Err(reason) = docker::compose_up(settings, &log_path, &tree) {
+    if let Err(reason) = docker::compose_up(settings, &log_path, &tree, overlay) {
         return failure.finish(reason, &tree);
     }
     if let Err(reason) = verify_fresh_stack(settings, &log_path, &tree, old_id.as_deref()) {
@@ -215,6 +237,7 @@ struct Failure<'a> {
     started_at: u64,
     commit: &'a str,
     previous: Option<&'a str>,
+    overlay: ComposeOverlay,
 }
 
 impl Failure<'_> {
@@ -254,7 +277,9 @@ impl Failure<'_> {
                 return conclude(self.settings, self.started_at, conclusion);
             }
         };
-        if let Err(rollback_reason) = rollback(self.settings, self.log_path, &rollback_tree) {
+        if let Err(rollback_reason) =
+            rollback(self.settings, self.log_path, &rollback_tree, self.overlay)
+        {
             append_compose_logs(self.settings, self.log_path, &rollback_tree);
             let conclusion = Conclusion::RollbackFailed {
                 commit: self.commit.to_string(),
@@ -273,9 +298,14 @@ impl Failure<'_> {
     }
 }
 
-fn rollback(settings: &Settings, log_path: &Path, tree: &Path) -> Result<(), String> {
+fn rollback(
+    settings: &Settings,
+    log_path: &Path,
+    tree: &Path,
+    overlay: ComposeOverlay,
+) -> Result<(), String> {
     docker::build_updater(settings, log_path, tree)?;
-    docker::compose_up(settings, log_path, tree)?;
+    docker::compose_up(settings, log_path, tree, overlay)?;
     docker::health(settings, log_path, tree, "controller")?;
     docker::health(settings, log_path, tree, "broker")?;
     Ok(())
@@ -304,24 +334,29 @@ mod tests {
         let relative = Settings::new(
             PathBuf::from("relative/deploy"),
             PathBuf::from("relative/update"),
+            PathBuf::from("relative/config.toml"),
             sentinel("/sentinel/home"),
             sentinel("/sentinel/pwd"),
         )
         .expect("relative settings");
         assert_eq!(relative.deploy_root, cwd.join("relative/deploy"));
         assert_eq!(relative.update_dir, cwd.join("relative/update"));
+        assert_eq!(relative.config, cwd.join("relative/config.toml"));
         assert!(relative.deploy_root.is_absolute());
         assert!(relative.update_dir.is_absolute());
+        assert!(relative.config.is_absolute());
 
         let absolute = Settings::new(
             PathBuf::from(DEFAULT_DEPLOY_ROOT),
             PathBuf::from(DEFAULT_UPDATE_DIR),
+            PathBuf::from(DEFAULT_CONFIG),
             sentinel("/sentinel/home"),
             sentinel("/sentinel/pwd"),
         )
         .expect("absolute settings");
         assert_eq!(absolute.deploy_root, PathBuf::from(DEFAULT_DEPLOY_ROOT));
         assert_eq!(absolute.update_dir, PathBuf::from(DEFAULT_UPDATE_DIR));
+        assert_eq!(absolute.config, PathBuf::from(DEFAULT_CONFIG));
     }
 
     #[test]
@@ -329,6 +364,7 @@ mod tests {
         let error = Settings::new(
             PathBuf::new(),
             PathBuf::from(DEFAULT_UPDATE_DIR),
+            PathBuf::from(DEFAULT_CONFIG),
             sentinel("/sentinel/home"),
             sentinel("/sentinel/pwd"),
         )
@@ -338,10 +374,21 @@ mod tests {
         let error = Settings::new(
             PathBuf::from(DEFAULT_DEPLOY_ROOT),
             PathBuf::new(),
+            PathBuf::from(DEFAULT_CONFIG),
             sentinel("/sentinel/home"),
             sentinel("/sentinel/pwd"),
         )
         .expect_err("empty update directory");
         assert!(error.contains("update directory"), "{error}");
+
+        let error = Settings::new(
+            PathBuf::from(DEFAULT_DEPLOY_ROOT),
+            PathBuf::from(DEFAULT_UPDATE_DIR),
+            PathBuf::new(),
+            sentinel("/sentinel/home"),
+            sentinel("/sentinel/pwd"),
+        )
+        .expect_err("empty config file");
+        assert!(error.contains("config file"), "{error}");
     }
 }

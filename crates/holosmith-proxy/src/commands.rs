@@ -1,5 +1,5 @@
-//! `holosmith proxy egress|key|mcp|pinned|tls`: the four session proxies and the TLS proxy, each as a mode of
-//! this binary (spec item 2).
+//! `holosmith proxy egress|key|mcp|pinned|tls|dictation`: the four session proxies, the TLS proxy and the local
+//! dictation service, each as a mode of this binary (spec item 2).
 //!
 //! A proxy is not a second program. The spec's "Internal subcommands, used inside containers" lists
 //! `holosmith proxy egress` and `holosmith proxy key`, and one binary means a proxy container runs the same artifact
@@ -19,7 +19,9 @@
 //! told where to listen. The two keyed proxies are the same shape over one key store: `0.0.0.0:8080` for the key
 //! proxy ([`crate::keyproxy::DEFAULT_LISTEN`]) and `0.0.0.0:8090` for the MCP proxy
 //! ([`crate::mcpproxy::DEFAULT_LISTEN`]), with `--keys` naming the store instead of `--allow` naming a list. The
-//! TLS proxy is the one mode that binds port 443, on the tailnet IPv4 address only.
+//! TLS proxy is the one mode that binds port 443, on the tailnet IPv4 address only. The dictation mode is the
+//! local loopback-published HTTP service on 8091 and its whisper.cpp worker, not a session proxy: it joins no
+//! `egress` network and fails closed when the model or configured GPU backend is unusable.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -34,13 +36,13 @@ use crate::key::Store;
 use crate::logging;
 
 /// The two signals that ask a proxy process to stop.
-struct StopSignal {
+pub(crate) struct StopSignal {
     terminate: tokio::signal::unix::Signal,
     interrupt: tokio::signal::unix::Signal,
 }
 
 impl StopSignal {
-    fn install() -> std::io::Result<Self> {
+    pub(crate) fn install() -> std::io::Result<Self> {
         use tokio::signal::unix::{SignalKind, signal};
 
         Ok(Self {
@@ -49,7 +51,7 @@ impl StopSignal {
         })
     }
 
-    async fn recv(mut self) {
+    pub(crate) async fn recv(mut self) {
         tokio::select! {
             _ = self.terminate.recv() => {}
             _ = self.interrupt.recv() => {}
@@ -157,6 +159,18 @@ pub struct TlsArgs {
 /// `holosmith proxy tls`: the TLS proxy, as a mode of this binary.
 pub fn run_tls(args: TlsArgs) -> ExitCode {
     crate::tls::run(args.config)
+}
+
+/// What `holosmith proxy dictation` takes: the machine config and optional listen address.
+#[derive(Debug, Clone)]
+pub struct DictationArgs {
+    pub listen: Option<String>,
+    pub config: Option<PathBuf>,
+}
+
+/// `holosmith proxy dictation`: the dictation service runtime, as a mode of this binary.
+pub fn run_dictation(args: DictationArgs) -> ExitCode {
+    crate::dictation::run(args.config, args.listen)
 }
 
 fn run_keyed(which: Which, args: KeyedProxyArgs) -> ExitCode {

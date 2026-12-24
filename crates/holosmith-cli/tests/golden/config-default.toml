@@ -36,6 +36,11 @@ subagent_checkpoint_ms = 600000
 [linear]
 mcp = "off"
 
+[dictation]
+enabled = false
+language = "en"
+gpu = "off"
+
 [runtimes]
 runc = "runc"
 

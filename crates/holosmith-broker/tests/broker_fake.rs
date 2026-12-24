@@ -3004,12 +3004,16 @@ fn launch_updater_composes_the_fixed_ephemeral_container_and_creates_the_update_
             format!("{}:/deploy:ro", deployment.display()),
             "-v".to_string(),
             format!("{}:/var/lib/holosmith/data/update", update_dir.display()),
+            "-v".to_string(),
+            "/var/lib/holosmith/config.toml:/var/lib/holosmith/config.toml:ro".to_string(),
             "--env".to_string(),
             format!("HOME={}", home.display()),
             "--env".to_string(),
             format!("PWD={}", deployment.display()),
             "holosmith-updater:local".to_string(),
             "--apply".to_string(),
+            "--config".to_string(),
+            "/var/lib/holosmith/config.toml".to_string(),
         ]
     );
 }

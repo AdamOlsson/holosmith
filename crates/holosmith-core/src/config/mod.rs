@@ -26,6 +26,7 @@ pub use render::{RenderError, Resolved, render, render_show, resolved};
 pub(crate) use problem::{Position, Problem};
 
 use crate::device::{DeviceBinding, DeviceName};
+use crate::dictation::DictationGpu;
 use crate::runtime::{Backend, RuntimeName};
 
 /// The repository root the deployment fixes: config, data and projects live under it.
@@ -389,6 +390,29 @@ impl LinearMcp {
     }
 }
 
+/// `[dictation]`: whether the session screen offers dictation and which worker it asks for.
+///
+/// Three keys and no more: `enabled` turns the feature on at all, `language` is `"auto"` or a lowercase
+/// two-letter Whisper code, and `gpu` chooses the CPU worker or an AMD GPU overlay. The model itself is an
+/// operator-provided file under the data root (`Config::dictation_model_path`), not a config key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Dictation {
+    pub enabled: bool,
+    pub language: String,
+    pub gpu: DictationGpu,
+}
+
+impl Default for Dictation {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            language: "en".to_string(),
+            gpu: DictationGpu::Off,
+        }
+    }
+}
+
 /// The machine's settings, resolved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -464,6 +488,7 @@ pub struct Config {
     pub egress: Egress,
     pub agent: Agent,
     pub linear: Linear,
+    pub dictation: Dictation,
 }
 
 impl Default for Config {
@@ -502,6 +527,7 @@ impl Default for Config {
             egress: Egress::default(),
             agent: Agent::default(),
             linear: Linear::default(),
+            dictation: Dictation::default(),
         }
     }
 }
@@ -535,6 +561,11 @@ impl Config {
     /// `<data_root>/secrets/keys.toml`: the key proxy's file, mode 0600. Never read here.
     pub fn secrets_path(&self) -> PathBuf {
         self.data_root.join("secrets").join("keys.toml")
+    }
+
+    /// `<data_root>/dictation/model.bin`: the operator-provided dictation model file.
+    pub fn dictation_model_path(&self) -> PathBuf {
+        crate::dictation::model_path(&self.data_root)
     }
 
     /// Apply the CLI overrides to the loaded value (ADR-0006: defaults < file < CLI).
@@ -1133,6 +1164,11 @@ subagent_checkpoint_ms = 500
 
 [linear]
 mcp = "readonly"
+
+[dictation]
+enabled = true
+language = "auto"
+gpu = "vulkan"
 "#;
 
     fn parse(text: &str) -> Result<Config, Problems> {
@@ -1169,6 +1205,11 @@ mcp = "readonly"
             parse("").expect("an empty file is valid"),
             Config::default()
         );
+        let dictation = Config::default().dictation;
+        assert_eq!(dictation, Dictation::default());
+        assert!(!dictation.enabled);
+        assert_eq!(dictation.language, "en");
+        assert_eq!(dictation.gpu, DictationGpu::Off);
     }
 
     /// the one key: what this machine calls itself in a notification's payload.
@@ -1248,6 +1289,9 @@ mcp = "readonly"
         assert_eq!(config.agent.subagent_timeout_ms, 1000);
         assert_eq!(config.agent.subagent_checkpoint_ms, 500);
         assert_eq!(config.linear.mcp, LinearMcp::ReadOnly);
+        assert!(config.dictation.enabled);
+        assert_eq!(config.dictation.language, "auto");
+        assert_eq!(config.dictation.gpu, DictationGpu::Vulkan);
     }
 
     /// `[linear] mcp` is one of three words, `off` unless the file says otherwise, and an unknown word is refused
@@ -1287,6 +1331,95 @@ mcp = "readonly"
         for (mode, word) in LinearMcp::WORDS {
             assert_eq!(mode.configures(), word != "off", "{word}");
         }
+    }
+
+    /// `[dictation] gpu` is one of three words, `off` unless the file says otherwise, and each maps to the
+    /// worker backend its name reports.
+    #[test]
+    fn the_dictation_gpu_word_is_off_by_default_and_one_of_three() {
+        assert_eq!(Config::default().dictation.gpu, DictationGpu::Off);
+        // `EVERY_KEY` names the non-default value, so the setter is exercised by `settings()` too.
+        assert_eq!(settings().dictation.gpu, DictationGpu::Vulkan);
+        for (word, wanted, backend) in [
+            (
+                "off",
+                DictationGpu::Off,
+                crate::dictation::DictationBackend::Cpu,
+            ),
+            (
+                "vulkan",
+                DictationGpu::Vulkan,
+                crate::dictation::DictationBackend::Vulkan,
+            ),
+            (
+                "rocm",
+                DictationGpu::Rocm,
+                crate::dictation::DictationBackend::Rocm,
+            ),
+        ] {
+            let config = parse(&format!("[dictation]\ngpu = \"{word}\"\n"))
+                .expect("every word in the table is a valid file");
+            assert_eq!(config.dictation.gpu, wanted);
+            assert_eq!(wanted.as_str(), word);
+            assert_eq!(DictationGpu::parse(word), Some(wanted));
+            assert_eq!(wanted.backend(), backend);
+        }
+        let problem = problems_of("[dictation]\ngpu = \"cuda\"\n");
+        for expected in ["dictation.gpu", "off", "vulkan", "rocm", "cuda"] {
+            assert!(problem.contains(expected), "{problem}");
+        }
+    }
+
+    /// `[dictation] language` is `"auto"` or a lowercase two-letter Whisper code; everything else is refused
+    /// at the key, naming both allowed shapes.
+    #[test]
+    fn the_dictation_language_is_auto_or_two_lowercase_letters() {
+        for valid in ["auto", "en", "de"] {
+            let config = parse(&format!("[dictation]\nlanguage = \"{valid}\"\n"))
+                .expect("a valid language is accepted");
+            assert_eq!(config.dictation.language, valid);
+        }
+        for invalid in ["", "EN", "eng", "e", "en-US", "12", " auto"] {
+            let problem = problems_of(&format!("[dictation]\nlanguage = \"{invalid}\"\n"));
+            assert!(problem.contains("dictation.language"), "{problem}");
+            assert!(problem.contains("\"auto\""), "{problem}");
+            assert!(problem.contains("lowercase two-letter"), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_partial_dictation_section_keeps_the_other_defaults() {
+        let config =
+            parse("[dictation]\nenabled = true\n").expect("one key of the section is a valid file");
+        assert!(config.dictation.enabled);
+        assert_eq!(config.dictation.language, "en");
+        assert_eq!(config.dictation.gpu, DictationGpu::Off);
+    }
+
+    #[test]
+    fn the_dictation_section_refuses_unknown_keys_and_wrong_kinds() {
+        let unknown = problems_of("[dictation]\nmodel = \"x\"\n");
+        assert!(
+            unknown.contains("dictation.model: unknown key"),
+            "{unknown}"
+        );
+        let wrong = problems_of("[dictation]\nenabled = \"yes\"\n");
+        assert!(
+            wrong.contains("dictation.enabled: expected boolean, found string"),
+            "{wrong}"
+        );
+    }
+
+    #[test]
+    fn the_dictation_model_lives_under_the_data_root() {
+        let config = Config {
+            data_root: PathBuf::from("/srv/holosmith/data"),
+            ..Config::default()
+        };
+        assert_eq!(
+            config.dictation_model_path(),
+            PathBuf::from("/srv/holosmith/data/dictation/model.bin")
+        );
     }
 
     /// `[agent]`'s two deadlines are an hour and ten minutes unless the file says otherwise, and a negative one is

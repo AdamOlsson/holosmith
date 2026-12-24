@@ -15,10 +15,15 @@ x-build-args: &build-args
   HOLOSMITH_DOCKER_COMPOSE_VERSION: "5.8.1-1~debian.12~bookworm"
   HOLOSMITH_MUSL_TOOLCHAIN_URL: "https://musl.cc/x86_64-linux-musl-cross.tgz"
   HOLOSMITH_MUSL_TOOLCHAIN_SHA256: "c5d410d9f82a4f24c549fe5d24f988f85b2679b452413a9f7e5f7b956f2fe7ea"
+  HOLOSMITH_WHISPER_CRATE_URL: "https://static.crates.io/crates/whisper-rs-sys/whisper-rs-sys-0.15.0.crate"
+  HOLOSMITH_WHISPER_CRATE_SHA256: "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c829057cf69f2a56f"
+  HOLOSMITH_ROCM_IMAGE: "rocm/dev-ubuntu-22.04:6.4.4@sha256:af175a51072a2ea8d501c4b0fae5b5628d5138e6142ec49b830a87a459b488cd"
 
 networks:
   egress:
     name: egress
+  dictation:
+    driver: bridge
 
 services:
   controller:
@@ -212,6 +217,37 @@ services:
       - type: bind
         source: /var/lib/holosmith/config.toml
         target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+
+  dictation:
+    image: holosmith-dictation:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dictation
+      args: *build-args
+    container_name: dictation
+    restart: unless-stopped
+    networks: [dictation]
+    user: "${HOLOSMITH_UID}:${HOLOSMITH_GID}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2
+    ports:
+      - "127.0.0.1:8091:8091"
+    command: ["--config", "/var/lib/holosmith/config.toml", "dictation", "--listen", "0.0.0.0:8091"]
+    volumes:
+      - type: bind
+        source: /var/lib/holosmith/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/holosmith/data/dictation
+        target: /var/lib/holosmith/data/dictation
         read_only: true
         bind:
           create_host_path: false

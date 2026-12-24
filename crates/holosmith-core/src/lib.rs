@@ -11,6 +11,7 @@ pub mod companion;
 pub mod config;
 pub mod container;
 pub mod device;
+pub mod dictation;
 pub mod hash;
 pub mod identity;
 pub mod pins;

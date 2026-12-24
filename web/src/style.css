@@ -1255,6 +1255,88 @@ select:disabled {
   overflow-y: auto;
 }
 
+/* ---- the dictation terminal bar ----------------------------------------------------------------
+   The bottom dock deliberately returns chrome under the terminal (reversing ADR-0152's empty bottom): the terminal
+   bar is the one persistent control on a live session screen, holding the rightmost microphone and the live draft
+   bubble above it. It is a flex child after the terminal pane, not an overlay, so the pane shrinks and refits its grid
+   rather than having text covered. `#app` already follows the visual viewport, so the dock sits above the software
+   keyboard; when the keyboard is closed the padding clears the home indicator. */
+
+.terminal-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+/* A visible dock owns the bottom inset, so the screen must not add a second one under it. */
+.session-screen:has(> .terminal-dock:not([hidden])) {
+  padding-bottom: 0;
+}
+
+.terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  justify-content: flex-end;
+}
+
+.dictation-mic {
+  flex: none;
+  margin-left: auto;
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: pointer;
+}
+
+.dictation-mic:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dictation-mic.holding {
+  border-color: var(--action);
+  color: var(--action);
+}
+
+.dictation-draft {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 14px;
+  line-height: 1.35;
+  max-height: 5.5rem;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.dictation-notice {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-dim);
+}
+
 /* ---- the Changes sheet (ADR-0067) -------------------------------------------------------------- */
 
 .changes {

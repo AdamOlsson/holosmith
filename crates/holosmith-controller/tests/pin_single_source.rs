@@ -223,6 +223,31 @@ fn the_embedded_pins_are_the_compose_values() {
         "{}",
         holosmith_controller::pins::musl_toolchain_url()
     );
+    let whisper_url = compose_arg("HOLOSMITH_WHISPER_CRATE_URL");
+    assert!(
+        whisper_url.starts_with("https://static.crates.io/"),
+        "{whisper_url}"
+    );
+    let rocm_image = compose_arg("HOLOSMITH_ROCM_IMAGE");
+    let (rocm_name, rocm_digest) = rocm_image
+        .rsplit_once("@sha256:")
+        .unwrap_or_else(|| panic!("{rocm_image} is not digest-pinned"));
+    assert!(rocm_name.starts_with("rocm/dev-ubuntu-"), "{rocm_image}");
+    assert_eq!(rocm_digest.len(), 64, "{rocm_image}");
+    assert!(
+        rocm_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{rocm_image}"
+    );
+    let whisper_sha = compose_arg("HOLOSMITH_WHISPER_CRATE_SHA256");
+    assert_eq!(whisper_sha.len(), 64, "{whisper_sha}");
+    assert!(
+        whisper_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{whisper_sha}"
+    );
 }
 
 #[test]
@@ -233,6 +258,7 @@ fn no_other_tracked_file_repeats_a_pinned_value() {
         compose_arg("HOLOSMITH_PI_VERSION"),
         compose_arg("HOLOSMITH_SUBAGENTS_VERSION"),
         compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_SHA256"),
+        compose_arg("HOLOSMITH_WHISPER_CRATE_SHA256"),
         compose_arg("HOLOSMITH_DOCKER_CE_VERSION"),
         compose_arg("HOLOSMITH_DOCKER_CLI_VERSION"),
         compose_arg("HOLOSMITH_CONTAINERD_VERSION"),
@@ -246,6 +272,7 @@ fn no_other_tracked_file_repeats_a_pinned_value() {
         "HOLOSMITH_ALPINE_IMAGE",
         "HOLOSMITH_DEBIAN_IMAGE",
         "HOLOSMITH_CADDY_IMAGE",
+        "HOLOSMITH_ROCM_IMAGE",
     ]
     .iter()
     .map(|name| {
@@ -349,6 +376,8 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
         "HOLOSMITH_DOCKER_COMPOSE_VERSION",
         "HOLOSMITH_MUSL_TOOLCHAIN_URL",
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
+        "HOLOSMITH_WHISPER_CRATE_URL",
+        "HOLOSMITH_WHISPER_CRATE_SHA256",
     ] {
         assert!(
             docker
@@ -390,6 +419,9 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
             compose_arg("HOLOSMITH_SUBAGENTS_VERSION"),
             compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_URL"),
             compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_SHA256"),
+            compose_arg("HOLOSMITH_WHISPER_CRATE_URL"),
+            compose_arg("HOLOSMITH_WHISPER_CRATE_SHA256"),
+            compose_arg("HOLOSMITH_ROCM_IMAGE"),
             compose_arg("HOLOSMITH_DOCKER_CE_VERSION"),
             compose_arg("HOLOSMITH_DOCKER_CLI_VERSION"),
             compose_arg("HOLOSMITH_CONTAINERD_VERSION"),

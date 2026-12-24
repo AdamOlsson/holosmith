@@ -1,0 +1,309 @@
+// The dictation terminal bar: the DOM dock under the terminal pane, its microphone button, the live draft bubble, the
+// notice line, pointer capture and the browser adapters for the controller's seam. The rules live in
+// `dictation-client.ts`; this file owns the elements and the one WebSocket/audio adapter they are wired to.
+
+import { DICTATION_MIC_LABEL, dictationStreamPath } from "./copy.ts";
+import { type DictationStatus } from "./dictation.ts";
+import { prepareMicrophone } from "./dictation-audio.ts";
+import {
+  dictationController,
+  type DictationSeam,
+  type DictationView,
+} from "./dictation-client.ts";
+
+export type DictationBarOptions = {
+  status(): Promise<DictationStatus | null>;
+  insert(text: string): boolean;
+  onLayout(): void;
+};
+
+export type DictationBar = {
+  element: HTMLElement;
+  setLive(live: boolean): void;
+  dispose(): void;
+};
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function mountDictationBar(options: DictationBarOptions): DictationBar {
+  const dock = document.createElement("div");
+  dock.className = "terminal-dock";
+  dock.hidden = true;
+
+  const notice = document.createElement("p");
+  notice.className = "dictation-notice";
+  notice.setAttribute("role", "status");
+  notice.setAttribute("aria-live", "polite");
+  notice.hidden = true;
+
+  const draft = document.createElement("div");
+  draft.className = "dictation-draft";
+  draft.setAttribute("role", "status");
+  draft.setAttribute("aria-live", "polite");
+  draft.hidden = true;
+
+  const bar = document.createElement("div");
+  bar.className = "terminal-bar";
+
+  const mic = document.createElement("button");
+  mic.className = "dictation-mic";
+  mic.type = "button";
+  mic.setAttribute("aria-label", DICTATION_MIC_LABEL);
+  mic.setAttribute("aria-pressed", "false");
+  mic.disabled = true;
+
+  const icon = document.createElementNS(SVG_NS, "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("width", "22");
+  icon.setAttribute("height", "22");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("stroke", "currentColor");
+  icon.setAttribute("stroke-width", "1.8");
+  icon.setAttribute("stroke-linecap", "round");
+  icon.setAttribute("stroke-linejoin", "round");
+  icon.setAttribute("aria-hidden", "true");
+  const iconPath = document.createElementNS(SVG_NS, "path");
+  iconPath.setAttribute(
+    "d",
+    "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3",
+  );
+  icon.append(iconPath);
+  mic.append(icon);
+  bar.append(mic);
+  dock.append(notice, draft, bar);
+
+  let currentView: DictationView = {
+    available: false,
+    holding: false,
+    draft: "",
+    notice: null,
+  };
+  let draftVisible = false;
+  let noticeVisible = false;
+  let live = false;
+  let disposed = false;
+  let activePointer: number | null = null;
+  let capturedPointer = false;
+
+  function renderView(view: DictationView): void {
+    currentView = { ...view };
+    mic.disabled = !view.available;
+    mic.classList.toggle("holding", view.holding);
+    mic.setAttribute("aria-pressed", view.holding ? "true" : "false");
+
+    let layout = false;
+    const nextDraft = view.draft !== "";
+    if (nextDraft !== draftVisible) {
+      draftVisible = nextDraft;
+      draft.hidden = !nextDraft;
+      layout = true;
+    }
+    draft.textContent = view.draft;
+    if (nextDraft) {
+      draft.scrollTop = draft.scrollHeight;
+    }
+
+    const nextNotice = view.notice !== null;
+    if (nextNotice !== noticeVisible) {
+      noticeVisible = nextNotice;
+      notice.hidden = !nextNotice;
+      layout = true;
+    }
+    notice.textContent = view.notice ?? "";
+    if (layout) {
+      options.onLayout();
+    }
+  }
+
+  const seam: DictationSeam = {
+    status: options.status,
+    insert: options.insert,
+    socket: (onEvent) => {
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${protocol}//${location.host}${dictationStreamPath()}`);
+      ws.binaryType = "arraybuffer";
+      let closeSent = false;
+      ws.addEventListener("open", () => {
+        onEvent({ kind: "open" });
+      });
+      ws.addEventListener("message", (event) => {
+        onEvent({ kind: "message", data: event.data });
+      });
+      ws.addEventListener("error", () => {
+        onEvent({ kind: "error" });
+      });
+      ws.addEventListener("close", () => {
+        if (closeSent) {
+          return;
+        }
+        closeSent = true;
+        onEvent({ kind: "close" });
+      });
+      return {
+        send: (data) => {
+          if (ws.readyState !== WebSocket.OPEN) {
+            return false;
+          }
+          try {
+            ws.send(data);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        close: () => {
+          try {
+            ws.close();
+          } catch {
+            // The socket already closed or never opened.
+          }
+        },
+      };
+    },
+    prepareAudio: () => prepareMicrophone(),
+    setTimer: (cb, ms) => window.setTimeout(cb, ms),
+    clearTimer: (handle) => window.clearTimeout(handle),
+    show: renderView,
+  };
+  const controller = dictationController(seam);
+
+  function clearPointer(): void {
+    activePointer = null;
+    capturedPointer = false;
+  }
+
+  function onPointerDown(event: PointerEvent): void {
+    if (disposed || mic.disabled || activePointer !== null) {
+      return;
+    }
+    if (event.isPrimary === false || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    activePointer = event.pointerId;
+    capturedPointer = false;
+    try {
+      mic.setPointerCapture(event.pointerId);
+      capturedPointer = true;
+    } catch {
+      capturedPointer = false;
+    }
+    controller.press();
+  }
+
+  function releasePointer(event: PointerEvent): void {
+    if (activePointer === null || event.pointerId !== activePointer) {
+      return;
+    }
+    const pointer = activePointer;
+    const hadCapture = capturedPointer;
+    clearPointer();
+    if (hadCapture) {
+      try {
+        mic.releasePointerCapture(pointer);
+      } catch {
+        // Pointer capture was already released by the platform.
+      }
+    }
+    controller.release();
+  }
+
+  function onPointerUp(event: PointerEvent): void {
+    releasePointer(event);
+  }
+
+  function onPointerCancel(event: PointerEvent): void {
+    if (activePointer === null || event.pointerId !== activePointer) {
+      return;
+    }
+    clearPointer();
+    controller.cancel();
+  }
+
+  function onLostPointerCapture(event: PointerEvent): void {
+    if (activePointer === null || event.pointerId !== activePointer) {
+      return;
+    }
+    clearPointer();
+    controller.cancel();
+  }
+
+  function onCancelHold(): void {
+    if (activePointer !== null) {
+      clearPointer();
+    }
+    controller.cancel();
+  }
+
+  function onBlur(): void {
+    onCancelHold();
+  }
+
+  function onVisibilityChange(): void {
+    if (document.hidden) {
+      onCancelHold();
+    }
+  }
+
+  function onPageHide(): void {
+    onCancelHold();
+  }
+
+  function onContextMenu(event: Event): void {
+    event.preventDefault();
+  }
+
+  mic.addEventListener("pointerdown", onPointerDown);
+  mic.addEventListener("pointerup", onPointerUp);
+  mic.addEventListener("pointercancel", onPointerCancel);
+  mic.addEventListener("lostpointercapture", onLostPointerCapture);
+  mic.addEventListener("contextmenu", onContextMenu);
+  window.addEventListener("pointerup", onPointerUp, true);
+  window.addEventListener("pointercancel", onPointerCancel, true);
+  window.addEventListener("blur", onBlur);
+  window.addEventListener("pagehide", onPageHide);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  function setLive(next: boolean): void {
+    if (disposed || next === live) {
+      return;
+    }
+    live = next;
+    if (next) {
+      dock.hidden = false;
+      renderView(currentView);
+      void controller.refreshStatus();
+      options.onLayout();
+      return;
+    }
+    dock.hidden = true;
+    controller.cancel();
+    options.onLayout();
+  }
+
+  function dispose(): void {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    mic.removeEventListener("pointerdown", onPointerDown);
+    mic.removeEventListener("pointerup", onPointerUp);
+    mic.removeEventListener("pointercancel", onPointerCancel);
+    mic.removeEventListener("lostpointercapture", onLostPointerCapture);
+    mic.removeEventListener("contextmenu", onContextMenu);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerCancel, true);
+    window.removeEventListener("blur", onBlur);
+    window.removeEventListener("pagehide", onPageHide);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    clearPointer();
+    controller.dispose();
+    dock.remove();
+  }
+
+  return {
+    element: dock,
+    setLive,
+    dispose,
+  };
+}

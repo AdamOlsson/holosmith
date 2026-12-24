@@ -7,7 +7,7 @@ Read this when something refuses, or when the Compose services will not stay up.
 ```bash
 docker compose ps
 curl -fsS http://127.0.0.1:8080/api/health
-docker compose logs --tail 100 controller broker
+docker compose logs --tail 100 controller broker dictation
 ```
 
 All services running and a JSON body from `/api/health` is the machine working. A restarting service means a refusal
@@ -19,13 +19,14 @@ docker compose --profile cli run --rm cli holosmith doctor --full
 ```
 
 `doctor --quick` is the default and reports the Compose plugin, Docker, git, merge trial, disk, database, project,
-runtime and device catalogue lines and archive. `doctor --full` adds the network self-test, the four fixed session proxy
-services, openssl, the base image's pi version and labels, the controller's health and the tool-key/linear checks. It
-exits 1 only on a failing finding; `unknown` and `info` are not failures.
+runtime and device catalogue lines, dictation when enabled and archive. `doctor --full` adds the network self-test, the
+four fixed session proxy services, openssl, the base image's pi version and labels, the controller's health, the
+dictation backend/overlay check and the tool-key/linear checks. It exits 1 only on a failing finding; `unknown` and
+`info` are not failures.
 
 `controller` and `broker` have Compose healthchecks: `controller` probes `/api/health` through its loaded config, and
-`broker` connects to `<data_root>/run/broker.sock` and expects a Ping/Pong answer. The four session proxies and
-`tls-proxy` have no healthcheck and use `restart: unless-stopped`.
+`broker` connects to `<data_root>/run/broker.sock` and expects a Ping/Pong answer. The four session proxies,
+`tls-proxy` and `dictation` have no healthcheck and use `restart: unless-stopped`.
 
 ## Compose bootstrap and ownership
 
@@ -34,12 +35,17 @@ false`:
 
 ```bash
 sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 /var/lib/holosmith /var/lib/holosmith/projects
-sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /var/lib/holosmith/data /var/lib/holosmith/data/secrets
+sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /var/lib/holosmith/data /var/lib/holosmith/data/secrets /var/lib/holosmith/data/dictation
 sudo install -o "$(id -u)" -g "$(id -g)" -m 0644 /dev/null /var/lib/holosmith/config.toml
 ```
 
 The operator account must own `/var/lib/holosmith`, its `data/` and `projects/`, and `config.toml` (0644). Compose
-runs the state-writing services as `HOLOSMITH_UID:HOLOSMITH_GID` from `.env`. `~/.gitconfig` must exist too, because
+runs the state-writing services as `HOLOSMITH_UID:HOLOSMITH_GID` from `.env`. The dictation model lives at
+`/var/lib/holosmith/data/dictation/model.bin` (0600, operator-owned) in the fixed layout; the directory (0700) must
+exist even when dictation is disabled because Compose mounts `/var/lib/holosmith/data/dictation` with
+`create_host_path: false`. A relocated `data_root` requires a matching edit to that Compose mount, since `doctor`
+checks `<data_root>/dictation/model.bin` on the host and the service reads the same configured path in its container.
+`~/.gitconfig` must exist too, because
 Compose mounts `${HOME}/.gitconfig` read-only with `create_host_path: false`; `${HOME}/.ssh` and
 `${HOME}/.config/git` are mounted read-only as well. If a mount fails, check which path is absent with `ls -ld` and
 create or fix it on the host rather than changing Compose.
@@ -77,9 +83,11 @@ the database at /var/lib/holosmith/data/app.db records schema <recorded>, and th
 ```
 
 Holosmith never automatically deletes data. The operator deletes and recreates the data directory explicitly, which
-also deletes sessions, archives and `data/secrets`: stop the stack (`docker compose down`), then remove and recreate
-`/var/lib/holosmith/data`, recreate `/var/lib/holosmith/data/secrets` (0700) owned by `HOLOSMITH_UID:HOLOSMITH_GID`,
-start the stack again and store the provider/tool keys again with `key set`.
+also deletes sessions, archives, `data/secrets` and the dictation model under `data/dictation`: stop the stack
+(`docker compose down`), then remove and recreate `/var/lib/holosmith/data`, recreate
+`/var/lib/holosmith/data/secrets` (0700) and `/var/lib/holosmith/data/dictation` (0700) owned by
+`HOLOSMITH_UID:HOLOSMITH_GID`, install the model again if dictation is enabled, start the stack again and store the
+provider/tool keys again with `key set`.
 
 ## Updating and stopping the stack
 
@@ -94,16 +102,21 @@ docker compose up -d --build
 The Compose service images are rebuilt and replaced; running sessions are dropped and no drain wait is performed. Data
 under `/var/lib/holosmith` persists. Build the updater image with
 `docker compose --profile updater build updater` when you update the tree manually so the next press from the app uses
-the new updater.
+the new updater. With `[dictation] gpu = "vulkan"` or `"rocm"` use the matching overlay by hand too:
+`docker compose -f compose.yaml -f compose.vulkan.yaml up -d --build` (or `compose.rocm.yaml`), with
+`HOLOSMITH_VIDEO_GID` and `HOLOSMITH_RENDER_GID` set in `.env`.
 
 From the app, open **Update** in the app bar menu and press the button. The broker launches the ephemeral
 `holosmith-updater` container, which archives the deployment checkout's local `refs/heads/master` (ignoring
 uncommitted changes and the checked-out branch), rebuilds its own image then the core stack, waits for a fresh healthy
 controller and `--wait`-healthy broker, and writes the report and log under `/var/lib/holosmith/data/update/`. If the
 build or health check fails and a previous deployment commit is recorded in `data/update/deployment.json`, it rebuilds
-that commit from local git history and brings the old stack back; the report says `rolled_back`. The first updater run
-has no previous state and reports `failed` without a rollback. A schema mismatch in the new commit is a failed health
-check and rolls back: the database is never migrated or deleted automatically.
+that commit from local git history and brings the old stack back; the report says `rolled_back`. The updater reads
+`[dictation] gpu` from `/var/lib/holosmith/config.toml` (mounted read-only) and passes the matching overlay to its
+`compose up` calls, including rollback; a malformed or unknown `gpu` value fails closed before any Docker call. The
+first updater run has no previous state and reports `failed` without a rollback. A schema mismatch in the new commit is
+a failed health check and rolls back: the database is never migrated or deleted automatically. Rolling back across a
+commit whose tree lacks the selected overlay fails closed as `rollback_failed`.
 
 `docker compose down` stops and removes the stack's services, containers and networks; it does not delete
 `/var/lib/holosmith` unless the operator deletes it. There is no release tree or synthetic rollback image tag.
@@ -158,6 +171,14 @@ session.
 | a service restart-loops on ownership | something under `/var/lib/holosmith` is not owned by `HOLOSMITH_UID:HOLOSMITH_GID` — a `sudo` wrote it. Fix it with the command below |
 | session `error` at the container step | `docker compose logs controller broker`, `docker ps -a`, `docker inspect s_<id>`, `docker image ls`, and the session log at `/var/lib/holosmith/data/sessions/<id>/session.log` name it |
 | a tool call fails at `mcp-proxy:8090` | the `mcp-proxy` service is not running (`docker compose ps` / `docker compose logs mcp-proxy`), `[linear] mcp` is `off` (that mode writes no `mcp.json` and leaves the proxy off the session's network), or no key is stored — `key set <tool>` stores the one it spends, and `doctor --full` via the cli service says which of those other two it is. Internet access is not one of them: the attach follows the file, so a network-off session reaches the proxy (ADR-0157). A `fetch failed` for a server named `linear` is a repository's own `.pi/mcp.json`: it points at the public host, which a session cannot reach — the machine's server is `holosmith-linear` and a project's entry never replaces it |
+| dictation unavailable / missing model | `[dictation] enabled = true` needs a readable regular file at `<data_root>/dictation/model.bin` (default `/var/lib/holosmith/data/dictation/model.bin`; directory 0700, file 0600, owned by the data root owner). The Compose service mounts the fixed layout `/var/lib/holosmith/data/dictation`; a relocated `data_root` needs a matching Compose mount edit, while `doctor` checks the configured path. `doctor --quick` reports a missing or unreadable model as `dictation: info` and `--full` as `dictation: fail`; install the model or set `[dictation] enabled = false`, then `docker compose restart controller dictation`. The directory must exist even when disabled |
+| dictation button is disabled | `[dictation] enabled = false` (the default) disables the microphone with no explanation, with no distinction between off and down; an unavailable service or missing/unreadable model does the same when enabled. Check `docker compose --profile cli run --rm cli holosmith doctor --quick` and `--full` and `docker compose logs dictation`, fix the config/model, then `docker compose restart controller dictation` (a `language`-only change needs only `docker compose restart dictation`). Browser microphone capture, pointer hold, draft rendering and insertion are not measured by the gate; node tests cover the pure rules |
+| dictation microphone permission denied | the browser microphone needs a secure context: use HTTPS through `tls-proxy` with the device trusting `<data_root>/tls/root.crt`, or `http://localhost` on the machine itself. A plain HTTP LAN address cannot record. Grant microphone permission in the browser and hold again |
+| dictation notice: busy, no speech, failure or terminal gone | `busy`: another hold is already recording machine-wide; wait for it to end. `no speech`: nothing was recognized, so nothing is inserted. `dictation failed`/`unavailable`: nothing is inserted; check `doctor --full` and `docker compose logs dictation`. `maximum hold`: the 300 s server cap auto-finalized and closed the hold. Terminal gone or disconnected: the final text is discarded when the pane is no longer live. Errors never persist audio or transcript text |
+| dictation backend/overlay mismatch | `[dictation] gpu = "vulkan"` or `"rocm"` requires the matching `compose.vulkan.yaml`/`compose.rocm.yaml` overlay and `dictation-vulkan`/`dictation-rocm` target; the service reports the backend it actually loaded and never falls back to CPU. `doctor --full` reports the mismatch naming the overlay, target, observed backend and both rebuild commands: rebuild/start with the overlay `docker compose -f compose.yaml -f compose.<backend>.yaml up -d --build dictation` (or `docker compose up -d --build dictation` for CPU), or change `gpu` to the observed backend's word (`off`, `vulkan` or `rocm`) and rebuild that target, then `docker compose restart controller dictation` |
+| GPU overlay refuses `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` | the overlay's `:?` interpolation fails when either optional `.env` value is empty. Set both to the numeric host groups of `/dev/dri/card0` or `/dev/kfd` (`HOLOSMITH_VIDEO_GID`) and `/dev/dri/renderD128` (`HOLOSMITH_RENDER_GID`) with `stat -c %g ...`; the CPU stack ignores both |
+| dictation cannot open the GPU device | the container needs the AMD device mapping (`/dev/dri` for Vulkan; `/dev/kfd` and `/dev/dri` for ROCm) and the matching supplementary groups. Check `docker compose logs dictation`, confirm the overlay was passed and the GIDs are correct; there is no CPU fallback for a requested GPU backend |
+| dictation restart-loops | check `docker compose logs dictation` and `docker compose --profile cli run --rm cli holosmith config validate`; a malformed or unreadable config, a missing `/var/lib/holosmith/data/dictation` host directory (`create_host_path: false`), port `8091` already bound on loopback, or an unsatisfied GPU overlay `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` interpolation prevents a start. Fix the host path, config or `.env` values, then `docker compose restart controller dictation` |
 
 ## Ownership and a restart loop
 
@@ -169,7 +190,8 @@ Fix ownership on the host:
 sudo chown -R "$(id -u):$(id -g)" /var/lib/holosmith
 ```
 
-Keep `/var/lib/holosmith/config.toml` at 0644 and `/var/lib/holosmith/data/secrets` at 0700. If the services run with
+Keep `/var/lib/holosmith/config.toml` at 0644 and `/var/lib/holosmith/data/secrets` and `/var/lib/holosmith/data/dictation`
+at 0700. If the services run with
 a different `HOLOSMITH_GID` (to match the Docker socket's group), use that uid:gid in the command.
 
 ## A delete that takes more than the operator expected

@@ -15,7 +15,8 @@ registry.npmjs.org
 musl.cc
 # Rust's pinned toolchain components.
 static.rust-lang.org
-# The crates.io index and crate tarballs, pinned by Cargo.lock.
+# The crates.io index and crate tarballs, pinned by Cargo.lock; the root Dockerfile also fetches the
+# digest-pinned whisper-rs-sys source tarball from static.crates.io.
 index.crates.io
 static.crates.io
 # Docker Hub and its auth/layer hosts, for digest-pinned OCI base images.

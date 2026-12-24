@@ -268,6 +268,11 @@ mod tests {
             linear: crate::config::Linear {
                 mcp: crate::config::LinearMcp::Write,
             },
+            dictation: crate::config::Dictation {
+                enabled: true,
+                language: "auto".to_string(),
+                gpu: crate::dictation::DictationGpu::Vulkan,
+            },
             ..Config::default()
         };
         // Every flat key comes before the first table header, or TOML puts it in the table.

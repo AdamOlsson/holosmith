@@ -51,8 +51,12 @@ fn compose_arg(compose: &str, name: &str) -> String {
 /// One compose service's block, from its two-space header up to the next service header or a top-level key.
 fn service(compose: &str, name: &str) -> String {
     let header = format!("  {name}:\n");
-    let start = compose
+    let services = compose
+        .find("\nservices:\n")
+        .expect("compose.yaml has a services section");
+    let start = compose[services..]
         .find(&header)
+        .map(|at| services + at)
         .unwrap_or_else(|| panic!("compose.yaml has no service {name}"));
     let rest = &compose[start + header.len()..];
     let end = rest
@@ -71,6 +75,20 @@ fn service(compose: &str, name: &str) -> String {
         })
         .map(|(at, _)| at)
         .unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+/// One Dockerfile stage's text, from its `FROM ... AS <name>` line to the next `FROM`.
+fn stage(dockerfile: &str, name: &str) -> String {
+    let marker = format!(" AS {name}\n");
+    let at = dockerfile
+        .find(&marker)
+        .unwrap_or_else(|| panic!("root Dockerfile has no {name} stage"));
+    let line_start = dockerfile[..at]
+        .rfind("FROM ")
+        .unwrap_or_else(|| panic!("{name} has no FROM line"));
+    let rest = &dockerfile[line_start..];
+    let end = rest.find("\nFROM ").unwrap_or(rest.len());
     rest[..end].to_string()
 }
 
@@ -118,6 +136,9 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         "HOLOSMITH_DOCKER_COMPOSE_VERSION",
         "HOLOSMITH_MUSL_TOOLCHAIN_URL",
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
+        "HOLOSMITH_WHISPER_CRATE_URL",
+        "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_ROCM_IMAGE",
     ] {
         let value = compose_arg(&compose, name);
         assert!(!value.is_empty(), "{name} is empty");
@@ -128,6 +149,19 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
             );
         }
     }
+    assert!(
+        compose_arg(&compose, "HOLOSMITH_WHISPER_CRATE_URL")
+            .starts_with("https://static.crates.io/"),
+        "the whisper crate must come from the already-pinned static.crates.io host"
+    );
+    let whisper_sha = compose_arg(&compose, "HOLOSMITH_WHISPER_CRATE_SHA256");
+    assert_eq!(whisper_sha.len(), 64, "{whisper_sha}");
+    assert!(
+        whisper_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{whisper_sha}"
+    );
 
     let services = [
         (
@@ -142,6 +176,7 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         ("mcp-proxy", "proxy", "holosmith-proxy:local", false),
         ("pinned-proxy", "proxy", "holosmith-proxy:local", false),
         ("tls-proxy", "tls", "holosmith-tls:local", false),
+        ("dictation", "dictation", "holosmith-dictation:local", false),
         ("cli", "cli", "holosmith:local", true),
         ("workspace", "workspace", "holosmith-workspace:local", true),
         ("updater", "updater", "holosmith-updater:local", true),
@@ -173,8 +208,11 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         );
     }
 
-    // Fixed egress network, only the four session proxies attached.
-    assert!(compose.contains("networks:\n  egress:\n    name: egress\n"));
+    // Fixed egress network, only the four session proxies attached; the dictation service has its own bridge network.
+    assert!(
+        compose
+            .contains("networks:\n  egress:\n    name: egress\n  dictation:\n    driver: bridge\n")
+    );
     for proxy in ["egress-proxy", "key-proxy", "mcp-proxy", "pinned-proxy"] {
         let block = service(&compose, proxy);
         assert!(block.contains("networks: [egress]\n"), "{proxy} network");
@@ -267,6 +305,65 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
     assert!(
         !tls_proxy.contains("docker.sock"),
         "tls-proxy mounts the Docker socket:\n{tls_proxy}"
+    );
+
+    // Dictation: always in the default stack, on its own bridge network with loopback-only publishing, hardened,
+    // fixed 2 CPUs, strict read-only config and model directory mounts, and no healthcheck (the controller reports
+    // availability on /api/dictation).
+    let dictation = service(&compose, "dictation");
+    for needle in [
+        "restart: unless-stopped\n",
+        "networks: [dictation]\n",
+        "user: \"${HOLOSMITH_UID}:${HOLOSMITH_GID}\"\n",
+        "cap_drop: [ALL]\n",
+        "security_opt: [\"no-new-privileges:true\"]\n",
+        "cpus: 2\n",
+        "ports:\n      - \"127.0.0.1:8091:8091\"\n",
+        "command: [\"--config\", \"/var/lib/holosmith/config.toml\", \"dictation\", \"--listen\", \"0.0.0.0:8091\"]\n",
+    ] {
+        assert!(
+            dictation.contains(needle),
+            "dictation lacks {needle:?}:\n{dictation}"
+        );
+    }
+    assert!(
+        has_strict_bind(
+            &dictation,
+            "/var/lib/holosmith/config.toml",
+            "/var/lib/holosmith/config.toml",
+        ) && has_strict_bind(
+            &dictation,
+            "/var/lib/holosmith/data/dictation",
+            "/var/lib/holosmith/data/dictation",
+        ),
+        "dictation config or model mount does not refuse a missing host path:\n{dictation}"
+    );
+    assert!(
+        !dictation.contains("healthcheck:"),
+        "dictation has a healthcheck:\n{dictation}"
+    );
+    for forbidden in [
+        "egress",
+        "agents_",
+        "docker.sock",
+        "data/secrets",
+        "mem_limit",
+        "deploy:",
+        "cap_add:",
+        "privileged:",
+        "devices:",
+        "group_add:",
+        "HOLOSMITH_VIDEO_GID",
+        "HOLOSMITH_RENDER_GID",
+    ] {
+        assert!(
+            !dictation.contains(forbidden),
+            "dictation must not carry {forbidden}:\n{dictation}"
+        );
+    }
+    assert!(
+        !compose.contains("HOLOSMITH_VIDEO_GID") && !compose.contains("HOLOSMITH_RENDER_GID"),
+        "the base compose.yaml must not reference the GPU overlay group ids"
     );
 
     // Controller: host network, uid/gid, full root mount + config ro, git credentials ro, no Docker socket, healthcheck.
@@ -376,7 +473,7 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
 }
 
 #[test]
-fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_sh() {
+fn the_root_dockerfile_builds_the_ten_targets_without_pinned_values_or_build_sh() {
     let dockerfile = read("Dockerfile");
     for target in [
         "controller",
@@ -386,6 +483,9 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
         "cli",
         "workspace",
         "updater",
+        "dictation",
+        "dictation-vulkan",
+        "dictation-rocm",
     ] {
         assert!(
             dockerfile
@@ -444,6 +544,120 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
         !tls.contains("setcap") && !tls.contains("libcap"),
         "tls target sets a capability it does not need:\n{tls}"
     );
+    // The three dictation targets share one pinned whisper source stage, verify its digest and each build the
+    // worker with its own backend macro before copying it into the runtime.
+    let source = stage(&dockerfile, "dictation-source");
+    for needle in [
+        "ARG HOLOSMITH_WHISPER_CRATE_URL",
+        "ARG HOLOSMITH_WHISPER_CRATE_SHA256",
+        "\"${HOLOSMITH_WHISPER_CRATE_URL}\"",
+        "sha256sum -c -",
+        "test -f /src/whisper/whisper.cpp/CMakeLists.txt",
+        "COPY crates/holosmith-proxy/worker /src/worker",
+    ] {
+        assert!(
+            source.contains(needle),
+            "dictation-source lacks {needle}:\n{source}"
+        );
+    }
+    assert!(
+        !source.contains("static.crates.io") && !source.contains("whisper-rs-sys"),
+        "dictation-source repeats the pinned whisper URL or digest:\n{source}"
+    );
+    for (builder, backend, ggml) in [
+        (
+            "dictation-cpu-builder",
+            "CPU",
+            "-DGGML_VULKAN=OFF -DGGML_HIP=OFF",
+        ),
+        (
+            "dictation-vulkan-builder",
+            "VULKAN",
+            "-DGGML_VULKAN=ON -DGGML_HIP=OFF",
+        ),
+        (
+            "dictation-rocm-builder",
+            "ROCM",
+            "-DGGML_HIP=ON -DGGML_VULKAN=OFF",
+        ),
+    ] {
+        let block = stage(&dockerfile, builder);
+        assert!(
+            block.contains(&format!("-DHOLOSMITH_DICTATION_BACKEND={backend}")),
+            "{builder} does not name the {backend} worker macro:\n{block}"
+        );
+        assert!(
+            block.contains(ggml),
+            "{builder} does not select its ggml backend:\n{block}"
+        );
+        assert!(
+            block.contains("cmake --install /src/build --prefix /usr/local"),
+            "{builder} does not install the worker at /usr/local/bin:\n{block}"
+        );
+    }
+    // The ROCm builder and runtime take the pinned ROCm >= 6.1 image (whisper.cpp requires HIP 6.1+ and
+    // hipBLAS/rocBLAS); the shared source stage still supplies the verified whisper tree and worker.
+    assert!(
+        dockerfile.contains("FROM ${HOLOSMITH_ROCM_IMAGE} AS dictation-rocm-builder"),
+        "ROCm builder is not based on the pinned ROCm image"
+    );
+    let rocm_builder = stage(&dockerfile, "dictation-rocm-builder");
+    for needle in [
+        "COPY --from=dictation-source /src/whisper /src/whisper",
+        "COPY --from=dictation-source /src/worker /src/worker",
+        "cmake libhipblas-dev librocblas-dev",
+        "ROCM_PATH=/opt/rocm",
+        "HIP_PATH=/opt/rocm",
+        "-DCMAKE_PREFIX_PATH=/opt/rocm",
+        "-DCMAKE_CXX_COMPILER=/opt/rocm/bin/hipcc",
+    ] {
+        assert!(
+            rocm_builder.contains(needle),
+            "ROCm builder lacks {needle}:\n{rocm_builder}"
+        );
+    }
+    let rocm_runtime = stage(&dockerfile, "dictation-rocm");
+    for needle in [
+        "FROM ${HOLOSMITH_ROCM_IMAGE} AS dictation-rocm",
+        "libhipblas0 librocblas0",
+        "curl gcc gcc-11 g++ g++-11 cpp cpp-11 make build-essential rocm-dev hipcc rocm-llvm",
+    ] {
+        assert!(
+            rocm_runtime.contains(needle),
+            "ROCm runtime lacks {needle}:\n{rocm_runtime}"
+        );
+    }
+    for (target, builder) in [
+        ("dictation", "dictation-cpu-builder"),
+        ("dictation-vulkan", "dictation-vulkan-builder"),
+        ("dictation-rocm", "dictation-rocm-builder"),
+    ] {
+        let block = stage(&dockerfile, target);
+        assert!(
+            block.contains(&format!(
+                "COPY --from={builder} /usr/local/bin/holosmith-dictation-worker /usr/local/bin/holosmith-dictation-worker"
+            )),
+            "{target} does not copy its worker from {builder}:\n{block}"
+        );
+        assert!(
+            block.contains(
+                "COPY --from=rust-builder /src/target/x86_64-unknown-linux-musl/release/holosmith-proxy /usr/local/bin/holosmith-proxy"
+            ),
+            "{target} does not copy holosmith-proxy:\n{block}"
+        );
+        assert!(
+            block.contains("USER 65534:65534"),
+            "{target} does not drop privileges:\n{block}"
+        );
+        assert!(
+            block.contains("ENTRYPOINT [\"/usr/local/bin/holosmith-proxy\"]"),
+            "{target} has no proxy entrypoint:\n{block}"
+        );
+        assert!(
+            !block.contains("setcap") && !block.contains("libcap"),
+            "{target} sets a file capability:\n{block}"
+        );
+    }
     // Workspace carries the toolchain and exports every pin as ENV.
     for name in [
         "HOLOSMITH_RUST_IMAGE",
@@ -460,6 +674,9 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
         "HOLOSMITH_DOCKER_COMPOSE_VERSION",
         "HOLOSMITH_MUSL_TOOLCHAIN_URL",
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
+        "HOLOSMITH_WHISPER_CRATE_URL",
+        "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_ROCM_IMAGE",
     ] {
         assert!(
             dockerfile.contains(&format!("{name}=${{{name}}}")),
@@ -513,6 +730,9 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
         "HOLOSMITH_DOCKER_COMPOSE_VERSION",
         "HOLOSMITH_MUSL_TOOLCHAIN_URL",
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
+        "HOLOSMITH_WHISPER_CRATE_URL",
+        "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_ROCM_IMAGE",
     ] {
         let value = compose_arg(&compose, name);
         assert!(
@@ -527,13 +747,78 @@ fn the_root_dockerfile_builds_the_seven_targets_without_pinned_values_or_build_s
 }
 
 #[test]
+fn the_amd_gpu_overlays_select_the_gpu_targets_and_require_their_group_ids() {
+    for (file, target, devices) in [
+        (
+            "compose.vulkan.yaml",
+            "dictation-vulkan",
+            vec!["\"/dev/dri:/dev/dri\""],
+        ),
+        (
+            "compose.rocm.yaml",
+            "dictation-rocm",
+            vec!["\"/dev/kfd:/dev/kfd\"", "\"/dev/dri:/dev/dri\""],
+        ),
+    ] {
+        let overlay = read(file);
+        assert!(
+            overlay.contains(&format!("target: {target}\n")),
+            "{file} does not switch the build target to {target}:\n{overlay}"
+        );
+        assert!(
+            overlay.contains("services:\n  dictation:\n"),
+            "{file} does not override only the dictation service:\n{overlay}"
+        );
+        for device in devices {
+            assert!(
+                overlay.contains(device),
+                "{file} does not map device {device}:\n{overlay}"
+            );
+        }
+        for group in [
+            "\"${HOLOSMITH_VIDEO_GID:?set HOLOSMITH_VIDEO_GID in .env}\"",
+            "\"${HOLOSMITH_RENDER_GID:?set HOLOSMITH_RENDER_GID in .env}\"",
+        ] {
+            assert!(
+                overlay.contains(group),
+                "{file} does not require group {group}:\n{overlay}"
+            );
+        }
+        for forbidden in [
+            "image:",
+            "args:",
+            "cap_add:",
+            "privileged:",
+            "egress",
+            "agents_",
+            "docker.sock",
+            "secrets",
+            "@sha256:",
+        ] {
+            assert!(
+                !overlay.contains(forbidden),
+                "{file} repeats or widens {forbidden}:\n{overlay}"
+            );
+        }
+    }
+}
+
+#[test]
 fn operator_files_and_embedded_recipes_are_in_place() {
     let env = read(".env.example");
     let keys: Vec<&str> = env
         .lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
         .collect();
-    assert_eq!(keys, ["HOLOSMITH_UID=", "HOLOSMITH_GID="]);
+    assert_eq!(
+        keys,
+        [
+            "HOLOSMITH_UID=",
+            "HOLOSMITH_GID=",
+            "HOLOSMITH_VIDEO_GID=",
+            "HOLOSMITH_RENDER_GID="
+        ]
+    );
     assert!(read(".gitignore").contains("/.env\n"));
 
     let dockerignore = read(".dockerignore");

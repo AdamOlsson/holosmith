@@ -324,6 +324,7 @@ pub fn run(args: ServeArgs) -> ExitCode {
             // The panes attached to terminals: the same registry, because a pane is one connection to one session,
             // and its own count and grid (ADR-0138, ADR-0139).
             panes: StreamRegistry::new(),
+            dictation: crate::dictation::Dictation::from_config(&loaded.config),
             backend: backends,
             // One flag per process, shared by every clone of this state: the socket's task sets it and the
             // handlers read it. Never persisted — a restart is exactly what it exists to precede.

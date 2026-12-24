@@ -34,9 +34,14 @@ pub mod runtime;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use holosmith_core::dictation::{DictationBackend, DictationStatus};
 
 use crate::agent;
 use crate::config::{Config, LinearMcp};
@@ -339,6 +344,7 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
         config, machine, docker_ok, because, depth,
     ));
     findings.extend(device::findings(config, machine, depth));
+    findings.extend(dictation(config, depth));
     findings.push(archive(config));
     if depth == Depth::Full {
         findings.push(openssl(&tools.preflight.openssl));
@@ -394,6 +400,208 @@ fn controller(config: &Config) -> Finding {
             format!("the controller at {listen} did not answer health: {sentence}"),
         ),
     }
+}
+
+/// The dictation model finding at both depths and, at `--full`, the service backend comparison.
+///
+/// Disabled prints nothing at all. Enabled reports the operator-provided model as `info`/`fail` at quick/full, and
+/// `--full` also asks the controller's `GET /api/dictation` so a config whose `[dictation] gpu` needs an overlay the
+/// running service was not built with is reported as a mismatch rather than a silent CPU fallback.
+fn dictation(config: &Config, depth: Depth) -> Vec<Finding> {
+    if !config.dictation.enabled {
+        return Vec::new();
+    }
+    let mut findings = vec![dictation_model(config, depth)];
+    if depth == Depth::Full {
+        findings.push(dictation_backend(config));
+    }
+    findings
+}
+
+/// Whether `<data_root>/dictation/model.bin` is a readable regular file the operator installed.
+fn dictation_model(config: &Config, depth: Depth) -> Finding {
+    let path = config.dictation_model_path();
+    let directory = path.parent().unwrap_or(&config.data_root);
+    let problem = |reason: String| {
+        catalogue_problem(
+            depth,
+            Check::Dictation,
+            format!(
+                "the dictation model at {} {reason}: install the Whisper model as a regular 0600 file in the 0700 \
+                 directory {} owned by the data root owner, or set [dictation] enabled = false",
+                path.display(),
+                directory.display()
+            ),
+        )
+    };
+    match std::fs::metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => problem("is not a regular file".to_string()),
+        Ok(metadata) => match std::fs::File::open(&path) {
+            Ok(_) => Finding::pass(
+                Check::Dictation,
+                format!(
+                    "the dictation model at {} is readable ({} bytes)",
+                    path.display(),
+                    metadata.len()
+                ),
+            ),
+            Err(error) => problem(format!("is not readable ({error})")),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            problem("is missing".to_string())
+        }
+        Err(error) => problem(format!("could not be read ({error})")),
+    }
+}
+
+/// How long the doctor waits for `GET /api/dictation`: one loopback request to the machine's controller.
+const DICTATION_ASK_TIMEOUT: Duration = Duration::from_secs(3);
+/// The largest dictation status body the doctor reads before treating the answer as malformed.
+const MAX_DICTATION_ANSWER: usize = 8 * 1024;
+
+/// Whether the running dictation service's backend matches `[dictation] gpu` and whether it is available.
+fn dictation_backend(config: &Config) -> Finding {
+    let gpu = config.dictation.gpu;
+    let expected = DictationBackend::from_gpu(gpu);
+    match ask_dictation_status(config.control_listen) {
+        Ok(status) => {
+            if status.backend != expected {
+                let (overlay, target) = match expected {
+                    DictationBackend::Cpu => ("compose.yaml", "dictation"),
+                    DictationBackend::Vulkan => ("compose.vulkan.yaml", "dictation-vulkan"),
+                    DictationBackend::Rocm => ("compose.rocm.yaml", "dictation-rocm"),
+                };
+                let compose_files = if expected == DictationBackend::Cpu {
+                    overlay.to_string()
+                } else {
+                    format!("compose.yaml and {overlay}")
+                };
+                let expected_rebuild = dictation_rebuild_command(expected);
+                let observed_gpu = dictation_gpu_word(status.backend);
+                let observed_rebuild = dictation_rebuild_command(status.backend);
+                Finding::fail(
+                    Check::Dictation,
+                    format!(
+                        "[dictation] gpu = \"{}\" requires {compose_files} to build the {target} target, but the \
+                         dictation service reports backend {}: rebuild and start the dictation service with \
+                         `{expected_rebuild}`, or change [dictation] gpu to \"{observed_gpu}\" to match the running \
+                         service and rebuild with `{observed_rebuild}`, then `docker compose restart dictation`",
+                        gpu.as_str(),
+                        status.backend.as_str()
+                    ),
+                )
+            } else if !status.available {
+                Finding::fail(
+                    Check::Dictation,
+                    format!(
+                        "the dictation service reports backend {} but available: false, so [dictation] gpu = \"{}\" \
+                         is configured with a service or model that cannot start: check `docker compose logs \
+                         dictation` and that the model at {} is installed and readable, then `docker compose restart \
+                         dictation`",
+                        status.backend.as_str(),
+                        gpu.as_str(),
+                        config.dictation_model_path().display()
+                    ),
+                )
+            } else {
+                Finding::pass(
+                    Check::Dictation,
+                    format!(
+                        "the dictation service reports available backend {}, matching [dictation] gpu = \"{}\"",
+                        status.backend.as_str(),
+                        gpu.as_str()
+                    ),
+                )
+            }
+        }
+        Err(reason) => Finding::unknown(
+            Check::Dictation,
+            format!(
+                "whether the dictation service's backend matches [dictation] gpu = \"{}\" was not measured ({reason}): \
+                 this is not a verdict about the machine",
+                gpu.as_str()
+            ),
+        ),
+    }
+}
+
+/// The `[dictation] gpu` word that selects a backend, so a mismatch names a valid config value.
+fn dictation_gpu_word(backend: DictationBackend) -> &'static str {
+    match backend {
+        DictationBackend::Cpu => "off",
+        DictationBackend::Vulkan => "vulkan",
+        DictationBackend::Rocm => "rocm",
+    }
+}
+
+/// The `docker compose` rebuild command that produces a backend's target and overlay.
+fn dictation_rebuild_command(backend: DictationBackend) -> String {
+    match backend {
+        DictationBackend::Cpu => "docker compose up -d --build dictation".to_string(),
+        DictationBackend::Vulkan => {
+            "docker compose -f compose.yaml -f compose.vulkan.yaml up -d --build dictation"
+                .to_string()
+        }
+        DictationBackend::Rocm => {
+            "docker compose -f compose.yaml -f compose.rocm.yaml up -d --build dictation"
+                .to_string()
+        }
+    }
+}
+
+/// Ask the controller for `GET /api/dictation` over loopback, one request per connection.
+fn ask_dictation_status(listen: SocketAddr) -> Result<DictationStatus, String> {
+    if listen.port() == 0 {
+        return Err(format!(
+            "{listen} asks the kernel for a port, so there is no address to ask for the dictation status"
+        ));
+    }
+    let host = if listen.ip().is_unspecified() {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        listen.ip()
+    };
+    let target = SocketAddr::new(host, listen.port());
+    let mut stream = TcpStream::connect_timeout(&target, DICTATION_ASK_TIMEOUT)
+        .map_err(|error| format!("GET /api/dictation on {target} could not be asked ({error})"))?;
+    let _ = stream.set_read_timeout(Some(DICTATION_ASK_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(DICTATION_ASK_TIMEOUT));
+    stream
+        .write_all(b"GET /api/dictation HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .map_err(|error| format!("GET /api/dictation on {target} could not be sent ({error})"))?;
+    let mut answer = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                answer.extend_from_slice(&buffer[..read]);
+                if answer.len() >= MAX_DICTATION_ANSWER {
+                    break;
+                }
+            }
+            Err(error) => {
+                return Err(format!(
+                    "GET /api/dictation on {target} was not answered ({error})"
+                ));
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&answer);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| {
+        format!("GET /api/dictation on {target} answered no complete header block")
+    })?;
+    let status = head.lines().next().unwrap_or_default();
+    if !status.contains(" 200") {
+        return Err(format!(
+            "GET /api/dictation on {target} answered {status:?} rather than 200"
+        ));
+    }
+    serde_json::from_str::<DictationStatus>(body).map_err(|error| {
+        format!(
+            "GET /api/dictation on {target} answered a body that is not the dictation status ({error})"
+        )
+    })
 }
 
 /// How much disk the sessions' record holds, named once so a corpus nothing else reads is not invisible disk.

@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 pub const USAGE: &str =
-    "usage: holosmith-updater --apply [--deploy-root <dir>] [--update-dir <dir>]";
+    "usage: holosmith-updater --apply [--deploy-root <dir>] [--update-dir <dir>] [--config <file>]";
 
 /// The parsed invocation: `--apply` is required, and the path flags are optional defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +12,7 @@ pub struct Options {
     pub apply: bool,
     pub deploy_root: Option<PathBuf>,
     pub update_dir: Option<PathBuf>,
+    pub config: Option<PathBuf>,
 }
 
 /// Parse arguments after the program name. Flags may appear in any order; a repeated `--apply` is harmless, while a
@@ -25,6 +26,7 @@ where
         apply: false,
         deploy_root: None,
         update_dir: None,
+        config: None,
     };
     let mut arguments = arguments
         .into_iter()
@@ -49,6 +51,14 @@ where
                 .next()
                 .ok_or_else(|| "--update-dir needs a path".to_string())?;
             options.update_dir = Some(PathBuf::from(value));
+        } else if word == OsStr::new("--config") {
+            if options.config.is_some() {
+                return Err("--config was given more than once".to_string());
+            }
+            let value = arguments
+                .next()
+                .ok_or_else(|| "--config needs a path".to_string())?;
+            options.config = Some(PathBuf::from(value));
         } else {
             return Err(format!("unknown argument {}", argument.to_string_lossy()));
         }
@@ -72,6 +82,7 @@ mod tests {
                 apply: true,
                 deploy_root: None,
                 update_dir: None,
+                config: None,
             }
         );
     }
@@ -79,6 +90,8 @@ mod tests {
     #[test]
     fn path_flags_are_optional_in_any_order() {
         let options = parse_args([
+            "--config",
+            "/tmp/config.toml",
             "--update-dir",
             "/tmp/update",
             "--apply",
@@ -88,6 +101,7 @@ mod tests {
         .expect("flags in any order");
         assert_eq!(options.deploy_root, Some(PathBuf::from("/tmp/deploy")));
         assert_eq!(options.update_dir, Some(PathBuf::from("/tmp/update")));
+        assert_eq!(options.config, Some(PathBuf::from("/tmp/config.toml")));
         assert!(options.apply);
     }
 
@@ -111,6 +125,8 @@ mod tests {
         assert!(error.contains("--deploy-root"), "{error}");
         let error = parse_args(["--apply", "--update-dir"]).expect_err("missing update value");
         assert!(error.contains("--update-dir"), "{error}");
+        let error = parse_args(["--apply", "--config"]).expect_err("missing config value");
+        assert!(error.contains("--config"), "{error}");
     }
 
     #[test]
@@ -121,5 +137,13 @@ mod tests {
         let error = parse_args(["--apply", "--update-dir", "one", "--update-dir", "two"])
             .expect_err("repeated update dir");
         assert!(error.contains("--update-dir"), "{error}");
+        let error = parse_args(["--apply", "--config", "one", "--config", "two"])
+            .expect_err("repeated config");
+        assert!(error.contains("--config"), "{error}");
+    }
+
+    #[test]
+    fn usage_names_the_config_flag() {
+        assert!(USAGE.contains("[--config <file>]"), "{USAGE}");
     }
 }

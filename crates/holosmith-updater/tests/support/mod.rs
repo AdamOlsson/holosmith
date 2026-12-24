@@ -140,7 +140,14 @@ pwd_env="$(tr '\000' '\n' < "/proc/$$/environ" | sed -n 's/^PWD=//p')"
   printf '\n'
 } >> "$dir/captures.log"
 if [ "$1" = "compose" ]; then
-  case "$2" in
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -f) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  case "$1" in
     --profile)
       if [ -f "$dir/fail_updater_build" ]; then
         echo "updater image build failed" >&2
@@ -245,6 +252,8 @@ impl FakeDocker {
         let shim_dir = root.join("shim-bin");
         fs::create_dir_all(&markers).expect("marker dir");
         fs::create_dir_all(&shim_dir).expect("shim dir");
+        fs::write(root.join("config.toml"), "[dictation]\ngpu = \"off\"\n")
+            .expect("default fixture config written");
         let script = shim_dir.join("docker");
         fs::write(&script, SHIM).expect("docker shim written");
         let mut permissions = fs::metadata(&script).expect("shim metadata").permissions();
@@ -259,6 +268,14 @@ impl FakeDocker {
 
     pub fn update_dir(&self) -> PathBuf {
         self.root.join("update")
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("config.toml")
+    }
+
+    pub fn write_config(&self, body: &str) {
+        fs::write(self.config_path(), body).expect("fixture config written");
     }
 
     pub fn mark(&self, marker: &str) {
@@ -280,12 +297,18 @@ impl FakeDocker {
     }
 
     pub fn run_update(&self, repo: &Path, update_dir: &Path) -> Output {
+        self.run_update_with_config(repo, update_dir, &self.config_path())
+    }
+
+    pub fn run_update_with_config(&self, repo: &Path, update_dir: &Path, config: &Path) -> Output {
         self.command()
             .arg("--apply")
             .arg("--deploy-root")
             .arg(repo)
             .arg("--update-dir")
             .arg(update_dir)
+            .arg("--config")
+            .arg(config)
             .output()
             .expect("updater runs")
     }

@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::command;
+use crate::config::ComposeOverlay;
 use crate::log;
 use crate::paths;
 use crate::run::Settings;
@@ -11,16 +12,44 @@ pub(crate) fn updater_build_args() -> &'static [&'static str] {
     &["compose", "--profile", "updater", "build", "updater"]
 }
 
-pub(crate) fn up_args() -> &'static [&'static str] {
-    &[
-        "compose",
-        "up",
-        "-d",
-        "--build",
-        "--wait",
-        "--wait-timeout",
-        paths::WAIT_TIMEOUT,
-    ]
+pub(crate) fn up_args(overlay: ComposeOverlay) -> &'static [&'static str] {
+    match overlay {
+        ComposeOverlay::None => &[
+            "compose",
+            "up",
+            "-d",
+            "--build",
+            "--wait",
+            "--wait-timeout",
+            paths::WAIT_TIMEOUT,
+        ],
+        ComposeOverlay::Vulkan => &[
+            "compose",
+            "-f",
+            paths::COMPOSE_FILE,
+            "-f",
+            paths::VULKAN_OVERLAY,
+            "up",
+            "-d",
+            "--build",
+            "--wait",
+            "--wait-timeout",
+            paths::WAIT_TIMEOUT,
+        ],
+        ComposeOverlay::Rocm => &[
+            "compose",
+            "-f",
+            paths::COMPOSE_FILE,
+            "-f",
+            paths::ROCM_OVERLAY,
+            "up",
+            "-d",
+            "--build",
+            "--wait",
+            "--wait-timeout",
+            paths::WAIT_TIMEOUT,
+        ],
+    }
 }
 
 pub(crate) fn controller_id_args() -> &'static [&'static str] {
@@ -78,11 +107,16 @@ pub(crate) fn build_updater(
     )
 }
 
-pub(crate) fn compose_up(settings: &Settings, log_path: &Path, tree: &Path) -> Result<(), String> {
+pub(crate) fn compose_up(
+    settings: &Settings,
+    log_path: &Path,
+    tree: &Path,
+    overlay: ComposeOverlay,
+) -> Result<(), String> {
     command::run_logged(
         log_path,
         "docker",
-        up_args(),
+        up_args(overlay),
         tree,
         &settings.home,
         &settings.pwd,
@@ -162,9 +196,41 @@ mod tests {
             ["compose", "--profile", "updater", "build", "updater"]
         );
         assert_eq!(
-            up_args(),
+            up_args(ComposeOverlay::None),
             [
                 "compose",
+                "up",
+                "-d",
+                "--build",
+                "--wait",
+                "--wait-timeout",
+                "120"
+            ]
+        );
+        assert_eq!(
+            up_args(ComposeOverlay::Vulkan),
+            [
+                "compose",
+                "-f",
+                "compose.yaml",
+                "-f",
+                "compose.vulkan.yaml",
+                "up",
+                "-d",
+                "--build",
+                "--wait",
+                "--wait-timeout",
+                "120"
+            ]
+        );
+        assert_eq!(
+            up_args(ComposeOverlay::Rocm),
+            [
+                "compose",
+                "-f",
+                "compose.yaml",
+                "-f",
+                "compose.rocm.yaml",
                 "up",
                 "-d",
                 "--build",

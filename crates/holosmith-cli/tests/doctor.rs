@@ -31,6 +31,7 @@ use holosmith_cli::images;
 use holosmith_cli::key;
 use holosmith_cli::preflight::{self, Check, Finding, Outcome};
 use holosmith_cli::selftest;
+use holosmith_core::dictation::DictationGpu;
 
 mod support;
 use support::TempDir;
@@ -187,6 +188,39 @@ fn health_server() -> SocketAddr {
         }
     });
     address
+}
+
+/// A loopback server answering any request with one HTTP status and JSON body.
+fn http_json_server(status: &'static str, body: &str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port is bindable");
+    let address = listener.local_addr().expect("the address is known");
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0_u8; 512];
+            let _ = stream.read(&mut request);
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    address
+}
+
+/// A readable operator-owned dictation model file under the config's data root.
+fn dictation_model(config: &Config, bytes: usize) -> PathBuf {
+    let path = config.dictation_model_path();
+    let dir = path.parent().expect("model directory");
+    std::fs::create_dir_all(dir).expect("model directory is creatable");
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .expect("model directory mode is settable");
+    std::fs::write(&path, vec![0_u8; bytes]).expect("model file is writable");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .expect("model file mode is settable");
+    path
 }
 
 /// A daemon that answers every `GET /_ping` the way a real one does, and how many it answered.
@@ -1447,4 +1481,214 @@ fn openssl_that_cannot_run_is_a_failure_that_names_the_program() {
         report.failed(),
         "a machine that cannot send a notification reported no failure at all"
     );
+}
+
+#[test]
+fn dictation_is_absent_when_disabled_and_checks_the_model_when_enabled() {
+    let _serial = one_at_a_time();
+    let dir = TempDir::new("doctor-dictation-model");
+    let socket = dir.file("docker.sock");
+    fake_daemon(&socket);
+    let mut config = config(&dir, Some(format!("unix://{}", socket.display())));
+    existing_data_root(&config);
+    let tools = tools_with_real_git(&dir);
+
+    // Disabled is the default and prints no dictation line at either depth.
+    for depth in [Depth::Quick, Depth::Full] {
+        let report = doctor::run(&config, depth, &tools, &FakeMachine::healthy());
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.check != Check::Dictation),
+            "disabled dictation printed a line at {depth}:\n{}",
+            report.render()
+        );
+    }
+
+    config.dictation.enabled = true;
+    let model = config.dictation_model_path();
+    let missing = doctor::run(&config, Depth::Quick, &tools, &FakeMachine::healthy());
+    let line = finding(&missing, Check::Dictation);
+    assert_eq!(line.outcome, Outcome::Information, "{}", line.sentence);
+    assert!(
+        line.sentence.contains(&model.display().to_string()),
+        "{}",
+        line.sentence
+    );
+    assert!(
+        line.sentence.contains("enabled = false"),
+        "the missing-model sentence names no off switch: {}",
+        line.sentence
+    );
+    assert!(!missing.failed(), "{}", missing.render());
+
+    let full_missing = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let model_line = nth(&full_missing, Check::Dictation, 0);
+    assert_eq!(model_line.outcome, Outcome::Fail, "{}", model_line.sentence);
+    assert!(
+        model_line.sentence.contains(&model.display().to_string()),
+        "{}",
+        model_line.sentence
+    );
+    assert!(full_missing.failed());
+
+    // A directory where the model file belongs is not a readable regular file.
+    std::fs::create_dir_all(&model).expect("model directory is creatable");
+    let unreadable = doctor::run(&config, Depth::Quick, &tools, &FakeMachine::healthy());
+    let line = finding(&unreadable, Check::Dictation);
+    assert_eq!(line.outcome, Outcome::Information, "{}", line.sentence);
+    assert!(
+        line.sentence.contains(&model.display().to_string()),
+        "{}",
+        line.sentence
+    );
+    std::fs::remove_dir_all(&model).expect("model directory removed");
+
+    dictation_model(&config, 7);
+    let present = doctor::run(&config, Depth::Quick, &tools, &FakeMachine::healthy());
+    let line = finding(&present, Check::Dictation);
+    assert_eq!(line.outcome, Outcome::Pass, "{}", line.sentence);
+    assert!(
+        line.sentence.contains(&model.display().to_string()),
+        "{}",
+        line.sentence
+    );
+    assert!(
+        line.sentence.contains("7 bytes"),
+        "the pass does not name the model size: {}",
+        line.sentence
+    );
+}
+
+#[test]
+fn full_dictation_backend_matches_the_configured_gpu_or_reports_a_mismatch() {
+    let _serial = one_at_a_time();
+    let dir = TempDir::new("doctor-dictation-backend");
+    let socket = dir.file("docker.sock");
+    fake_daemon(&socket);
+    let mut config = config(&dir, Some(format!("unix://{}", socket.display())));
+    existing_data_root(&config);
+    config.dictation.enabled = true;
+    dictation_model(&config, 5);
+    let tools = tools_with_real_git(&dir);
+
+    // Matching CPU backend: the model line passes and the backend line passes.
+    config.control_listen = http_json_server("200 OK", r#"{"available":true,"backend":"cpu"}"#);
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Pass, "{}", backend.sentence);
+    assert!(backend.sentence.contains("cpu"), "{}", backend.sentence);
+
+    // Vulkan configured, CPU observed: one failure naming the overlay, the target, the rebuild command and the
+    // valid alternative `gpu = "off"`.
+    config.dictation.gpu = DictationGpu::Vulkan;
+    config.control_listen = http_json_server("200 OK", r#"{"available":true,"backend":"cpu"}"#);
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Fail, "{}", backend.sentence);
+    for needle in [
+        "[dictation] gpu = \"vulkan\"",
+        "compose.vulkan.yaml",
+        "dictation-vulkan",
+        "cpu",
+        "docker compose -f compose.yaml -f compose.vulkan.yaml up -d --build dictation",
+        "[dictation] gpu to \"off\"",
+        "`docker compose up -d --build dictation`",
+        "docker compose restart dictation",
+    ] {
+        assert!(
+            backend.sentence.contains(needle),
+            "the mismatch does not name {needle}: {}",
+            backend.sentence
+        );
+    }
+    let overlay_at = backend
+        .sentence
+        .find("compose.vulkan.yaml")
+        .expect("the mismatch names the overlay");
+    let target_at = backend
+        .sentence
+        .find("dictation-vulkan")
+        .expect("the mismatch names the target");
+    assert!(
+        overlay_at < target_at,
+        "the mismatch names the target before the overlay: {}",
+        backend.sentence
+    );
+    assert!(
+        !backend.sentence.contains("gpu to \"cpu\""),
+        "the mismatch suggests an invalid gpu word: {}",
+        backend.sentence
+    );
+
+    // Off configured, ROCm observed: the failure names the base CPU target, the observed backend, and the valid
+    // alternative `gpu = "rocm"` with its overlay rebuild command.
+    config.dictation.gpu = DictationGpu::Off;
+    config.control_listen = http_json_server("200 OK", r#"{"available":true,"backend":"rocm"}"#);
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Fail, "{}", backend.sentence);
+    for needle in [
+        "[dictation] gpu = \"off\"",
+        "compose.yaml",
+        "dictation",
+        "rocm",
+        "`docker compose up -d --build dictation`",
+        "[dictation] gpu to \"rocm\"",
+        "`docker compose -f compose.yaml -f compose.rocm.yaml up -d --build dictation`",
+        "docker compose restart dictation",
+    ] {
+        assert!(
+            backend.sentence.contains(needle),
+            "the mismatch does not name {needle}: {}",
+            backend.sentence
+        );
+    }
+    assert!(
+        !backend.sentence.contains("gpu to \"cpu\""),
+        "the mismatch suggests an invalid gpu word: {}",
+        backend.sentence
+    );
+
+    // Matching backend but unavailable: a failure naming the service failure and its log command.
+    config.dictation.gpu = DictationGpu::Vulkan;
+    config.control_listen = http_json_server("200 OK", r#"{"available":false,"backend":"vulkan"}"#);
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Fail, "{}", backend.sentence);
+    for needle in ["available: false", "docker compose logs dictation", "model"] {
+        assert!(
+            backend.sentence.contains(needle),
+            "the unavailable line does not name {needle}: {}",
+            backend.sentence
+        );
+    }
+
+    // An unreachable loopback route is unknown, not a second failure.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port();
+    config.control_listen = format!("127.0.0.1:{port}")
+        .parse()
+        .expect("a loopback address");
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Unknown, "{}", backend.sentence);
+    assert!(
+        backend.sentence.contains("not a verdict"),
+        "{}",
+        backend.sentence
+    );
+
+    // A route that is absent or answers a body that is not the status shape is also unknown.
+    config.control_listen = http_json_server("404 Not Found", "{}");
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Unknown, "{}", backend.sentence);
+    config.control_listen = http_json_server("200 OK", r#"{"available":"yes"}"#);
+    let report = doctor::run(&config, Depth::Full, &tools, &FakeMachine::healthy());
+    let backend = nth(&report, Check::Dictation, 1);
+    assert_eq!(backend.outcome, Outcome::Unknown, "{}", backend.sentence);
 }

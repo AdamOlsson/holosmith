@@ -16,6 +16,8 @@ pub const DEPLOYMENT_MOUNT: &str = "/deployment";
 pub const DEPLOY_AT: &str = "/deploy";
 /// Where the updater container mounts `<data_root>/update` read-write.
 pub const UPDATE_AT: &str = "/var/lib/holosmith/data/update";
+/// The fixed deployment layout config the updater reads for `[dictation] gpu`, mounted read-only.
+pub const CONFIG_AT: &str = "/var/lib/holosmith/config.toml";
 /// The host Docker socket the updater is the one broker-composed container allowed to mount.
 pub const DOCKER_SOCKET: &str = "/var/run/docker.sock";
 /// The update directory under a machine's data root.

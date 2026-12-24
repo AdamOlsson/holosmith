@@ -18,6 +18,20 @@ import {
   DELETE_LABEL,
   DELETE_TITLE,
   DELETED_NOTICE,
+  DICTATION_BUSY_NOTICE,
+  DICTATION_EMPTY_NOTICE,
+  DICTATION_FAILED_NOTICE,
+  DICTATION_MAX_NOTICE,
+  DICTATION_MIC_DENIED_NOTICE,
+  DICTATION_MIC_LABEL,
+  DICTATION_NOTICE_MS,
+  DICTATION_TERMINAL_GONE_NOTICE,
+  DICTATION_UNAVAILABLE_NOTICE,
+  dictationBarVisible,
+  dictationErrorNotice,
+  dictationPath,
+  dictationRefusalNotice,
+  dictationStreamPath,
   DELETING_NOTICE,
   DIRTY_MERGE_REASON,
   DOT_COUNT,
@@ -1240,4 +1254,62 @@ test("the report message is trimmed and hidden when empty", () => {
   assert.equal(updateMessage(updateReport()), null);
   assert.equal(updateMessage(updateReport({ message: "   " })), null);
   assert.equal(updateMessage(updateReport({ message: "  deployed abc  " })), "deployed abc");
+});
+
+// ---- the dictation terminal bar's copy, paths and rules ---------------------------------------
+
+test("the dictation bar's named words are exact and its notice duration is fixed", () => {
+  assert.equal(DICTATION_MIC_LABEL, "Hold to dictate");
+  assert.equal(DICTATION_NOTICE_MS, 6000);
+  assert.equal(
+    DICTATION_MIC_DENIED_NOTICE,
+    "microphone permission was denied, so dictation did not record",
+  );
+  assert.equal(
+    DICTATION_BUSY_NOTICE,
+    "another dictation is already recording on this machine",
+  );
+  assert.equal(DICTATION_EMPTY_NOTICE, "no speech was recognized, so nothing was inserted");
+  assert.equal(DICTATION_FAILED_NOTICE, "dictation failed, so nothing was inserted");
+  assert.equal(
+    DICTATION_UNAVAILABLE_NOTICE,
+    "dictation is unavailable right now, so nothing was inserted",
+  );
+  assert.equal(
+    DICTATION_MAX_NOTICE,
+    "dictation reached its maximum hold time, so recording stopped",
+  );
+  assert.equal(
+    DICTATION_TERMINAL_GONE_NOTICE,
+    "the terminal is no longer connected, so the dictated text was discarded",
+  );
+});
+
+test("the dictation bar is visible only while the terminal is live", () => {
+  for (const state of ["idle", "running"] as SessionState[]) {
+    assert.equal(dictationBarVisible(state), true, state);
+  }
+  for (const state of ["starting", "stopped", "error", "deleting"] as SessionState[]) {
+    assert.equal(dictationBarVisible(state), false, state);
+  }
+});
+
+test("the dictation paths are the API's two endpoints", () => {
+  assert.equal(dictationPath(), "/api/dictation");
+  assert.equal(dictationStreamPath(), "/api/dictation/stream");
+});
+
+test("dictation error tokens map unavailable specially and everything else to failure", () => {
+  assert.equal(dictationErrorNotice("unavailable"), DICTATION_UNAVAILABLE_NOTICE);
+  assert.equal(dictationErrorNotice("failed"), DICTATION_FAILED_NOTICE);
+  assert.equal(dictationErrorNotice("invalid_frame"), DICTATION_FAILED_NOTICE);
+  assert.equal(dictationErrorNotice("busy"), DICTATION_FAILED_NOTICE);
+  assert.equal(dictationErrorNotice("max_duration"), DICTATION_FAILED_NOTICE);
+  assert.equal(dictationErrorNotice("other"), DICTATION_FAILED_NOTICE);
+});
+
+test("a pre-open refusal is classified from the status read", () => {
+  assert.equal(dictationRefusalNotice(null), DICTATION_FAILED_NOTICE);
+  assert.equal(dictationRefusalNotice(true), DICTATION_BUSY_NOTICE);
+  assert.equal(dictationRefusalNotice(false), DICTATION_UNAVAILABLE_NOTICE);
 });

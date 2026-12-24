@@ -27,6 +27,8 @@ import {
   DELETE_LABEL,
   DELETE_TITLE,
   DELETED_NOTICE,
+  dictationBarVisible,
+  dictationPath,
   HOME_PATH,
   KEEP_LABEL,
   LIVE_STATES,
@@ -123,6 +125,10 @@ import {
 // untrusted.
 import { renderMarkdown } from "./markdown";
 import { findingCopyText, levelThreeHeadings } from "./retro";
+// The dictation protocol and its bar: the one bottom dock under a live terminal, whose final text is inserted through
+// the same terminal WebSocket as typed bytes.
+import { parseDictationStatus } from "./dictation";
+import { mountDictationBar } from "./dictation-bar";
 // The pane's emulator, and the app's only import of it: every other module knows one by its eight functions
 // (`terminal.ts`, ADR-0142).
 import { open as openPane, type Grid, type Pane } from "./terminal";
@@ -231,6 +237,8 @@ type Answer<T> =
 
 // The app shell's one node, and the only element every render starts from.
 const app = document.querySelector<HTMLElement>("#app");
+// Final dictated text reaches the terminal as the same bytes typing produces.
+const textEncoder = new TextEncoder();
 
 // The open stream per row, and every open stream: a row that leaves a live state lets go of its
 // own, and the window closing lets go of them all.
@@ -1872,10 +1880,11 @@ type KeptScreen = {
   grid: Grid | null;
 };
 
-// What a connection owes the emulator it draws through: the bytes an operator typed, and the pane's grid on the
-// session's terminal.
+// What a connection owes the emulator it draws through: the bytes an operator typed (or a final dictation inserts),
+// and the pane's grid on the session's terminal. `send` answers whether the socket took the bytes, which is what lets
+// a dictation final tell a gone terminal from a sent insertion.
 type Connection = {
-  send(bytes: Uint8Array): void;
+  send(bytes: Uint8Array): boolean;
   report(): void;
 };
 
@@ -2083,8 +2092,14 @@ function openTerminal(id: string, kept: KeptScreen, news: PaneNews): TerminalVie
   kept.connection = {
     send: (bytes) => {
       if (socket !== null && socket.readyState === WebSocket.OPEN) {
-        socket.send(bytes);
+        try {
+          socket.send(bytes);
+          return true;
+        } catch {
+          return false;
+        }
       }
+      return false;
     },
     report,
   };
@@ -2661,10 +2676,10 @@ async function postResume(id: string): Promise<ResumeAnswer> {
 // then patched by `session.status`, so a reconnect has nothing to reconcile.
 //
 // **What is here, and what is not.** The Changes sheet, the box (the sentence a state earns, and the terminal or its
-// record under it), and nothing under the pane — because nothing is drawn below the terminal (ADR-0149) and no facts
-// row is drawn above it (ADR-0150). There is no app bar either: the screen is the terminal and fills the page, and
-// the way back is a drag from the left edge (`swipe.ts`, ADR-0153). What is *not* here is a prompt box: typing
-// happens in the terminal (ADR-0147).
+// record under it), and the dictation dock under the pane — the deliberate bottom chrome that reverses ADR-0149's
+// empty bottom for dictation and no other helper button (no facts row is drawn above the pane either, ADR-0150).
+// There is no app bar either: the screen is the terminal and fills the page, and the way back is a drag from the left
+// edge (`swipe.ts`, ADR-0153). What is *not* here is a prompt box: typing happens in the terminal (ADR-0147).
 //
 // **Resume is here** (ADR-0145): a session with no terminal has a box whose sentence is the whole of what the screen
 // can say about it, and an operator reading "a resume provisions it again" should not have to go back to the list to
@@ -2741,6 +2756,26 @@ function sessionScreen(
   // Whether the address has moved on. A frame or a request's answer can land after it did, and neither may open a
   // terminal on a box the page has thrown away or ask a machine a second time about a screen nobody is looking at.
   let gone = false;
+
+  // Final dictation reaches the terminal through the same WebSocket bytes as typing, with no newline appended. The
+  // controller only calls this with a sanitized final, and only while the session is live; a missing connection or a
+  // closed socket answers false so the controller reports the terminal-gone notice.
+  function insertDictationText(text: string): boolean {
+    if (gone || !dictationBarVisible(shown.status)) {
+      return false;
+    }
+    const connection = kept?.connection;
+    return connection?.send(textEncoder.encode(text)) === true;
+  }
+
+  const dictation = mountDictationBar({
+    status: async () => {
+      const answer = await getJson<unknown>(dictationPath());
+      return answer.ok ? parseDictationStatus(answer.value) : null;
+    },
+    insert: insertDictationText,
+    onLayout: () => kept?.pane.fit(),
+  });
 
   // The box's screen, drawn or not. Two paths decide it — the rule's answer, and a handshake the machine refused
   // (`giveUpScreen`) — and the two writes it owns are the set that has to agree about whether there is a terminal here.
@@ -2820,6 +2855,8 @@ function sessionScreen(
       terminalNotice.hidden = true;
       terminalNotice.textContent = "";
     }
+    // The dictation bar exists only while a live terminal exists; each state paint tells it which side it is on.
+    dictation.setLive(drawing);
   }
 
   // Where a pane's sentences about the *connection* go: a close's reason, or the clear a socket's open makes.
@@ -3059,8 +3096,9 @@ function sessionScreen(
   section.id = "session";
   section.dataset.session = session.id;
   // The box, in the order a phone reads it, and the box is the column's flexible child. The pane's own notice is above
-  // the box and nothing is under it, so a session that has a terminal has nothing below the terminal (ADR-0149).
-  section.append(drain, changes.element, lost, terminalNotice, terminal);
+  // the box; the dictation dock is the one thing under the terminal, and it is absent while the session has no live
+  // terminal (the deliberate reversal of ADR-0149's empty bottom).
+  section.append(drain, changes.element, lost, terminalNotice, terminal, dictation.element);
   app.replaceChildren(section);
   // The gesture listens on the document, because the edge it starts at is the viewport's and this screen's box is a
   // centred column with the page's padding around it (ADR-0153). It answers the call that takes it back: a listener the
@@ -3095,6 +3133,7 @@ function sessionScreen(
     const settle = settleResume;
     settleResume = null;
     settle?.(null);
+    dictation.dispose();
     releaseScreen();
     backSwipe();
   };
