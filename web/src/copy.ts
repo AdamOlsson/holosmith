@@ -1146,3 +1146,51 @@ export function updateMessage(report: UpdateReport | null): string | null {
   const trimmed = report.message.trim();
   return trimmed === "" ? null : trimmed;
 }
+
+// ---- the dictation terminal bar -----------------------------------------------------------------
+//
+// The session screen's bottom dock: one microphone button and the live draft bubble above it. The sentences are here
+// for the same reason as every other screen's — `npm test` is the only gate that can read one — and the button has no
+// tooltip: disabled means off or down and says neither.
+
+export const DICTATION_MIC_LABEL = "Hold to dictate";
+export const DICTATION_NOTICE_MS = 6000;
+export const DICTATION_MIC_DENIED_NOTICE =
+  "microphone permission was denied, so dictation did not record";
+export const DICTATION_BUSY_NOTICE =
+  "another dictation is already recording on this machine";
+export const DICTATION_EMPTY_NOTICE =
+  "no speech was recognized, so nothing was inserted";
+export const DICTATION_FAILED_NOTICE = "dictation failed, so nothing was inserted";
+export const DICTATION_UNAVAILABLE_NOTICE =
+  "dictation is unavailable right now, so nothing was inserted";
+export const DICTATION_MAX_NOTICE =
+  "dictation reached its maximum hold time, so recording stopped";
+export const DICTATION_TERMINAL_GONE_NOTICE =
+  "the terminal is no longer connected, so the dictated text was discarded";
+
+/** The bar is drawn only while the session has a live terminal; `starting`, `stopped`, `error` and `deleting` hide it. */
+export function dictationBarVisible(state: SessionState): boolean {
+  return state === "idle" || state === "running";
+}
+
+export function dictationPath(): string {
+  return apiPath("dictation");
+}
+
+export function dictationStreamPath(): string {
+  return apiPath("dictation/stream");
+}
+
+/** The server's error-frame words mapped to the named notices; everything except unreachable is a failure. */
+export function dictationErrorNotice(error: string): string {
+  return error === "unavailable" ? DICTATION_UNAVAILABLE_NOTICE : DICTATION_FAILED_NOTICE;
+}
+
+/** A pre-upgrade refusal has no readable body in a browser, so the refreshed status read says which refusal it was. */
+export function dictationRefusalNotice(available: boolean | null): string {
+  if (available === null) {
+    return DICTATION_FAILED_NOTICE;
+  }
+  return available ? DICTATION_BUSY_NOTICE : DICTATION_UNAVAILABLE_NOTICE;
+}

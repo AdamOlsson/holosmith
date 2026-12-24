@@ -7,6 +7,12 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_DEPLOY_ROOT: &str = "/deploy";
 /// Where the broker mounts the updater's report, state and log.
 pub const DEFAULT_UPDATE_DIR: &str = "/var/lib/holosmith/data/update";
+/// The fixed deployment layout config the updater reads for `[dictation] gpu` and the broker mounts read-only.
+pub const DEFAULT_CONFIG: &str = "/var/lib/holosmith/config.toml";
+
+pub(crate) const COMPOSE_FILE: &str = "compose.yaml";
+pub(crate) const VULKAN_OVERLAY: &str = "compose.vulkan.yaml";
+pub(crate) const ROCM_OVERLAY: &str = "compose.rocm.yaml";
 
 pub(crate) const DEPLOYMENT_FILE: &str = "deployment.json";
 pub(crate) const REPORT_FILE: &str = "report.json";
@@ -86,6 +92,10 @@ mod tests {
     fn default_paths_and_file_names_are_fixed() {
         assert_eq!(DEFAULT_DEPLOY_ROOT, "/deploy");
         assert_eq!(DEFAULT_UPDATE_DIR, "/var/lib/holosmith/data/update");
+        assert_eq!(DEFAULT_CONFIG, "/var/lib/holosmith/config.toml");
+        assert_eq!(COMPOSE_FILE, "compose.yaml");
+        assert_eq!(VULKAN_OVERLAY, "compose.vulkan.yaml");
+        assert_eq!(ROCM_OVERLAY, "compose.rocm.yaml");
         let dir = Path::new("/var/lib/holosmith/data/update");
         assert_eq!(deployment_path(dir), dir.join("deployment.json"));
         assert_eq!(report_path(dir), dir.join("report.json"));

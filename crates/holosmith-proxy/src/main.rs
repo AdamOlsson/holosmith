@@ -1,4 +1,5 @@
-//! The proxy role's binary: run the egress, key, MCP, pinned-source or TLS proxy in the foreground.
+//! The proxy role's binary: run the egress, key, MCP, pinned-source or TLS proxy, or the local dictation
+//! service, in the foreground.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -59,6 +60,12 @@ enum Which {
     },
     /// The TLS proxy: HTTPS on the tailnet address, forwarding to the controller's loopback `control_listen`.
     Tls,
+    /// The dictation service: fixed HTTP status/inference on 8091 and its local whisper.cpp worker.
+    Dictation {
+        /// Address to listen on (the Compose service uses the fixed default 0.0.0.0:8091).
+        #[arg(long, value_name = "ADDR")]
+        listen: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -88,5 +95,9 @@ fn main() -> ExitCode {
             allow: allow_host,
         }),
         Which::Tls => commands::run_tls(commands::TlsArgs { config: cli.config }),
+        Which::Dictation { listen } => commands::run_dictation(commands::DictationArgs {
+            listen,
+            config: cli.config,
+        }),
     }
 }

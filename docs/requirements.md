@@ -3,12 +3,15 @@
 What a machine needs before it runs sessions, and what the Compose stack writes. Read this if you are preparing a
 machine, or wondering why one dependency is there. [Back to README](../README.md).
 
-Holosmith's host lifecycle is a Docker Compose deployment of `controller`, `broker`, the four session proxy services and
-`tls-proxy` under an operator-installed Sysbox runtime when a project requests it. There is no Holosmith systemd unit.
+Holosmith's host lifecycle is a Docker Compose deployment of `controller`, `broker`, the four session proxy services,
+`tls-proxy` and the fixed `dictation` service under an operator-installed Sysbox runtime when a project requests it.
+There is no Holosmith systemd unit.
 
 | Dependency | Why |
 | --- | --- |
-| Linux with Docker Engine and the Docker Compose plugin (`docker compose`) | every session is a container on its own `--internal` network, with four fixed session proxy Compose services beside it: `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` on the fixed `egress` network. The root `Dockerfile` builds the `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace` and `updater` service images; `controller` runs on the host network and binds `127.0.0.1:8080` (or `control_listen`) with no Docker socket, `broker` is the only service that holds `/var/run/docker.sock`, and the fixed **TLS proxy** (`tls-proxy`) serves HTTPS on the tailnet address when one exists |
+| Linux with Docker Engine and the Docker Compose plugin (`docker compose`) | every session is a container on its own `--internal` network, with four fixed session proxy Compose services beside it: `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` on the fixed `egress` network. The root `Dockerfile` has ten targets: the eight service images built by default (`controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`, `dictation`) and the AMD GPU overlay targets (`dictation-vulkan`, `dictation-rocm`). `controller` runs on the host network and binds `127.0.0.1:8080` (or `control_listen`) with no Docker socket, `broker` is the only service that holds `/var/run/docker.sock`, the fixed **TLS proxy** (`tls-proxy`) serves HTTPS on the tailnet address when one exists, and `dictation` publishes `127.0.0.1:8091` loopback-only on its own bridge network |
+| Whisper-compatible model file at `/var/lib/holosmith/data/dictation/model.bin`, optional | `[dictation] enabled = true` needs the operator-provided model (directory `0700`, file `0600`, owned by the data root owner); it is not distributed or downloaded by Holosmith or the service. With the default `enabled = false` the dictation service stays up unavailable and needs no model; `doctor --quick` reports a missing or unreadable model as `info` and `--full` as `fail` only when dictation is enabled |
+| AMD GPU with Vulkan or ROCm, optional | `dictation` runs CPU-only by default; `[dictation] gpu = "vulkan"` or `"rocm"` selects the tracked `compose.vulkan.yaml` or `compose.rocm.yaml` overlay, which builds the matching `dictation-vulkan`/`dictation-rocm` target (the ROCm target from the pinned ROCm base image in `compose.yaml`'s `x-build-args`, whose whisper.cpp build requires HIP >= 6.1), passes `/dev/dri` (and `/dev/kfd` for ROCm) and requires `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID`. NVIDIA is not supported and a requested GPU backend never falls back to CPU |
 | Sysbox CE installed by the operator (`sysbox-runc`, `sysbox-fs`, `sysbox-mgr`) and registered as Docker runtime `sysbox-runc` | sessions whose project requests `runtime = "sysbox"` run in Sysbox containers with an inner Docker daemon local to the container (no host socket or `ssh`); plain `runc` sessions run in ordinary containers. Holosmith never installs or escalates Sysbox, and `doctor --quick` reports a configured mapping that is missing or unavailable as information while `--full` reports it as a failure |
 | git 2.38 or newer | a session is a worktree plus an `agent/<id>` branch; merges use `git merge-tree --write-tree`. The `controller`, `cli` and `workspace` images carry git; a host checkout uses its own git for cloning and credentials |
 | a provider key | `opencode-go` (the default), `anthropic`, `openai` and nine more — a name it does not know is refused with the full list |
@@ -34,8 +37,9 @@ for tests and the full gate.
 
 ## The Compose stack
 
-The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whose targets are `controller`, `broker`,
-`proxy`, `tls`, `cli`, `workspace` and `updater`. Compose builds and starts the stack:
+The repository root carries `compose.yaml`, the tracked `compose.vulkan.yaml` and `compose.rocm.yaml` overlays, and the
+multi-stage `Dockerfile` whose targets are `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`,
+`dictation`, `dictation-vulkan` and `dictation-rocm`. Compose builds and starts the stack:
 
 - `controller` runs the control listener, state, HTTP API and embedded app. It mounts `/var/lib/holosmith`, the
   read-only config file and the host git credentials, has no Docker socket, and has a healthcheck that probes
@@ -62,6 +66,14 @@ The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whos
   `config.toml` read-only, drops all capabilities and adds none, enforces `no-new-privileges`, and has no healthcheck.
   It fails closed without the tailnet interface, an `https://` origin on a valid non-zero port, or a loopback
   fixed-port `control_listen`; an unprivileged port such as 8080 needs no capability (ADR-0213).
+- `dictation` is the fixed always-on dictation service (`holosmith-dictation:local`, built from the `dictation`
+  target) on its own `dictation` bridge network, publishing `127.0.0.1:8091:8091` loopback-only and never attached to
+  `egress` or a session network. It runs as `HOLOSMITH_UID:HOLOSMITH_GID`, drops all capabilities, enforces
+  `no-new-privileges`, is fixed at 2 CPUs with no memory cap, and mounts `config.toml` and
+  `/var/lib/holosmith/data/dictation` read-only with `create_host_path: false`. The GPU overlays switch its build
+  target and add the AMD devices and optional `.env` group ids. It has no healthcheck and relies on `restart:
+  unless-stopped`; `doctor` reports a missing/unreadable model (`info` under `--quick`, `fail` under `--full` when
+  enabled) and `--full` reports a config/overlay/backend mismatch through the controller's status.
 - `cli` is a profile-gated operator service: it mounts the full `/var/lib/holosmith`, config read-only, git
   credentials read-only and the Docker socket, and runs on the host network.
 - `workspace` is a profile-gated test/developer service from the same toolchain target, mounting the checkout at its
@@ -69,25 +81,33 @@ The repository root carries `compose.yaml` and the multi-stage `Dockerfile` whos
   and runs tests or the full gate without a host installation.
 - `updater` is a profile-gated service that exists to build the `holosmith-updater:local` image, not to start with the
   stack. The binary requires `--apply`; its image carries git, the Docker CLI, buildx and Compose. The broker runs it
-  ephemerally with `--rm`, network host, the host Docker socket, the deployment checkout read-only at `/deploy` and
-  `<data_root>/update` read-write for the report, state and log.
+  ephemerally with `--rm`, network host, the host Docker socket, the deployment checkout read-only at `/deploy`,
+  `<data_root>/update` read-write for the report, state and log, and `/var/lib/holosmith/config.toml` read-only. It
+  reads `[dictation] gpu` from that fixed config and adds `compose.vulkan.yaml` or `compose.rocm.yaml` to its
+  `docker compose up` calls (including rollback) when a GPU backend is configured; malformed or unknown values fail
+  closed before any Docker call.
 
-`.env` carries only the operator's numeric ids:
+`.env` carries the operator's numeric ids for every stack, plus two optional GPU-overlay group ids:
 
 ```bash
 cp .env.example .env
 # fill HOLOSMITH_UID=$(id -u) and HOLOSMITH_GID with the Docker socket's group id
-# (stat -c %g /var/run/docker.sock); broker, cli and workspace open the mounted socket as that user
+# (stat -c %g /var/run/docker.sock); broker, cli and workspace open the mounted socket as that user.
+# For compose.vulkan.yaml / compose.rocm.yaml also set HOLOSMITH_VIDEO_GID and HOLOSMITH_RENDER_GID
+# (the numeric groups of /dev/dri/card0 or /dev/kfd and /dev/dri/renderD128).
 ```
 
 The fixed layout is `/var/lib/holosmith`: `config.toml` (0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`), `data/` and
-`data/secrets/` (0700), `projects/`, update state under `data/update/`, and the TLS state under `data/tls/` (0700) with
+`data/secrets/` (0700), `data/dictation/` (0700, holding the operator-provided `model.bin` mode 0600 when dictation is
+enabled), `projects/`, update state under `data/update/`, and the TLS state under `data/tls/` (0700) with
 its exposed public **TLS root** `root.crt` symlink. Compose mounts the root at the same absolute path into `controller`,
 `broker`, `cli` and `tls-proxy` because the broker passes session paths to the host daemon; the four session proxies
-mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), and `workspace`
-mounts the checkout and the Docker socket. `config.toml`, `${HOME}/.gitconfig` and the secrets directory are bind
-mounts whose missing host path fails the mount (`create_host_path: false`). Create the directories and config file
-first, ensure `~/.gitconfig` exists, build the updater and CLI images, and store the provider key with
+mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), the `dictation` service mounts
+`config.toml` and `data/dictation` read-only, and `workspace` mounts the checkout and the Docker socket. `config.toml`,
+`${HOME}/.gitconfig`, the secrets directory and the dictation directory are bind mounts whose missing host path fails
+the mount (`create_host_path: false`); the dictation directory must exist even while dictation is disabled. Create the
+directories and config file first, ensure `~/.gitconfig` exists,
+build the updater and CLI images, and store the provider key with
 `docker compose --profile cli run --rm cli holosmith key set <provider>` before (or around) `docker compose up -d
 --build`.
 
@@ -112,8 +132,8 @@ The database is created from one embedded schema (`crates/holosmith-controller/s
 missing or empty database creates the schema and records the version in one transaction; a database recording any
 other version refuses before writes with the sentence naming the database path, the recorded version, the schema this
 build uses and the data directory to delete and recreate. Holosmith never automatically deletes mismatched data; the
-operator deletes and recreates `/var/lib/holosmith/data` explicitly and then recreates `data/secrets` and stores the
-keys again.
+operator deletes and recreates `/var/lib/holosmith/data` explicitly and then recreates `data/secrets` and
+`data/dictation` (both mode 0700), stores the keys again, and reinstalls the dictation model if dictation is enabled.
 
 ## The provider key
 
@@ -140,9 +160,10 @@ stored one and whether there is one at all.
 
 ## Building and testing
 
-The root `Dockerfile` builds the seven Compose service images (`controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`,
-`updater`) directly from the checkout with the pinned builder images and versions in `compose.yaml`'s `x-build-args`,
-the one tracked pin source; no host Rust or Node installation is needed for the stack. The images build the web app and the Rust workspace inside the build, label nothing for role
+The root `Dockerfile` builds the eight default Compose service images (`controller`, `broker`, `proxy`, `tls`, `cli`,
+`workspace`, `updater`, `dictation`) and the two GPU overlay targets (`dictation-vulkan`, `dictation-rocm`) directly from
+the checkout with the pinned builder images and versions in `compose.yaml`'s `x-build-args`, the one tracked pin source;
+no host Rust or Node installation is needed for the stack. The images build the web app and the Rust workspace inside the build, label nothing for role
 images, and do not call `scripts/build.sh`.
 
 Tests and the full gate run in the `workspace` service. As for every Compose service, `.env` must carry `HOLOSMITH_UID`

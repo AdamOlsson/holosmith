@@ -5051,8 +5051,8 @@ PY
 # rollback. It needs no Docker daemon: the only docker on PATH is the stand-in in the case's work dir.
 case_update() {
   local name=case_update root="$WORK/update-$$"
-  local updater="${artifact%/*}/holosmith-updater" bin markers home deploy update real_update real_root
-  local rc=0 master previous new missing deployment_before arm marker service
+  local updater="${artifact%/*}/holosmith-updater" bin markers home config deploy update real_update real_root
+  local rc=0 master previous new missing deployment_before arm marker service message
   local update_previous="" update_new=""
   if ! command -v git >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
     skip 'SKIP %s: no git/tar to build and extract a real archive\n' "$name"
@@ -5065,6 +5065,8 @@ case_update() {
   bin="$root/bin"
   markers="$root/markers"
   home="$root/home"
+  config="$root/config.toml"
+  printf '[dictation]\ngpu = "off"\n' >"$config" || fail "$name/config" "could not write the fixture config"
 
   cat >"$bin/docker" <<'SHIM'
 #!/bin/sh
@@ -5094,7 +5096,14 @@ pwd_env="$(tr '\000' '\n' < "/proc/$$/environ" | sed -n 's/^PWD=//p')"
   printf '\n'
 } >> "$dir/captures.log"
 if [ "$1" = "compose" ]; then
-  case "$2" in
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -f) shift 2 ;;
+      *) break ;;
+    esac
+  done
+  case "$1" in
     --profile)
       if [ -f "$dir/fail_updater_build" ]; then
         echo "updater image build failed" >&2
@@ -5206,7 +5215,7 @@ SHIM
   invoke_updater() {
     local deploy_dir="$1" status=0
     env PATH="$bin:$PATH" FAKE_DOCKER_DIR="$markers" HOME="$home" PWD="$deploy_dir" \
-      "$updater" --apply --deploy-root "$deploy_dir" --update-dir "$update" \
+      "$updater" --apply --deploy-root "$deploy_dir" --update-dir "$update" --config "$config" \
       >"$root/run.out" 2>"$root/run.err" || status=$?
     return "$status"
   }
@@ -5884,6 +5893,59 @@ SHIM
   expect_no_docker_calls "$name/malformed/docker"
   expect_no_scratch "$name/malformed/scratch"
 
+  # 13. A configured AMD GPU overlay adds both -f files to compose up only, never to the updater build, logs or inspect.
+  for backend in vulkan rocm; do
+    reset_fake
+    use_update "overlay-$backend"
+    reset_update
+    deploy="$root/overlay-$backend-repo"
+    make_master_repo "$deploy" "new-marker"
+    master="$(update_git "$deploy" rev-parse HEAD)" || fail "$name/git" "could not read master's commit"
+    printf '[dictation]\ngpu = "%s"\n' "$backend" >"$config"
+    rc=0
+    invoke_updater "$deploy" || rc=$?
+    check "$name/overlay/$backend/exit" 0 "$rc"
+    check "$name/overlay/$backend/status" succeeded "$(report_string status)"
+    check "$name/overlay/$backend/calls" 6 "$(call_count)"
+    expect_call 1 '[compose][--profile][updater][build][updater]' "$name/overlay/$backend/calls/1"
+    expect_call 3 "[compose][-f][compose.yaml][-f][compose.$backend.yaml][up][-d][--build][--wait][--wait-timeout][120]" "$name/overlay/$backend/calls/3"
+    expect_call 5 '[inspect][--format][{{.State.Health.Status}}][controller]' "$name/overlay/$backend/calls/5"
+    expect_call 6 '[inspect][--format][{{.State.Health.Status}}][broker]' "$name/overlay/$backend/calls/6"
+    if grep -qF '[compose][--profile][updater][build][updater][-f]' "$markers/calls.log"; then
+      fail "$name/overlay/$backend/build" "the overlay reached the updater image build: $(cat "$markers/calls.log")"
+    fi
+    assertions=$((assertions + 1))
+    expect_no_scratch "$name/overlay/$backend/scratch"
+  done
+  printf '[dictation]\ngpu = "off"\n' >"$config"
+
+  # 14. A malformed or unknown gpu value fails closed before any docker call and keeps deployment state.
+  reset_fake
+  use_update bad-config
+  reset_update
+  deploy="$root/bad-config-repo"
+  make_two_commit_repo "$deploy"
+  previous="$update_previous"
+  new="$update_new"
+  write_deployment "$previous"
+  deployment_before="$(file_digest "$update/deployment.json")"
+  printf '[dictation]\ngpu = "cuda"\n' >"$config"
+  rc=0
+  invoke_updater "$deploy" || rc=$?
+  check "$name/bad-config/exit" 1 "$rc"
+  check "$name/bad-config/status" failed "$(report_string status)"
+  check "$name/bad-config/commit" "$new" "$(report_string commit)"
+  check "$name/bad-config/previous" "\"$previous\"" "$(report_value previous_commit)"
+  message="$(report_string message)"
+  case "$message" in
+    *"$config"*dictation*gpu*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/bad-config/message" "the failure does not name the config and gpu: $message" ;;
+  esac
+  check "$name/bad-config/deployment" "$deployment_before" "$(file_digest "$update/deployment.json")"
+  expect_no_docker_calls "$name/bad-config/docker"
+  expect_no_scratch "$name/bad-config/scratch"
+  printf '[dictation]\ngpu = "off"\n' >"$config"
+
   rm -rf "$root"
 }
 
@@ -5897,7 +5959,8 @@ case_compose_stack() {
   local name=case_compose_stack root="$repo_root/target/verify-compose-$$"
   local version tag pin node_major port compose_project label status out project_ip mounts bhealth health
   local tls_log tls_deadline tls_mounts
-  local controller_name broker_name egress_name key_name mcp_name pinned_name tls_name
+  local controller_name broker_name egress_name key_name mcp_name pinned_name tls_name dictation_name
+  local dictation_port dictation_network
   local fixed_in_use=0 hs_before hs_after egress_before egress_after
   local -a proxy_names=()
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
@@ -5918,9 +5981,10 @@ case_compose_stack() {
   label="$(gate_run_label)"
   [ -n "$label" ] || label="verify-run-$$"
   compose_root="$root"
-  mkdir -p "$root/lib/data/secrets" "$root/lib/projects" \
+  mkdir -p "$root/lib/data/secrets" "$root/lib/data/dictation" "$root/lib/projects" \
     "$root/home/.ssh" "$root/home/.config/git" \
     "$root/deployment/.git" || fail "$name/mkdir" "could not create $root"
+  chmod 0700 "$root/lib/data/dictation" || fail "$name/mkdir" "could not set the dictation model directory mode"
   printf 'name: holosmith-gate-deployment\n' >"$root/deployment/compose.yaml"
   version="$("$artifact" version 2>/dev/null | sed -n 's/^version //p')"
   tag="$("$artifact" version 2>/dev/null | sed -n 's/^git_tag //p')"
@@ -5932,6 +5996,7 @@ case_compose_stack() {
     '' | *[!0-9]*) fail "$name/version" "compose.yaml's HOLOSMITH_NODE_IMAGE names no node major: $node_major" ;;
   esac
   port="$(free_port)" || fail "$name/port" "could not ask the kernel for a port"
+  dictation_port="$(free_port)" || fail "$name/dictation/port" "could not ask the kernel for a dictation port"
   printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\nmin_free_gb = 1\nmachine_name = "gate"\n' \
     "$owner" "$port" >"$root/lib/config.toml"
   chmod 0644 "$root/lib/config.toml"
@@ -5940,7 +6005,7 @@ case_compose_stack() {
   printf '[user]\n\tname = verify\n\temail = %s\n' "$owner" >"$root/home/.gitconfig"
   chmod 0644 "$root/home/.gitconfig"
 
-  for n in controller broker egress-proxy key-proxy mcp-proxy pinned-proxy tls-proxy cli workspace; do
+  for n in controller broker egress-proxy key-proxy mcp-proxy pinned-proxy tls-proxy cli workspace dictation; do
     if docker container inspect "$n" >/dev/null 2>&1; then fixed_in_use=1; fi
   done
   if [ "$fixed_in_use" -eq 1 ]; then
@@ -5951,6 +6016,7 @@ case_compose_stack() {
     mcp_name="${compose_project}-mcp-proxy"
     pinned_name="${compose_project}-pinned-proxy"
     tls_name="${compose_project}-tls-proxy"
+    dictation_name="${compose_project}-dictation"
   else
     controller_name=controller
     broker_name=broker
@@ -5959,6 +6025,7 @@ case_compose_stack() {
     mcp_name=mcp-proxy
     pinned_name=pinned-proxy
     tls_name=tls-proxy
+    dictation_name=dictation
   fi
   proxy_names=("$egress_name" "$key_name" "$mcp_name" "$pinned_name")
 
@@ -6121,6 +6188,24 @@ EOF
         source: /var/run/docker.sock
         target: /var/run/docker.sock
 EOF
+    service_head dictation
+    cat <<EOF
+    ports: !override
+      - "127.0.0.1:$dictation_port:8091"
+    volumes: !override
+      - type: bind
+        source: $root/lib/config.toml
+        target: /var/lib/holosmith/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: $root/lib/data/dictation
+        target: /var/lib/holosmith/data/dictation
+        read_only: true
+        bind:
+          create_host_path: false
+EOF
   } >"$override"
 
   compose_run() {
@@ -6135,12 +6220,35 @@ EOF
   check "$name/config/exit" 0 "$status"
   [ "$status" -eq 0 ] || fail "$name/config" "docker compose config refused the isolated stack: $(tail -10 "$root/config.log")"
 
+  # The base stack carries no GPU devices or group additions; each overlay requires both optional group ids.
+  compose_run config >"$root/config.rendered.yaml" 2>"$root/config.rendered.err" ||
+    fail "$name/config/render" "docker compose config failed: $(cat "$root/config.rendered.err")"
+  if grep -qE '/dev/(dri|kfd)|HOLOSMITH_VIDEO_GID|HOLOSMITH_RENDER_GID' "$root/config.rendered.yaml"; then
+    fail "$name/config/gpu" "the base stack carries GPU devices or group ids: $(cat "$root/config.rendered.yaml")"
+  fi
+  assertions=$((assertions + 1))
+  for overlay in compose.vulkan.yaml compose.rocm.yaml; do
+    status=0
+    HOLOSMITH_UID="$(id -u)" HOLOSMITH_GID="$(id -g)" HOLOSMITH_VIDEO_GID=44 HOLOSMITH_RENDER_GID=109 \
+      HOME="$root/home" PWD="$repo_root" \
+      docker compose -p "$compose_project" -f "$repo_root/compose.yaml" -f "$repo_root/$overlay" \
+      config --quiet >"$root/overlay-$overlay.log" 2>&1 || status=$?
+    check "$name/overlay/$overlay/config" 0 "$status"
+    [ "$status" -eq 0 ] || fail "$name/overlay/$overlay/config" "$overlay refused valid GIDs: $(cat "$root/overlay-$overlay.log")"
+    status=0
+    HOLOSMITH_VIDEO_GID= HOLOSMITH_RENDER_GID= HOLOSMITH_UID="$(id -u)" HOLOSMITH_GID="$(id -g)" \
+      HOME="$root/home" PWD="$repo_root" \
+      docker compose -p "$compose_project" -f "$repo_root/compose.yaml" -f "$repo_root/$overlay" \
+      config --quiet >"$root/overlay-$overlay-nogid.log" 2>&1 || status=$?
+    check "$name/overlay/$overlay/requires-gids" 1 "$status"
+  done
+
   status=0
   run_build "$name" "$root/build.log" compose_run --profile cli --profile workspace --profile updater \
-    build controller broker egress-proxy cli workspace updater tls-proxy || status=$?
+    build controller broker egress-proxy cli workspace updater tls-proxy dictation || status=$?
   check "$name/build/exit" 0 "$status"
   [ "$status" -eq 0 ] || fail "$name/build" "docker compose build failed: $(tail -20 "$root/build.log")"
-  for image in holosmith-controller:local holosmith-broker:local holosmith-proxy:local holosmith:local holosmith-workspace:local holosmith-updater:local holosmith-tls:local; do
+  for image in holosmith-controller:local holosmith-broker:local holosmith-proxy:local holosmith:local holosmith-workspace:local holosmith-updater:local holosmith-tls:local holosmith-dictation:local; do
     docker image inspect "$image" >/dev/null 2>&1 ||
       fail "$name/build/image" "docker compose build left no $image"
     assertions=$((assertions + 1))
@@ -6195,6 +6303,14 @@ EOF
     ' >"$root/tls-smoke.log" 2>&1 || status=$?
   check "$name/tls/image/smoke" 0 "$status"
   [ "$status" -eq 0 ] || fail "$name/tls/image/smoke" "tls image smoke failed: $(tail -20 "$root/tls-smoke.log")"
+
+  status=0
+  docker run --rm --network none --label "org.holosmith.gate.run=$label" \
+    --user "$(id -u):$(id -g)" --entrypoint /bin/sh holosmith-dictation:local -c \
+    'command -v holosmith-proxy >/dev/null && test -x /usr/local/bin/holosmith-dictation-worker' \
+    >"$root/dictation-smoke.log" 2>&1 || status=$?
+  check "$name/dictation/image/smoke" 0 "$status"
+  [ "$status" -eq 0 ] || fail "$name/dictation/image/smoke" "dictation image smoke failed: $(tail -20 "$root/dictation-smoke.log")"
 
   status=0
   compose_run --profile workspace run --rm --no-deps -e HOME=/tmp workspace -c \
@@ -6305,6 +6421,40 @@ PY
         ;;
     esac
   done
+  # The fixed dictation service: running on its own bridge network, loopback-only port, hardened, 2 CPUs,
+  # strict read-only config and model-directory mounts, and no healthcheck or GPU devices in the CPU stack.
+  [ "$(docker inspect --format '{{.State.Running}}' "$dictation_name" 2>/dev/null | tr -d '\r')" = true ] ||
+    fail "$name/dictation/run" "$dictation_name is not running"
+  assertions=$((assertions + 1))
+  check "$name/dictation/restart" unless-stopped "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$dictation_name")"
+  check "$name/dictation/capdrop" '["ALL"]' "$(docker inspect --format '{{json .HostConfig.CapDrop}}' "$dictation_name" | tr -d '\r')"
+  docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$dictation_name" | grep -q 'no-new-privileges' ||
+    fail "$name/dictation/security" "$dictation_name has no no-new-privileges"
+  assertions=$((assertions + 1))
+  check "$name/dictation/healthcheck" none "$(docker inspect --format '{{if .Config.Healthcheck}}set{{else}}none{{end}}' "$dictation_name")"
+  check "$name/dictation/user" "$(id -u):$(id -g)" "$(docker inspect --format '{{.Config.User}}' "$dictation_name")"
+  check "$name/dictation/cpus" 2000000000 "$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$dictation_name" | tr -d '\r')"
+  check "$name/dictation/devices" null "$(docker inspect --format '{{json .HostConfig.Devices}}' "$dictation_name" | tr -d '\r')"
+  check "$name/dictation/groupadd" null "$(docker inspect --format '{{json .HostConfig.GroupAdd}}' "$dictation_name" | tr -d '\r')"
+  out="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "8091/tcp") 0).HostIp}} {{(index (index .NetworkSettings.Ports "8091/tcp") 0).HostPort}}' "$dictation_name" 2>/dev/null | tr -d '\r')"
+  check "$name/dictation/port" "127.0.0.1 $dictation_port" "$out"
+  mounts="$(docker inspect --format '{{json .Mounts}}' "$dictation_name")"
+  case "$mounts" in
+    *docker.sock* | *secrets*) fail "$name/dictation/mount/forbidden" "$dictation_name mounts a socket or secrets: $mounts" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
+  out="$(docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}}:{{.RW}} {{end}}' "$dictation_name" 2>/dev/null || true)"
+  case "$out" in
+    *"$root/lib/config.toml->/var/lib/holosmith/config.toml:false"*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/dictation/mount/config" "$dictation_name config mount is not strict read-only: $out" ;;
+  esac
+  case "$out" in
+    *"$root/lib/data/dictation->/var/lib/holosmith/data/dictation:false"*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/dictation/mount/model" "$dictation_name model directory mount is not strict read-only: $out" ;;
+  esac
+  docker network inspect "${compose_project}_dictation" --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null | grep -q "$dictation_name" ||
+    fail "$name/dictation/network" "$dictation_name is not on ${compose_project}_dictation"
+  assertions=$((assertions + 1))
   check "$name/egress/internal" false "$(docker network inspect "${compose_project}-egress" --format '{{.Internal}}' 2>/dev/null | tr -d '\r')"
   # The TLS proxy: exists under its fixed or prefixed name, host network, unprivileged uid/gid with all capabilities
   # dropped and none added, no healthcheck, scratch root rw and strict config bind, no Docker socket, and not
@@ -6343,6 +6493,10 @@ PY
     *"$tls_name"*) fail "$name/tls/egress" "$tls_name is on ${compose_project}-egress: $endpoints" ;;
     *) assertions=$((assertions + 1)) ;;
   esac
+  case "$endpoints" in
+    *"$dictation_name"*) fail "$name/dictation/egress" "$dictation_name is on ${compose_project}-egress: $endpoints" ;;
+    *) assertions=$((assertions + 1)) ;;
+  esac
   hs_after="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep '^hs_' | sort || true)"
   check "$name/host/hs_untouched" "$hs_before" "$hs_after"
   egress_after="$(docker network inspect egress --format '{{.Id}} {{.Internal}} {{range .Containers}}{{.Name}},{{end}}' 2>/dev/null || true)"
@@ -6366,7 +6520,12 @@ PY
 )"
   check "$name/egress/refusal" "HTTP/1.1 403 Forbidden" "$out"
 
+  dictation_network="${compose_project}_dictation"
   compose_down
+  if docker network inspect "$dictation_network" >/dev/null 2>&1; then
+    fail "$name/dictation/network/removed" "compose down left $dictation_network behind"
+  fi
+  assertions=$((assertions + 1))
   rm -rf "$root"
   compose_root=""
   start_controller
@@ -11457,7 +11616,7 @@ case_docker_preflight() {
 case_doctor_quick() {
   local name=case_doctor_quick root="$repo_root/target/verify-doctor-$$"
   local sock="$WORK/docker-doctor-quick.sock" bin="$root/bin"
-  local status line
+  local status line dictation_port closed_port
   if ! command -v python3 >/dev/null 2>&1; then
     skip 'SKIP %s: no python3 to answer `_ping` (tests/doctor.rs covers every check)\n' "$name"
     return 0
@@ -11503,6 +11662,10 @@ SHIM
     fi
     assertions=$((assertions + 1))
   done
+  if grep -q '^dictation: ' "$WORK/$name.out"; then
+    fail "$name/dictation/disabled" "disabled dictation printed a line: $(cat "$WORK/$name.out")"
+  fi
+  assertions=$((assertions + 1))
 
   # A daemon that cannot answer: one failure whose sentence names the fix, and the rest still printed.
   printf 'owner = "%s"\nbackend = "docker"\ndocker_host = "unix://%s/absent.sock"\ndata_root = "%s"\nprojects_root = "%s"\nmin_free_gb = 1\n' \
@@ -11522,6 +11685,88 @@ SHIM
       fail "$name/absent/$word" "one failure hid the $word line: $(cat "$WORK/$name.absent.out")"
     assertions=$((assertions + 1))
   done
+
+  # Enabled dictation: a missing model is info in quick, a present 0600 model is a pass, and --full reports a
+  # backend mismatch and an unreachable route without needing a real daemon.
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:0"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s"\nmin_free_gb = 1\n\n[dictation]\nenabled = true\n' \
+    "$owner" "$root/data" "$root/projects" "$sock" >"$WORK/config-doctor-dictation.toml"
+  status=0
+  PATH="$bin:$PATH" "$artifact" doctor --quick --config "$WORK/config-doctor-dictation.toml" \
+    >"$WORK/$name.dictation.missing.out" 2>&1 || status=$?
+  check "$name/dictation/missing/exit" 0 "$status"
+  line="$(grep '^dictation: info: ' "$WORK/$name.dictation.missing.out" || true)"
+  [ -n "$line" ] || fail "$name/dictation/missing" "a missing model is not info in quick: $(cat "$WORK/$name.dictation.missing.out")"
+  case "$line" in
+    *"$root/data/dictation/model.bin"*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/dictation/missing/path" "the missing-model line does not name the model path: $line" ;;
+  esac
+  case "$line" in
+    *'enabled = false'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/dictation/missing/fix" "the missing-model line names no off switch: $line" ;;
+  esac
+
+  install -d -m 0700 "$root/data/dictation" || fail "$name/dictation/dir" "could not create the dictation model directory"
+  printf 'x' >"$root/data/dictation/model.bin" || fail "$name/dictation/model" "could not write the model fixture"
+  chmod 0600 "$root/data/dictation/model.bin"
+  status=0
+  PATH="$bin:$PATH" "$artifact" doctor --quick --config "$WORK/config-doctor-dictation.toml" \
+    >"$WORK/$name.dictation.present.out" 2>&1 || status=$?
+  check "$name/dictation/present/exit" 0 "$status"
+  grep -q '^dictation: pass: .*model.bin.*1 bytes' "$WORK/$name.dictation.present.out" ||
+    fail "$name/dictation/present" "a present model is not a pass: $(cat "$WORK/$name.dictation.present.out")"
+  assertions=$((assertions + 1))
+
+  dictation_port="$(free_port)" || fail "$name/dictation/port" "could not ask the kernel for a dictation status port"
+  python3 - "$dictation_port" >"$root/dictation-status.log" 2>&1 <<'PY' &
+import http.server, json, sys
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api/dictation":
+            body = json.dumps({"available": True, "backend": "cpu"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
+  extra_pid=$!
+  for _ in $(seq 1 100); do
+    python3 -c 'import socket,sys; s=socket.create_connection(("127.0.0.1",int(sys.argv[1])),timeout=0.2); s.close()' "$dictation_port" >/dev/null 2>&1 && break
+    sleep 0.05
+  done
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/absent.sock"\nmin_free_gb = 1\n\n[dictation]\nenabled = true\ngpu = "vulkan"\n' \
+    "$owner" "$dictation_port" "$root/data" "$root/projects" "$root" >"$WORK/config-doctor-dictation-full.toml"
+  PATH="$bin:$PATH" "$artifact" doctor --full --config "$WORK/config-doctor-dictation-full.toml" \
+    >"$WORK/$name.dictation.full.out" 2>&1 || true
+  line="$(grep '^dictation: fail: ' "$WORK/$name.dictation.full.out" || true)"
+  [ -n "$line" ] || fail "$name/dictation/full/mismatch" "a backend mismatch is not a fail line: $(cat "$WORK/$name.dictation.full.out")"
+  case "$line" in
+    *'[dictation] gpu = "vulkan"'*compose.vulkan.yaml*dictation-vulkan*cpu*)
+      assertions=$((assertions + 1))
+      ;;
+    *) fail "$name/dictation/full/sentence" "the mismatch does not name the config, overlay, target and backend: $line" ;;
+  esac
+  kill "$extra_pid" 2>/dev/null || true
+  wait "$extra_pid" 2>/dev/null || true
+  extra_pid=""
+  closed_port="$(free_port)" || fail "$name/dictation/closed-port" "could not ask the kernel for a closed port"
+  printf 'owner = "%s"\nbackend = "stub"\ncontrol_listen = "127.0.0.1:%s"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/absent.sock"\nmin_free_gb = 1\n\n[dictation]\nenabled = true\ngpu = "off"\n' \
+    "$owner" "$closed_port" "$root/data" "$root/projects" "$root" >"$WORK/config-doctor-dictation-unknown.toml"
+  PATH="$bin:$PATH" "$artifact" doctor --full --config "$WORK/config-doctor-dictation-unknown.toml" \
+    >"$WORK/$name.dictation.unknown.out" 2>&1 || true
+  line="$(grep '^dictation: unknown: ' "$WORK/$name.dictation.unknown.out" || true)"
+  [ -n "$line" ] || fail "$name/dictation/full/unknown" "an unreachable status route is not unknown: $(cat "$WORK/$name.dictation.unknown.out")"
+  case "$line" in
+    *'[dictation] gpu = "off"'*'not a verdict'*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/dictation/full/unknown/sentence" "the unknown line does not name the gpu and verdict: $line" ;;
+  esac
+
   kill "$socket_pid" 2>/dev/null || true
   wait "$socket_pid" 2>/dev/null || true
   socket_pid=""

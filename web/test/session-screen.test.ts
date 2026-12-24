@@ -73,3 +73,62 @@ test("the session screen resets the UI typography for the Box, Changes and notic
   assert.equal(declaration(screen, "font-family"), "var(--ui)");
   assert.equal(declaration(screen, "font-size"), "16px");
 });
+
+// The dictation terminal bar's layout: a non-overlay dock at the bottom of the visible page, above the safe area or
+// keyboard, with the microphone rightmost and a non-interactive draft bubble above it. The browser-only keyboard and
+// pointer behaviour is not measured here; these are the sheet rules the layout rests on.
+test("the dictation dock is a flex column at the bottom, clear of the safe area", () => {
+  const dock = block(SHEET, ".terminal-dock");
+  assert.equal(declaration(dock, "flex"), "none");
+  assert.equal(declaration(dock, "display"), "flex");
+  assert.equal(declaration(dock, "flex-direction"), "column");
+  assert.equal(declaration(dock, "padding-bottom"), "max(8px, env(safe-area-inset-bottom))");
+});
+
+test("the session screen gives its bottom padding to a visible dock and keeps it otherwise", () => {
+  const screen = block(SHEET, ".session-screen");
+  assert.match(screen, /padding:\s*0 16px max\(8px, env\(safe-area-inset-bottom\)\);/);
+  const withDock = block(SHEET, ".session-screen:has(> .terminal-dock:not([hidden]))");
+  assert.equal(declaration(withDock, "padding-bottom"), "0");
+});
+
+test("the terminal bar keeps the microphone rightmost and the bar is not an overlay", () => {
+  const bar = block(SHEET, ".terminal-bar");
+  assert.equal(declaration(bar, "display"), "flex");
+  assert.equal(declaration(bar, "justify-content"), "flex-end");
+  assert.equal(declaration(bar, "align-items"), "center");
+  assert.equal(declaration(bar, "position"), null);
+  const dock = block(SHEET, ".terminal-dock");
+  assert.equal(declaration(dock, "position"), null);
+  const pane = block(SHEET, ".session-screen > .terminal-pane");
+  assert.equal(declaration(pane, "flex"), "1");
+});
+
+test("the microphone is a 48 px touch target with no touch delay and a plain disabled state", () => {
+  const mic = block(SHEET, ".dictation-mic");
+  assert.equal(declaration(mic, "width"), "48px");
+  assert.equal(declaration(mic, "height"), "48px");
+  assert.equal(declaration(mic, "touch-action"), "none");
+  assert.equal(declaration(mic, "user-select"), "none");
+  const disabled = block(SHEET, ".dictation-mic:disabled");
+  assert.equal(declaration(disabled, "opacity"), "0.45");
+  const holding = block(SHEET, ".dictation-mic.holding");
+  assert.match(holding, /var\(--action\)/);
+});
+
+test("the draft bubble is non-interactive and bounded, and the notice is above it", () => {
+  const draft = block(SHEET, ".dictation-draft");
+  assert.equal(declaration(draft, "pointer-events"), "none");
+  assert.equal(declaration(draft, "user-select"), "none");
+  assert.equal(declaration(draft, "max-height"), "5.5rem");
+  assert.equal(declaration(draft, "overflow"), "hidden");
+  assert.equal(declaration(draft, "overflow-wrap"), "anywhere");
+  const notice = block(SHEET, ".dictation-notice");
+  assert.equal(declaration(notice, "margin"), "0");
+  assert.ok(
+    SHEET.lastIndexOf("[hidden] {") > SHEET.lastIndexOf(".dictation-draft {"),
+    "[hidden] is not last",
+  );
+  assert.equal(SHEET.slice(SHEET.lastIndexOf("[hidden] {")).match(/\}/g)?.length, 1);
+  assert.ok(SHEET.trimEnd().endsWith("[hidden] {\n  display: none;\n}"));
+});

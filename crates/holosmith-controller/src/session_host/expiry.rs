@@ -295,6 +295,7 @@ mod tests {
                 recording,
                 streams: StreamRegistry::default(),
                 panes: StreamRegistry::default(),
+                dictation: crate::dictation::Dictation::from_config(&Config::default()),
                 backend: Backends::Stub(stub.clone()),
                 drain: crate::drain::Control::new(),
                 merges: Merges::new(),

@@ -7,7 +7,7 @@ A single-operator system that runs coding agents in containers on machines you o
 ### Compose deployment
 
 **Compose service**:
-One top-level entry in the repository's `compose.yaml`: the unit Compose builds and starts. The stack has controller, broker, four session proxy services and `tls-proxy`, plus the profile-gated cli, workspace and updater services.
+One top-level entry in the repository's `compose.yaml`: the unit Compose builds and starts. The stack has controller, broker, four session proxy services, `tls-proxy` and `dictation`, plus the profile-gated cli, workspace and updater services.
 _Avoid_: Role image, container group
 
 **Image target**:
@@ -15,7 +15,7 @@ A named final stage of the repository Dockerfile that produces one service image
 _Avoid_: Role recipe, build job
 
 **Proxy service**:
-One of the four long-lived session proxy Compose services on the `egress` network (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) shared by all sessions. The broker attaches each existing proxy service to a session's private network; it does not start proxies. `tls-proxy` is the separate **TLS proxy** and is not a proxy service.
+One of the four long-lived session proxy Compose services on the `egress` network (`egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`) shared by all sessions. The broker attaches each existing proxy service to a session's private network; it does not start proxies. `tls-proxy` is the separate **TLS proxy** and is not a proxy service. The **dictation service** is neither a proxy service nor the **TLS proxy**; it is a fixed stack service on its own bridge network.
 _Avoid_: Sidecar, per-session proxy
 
 **TLS proxy**:
@@ -49,7 +49,7 @@ _Avoid_: Release state, backup
 ### Machines and roles
 
 **Machine**:
-One computer running the single-machine Holosmith Compose stack: controller, broker, four session proxy services and `tls-proxy`.
+One computer running the single-machine Holosmith Compose stack: controller, broker, four session proxy services, `tls-proxy` and `dictation`.
 _Avoid_: Node, box (not for a machine: the rectangle on a session's screen is the **Box**), instance
 
 **Machine name**:
@@ -91,7 +91,7 @@ no `useradd`, no `chown` and no `sudo -u`. A sentence that needs one is describi
 _Avoid_: Service account, holosmith user, deploy user, run-as user
 
 **Root**:
-The fixed directory `/var/lib/holosmith` where the machine's state lives, owned by the operator's account: it holds `config.toml`, `data/` and `projects/`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the host Docker daemon and `tls-proxy` writes `<data_root>/tls`; the four session proxies mount only the read-only `config.toml` (plus `data/secrets` for `key-proxy` and `mcp-proxy`), `tls-proxy` also mounts the root read-write (and `config.toml` read-only), and `workspace` mounts the checkout and the Docker socket.
+The fixed directory `/var/lib/holosmith` where the machine's state lives, owned by the operator's account: it holds `config.toml`, `data/` (including the operator-provided dictation model directory) and `projects/`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the host Docker daemon and `tls-proxy` writes `<data_root>/tls`; the four session proxies mount only the read-only `config.toml` (plus `data/secrets` for `key-proxy` and `mcp-proxy`), `tls-proxy` also mounts the root read-write (and `config.toml` read-only), the fixed **dictation service** mounts `config.toml` and its model directory read-only, and `workspace` mounts the checkout and the Docker socket.
 _Avoid_: Install dir, home dir, prefix, release tree
 
 **Hub**:
@@ -189,11 +189,11 @@ and `POST /api/projects` into a repository it makes. It is **not** the **Config*
 _Avoid_: Project config, repo config, per-project settings, machine config (that one is `Config`)
 
 **Data root**:
-`/var/lib/holosmith/data` in the fixed deployment layout: the database, session directories, `secrets/` and the **machine build cache**. Compose mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker` and `cli` only.
+`/var/lib/holosmith/data` in the fixed deployment layout: the database, session directories, `secrets/`, the operator-provided dictation model directory (`dictation/`) and the **machine build cache**. Compose mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker`, `cli` and `tls-proxy`; the fixed **dictation service** mounts only `config.toml` and the model directory read-only.
 _Avoid_: State dir, data directory
 
 **Projects root**:
-`/var/lib/holosmith/projects` in the fixed deployment layout: each project is a repository directly inside it and session worktrees live under `.worktrees/`. Compose mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker` and `cli` only.
+`/var/lib/holosmith/projects` in the fixed deployment layout: each project is a repository directly inside it and session worktrees live under `.worktrees/`. Compose mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker`, `cli` and `tls-proxy`.
 _Avoid_: Repo dir, workspace root
 
 **Secrets file**:
@@ -254,7 +254,9 @@ _Avoid_: Drawer, project dialog, create-project form
 **Session screen**:
 The page for one session: the session's **terminal** in a **pane** this machine owns, and the chrome the terminal does
 not draw — the **Changes sheet** and the **Box** that says why when there is no terminal behind it (ADR-0145,
-ADR-0152). It draws **no header**: not the machine's name and its facts, not the links to the other screens, and not a
+ADR-0152). While a live terminal is drawn the screen carries the **terminal bar** with the **live draft** above it
+(ADR-0214, amending ADR-0152's empty-chrome rule); where there is no live terminal the bar is absent and the **Box**
+says why. It draws **no header**: not the machine's name and its facts, not the links to the other screens, and not a
 back link — the screen is the terminal and fills the page, and the way back to the **sessions screen** is a drag from
 the left edge of the screen (`web/src/swipe.ts`, ADR-0153). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
 **Box** says why in a sentence and offers the **resume** where the table has one, and the recorded screen the route
@@ -291,8 +293,9 @@ _Avoid_: Deploy report, promotion report
 **Terminal keys** (retired):
 The row of keys that used to sit under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that
 asked the pane for the on-screen keyboard again, drawn only for a session this machine owns because a key wrote into
-the pane and a peer's session had none here. The row is gone (ADR-0152): the screen draws nothing under the terminal,
-and typing is the phone's or the machine's own keyboard. The rules it held — what one key sent, and **sticky Ctrl** —
+the pane and a peer's session had none here. The row is gone (ADR-0152): the screen draws no key row under the terminal,
+and typing is the phone's or the machine's own keyboard; the later **terminal bar** (ADR-0214) is a dictation control,
+not this row. The rules it held — what one key sent, and **sticky Ctrl** —
 lived in `web/src/keys.ts`, which went with it.
 _Avoid_: Keyboard toolbar, key bar, shortcut bar, soft keyboard
 
@@ -561,7 +564,8 @@ the create and rolls the partial resources back, and stop/delete/resume carry th
 a natural agent exit (the companions stop). Its image is `hs-<project>-<name>:<digest>` built under the same
 machine/per-image locks and `<data>/images` log as a project image; the digest is the SHA-256 of the length-prefixed
 repository name (`hs-<project>-<name>`), the length-prefixed recipe bytes and the base image's tag. There are no
-free-form Docker arguments; the broker validates and composes every flag from the shared catalogs.
+free-form Docker arguments; the broker validates and composes every flag from the shared catalogs. The fixed
+**dictation service** is not a companion: it belongs to the machine and runs once, not per session or per project.
 _Avoid_: Sidecar (alone — say **Companion**), service, plugin
 
 **Step**:
@@ -651,8 +655,8 @@ its action are drawn in (`.box-head`), and the screen the emulator draws in (`.b
 with no screen is the height of what it says, which is how `starting`, `deleting` and a session this machine has no pane
 for are drawn. It is not the glossary's **Pane**, which is one browser's connection to a session's terminal: the box is
 the rectangle on the screen that shows what that connection draws, or says why there is none. Its browser names are
-`main.ts`'s `drawBox`, which fills it from the state's rule, and `showScreen`, which is its one writer for whether it has
-a screen and whether the **terminal keys** are under it.
+`main.ts`'s `drawBox`, which fills it from the state's rule and tells the **terminal bar** whether a live terminal is
+drawn (`dictation.setLive`), and `showScreen`, which is its one writer for whether it has a screen.
 _Avoid_: Panel, frame, viewport
 
 **Pane**:
@@ -755,6 +759,33 @@ not news: nothing is recorded, because a newer container has replaced the one th
 _Avoid_: Incarnation, attempt, epoch, version
 
 **Launch line**:
+
+### Dictation
+
+**Dictation**:
+Hold-to-talk speech input for one session's terminal: while the microphone button in the **terminal bar** is held, the
+browser records speech, and releasing inserts the sanitized transcript once as typed bytes. A second hold on the same
+machine is refused while one is open.
+_Avoid_: Voice input, speech mode, prompt, transcription, voice command
+
+**Dictation service**:
+The fixed, machine-wide Compose service that holds the operator-provided speech model and turns recorded speech into
+text for the controller. It is not a session proxy, not a **Companion**, and no session container or session network
+can reach it; its model is a file under the data root, not a config key or part of an image.
+_Avoid_: Speech proxy, transcription server, speech-to-text sidecar, companion, Whisper service
+
+**Terminal bar**:
+The persistent strip at the bottom of a **session screen**'s visible area that holds the **dictation** microphone
+button; it is the one control under the terminal and sits above the on-screen keyboard or safe area (ADR-0214, amending
+ADR-0152 without restoring the retired key row). It is shown only while a live terminal exists.
+_Avoid_: Key row, keyboard toolbar, shortcut bar, command bar, bottom menu
+
+**Live draft**:
+The non-interactive bubble immediately above the **terminal bar** that shows the latest lines of the current
+**dictation**'s accumulated partial text while the microphone is held. It never enters the terminal, is discarded on
+release or cancellation, and is not history or a transcript.
+_Avoid_: Preview, caption, transcript, ghost text, suggestion
+
 ### Events and history
 
 **Event**:
@@ -1346,8 +1377,8 @@ tree needs is a project's recipe and not a product image (ADR-0126): the project
 lazily by the container step of the first session that needs it and by `holosmith image build`, under a per-image lock
 and the machine's, with its whole log at `<data>/images/<repository>.log` (ADR-0124). Either shape has the internet and
 the session it produces does not. The Compose stack's service images — `holosmith-controller:local`,
-`holosmith-broker:local`, `holosmith-proxy:local`, `holosmith-tls:local`, `holosmith:local`, `holosmith-workspace:local` and
-`holosmith-updater:local` — are not these: `docker compose up -d --build` builds them from the root `Dockerfile`
+`holosmith-broker:local`, `holosmith-proxy:local`, `holosmith-tls:local`, `holosmith:local`, `holosmith-workspace:local`,
+`holosmith-updater:local` and `holosmith-dictation:local` — are not these: `docker compose up -d --build` builds them from the root `Dockerfile`
 targets and `compose.yaml`'s `x-build-args`.
 There is no product proxy image and no product build verb.
 Its machine names are `images::Kind`, `images::ensure`, `images::Input`, `images::base_image`,
@@ -1406,9 +1437,11 @@ _Avoid_: tag, label, session id
 
 **Doctor**:
 The deployed-stack check command: `doctor --quick` reports the composed environment's checks — `compose`, `docker`,
-`git`, `merge`, `disk`, `database`, one `project` line per project, `runtime`, `device` and `archive` — and
-`doctor --full` adds `openssl`, the network self-test, the four fixed session proxy services, the configured image's pi
-version and labels, the controller's `/api/health`, one `tool-key` line per tool and one `linear` line. Its exit code
+`git`, `merge`, `disk`, `database`, one `project` line per project, `runtime`, `device`, `archive` and, only when
+dictation is enabled, the `dictation` model finding — and `doctor --full` adds `openssl`, the network self-test, the
+four fixed session proxy services, the configured image's pi version and labels, the controller's `/api/health`, one
+`tool-key` line per tool, one `linear` line and, when dictation is enabled, the `dictation` backend/overlay
+comparison. Disabled dictation prints no `dictation` line at either depth. Its exit code
 is non-zero iff a **finding** failed. Its machine names are `doctor::run`, `Depth`, `Tools`, `Machine` and `Report`;
 the network self-test keeps its own `selftest::Outcome`, which is the report's entry for that check and not a second
 vocabulary.

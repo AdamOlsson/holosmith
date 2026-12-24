@@ -134,6 +134,12 @@ pub const NO_TERMINAL: &str = "no_terminal";
 /// refuses to have.
 pub const BAD_HANDSHAKE: &str = "bad_handshake";
 
+/// Dictation is not available on this machine.
+pub const DICTATION_UNAVAILABLE: &str = "dictation_unavailable";
+
+/// A dictation hold is already active machine-wide.
+pub const DICTATION_BUSY: &str = "dictation_busy";
+
 /// The machine is draining for a restart, so it starts no new session and no new turn (, spec item 10
 /// step 3).
 ///
@@ -359,6 +365,33 @@ impl ApiError {
             StatusCode::FORBIDDEN,
             BAD_ORIGIN,
             "a terminal's pane must come from the control origin, and a WebSocket is not protected by CORS",
+        )
+    }
+
+    /// The same code and status as [`Self::bad_origin`], with the sentence a dictation stream's handshake deserves.
+    pub fn bad_origin_dictation() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            BAD_ORIGIN,
+            "a dictation stream must come from the control origin, and a WebSocket is not protected by CORS",
+        )
+    }
+
+    /// What a dictation stream handshake is refused with when dictation is unavailable.
+    pub fn dictation_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            DICTATION_UNAVAILABLE,
+            "dictation is not available on this machine",
+        )
+    }
+
+    /// What a dictation stream handshake is refused with when a hold is already active.
+    pub fn dictation_busy() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            DICTATION_BUSY,
+            "a dictation hold is already active on this machine; finish it before starting another",
         )
     }
 

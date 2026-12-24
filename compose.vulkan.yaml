@@ -1,0 +1,9 @@
+services:
+  dictation:
+    build:
+      target: dictation-vulkan
+    devices:
+      - "/dev/dri:/dev/dri"
+    group_add:
+      - "${HOLOSMITH_VIDEO_GID:?set HOLOSMITH_VIDEO_GID in .env}"
+      - "${HOLOSMITH_RENDER_GID:?set HOLOSMITH_RENDER_GID in .env}"

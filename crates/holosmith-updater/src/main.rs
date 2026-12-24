@@ -13,13 +13,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let settings = match Settings::from_process(options.deploy_root, options.update_dir) {
-        Ok(settings) => settings,
-        Err(reason) => {
-            eprintln!("holosmith-updater: {reason}");
-            return ExitCode::from(1);
-        }
-    };
+    let settings =
+        match Settings::from_process(options.deploy_root, options.update_dir, options.config) {
+            Ok(settings) => settings,
+            Err(reason) => {
+                eprintln!("holosmith-updater: {reason}");
+                return ExitCode::from(1);
+            }
+        };
     match apply(&settings) {
         Ok(Status::Succeeded) => ExitCode::SUCCESS,
         Ok(Status::Running | Status::Failed | Status::RolledBack) => ExitCode::from(1),

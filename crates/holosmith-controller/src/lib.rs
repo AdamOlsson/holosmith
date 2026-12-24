@@ -17,6 +17,7 @@ pub mod busy;
 pub mod clock;
 pub mod commands;
 pub mod container;
+pub mod dictation;
 pub mod disk;
 pub mod drain;
 pub mod exit;

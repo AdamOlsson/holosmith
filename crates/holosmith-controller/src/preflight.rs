@@ -111,6 +111,9 @@ pub enum Check {
     Runtime,
     /// A project's logical device request against the machine's `[devices]` catalogue and the device filesystem.
     Device,
+    /// Whether the operator-provided dictation model is readable, and whether the service's backend matches
+    /// `[dictation] gpu`.
+    Dictation,
 }
 
 impl Check {
@@ -134,6 +137,7 @@ impl Check {
             Self::Archive => "archive",
             Self::Runtime => "runtime",
             Self::Device => "device",
+            Self::Dictation => "dictation",
         }
     }
 }
@@ -523,6 +527,7 @@ mod tests {
         assert_eq!(passed.to_string(), "docker: pass: the daemon answers");
         assert_eq!(Check::Docker.as_str(), "docker");
         assert_eq!(Check::Disk.to_string(), "disk");
+        assert_eq!(Check::Dictation.as_str(), "dictation");
     }
 
     #[test]

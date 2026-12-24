@@ -239,6 +239,7 @@ mod tests {
         Settings::new(
             root.to_path_buf(),
             root.join("update"),
+            root.join("config.toml"),
             OsString::from("/sentinel/home"),
             OsString::from("/sentinel/pwd"),
         )

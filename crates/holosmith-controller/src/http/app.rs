@@ -27,6 +27,7 @@ use crate::drain::{Control, Drain};
 use crate::git::deleter::Deleter;
 use crate::git::merge::Merges;
 use crate::http::changes;
+use crate::http::dictation;
 use crate::http::error::ApiError;
 use crate::http::guard::{self, Guards};
 use crate::http::health::{self, Health};
@@ -85,6 +86,8 @@ pub struct AppState {
     /// back, and the session is untouched.
     pub panes: StreamRegistry,
     pub backend: Backends,
+    /// Dictation's process-wide state: config projection, the service client, timeouts and the one hold per process.
+    pub dictation: crate::dictation::Dictation,
     /// Whether this process is draining for a restart. Not the database's: the state is the
     /// process's, and a row would outlive the restart the drain exists to precede and lie about it. Every
     /// clone of this state carries the same bit, which is what lets a handler read it on the request path
@@ -508,6 +511,8 @@ pub fn router(state: AppState) -> Routes {
     let projects_list_state = Arc::clone(&state);
     let project_create_state = Arc::clone(&state);
     let terminal_state = Arc::clone(&state);
+    let dictation_status_state = Arc::clone(&state);
+    let dictation_stream_state = Arc::clone(&state);
     let retrospect_status_state = Arc::clone(&state);
     let retrospect_trigger_state = Arc::clone(&state);
     let retrospect_report_state = Arc::clone(&state);
@@ -738,7 +743,27 @@ pub fn router(state: AppState) -> Routes {
         .get("/api/update/log", move || {
             let state = Arc::clone(&update_log_state);
             async move { update::log_route(&state) }
-        });
+        })
+        // Dictation's status probe and stream handshake: both are `GET`, so the manifest records `ReadOnly`,
+        // the edge layer checks Host and owner, and the handshake checks Origin itself as the terminal pane does.
+        .get("/api/dictation", move || {
+            let state = Arc::clone(&dictation_status_state);
+            async move { dictation::status_route(&state).await }
+        })
+        .get(
+            "/api/dictation/stream",
+            move |headers: HeaderMap,
+                  guards: Option<Extension<Arc<Guards>>>,
+                  upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>| {
+                let state = Arc::clone(&dictation_stream_state);
+                async move {
+                    let Some(Extension(guards)) = guards else {
+                        return ApiError::internal().into_response();
+                    };
+                    dictation::stream_route(&state, &guards, &headers, upgrade).await
+                }
+            },
+        );
 
     routes.fallback(fallback)
 }

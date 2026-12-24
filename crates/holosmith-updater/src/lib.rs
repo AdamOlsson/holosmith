@@ -8,6 +8,7 @@
 
 pub mod cli;
 mod command;
+mod config;
 mod docker;
 mod git;
 mod log;
@@ -16,6 +17,6 @@ pub mod report;
 pub mod run;
 
 pub use cli::{Options, parse_args};
-pub use paths::{DEFAULT_DEPLOY_ROOT, DEFAULT_UPDATE_DIR};
+pub use paths::{DEFAULT_CONFIG, DEFAULT_DEPLOY_ROOT, DEFAULT_UPDATE_DIR};
 pub use report::{Deployment, Report, Status};
 pub use run::{Settings, apply};

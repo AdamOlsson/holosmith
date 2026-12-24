@@ -13,6 +13,7 @@ use toml_edit::{Document, Item, Key, Value};
 use super::problem::{Position, Problem};
 use super::{Config, LinearMcp, Origin};
 use crate::device::{DeviceBinding, DeviceName};
+use crate::dictation::{DictationGpu, language_problem};
 use crate::runtime::{Backend, RuntimeName, host_runtime_problem};
 
 /// How a key's value is written in TOML.
@@ -223,6 +224,24 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         section: Some("linear"),
         kind: Kind::String,
         set: set_linear_mcp,
+    },
+    KeySpec {
+        path: "dictation.enabled",
+        section: Some("dictation"),
+        kind: Kind::Boolean,
+        set: set_dictation_enabled,
+    },
+    KeySpec {
+        path: "dictation.language",
+        section: Some("dictation"),
+        kind: Kind::String,
+        set: set_dictation_language,
+    },
+    KeySpec {
+        path: "dictation.gpu",
+        section: Some("dictation"),
+        kind: Kind::String,
+        set: set_dictation_gpu,
     },
 ];
 
@@ -1116,6 +1135,32 @@ fn set_linear_mcp(config: &mut Config, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn set_dictation_enabled(config: &mut Config, value: &Value) -> Result<(), String> {
+    config.dictation.enabled = value
+        .as_bool()
+        .ok_or_else(|| "expected a boolean".to_string())?;
+    Ok(())
+}
+
+fn set_dictation_language(config: &mut Config, value: &Value) -> Result<(), String> {
+    let language = string(value)?;
+    if let Some(problem) = language_problem(language) {
+        return Err(problem);
+    }
+    config.dictation.language = language.to_string();
+    Ok(())
+}
+
+fn set_dictation_gpu(config: &mut Config, value: &Value) -> Result<(), String> {
+    let text = string(value)?;
+    let Some(gpu) = DictationGpu::parse(text) else {
+        let words: Vec<&str> = DictationGpu::WORDS.iter().map(|(_, word)| *word).collect();
+        return Err(format!("must be one of {}, not {text:?}", words.join(", ")));
+    };
+    config.dictation.gpu = gpu;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1257,7 +1302,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 27);
+        assert_eq!(KNOWN_KEYS.len(), 30);
     }
 
     #[test]
@@ -1280,6 +1325,18 @@ mod tests {
         assert_eq!(
             set_network_default(&mut config, &string),
             Err("expected a boolean".to_string())
+        );
+        assert_eq!(
+            set_dictation_enabled(&mut config, &string),
+            Err("expected a boolean".to_string())
+        );
+        assert_eq!(
+            set_dictation_language(&mut config, &integer),
+            Err("expected a string".to_string())
+        );
+        assert_eq!(
+            set_dictation_gpu(&mut config, &integer),
+            Err("expected a string".to_string())
         );
         assert_eq!(config, Config::default(), "a refused value changes nothing");
     }

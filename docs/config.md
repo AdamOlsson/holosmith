@@ -1,11 +1,15 @@
 # Configuring Holosmith
 
-One TOML file per machine, `/var/lib/holosmith/config.toml`, read by the controller, broker, proxies and the cli
-Compose service. The fixed layout is `/var/lib/holosmith`, with `data/` and `projects/` beneath it; Compose mounts it at
-the same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the
-host Docker daemon and `tls-proxy` writes its state under the configurable `data_root`. The four session proxies
-(`key-proxy` and `mcp-proxy` also `data/secrets`) and `tls-proxy` mount `config.toml` read-only, and `tls-proxy` mounts
-the root read-write; `workspace` mounts the checkout and the Docker socket. A missing file at the default path means the built-in defaults
+One TOML file per machine, `/var/lib/holosmith/config.toml`, read by the controller, broker, proxies, the fixed
+`dictation` service and the cli Compose service. The fixed layout is `/var/lib/holosmith`, with `data/` and `projects/`
+beneath it; Compose mounts it at the same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the
+broker passes session paths to the host Docker daemon and `tls-proxy` writes its state under the configurable
+`data_root`. The four session proxies (`key-proxy` and `mcp-proxy` also `data/secrets`) and `tls-proxy` mount
+`config.toml` read-only, `tls-proxy` mounts the root read-write, the fixed `dictation` service mounts `config.toml` and
+`/var/lib/holosmith/data/dictation` read-only with `create_host_path: false`, and `workspace` mounts the checkout and
+the Docker socket. `.env` carries the required `HOLOSMITH_UID`/`HOLOSMITH_GID` for every stack and the optional
+`HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` read only by the GPU overlays (`compose.vulkan.yaml`/`compose.rocm.yaml`).
+A missing file at the default path means the built-in defaults
 for a local run; the Compose stack binds the file read-only with `create_host_path: false`, so the operator creates it
 before `docker compose up -d --build`.
 
@@ -25,6 +29,9 @@ carries no editor). A command after a config edit needs the service that read th
 `docker compose restart controller` for listener, backend or `[linear] mcp` settings, and
 `docker compose restart egress-proxy` (and the other proxies) when their relevant sections changed. A
 `control_origin`, `control_listen` or `data_root` edit that the TLS proxy reads also needs `docker compose restart tls-proxy`.
+An `enabled` or `gpu` edit under `[dictation]` needs `docker compose restart controller dictation` — the controller
+snapshots `enabled` and `gpu` at startup and the service reads its config once — while a `language`-only edit needs
+only `docker compose restart dictation`.
 
 Overrides are `--config PATH` for every command, `--port` and `--data-dir` for the controller, and `--admin-dir` for
 the drain socket directory. The built-in defaults, the file, and then the override apply in that order; `--port` moves
@@ -65,7 +72,7 @@ applied to every route but the health probe.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the update report/state/log under `update/`, the broker's staged session helper at `bin/holosmith`, the host-owned machine build cache under `cache/buildkit`, and the **TLS proxy**'s Caddy state under `tls/` (internal CA, certificates and private keys, 0700 directories and 0600 files) with the exposed **TLS root** `tls/root.crt` symlink. Absolute, and must not be equal to or inside `projects_root`. |
+| `data_root` | path | `"/var/lib/holosmith/data"` | The data root: `app.db` and its WAL, session directories, `secrets/`, image build logs, archives, the update report/state/log under `update/`, the operator-provided dictation model under `dictation/model.bin`, the broker's staged session helper at `bin/holosmith`, the host-owned machine build cache under `cache/buildkit`, and the **TLS proxy**'s Caddy state under `tls/` (internal CA, certificates and private keys, 0700 directories and 0600 files) with the exposed **TLS root** `tls/root.crt` symlink. Absolute, and must not be equal to or inside `projects_root`. The Compose `dictation` service mounts the fixed layout `/var/lib/holosmith/data/dictation` read-only; a relocated `data_root` needs a matching Compose mount edit. |
 | `projects_root` | path | `"/var/lib/holosmith/projects"` | The projects root. Each project is a **repository directory directly inside it** (`<projects_root>/<project>` with a `.git` directory), and session worktrees are made under `<projects_root>/.worktrees/<id>`. Absolute, and must not be equal to, inside, or a parent of `data_root` — deleting data must never touch a repository. |
 | `docker_host` | string | unset | The daemon `docker -H` talks to: `unix://…`, `tcp://…` or `ssh://…`. Read by the broker and the cli service; the controller reaches the daemon only through the broker socket at `<data_root>/run/broker.sock`. Unset means the client's own default (`DOCKER_HOST`, else `unix:///var/run/docker.sock`). |
 
@@ -86,8 +93,10 @@ rename and a file mount would pin the old inode (ADR-0050).
 | `container_memory_mb` | integer | `4096` | MiB of memory per session container. At least 1. |
 | `container_pids` | integer | `512` | Process count per session container. At least 1. |
 
-The root `Dockerfile` builds the seven Compose service images (`controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`,
-`updater`) directly; the base and project images remain lazily built by the broker, not Compose services. `holosmith image build
+The root `Dockerfile` builds ten targets — eight service images built by default (`controller`, `broker`, `proxy`, `tls`,
+`cli`, `workspace`, `updater`, `dictation`) and the two GPU overlay targets (`dictation-vulkan`, `dictation-rocm`, the
+ROCm target from the pinned ROCm base image in `compose.yaml`'s `x-build-args`; whisper.cpp requires HIP >= 6.1) — directly;
+the base and project images remain lazily built by the broker, not Compose services. `holosmith image build
 --base` and `holosmith image build <project>` are the lazy build verbs; there is no separate product build verb.
 
 ### Host runtimes and devices
@@ -278,6 +287,29 @@ policy: where a session's work *may* be landed.
 All git work happens on the host: a session gets a worktree and an `agent/<id>` branch, and the controller merges,
 diffs, snapshots and publishes. No container owns the repository.
 
+## Dictation
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `dictation.enabled` | boolean | `false` | Whether the session screen offers dictation at all. When `true`, the fixed `dictation` service needs the operator-provided model at `<data_root>/dictation/model.bin` (directory `0700`, file `0600`, owned by the machine's data root owner); a missing or unreadable model is reported `info` by `doctor --quick` and `fail` by `doctor --full`. Disabled reports nothing about the model. |
+| `dictation.language` | string | `"en"` | `"auto"` or a lowercase two-letter Whisper language code. Anything else is refused at the key: the worker fails closed on a code it does not know, so this is a spelling rule rather than a second language table. |
+| `dictation.gpu` | string | `"off"` | `off` runs the CPU worker; `vulkan` or `rocm` requests the matching AMD-only GPU overlay (`compose.vulkan.yaml` or `compose.rocm.yaml`) and backend. There is no NVIDIA backend and no CPU fallback: a requested GPU backend that cannot start or load the model fails closed, and `doctor` and the stream status report a config/overlay/backend mismatch. |
+
+The service reads its config at startup and the controller snapshots `enabled` and `gpu` at startup, so an `enabled`
+or `gpu` change takes effect with `docker compose restart controller dictation`, while a `language`-only change needs
+only `docker compose restart dictation`. The GPU choices are AMD-only overlays and there is no CPU fallback for a
+requested GPU backend that cannot start or load the model. `doctor --quick` reports a missing or unreadable model as
+`info` and `--full` as `fail`, and `--full` compares the controller's `GET /api/dictation` backend with `gpu` to report
+a config/overlay/backend mismatch. The updater reads the same key and adds the matching overlay to `docker compose up`.
+No other `[dictation]` keys exist. The model is an operator-provided file and is never baked into an image or
+downloaded by the service; the optional `.env` `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` are read only by the GPU
+overlays (`/dev/dri` and `/dev/kfd` groups), while the base stack needs only `HOLOSMITH_UID`/`HOLOSMITH_GID`.
+The Compose `dictation` service binds the fixed layout path `/var/lib/holosmith/data/dictation` read-only with
+`create_host_path: false`, matching the machine's other fixed-layout mounts. `doctor` checks the configured path
+`config.dictation_model_path()` (`<data_root>/dictation/model.bin`) on the host, and the service resolves that same
+configured path inside its container; a relocated `data_root` therefore requires a matching Compose mount edit so the
+model is visible inside the container.
+
 ## Rules that span two keys
 
 Each is reported at the key that broke it, and each mentions when the other value is a built-in default rather than
@@ -363,14 +395,22 @@ sysbox = "sysbox-runc"
 The stack mounts `/var/lib/holosmith` at the same absolute path into `controller`, `broker`, `cli` and `tls-proxy`, and
 mounts `config.toml` read-only inside it with `create_host_path: false`. The four session proxies mount only
 `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` also mounts the root
-read-write for its `<data_root>/tls` state, and `workspace` mounts the checkout and the Docker socket.
-Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
+read-write for its `<data_root>/tls` state, the fixed `dictation` service mounts `config.toml` and
+`/var/lib/holosmith/data/dictation` read-only with `create_host_path: false`, and `workspace` mounts the checkout and
+the Docker socket. Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
 `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the broker, and mounts the deployment checkout read-only at `/deployment`
-for validation. `.env` carries only `HOLOSMITH_UID` and `HOLOSMITH_GID`.
+for validation. `.env` carries `HOLOSMITH_UID` and `HOLOSMITH_GID` for every stack, plus the optional
+`HOLOSMITH_VIDEO_GID` and `HOLOSMITH_RENDER_GID` used only by the GPU overlays (`compose.vulkan.yaml` and
+`compose.rocm.yaml`).
 
 The operator creates the fixed layout before `docker compose up -d --build`, owned by `HOLOSMITH_UID:HOLOSMITH_GID`:
-`/var/lib/holosmith`, `/var/lib/holosmith/projects`, `/var/lib/holosmith/data` and
-`/var/lib/holosmith/data/secrets` (0700), and `/var/lib/holosmith/config.toml` (0644). The operator ensures
+`/var/lib/holosmith`, `/var/lib/holosmith/projects`, `/var/lib/holosmith/data`,
+`/var/lib/holosmith/data/secrets` (0700), `/var/lib/holosmith/data/dictation` (0700), and
+`/var/lib/holosmith/config.toml` (0644). The operator installs the Whisper model as
+`/var/lib/holosmith/data/dictation/model.bin` (0600) when dictation is enabled; the directory must exist before the
+stack starts even when dictation is disabled, because the mount refuses a missing host path. A relocated `data_root`
+requires editing the `dictation` service's Compose mount to bind `<data_root>/dictation` at the same in-container path
+the service reads, or the service and `doctor` will look at different paths. The operator ensures
 `~/.gitconfig` exists too: Compose mounts `${HOME}/.gitconfig`, `${HOME}/.ssh` and `${HOME}/.config/git` read-only
 with `create_host_path: false` for the file. `keys.toml` (0600) is created by `holosmith key set` through the cli
 service; the key and MCP proxies mount `/var/lib/holosmith/data/secrets` read-only as that owner, so the directory
@@ -379,10 +419,12 @@ must exist before the stack starts and must never be a missing file mount.
 There is no deploy script, release tree or install mode, and no Holosmith systemd unit. Updating is replacing the
 stack from the deployment checkout's local `master`: `docker compose up -d --build` rebuilds the service images and
 starts them, or the app's **Update** sheet asks the broker to launch the ephemeral `holosmith-updater` container,
-which archives local `master` (ignoring uncommitted changes), builds the updater image then the stack, waits for
-healthy controller and broker, records the deployed commit under `data/update/deployment.json`, and rebuilds the
-recorded previous commit on failure. Running sessions are dropped, and no drain is performed. No `[update]` config key
-is read. Data persists under `/var/lib/holosmith` until the operator deletes it. The
+which archives local `master` (ignoring uncommitted changes), reads `[dictation] gpu` from the fixed
+`/var/lib/holosmith/config.toml` (mounted read-only into the ephemeral container) to add `compose.vulkan.yaml` or
+`compose.rocm.yaml` when needed, builds the updater image then the stack, waits for healthy controller and broker,
+records the deployed commit under `data/update/deployment.json`, and rebuilds the recorded previous commit on failure
+with the same overlay. Running sessions are dropped, and no drain is performed. No `[update]` config key is read. Data
+persists under `/var/lib/holosmith` until the operator deletes it. The
 database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`): a
 missing or empty database creates the schema and records the version; a database recording another version refuses
 with:
@@ -392,7 +434,8 @@ the database at <database path> records schema <recorded>, and this build uses s
 ```
 
 Holosmith never automatically deletes a mismatched database; the operator deletes and recreates the data directory
-explicitly (which also removes `data/secrets`, so recreate `secrets` and run `key set` again).
+explicitly (which also removes `data/secrets` and the dictation model under `data/dictation`, so recreate
+`secrets` and `dictation` (mode 0700), install the model again, and run `key set` again).
 
 ## Keys that are gone
 
@@ -428,4 +471,6 @@ The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed confi
 base image and the two `[agent]` deadlines it reads), ADR-0157 (`[linear] mcp` as the MCP proxy's attach rule, and the
 `linear` finding that says when a configured machine has no key to spend), ADR-0193 (`[runtimes]`/`[devices]`
 catalogues and the broker's logical capability resolution), ADR-0201 (the single-machine Compose stack and its fixed
-layout) and ADR-0202 (the single embedded schema and mismatch refusal).
+layout), ADR-0202 (the single embedded schema and mismatch refusal), ADR-0213 (the TLS proxy as the one external
+listener) and ADR-0214 (dictation as a fixed local service with a terminal bar, AMD-only GPU overlays, server-side
+sanitization and no transcript persistence).

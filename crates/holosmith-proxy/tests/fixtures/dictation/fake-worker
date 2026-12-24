@@ -1,0 +1,147 @@
+#!/bin/sh
+# Stand-in for holosmith-dictation-worker used by tests/dictation_service.rs.
+# It implements the same argv, environment validation, line-JSON + raw-PCM protocol, and records only metadata
+# and received PCM under the model's directory so the test can assert the supervisor's side of the contract.
+
+PATH=/usr/local/bin:/usr/bin:/bin
+set -u
+
+original_args="$*"
+model=""
+language=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --model)
+      if [ "$#" -lt 2 ] || [ -n "$model" ]; then
+        printf '{"ok":false,"backend":"cpu","error":"invalid-config"}\n'
+        exit 1
+      fi
+      model="$2"
+      shift 2
+      ;;
+    --language)
+      if [ "$#" -lt 2 ] || [ -n "$language" ]; then
+        printf '{"ok":false,"backend":"cpu","error":"invalid-config"}\n'
+        exit 1
+      fi
+      language="$2"
+      shift 2
+      ;;
+    *)
+      printf '{"ok":false,"backend":"cpu","error":"invalid-config"}\n'
+      exit 1
+      ;;
+  esac
+done
+
+if [ -n "$model" ]; then
+  model_dir="$(dirname "$model")"
+else
+  model_dir="."
+fi
+if [ ! -d "$model_dir" ]; then
+  mkdir -p "$model_dir" 2>/dev/null || true
+fi
+
+log_event() {
+  if [ -d "$model_dir" ]; then
+    printf '%s\n' "$1" >> "$model_dir/fake-worker.log"
+  fi
+}
+
+compiled=cpu
+if [ -f "$model_dir/fake-backend" ]; then
+  compiled="$(cat "$model_dir/fake-backend")"
+fi
+case "$compiled" in
+  cpu | vulkan | rocm) ;;
+  *) compiled=cpu ;;
+esac
+
+if [ -d "$model_dir" ]; then
+  printf 'args=%s\n' "$original_args" > "$model_dir/fake-worker.args"
+  {
+    printf 'threads=%s\n' "${HOLOSMITH_DICTATION_THREADS-<unset>}"
+    printf 'backend=%s\n' "${HOLOSMITH_DICTATION_BACKEND-<unset>}"
+    printf 'inherited=%s\n' "${HOLOSMITH_TEST_INHERITED-<unset>}"
+    printf 'home=%s\n' "${HOME-<unset>}"
+  } > "$model_dir/fake-worker.env"
+fi
+
+emit_init_error() {
+  log_event "init-error=$1"
+  printf '{"ok":false,"backend":"%s","error":"%s"}\n' "$compiled" "$1"
+  exit 1
+}
+
+if [ -z "$model" ] || [ -z "$language" ]; then
+  emit_init_error invalid-config
+fi
+if [ "${HOLOSMITH_DICTATION_THREADS+x}" = x ] && [ "${HOLOSMITH_DICTATION_THREADS}" != "2" ]; then
+  emit_init_error invalid-config
+fi
+case "$language" in
+  auto) ;;
+  [a-z][a-z]) ;;
+  *) emit_init_error invalid-config ;;
+esac
+if [ "${HOLOSMITH_DICTATION_BACKEND+x}" = x ] && [ "${HOLOSMITH_DICTATION_BACKEND}" != "$compiled" ]; then
+  emit_init_error backend-mismatch
+fi
+if [ ! -f "$model" ] || [ ! -r "$model" ]; then
+  emit_init_error model-load-failed
+fi
+
+log_event "ready=$compiled"
+printf '{"ok":true,"backend":"%s"}\n' "$compiled"
+
+while IFS= read -r line; do
+  if [ "$line" = '{"op":"shutdown"}' ]; then
+    log_event "shutdown"
+    printf '{"ok":true}\n'
+    exit 0
+  fi
+  case "$line" in
+    '{"op":"full","bytes":'*'}')
+      rest="${line#'{"op":"full","bytes":'}"
+      count="${rest%?}"
+      case "$count" in
+        '' | *[!0-9]*)
+          log_event "full-error=bad-request"
+          printf '{"ok":false,"error":"bad-request"}\n'
+          continue
+          ;;
+      esac
+      if [ "$count" -eq 0 ] || [ $((count % 2)) -ne 0 ] || [ "$count" -gt 480000 ]; then
+        log_event "full-error=bad-request"
+        printf '{"ok":false,"error":"bad-request"}\n'
+        continue
+      fi
+      number="$(cat "$model_dir/fake-worker.count" 2>/dev/null || printf 0)"
+      number=$((number + 1))
+      printf '%s' "$number" > "$model_dir/fake-worker.count"
+      log_event "full=$count"
+      pcm_file="$model_dir/fake-worker.$number.pcm"
+      dd bs=1 count="$count" of="$pcm_file" 2>/dev/null
+      actual="$(wc -c < "$pcm_file" | tr -d ' ')"
+      if [ "$actual" -ne "$count" ]; then
+        log_event "full-error=short"
+        printf '{"ok":false,"error":"bad-request"}\n'
+        exit 1
+      fi
+      if [ -f "$model_dir/fake-response" ]; then
+        cat "$model_dir/fake-response"
+      elif [ -f "$model_dir/fake-fail-inference" ]; then
+        printf '{"ok":false,"error":"inference-failed"}\n'
+      else
+        printf '{"ok":true,"text":"hello dictation"}\n'
+      fi
+      ;;
+    *)
+      log_event "full-error=bad-request"
+      printf '{"ok":false,"error":"bad-request"}\n'
+      ;;
+  esac
+done
+log_event "eof"
+exit 0

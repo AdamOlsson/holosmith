@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use holosmith_controller::backend::{Backends, StubBackend};
 use holosmith_controller::clock;
 use holosmith_controller::config::Config;
+use holosmith_controller::dictation::Dictation;
 use holosmith_controller::drain::Control;
 use holosmith_controller::git::merge::Merges;
 use holosmith_controller::http::{App, AppState, Guards, RequestCounter, Routes};
@@ -116,6 +117,7 @@ pub fn state() -> AppState {
         recording: recording.clone(),
         streams: StreamRegistry::default(),
         panes: StreamRegistry::default(),
+        dictation: Dictation::from_config(config),
         backend: Backends::Stub(slow_stub()),
         drain: Control::new(),
         merges: Merges::new(),
@@ -184,6 +186,7 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
     let retrospect =
         Retrospective::new(config.data_root.clone(), config.projects_root.clone(), None);
     let update = Update::new(config.data_root.clone(), None);
+    let dictation = Dictation::from_config(&config);
     AppState {
         config,
         runtime: Runtime::started(Backend::Stub),
@@ -192,6 +195,7 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
         recording,
         streams: StreamRegistry::default(),
         panes: StreamRegistry::default(),
+        dictation,
         backend: Backends::Stub(stub),
         drain: Control::new(),
         merges: Merges::new(),
@@ -204,6 +208,12 @@ pub fn state_with_writer(dir: &TempDir, mut config: Config, options: WriterOptio
 /// The same state with the Retrospective handle replaced (an HTTP test injecting a scripted broker).
 pub fn with_retrospect(mut state: AppState, retrospect: Retrospective) -> AppState {
     state.retrospect = retrospect;
+    state
+}
+
+/// The same state with the dictation handle replaced (an HTTP test injecting a fake service and limits).
+pub fn with_dictation(mut state: AppState, dictation: Dictation) -> AppState {
+    state.dictation = dictation;
     state
 }
 

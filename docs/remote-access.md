@@ -60,6 +60,10 @@ recreated with a new root, so each device must install the new `root.crt` again.
   `owner` does not restrict clients through this path; rely on tailnet ACLs instead.
 - **Plain HTTP on a LAN is not a supported remote path.** The tailnet name over HTTPS with the installed root is the
   remote route.
+- **Dictation needs a secure context.** The browser microphone is available on the tailnet HTTPS origin once the
+  device trusts `root.crt`, and on `http://localhost` on the machine itself; a plain HTTP LAN address cannot record.
+  The dictation service stays local to the machine on loopback and is never an external listener; `tls-proxy` remains
+  the only external listener.
 
 ## On a phone's home screen
 

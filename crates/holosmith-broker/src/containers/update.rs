@@ -12,11 +12,12 @@ use holosmith_core::container::owner_of;
 use crate::policy::Refusal;
 use crate::policy::mounts_whitelist::clean_absolute;
 use crate::policy::update::{
-    APPLY_ARG, DEPLOY_AT, DOCKER_SOCKET, UPDATE_AT, UPDATE_DIR, UPDATER_IMAGE, unconfigured_refusal,
+    APPLY_ARG, CONFIG_AT, DEPLOY_AT, DOCKER_SOCKET, UPDATE_AT, UPDATE_DIR, UPDATER_IMAGE,
+    unconfigured_refusal,
 };
 use crate::settings::Settings;
 
-/// One composed updater container: the fixed name, local image, identity and three host paths.
+/// One composed updater container: the fixed name, local image, identity and four host paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdaterContainer {
     pub name: String,
@@ -79,12 +80,16 @@ impl UpdaterContainer {
             format!("{}:{DEPLOY_AT}:ro", self.deployment_root.display()),
             "-v".to_string(),
             format!("{}:{UPDATE_AT}", update_dir.display()),
+            "-v".to_string(),
+            format!("{CONFIG_AT}:{CONFIG_AT}:ro"),
             "--env".to_string(),
             format!("HOME={}", self.home.display()),
             "--env".to_string(),
             format!("PWD={}", self.deployment_root.display()),
             self.image.clone(),
             APPLY_ARG.to_string(),
+            "--config".to_string(),
+            CONFIG_AT.to_string(),
         ]
     }
 }
@@ -184,23 +189,27 @@ mod tests {
                     "{}:/var/lib/holosmith/data/update",
                     root.join("data/update").display()
                 ),
+                "-v".to_string(),
+                "/var/lib/holosmith/config.toml:/var/lib/holosmith/config.toml:ro".to_string(),
                 "--env".to_string(),
                 format!("HOME={}", root.join("home").display()),
                 "--env".to_string(),
                 format!("PWD={}", deployment.display()),
                 "holosmith-updater:local".to_string(),
                 "--apply".to_string(),
+                "--config".to_string(),
+                "/var/lib/holosmith/config.toml".to_string(),
             ]
         );
     }
 
     #[test]
-    fn the_run_mounts_three_paths_and_only_the_updater_carries_the_socket() {
+    fn the_run_mounts_four_paths_and_only_the_updater_carries_the_socket() {
         let (_scratch, settings) = machine("mounts");
         let container = UpdaterContainer::build(&settings).expect("valid container");
         let arguments = container.run_args();
         let mounts = all_flag_values(&arguments, "-v");
-        assert_eq!(mounts.len(), 3, "{mounts:?}");
+        assert_eq!(mounts.len(), 4, "{mounts:?}");
         let socket = mounts
             .iter()
             .filter(|mount| mount.contains("docker.sock"))
@@ -211,6 +220,10 @@ mod tests {
         assert_eq!(
             mounts[2].split(':').nth(1),
             Some("/var/lib/holosmith/data/update"),
+            "{mounts:?}"
+        );
+        assert_eq!(
+            mounts[3], "/var/lib/holosmith/config.toml:/var/lib/holosmith/config.toml:ro",
             "{mounts:?}"
         );
     }
