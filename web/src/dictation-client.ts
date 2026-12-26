@@ -47,6 +47,8 @@ export type SocketEvent =
 export type DictationView = {
   available: boolean;
   holding: boolean;
+  /** True while a released hold has sent its stop frame and waits for the final, error or socket loss. */
+  processing: boolean;
   /** The sanitized accumulated partial transcript, or the empty string when empty. */
   draft: string;
   notice: string | null;
@@ -113,7 +115,7 @@ export function dictationController(
     if (disposed) {
       return;
     }
-    seam.show({ available, holding, draft, notice });
+    seam.show({ available, holding, processing: phase === "stopping", draft, notice });
   }
 
   function clearNoticeTimer(): void {

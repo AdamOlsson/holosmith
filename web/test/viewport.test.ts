@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { follow, settle } from "../src/viewport.ts";
+import { follow, keyboardOpen, settle } from "../src/viewport.ts";
 import type { Visible, VisiblePage } from "../src/viewport.ts";
 
 const SHEET = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
@@ -118,6 +118,13 @@ test("every screen follows the visible page, and a browser that cannot say chang
   shrinkTo(null);
   changed();
   assert.equal(applied.length, 3);
+});
+
+test("a keyboard is the visible page shrinking well below the layout viewport", () => {
+  assert.equal(keyboardOpen(410, 640), true);
+  assert.equal(keyboardOpen(640, 640), false);
+  // A browser's own toolbar is a small difference, not a keyboard.
+  assert.equal(keyboardOpen(560, 640), false);
 });
 
 test("a sheet that closed asks the page for its corner back", () => {

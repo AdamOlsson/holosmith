@@ -24,6 +24,18 @@
  */
 export type Visible = { height: number; top: number };
 
+/**
+ * How much shorter than the layout viewport the visible page must be before the difference counts as a keyboard,
+ * rather than a browser's own toolbar or a URL bar. Phone keyboards are several hundred pixels tall; the threshold
+ * only has to be larger than the chrome a browser adds and removes around the page.
+ */
+export const KEYBOARD_MIN_HEIGHT = 120;
+
+/** Whether the visible page is shorter than the layout viewport by a keyboard's height. */
+export function keyboardOpen(visibleHeight: number, layoutHeight: number): boolean {
+  return layoutHeight - visibleHeight > KEYBOARD_MIN_HEIGHT;
+}
+
 /** The visible page, which a phone's keyboard shrinks and the layout viewport does not. */
 export type VisiblePage = {
   /** Its rectangle in CSS pixels, or `null` for a browser that cannot say. */
@@ -47,9 +59,12 @@ export function visiblePage(): VisiblePage {
       return { height: viewport.height, top: viewport.offsetTop };
     },
     apply: ({ height, top }) => {
-      const style = document.documentElement.style;
-      style.setProperty("--screen-visible-height", `${height}px`);
-      style.setProperty("--screen-visible-top", `${top}px`);
+      const root = document.documentElement;
+      root.style.setProperty("--screen-visible-height", `${height}px`);
+      root.style.setProperty("--screen-visible-top", `${top}px`);
+      // iOS can keep a nonzero bottom safe-area inset while its keyboard is open. The class lets the dock use a small
+      // margin above the keyboard instead of the home-indicator inset, and returns the inset when the keyboard closes.
+      root.classList.toggle("keyboard-open", keyboardOpen(height, window.innerHeight));
     },
     watch: (element, listener) => {
       const viewport = window.visualViewport;

@@ -1,6 +1,6 @@
-// The dictation terminal bar: the DOM dock under the terminal pane, its microphone button, the live draft bubble, the
-// notice line, pointer capture and the browser adapters for the controller's seam. The rules live in
-// `dictation-client.ts`; this file owns the elements and the one WebSocket/audio adapter they are wired to.
+// The dictation terminal bar: the DOM dock under the terminal pane, its microphone button (or processing spinner), the
+// live draft bubble, the notice line, pointer capture and the browser adapters for the controller's seam. The rules
+// live in `dictation-client.ts`; this file owns the elements and the one WebSocket/audio adapter they are wired to.
 
 import { DICTATION_MIC_LABEL, dictationStreamPath } from "./copy.ts";
 import { type DictationStatus } from "./dictation.ts";
@@ -53,6 +53,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
   mic.disabled = true;
 
   const icon = document.createElementNS(SVG_NS, "svg");
+  icon.setAttribute("class", "dictation-mic-icon");
   icon.setAttribute("viewBox", "0 0 24 24");
   icon.setAttribute("width", "22");
   icon.setAttribute("height", "22");
@@ -68,13 +69,17 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3",
   );
   icon.append(iconPath);
-  mic.append(icon);
+  const spinner = document.createElement("span");
+  spinner.className = "dictation-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  mic.append(icon, spinner);
   bar.append(mic);
   dock.append(notice, draft, bar);
 
   let currentView: DictationView = {
     available: false,
     holding: false,
+    processing: false,
     draft: "",
     notice: null,
   };
@@ -87,9 +92,11 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
 
   function renderView(view: DictationView): void {
     currentView = { ...view };
-    mic.disabled = !view.available;
+    mic.disabled = !view.available || view.processing;
     mic.classList.toggle("holding", view.holding);
+    mic.classList.toggle("processing", view.processing);
     mic.setAttribute("aria-pressed", view.holding ? "true" : "false");
+    mic.setAttribute("aria-busy", view.processing ? "true" : "false");
 
     let layout = false;
     const nextDraft = view.draft !== "";

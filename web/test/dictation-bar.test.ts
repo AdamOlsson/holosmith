@@ -160,8 +160,9 @@ function pointerEvent(overrides: Record<string, unknown> = {}) {
   return event;
 }
 
-function browserEnv(options: { status?: DictationStatus } = {}) {
+function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {}) {
   const events: string[] = [];
+  const worklets: { port: { onmessage: ((event: { data: unknown }) => void) | null } }[] = [];
   const sockets: {
     url: string;
     readyState: number;
@@ -195,6 +196,12 @@ function browserEnv(options: { status?: DictationStatus } = {}) {
       this.sampleRate = opts?.sampleRate ?? 48000;
       events.push("audio-context");
     }
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createGain() {
+      return { gain: { value: 0 }, connect() {}, disconnect() {} };
+    }
     resume() {
       events.push("resume");
       this.state = "running";
@@ -227,6 +234,7 @@ function browserEnv(options: { status?: DictationStatus } = {}) {
     port = { onmessage: null as ((event: { data: unknown }) => void) | null };
     constructor() {
       events.push("worklet-node");
+      worklets.push(this);
     }
     connect() {}
     disconnect() {}
@@ -314,7 +322,10 @@ function browserEnv(options: { status?: DictationStatus } = {}) {
         getUserMedia: async () => {
           getUserMediaCalls += 1;
           events.push("getUserMedia");
-          return new Promise(() => {});
+          if (!options.audio) {
+            return new Promise(() => {});
+          }
+          return { getTracks: () => [] };
         },
       },
     },
@@ -344,6 +355,7 @@ function browserEnv(options: { status?: DictationStatus } = {}) {
     draft,
     sockets,
     contexts,
+    worklets,
     statusCalls,
     inserts,
     layouts,
@@ -539,6 +551,38 @@ test("setLive shows and refreshes, hides and cancels, and is idempotent; dispose
     assert.equal(env.mic.listenerCount(), 0);
     assert.equal(env.window.listenerCount(), 0);
     assert.equal(env.document.listenerCount(), 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("processing disables the button and swaps to the spinner until the final arrives", async () => {
+  const env = browserEnv({ audio: true });
+  try {
+    env.bar.setLive(true);
+    await tick();
+    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 3 }));
+    const ws = env.sockets[0]!;
+    ws.open();
+    await tick();
+    assert.equal(env.worklets.length, 1);
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    assert.equal(ws.sent.length, 1, "the worklet did not capture a chunk");
+    assert.equal(env.mic.classList.contains("processing"), false);
+
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 3 }));
+    assert.equal(env.mic.disabled, true);
+    assert.equal(env.mic.classList.contains("processing"), true);
+    assert.equal(env.mic.getAttribute("aria-busy"), "true");
+    const socketsBefore = env.sockets.length;
+    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 4 }));
+    assert.equal(env.sockets.length, socketsBefore, "a press during processing started another hold");
+
+    ws.message('{"final":"done"}');
+    assert.deepEqual(env.inserts, ["done"]);
+    assert.equal(env.mic.disabled, false);
+    assert.equal(env.mic.classList.contains("processing"), false);
+    assert.equal(env.mic.getAttribute("aria-busy"), "false");
   } finally {
     env.cleanup();
   }

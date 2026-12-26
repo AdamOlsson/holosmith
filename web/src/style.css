@@ -1267,7 +1267,13 @@ select:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  padding-bottom: max(4px, env(safe-area-inset-bottom));
+}
+
+/* While a keyboard is open, sit almost flush above it rather than keeping a home-indicator inset the platform may
+   still report. The class is written by `viewport.ts` from the visual-viewport shrink. */
+:root.keyboard-open .terminal-dock {
+  padding-bottom: 4px;
 }
 
 /* A visible dock owns the bottom inset, so the screen must not add a second one under it. */
@@ -1310,6 +1316,39 @@ select:disabled {
 .dictation-mic.holding {
   border-color: var(--action);
   color: var(--action);
+}
+
+/* The microphone yields to a spinner while the released utterance is being transcribed; the button is disabled in
+   that state, so the spinner is the only thing it shows. */
+.dictation-mic.processing .dictation-mic-icon {
+  display: none;
+}
+
+.dictation-spinner {
+  display: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: dictation-spin 0.8s linear infinite;
+}
+
+.dictation-mic.processing .dictation-spinner {
+  display: block;
+}
+
+@keyframes dictation-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dictation-spinner {
+    animation-duration: 1.6s;
+  }
 }
 
 .dictation-draft {

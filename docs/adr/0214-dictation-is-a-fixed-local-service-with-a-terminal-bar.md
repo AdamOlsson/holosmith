@@ -10,11 +10,14 @@ header removal of ADR-0153 stands and the retired key row does not return (ADR-0
 
 The session screen gets one persistent **terminal bar** at the bottom of the visual viewport, shown only while a
 live terminal exists (`idle` or `running`); it is hidden for `starting`, `stopped`, `error` and `deleting`. It sits
-above the on-screen keyboard when open and above the safe area when closed, and at the bottom of the column on
-desktop.
+almost flush above the on-screen keyboard when open (the visual viewport's shrink is the keyboard signal, so a
+safe-area inset the platform still reports does not keep a home-indicator margin above it) and above the safe area
+when closed, and at the bottom of the column on desktop.
 
 The bar holds one microphone button, rightmost, labelled to hold. It is disabled with no explanation when dictation
-is off or the service/status is unavailable, with no distinction between off and down. No future helper buttons are
+is off or the service/status is unavailable, with no distinction between off and down. While a released hold waits
+for its final transcript, the button is disabled and shows a spinning circle instead of the microphone; it returns to
+the microphone once the final, error or socket loss ends that wait. No future helper buttons are
 added. A non-interactive **live draft** bubble sits immediately above the bar and shows the latest lines of the
 current hold's accumulated partial text; partials never touch the terminal.
 

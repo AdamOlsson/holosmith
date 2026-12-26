@@ -82,7 +82,9 @@ test("the dictation dock is a flex column at the bottom, clear of the safe area"
   assert.equal(declaration(dock, "flex"), "none");
   assert.equal(declaration(dock, "display"), "flex");
   assert.equal(declaration(dock, "flex-direction"), "column");
-  assert.equal(declaration(dock, "padding-bottom"), "max(8px, env(safe-area-inset-bottom))");
+  assert.equal(declaration(dock, "padding-bottom"), "max(4px, env(safe-area-inset-bottom))");
+  const keyboard = block(SHEET, ":root.keyboard-open .terminal-dock");
+  assert.equal(declaration(keyboard, "padding-bottom"), "4px");
 });
 
 test("the session screen gives its bottom padding to a visible dock and keeps it otherwise", () => {
@@ -114,6 +116,16 @@ test("the microphone is a 48 px touch target with no touch delay and a plain dis
   assert.equal(declaration(disabled, "opacity"), "0.45");
   const holding = block(SHEET, ".dictation-mic.holding");
   assert.match(holding, /var\(--action\)/);
+  assert.equal(declaration(block(SHEET, ".dictation-spinner"), "display"), "none");
+  assert.equal(
+    declaration(block(SHEET, ".dictation-mic.processing .dictation-spinner"), "display"),
+    "block",
+  );
+  assert.equal(
+    declaration(block(SHEET, ".dictation-mic.processing .dictation-mic-icon"), "display"),
+    "none",
+  );
+  assert.match(SHEET, /@keyframes dictation-spin\s*\{/);
 });
 
 test("the draft bubble is non-interactive and bounded, and the notice is above it", () => {

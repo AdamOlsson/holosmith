@@ -231,6 +231,7 @@ test("the initial view is unavailable and a status read enables or disables the 
   assert.deepEqual(harness.lastView(), {
     available: false,
     holding: false,
+    processing: false,
     draft: "",
     notice: null,
   });
@@ -312,11 +313,17 @@ test("release stops audio, flushes its chunks, sends the stop frame, and the fin
   controller.release();
   assert.equal(audio.handle.stopCalls, 1, "a second release stopped audio twice");
   assert.equal(socket.sent.length, 3, "a second release sent again");
+  assert.equal(harness.lastView().processing, true);
+
+  controller.press();
+  assert.equal(harness.sockets.length, 1, "press during processing opened a second socket");
+  assert.equal(harness.lastView().processing, true);
 
   socket.emit({ kind: "message", data: '{"final":"  Hi; there  "}' });
   assert.deepEqual(harness.inserts, ["Hi; there"]);
   assert.ok(!harness.inserts[0]!.endsWith("\n"));
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().processing, false);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.lastView().notice, null);
   assert.equal(socket.closeCount, 1);
@@ -491,6 +498,7 @@ test("the max hold timer flushes, stops once, shows the max notice and still ins
   harness.fireTimer(DICTATION_MAX_HOLD_MS);
   assert.equal(harness.lastView().notice, DICTATION_MAX_NOTICE);
   assert.equal(harness.lastView().holding, true);
+  assert.equal(harness.lastView().processing, true);
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(socket.sent.length, 3);
   assert.equal(socket.sent[2], DICTATION_STOP_FRAME);
@@ -502,6 +510,7 @@ test("the max hold timer flushes, stops once, shows the max notice and still ins
   socket.emit({ kind: "message", data: '{"final":"kept"}' });
   assert.deepEqual(harness.inserts, ["kept"]);
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().processing, false);
   assert.equal(harness.lastView().notice, DICTATION_MAX_NOTICE);
   assert.equal(socket.closeCount, 1);
   await tick();
@@ -535,6 +544,7 @@ test("an error frame maps its token, closes, discards and refreshes status", asy
     assert.equal(harness.lastView().notice, notice, token);
     assert.equal(harness.lastView().draft, "", token);
     assert.equal(harness.lastView().holding, false, token);
+    assert.equal(harness.lastView().processing, false, token);
     assert.equal(harness.inserts.length, 0, token);
     assert.equal(socket.closeCount, 1, token);
     assert.equal(socket.sent.length, 0, token);
@@ -607,6 +617,7 @@ test("cancel closes without stop, discards audio and draft, and late events are 
   assert.equal(socket.sent.length, 0);
   assert.equal(socket.closeCount, 1);
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().processing, false);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.lastView().notice, null);
   socket.emit({ kind: "message", data: '{"final":"late"}' });
