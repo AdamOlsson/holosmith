@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::container::ResourceSource;
+
 /// The fixed container name of the ephemeral updater: both the broker's launch and the controller's
 /// stale-running check name it.
 pub const UPDATER_CONTAINER_NAME: &str = "holosmith-updater";
@@ -176,6 +178,9 @@ pub struct SessionRequest {
     /// explicit mount against the same whitelist.
     #[serde(default)]
     pub mounts: Vec<MountSpec>,
+    /// Configured host Pi resource sources, mounted read-write under the session's agent directory.
+    #[serde(default)]
+    pub resources: Vec<ResourceSource>,
 }
 
 /// One companion declaration request.
@@ -595,6 +600,7 @@ mod tests {
                 read_only: true,
                 source: MountSource::Directory,
             }],
+            resources: Vec::new(),
         }
     }
 

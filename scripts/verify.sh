@@ -1176,6 +1176,7 @@ case_agent_launch() {
   local data="$repo_root/target/verify-agent-$$/data"
   local home log extension words delegation
   local golden subagent_timeout subagent_checkpoint
+  local host_skills host_prompts resource_args resource_words
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     skip 'SKIP %s: no Docker daemon answers (case_agent_launch is the same check)\n' "$name"
     return 0
@@ -1190,10 +1191,19 @@ case_agent_launch() {
   git -C "$repo" init --quiet . || fail "$name/git" "git init did not work in $repo"
   git -C "$repo" -c user.name=verify -c user.email=verify@example commit --quiet \
     --allow-empty -m "the first commit" || fail "$name/git" "git commit did not work in $repo"
+  # Two host resource directories under the case's own target root, which the host daemon can see: a skill tree and a
+  # prompt-template directory configured under `[agent]`, mounted into the session and passed to Pi as flags
+  # (ADR-0215).
+  host_skills="$root/host-skills"
+  host_prompts="$root/host-prompts"
+  mkdir -p "$host_skills/verify-skill" "$host_prompts" || fail "$name/resources" "could not create the host resource directories"
+  printf -- '---\nname: verify-skill\ndescription: A gate skill.\n---\n\nRead the project.\n' >"$host_skills/verify-skill/SKILL.md"
+  printf -- 'Verify the project.\n' >"$host_prompts/verify.md"
   # The image is a key, and so is every limit, so the boot proves the config carries them into a real `docker
-  # run`. `idle_stop_min = 0` because this boot lasts seconds and a sweeper would only be noise.
-  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n' \
-    "$owner" "$projects" "$image" >"$WORK/config-agent.toml"
+  # run`. `idle_stop_min = 0` because this boot lasts seconds and a sweeper would only be noise. The two host
+  # resource lists make the real container carry `--mount`, `--skill` and `--prompt-template` too.
+  printf 'owner = "%s"\nmax_live_sessions = 1\nbackend = "docker"\nprojects_root = "%s"\nbase_image = "%s"\ncontainer_cpus = 1\ncontainer_memory_mb = 512\ncontainer_pids = 128\nmin_free_gb = 1\nidle_stop_min = 0\n\n[agent]\nskill_dirs = ["%s"]\nprompt_dirs = ["%s"]\n' \
+    "$owner" "$projects" "$image" "$host_skills" "$host_prompts" >"$WORK/config-agent.toml"
   start_controller "$WORK/config-agent.toml" "$data"
 
   fetch_body "${name}_create" POST /api/sessions \
@@ -1261,12 +1271,8 @@ case_agent_launch() {
   grep -qF 'User Guidelines' "$home/APPEND_SYSTEM.md" ||
     fail "${name}/append_content" "APPEND_SYSTEM.md does not carry the global guidelines: $(cat "$home/APPEND_SYSTEM.md")"
   assertions=$((assertions + 1))
-  [ -f "$home/skills/principles/SKILL.md" ] ||
-    fail "${name}/skills" "the agent directory carries no skills/principles/SKILL.md at $home"
-  grep -qF '$PI_CODING_AGENT_DIR/skills/principles/SKILL.md' "$home/skills/principles/SKILL.md" ||
-    fail "${name}/skill_path" "the principles skill does not name the session's skills path: $(cat "$home/skills/principles/SKILL.md")"
-  [ -f "$home/skills/codebase-design/DESIGN-IT-TWICE.md" ] ||
-    fail "${name}/skill_support" "the skill tree is missing codebase-design/DESIGN-IT-TWICE.md"
+  [ ! -e "$home/skills" ] ||
+    fail "${name}/builtin_skills" "the session still carries a built-in skills tree at $home/skills"
   assertions=$((assertions + 1))
   golden="$repo_root/crates/holosmith-cli/tests/golden/config-default.toml"
   subagent_timeout="$(sed -n 's/^subagent_timeout_ms = //p' "$golden")"
@@ -1321,9 +1327,11 @@ case_agent_launch() {
   [ -f "$cmd0" ] && [ "$(basename "$cmd0")" = holosmith ] ||
     fail "${name}/cmd" "the container's main process is not the helper this build mounted: '$cmd0'"
   assertions=$((assertions + 1))
+  resource_args=",\"--skill\",\"$home/resources/skills/0\",\"--prompt-template\",\"$home/resources/prompts/0\""
+  resource_words="--skill $home/resources/skills/0 --prompt-template $home/resources/prompts/0"
   launch_json="$(docker inspect --format '{{json .Config.Cmd}}' "$(session_container_name "$id")" 2>/dev/null || true)"
   check "${name}/cmd_vector" \
-    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--continue\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"]" \
+    "[\"$cmd0\",\"pty\",\"--protocol\",\"1\",\"--\",\"pi\",\"--approve\",\"--continue\"$extension,\"--model\",\"claude-sonnet-4.5\",\"--thinking\",\"high\"$resource_args]" \
     "$launch_json"
   # `docker inspect --format` ends its template's output with a newline of its own and `{{println .}}` has already ended
   # each element, so the capture carries one **empty last line**; `paste` joins what is left with one space and adds no
@@ -1331,7 +1339,14 @@ case_agent_launch() {
   # was empty would be dropped by `sed` here — which is why the vector above is asserted too.)
   launch_words="$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "$(session_container_name "$id")" 2>/dev/null |
     tail -n +2 | sed '/^$/d' | paste -sd ' ' -)"
-  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --continue ${words}--model claude-sonnet-4.5 --thinking high" "$launch_words"
+  check "${name}/cmd_words" "pty --protocol 1 -- pi --approve --continue ${words}--model claude-sonnet-4.5 --thinking high ${resource_words}" "$launch_words"
+  # The two configured host directories are real read-write bind mounts at their indexed targets.
+  session_mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}}{{println}}{{end}}' "$(session_container_name "$id")" 2>/dev/null || true)"
+  for expected_mount in "$host_skills|$home/resources/skills/0|true" "$host_prompts|$home/resources/prompts/0|true"; do
+    printf '%s\n' "$session_mounts" | grep -qxF "$expected_mount" ||
+      fail "${name}/resource_mount" "the session does not bind $expected_mount read-write: $session_mounts"
+    assertions=$((assertions + 1))
+  done
   docker inspect --format '{{json .Config.Env}}' "$(session_container_name "$id")" 2>/dev/null |
     grep -qF "PI_CODING_AGENT_DIR=$home" ||
     fail "${name}/env" "the agent directory is not in the container's environment"

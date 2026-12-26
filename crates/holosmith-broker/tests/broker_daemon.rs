@@ -328,6 +328,7 @@ fn broker_socket_creates_session_proxy_network_and_companion_on_a_real_daemon() 
         devices: Vec::new(),
         subagents: false,
         mounts: Vec::new(),
+        resources: Vec::new(),
     };
     match call(Operation::CreateSession { session }) {
         Outcome::Created { name } => {
@@ -1261,6 +1262,7 @@ fn attached_session_streams_its_stdin_stdout_and_exit_over_the_broker_socket() {
                     devices: Vec::new(),
                     subagents: false,
                     mounts: Vec::new(),
+                    resources: Vec::new(),
                 },
             },
         ),

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use holosmith_core::broker_protocol::{MountSpec, SessionRequest};
 use holosmith_core::container::{
     GIT_CONFIG_ENV, GIT_CONFIG_FILE, Limits, Mount, Mounts, PINNED_PROXY_ENV, PROXY_ENV,
-    SESSION_ID_ENV, SessionLaunch, SessionShape, TERM_ENV, TERM_VALUE, WorktreePaths,
-    pinned_proxy_url, proxy_url,
+    ResourceSource, SESSION_ID_ENV, SessionLaunch, SessionShape, TERM_ENV, TERM_VALUE,
+    WorktreePaths, bind_mount_argument, pinned_proxy_url, proxy_url, resource_at,
 };
 use holosmith_core::pty_protocol;
 
@@ -39,6 +39,7 @@ pub struct SessionContainer {
     pub mounts: Mounts,
     pub cache_mounts: Vec<Mount>,
     pub explicit_mounts: Vec<MountSpec>,
+    pub resources: Vec<ResourceSource>,
     pub shape: SessionShape,
     pub runtime: RuntimeRef,
     pub docker_dir: PathBuf,
@@ -58,6 +59,7 @@ impl SessionContainer {
         thinking: String,
         mounts: Mounts,
         explicit_mounts: Vec<MountSpec>,
+        resources: Vec<ResourceSource>,
         shape: SessionShape,
         runtime: RuntimeRef,
         docker_dir: PathBuf,
@@ -74,6 +76,7 @@ impl SessionContainer {
             mounts,
             cache_mounts: Vec::new(),
             explicit_mounts,
+            resources,
             shape,
             runtime,
             docker_dir,
@@ -126,6 +129,7 @@ impl SessionContainer {
             mounts: Mounts::of(&worktree, home, &request.helper),
             cache_mounts,
             explicit_mounts: request.mounts.clone(),
+            resources: request.resources.clone(),
             shape,
             runtime: validated.runtime.clone(),
             docker_dir,
@@ -203,13 +207,26 @@ impl SessionContainer {
                 format!("{host}:{at}")
             });
         }
+        for source in &self.resources {
+            let at = resource_at(&self.home, source.kind, source.index);
+            arguments.push("--mount".to_string());
+            arguments.push(bind_mount_argument(&source.host, &at, false));
+        }
         arguments.push(self.image.clone());
-        let inner = command(
+        let mut inner = command(
             &self.mounts.helper.at,
             &self.model,
             &self.thinking,
             subagents,
         );
+        for source in &self.resources {
+            inner.push(source.kind.flag().to_string());
+            inner.push(
+                resource_at(&self.home, source.kind, source.index)
+                    .display()
+                    .to_string(),
+            );
+        }
         if launch == SessionLaunch::Sysbox {
             arguments.extend(session_init_command(&self.mounts.helper.at, inner));
         } else {
@@ -282,6 +299,7 @@ mod tests {
             ),
             cache_mounts: Vec::new(),
             explicit_mounts: Vec::new(),
+            resources: Vec::new(),
             shape: holosmith_core::container::SessionShape {
                 limits: Limits::default(),
                 user: Some((1000, 1000)),

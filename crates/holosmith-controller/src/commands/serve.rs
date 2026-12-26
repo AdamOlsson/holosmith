@@ -311,7 +311,8 @@ pub fn run(args: ServeArgs) -> ExitCode {
             loaded.config.data_root.clone(),
             loaded.config.projects_root.clone(),
             backends.broker_client(),
-        );
+        )
+        .with_agent(loaded.config.agent.clone());
         let update =
             crate::update::Update::new(loaded.config.data_root.clone(), backends.broker_client());
         let state = AppState {

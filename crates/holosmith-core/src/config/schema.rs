@@ -220,6 +220,18 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
         set: set_subagent_checkpoint_ms,
     },
     KeySpec {
+        path: "agent.skill_dirs",
+        section: Some("agent"),
+        kind: Kind::StringArray,
+        set: set_skill_dirs,
+    },
+    KeySpec {
+        path: "agent.prompt_dirs",
+        section: Some("agent"),
+        kind: Kind::StringArray,
+        set: set_prompt_dirs,
+    },
+    KeySpec {
         path: "linear.mcp",
         section: Some("linear"),
         kind: Kind::String,
@@ -1125,6 +1137,20 @@ fn set_subagent_checkpoint_ms(config: &mut Config, value: &Value) -> Result<(), 
     Ok(())
 }
 
+fn set_skill_dirs(config: &mut Config, value: &Value) -> Result<(), String> {
+    config.agent.skill_dirs = paths(value)?;
+    Ok(())
+}
+
+fn set_prompt_dirs(config: &mut Config, value: &Value) -> Result<(), String> {
+    config.agent.prompt_dirs = paths(value)?;
+    Ok(())
+}
+
+fn paths(value: &Value) -> Result<Vec<PathBuf>, String> {
+    Ok(strings(value)?.into_iter().map(PathBuf::from).collect())
+}
+
 fn set_linear_mcp(config: &mut Config, value: &Value) -> Result<(), String> {
     let text = string(value)?;
     let Some(mcp) = LinearMcp::parse(text) else {
@@ -1302,7 +1328,7 @@ mod tests {
 
     #[test]
     fn the_table_holds_the_documented_keys() {
-        assert_eq!(KNOWN_KEYS.len(), 30);
+        assert_eq!(KNOWN_KEYS.len(), 32);
     }
 
     #[test]

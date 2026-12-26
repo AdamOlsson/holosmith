@@ -114,6 +114,9 @@ pub enum Check {
     /// Whether the operator-provided dictation model is readable, and whether the service's backend matches
     /// `[dictation] gpu`.
     Dictation,
+    /// One configured host Pi resource directory from `[agent] skill_dirs`/`prompt_dirs`: visible under the
+    /// data or projects root, or unchecked because an arbitrary host path is the daemon's to resolve (ADR-0215).
+    Resource,
 }
 
 impl Check {
@@ -138,6 +141,7 @@ impl Check {
             Self::Runtime => "runtime",
             Self::Device => "device",
             Self::Dictation => "dictation",
+            Self::Resource => "resource",
         }
     }
 }

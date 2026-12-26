@@ -5,6 +5,8 @@
 
 use std::path::{Component, Path};
 
+use holosmith_core::container::{ResourceKind, ResourceSource};
+
 use crate::settings::Settings;
 
 use super::Refusal;
@@ -106,6 +108,63 @@ pub fn validate_session_source(
             format!(
                 "{} is outside the machine's data root and projects root, so it may not be bound into a session",
                 host.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Check one configured Pi resource source: the exact path this machine lists for its kind and index, and never
+/// the key store or the Docker socket (ADR-0215).
+///
+/// The source is resolved by the host Docker daemon, which may see host paths this broker container does not, so
+/// existence is not checked here: the broker composes `--mount` so a missing source fails the create.
+pub fn validate_resource_source(
+    settings: &Settings,
+    source: &ResourceSource,
+) -> Result<(), Refusal> {
+    if !clean_absolute(&source.host) {
+        return Err(Refusal::new(
+            "mount_not_allowed",
+            format!(
+                "{} is not an absolute resource path without `..`, so it may not be bound into a session",
+                source.host.display()
+            ),
+        ));
+    }
+    if is_secret_path(settings, &source.host) {
+        return Err(Refusal::new(
+            "secret_mount_forbidden",
+            format!(
+                "{} is under the key store, which a session or companion may never mount",
+                source.host.display()
+            ),
+        ));
+    }
+    if source.host == settings.docker_socket {
+        return Err(Refusal::new(
+            "mount_not_allowed",
+            format!(
+                "{} is the Docker socket, which a session or companion may never mount",
+                source.host.display()
+            ),
+        ));
+    }
+    let configured = match source.kind {
+        ResourceKind::Skill => &settings.config.agent.skill_dirs,
+        ResourceKind::Prompt => &settings.config.agent.prompt_dirs,
+    };
+    if configured.get(source.index) != Some(&source.host) {
+        let (kind, key) = match source.kind {
+            ResourceKind::Skill => ("skill", "agent.skill_dirs"),
+            ResourceKind::Prompt => ("prompt", "agent.prompt_dirs"),
+        };
+        return Err(Refusal::new(
+            "mount_not_allowed",
+            format!(
+                "{} is not the {kind} resource source at index {} of `{key}`, so it may not be bound into a session",
+                source.host.display(),
+                source.index
             ),
         ));
     }

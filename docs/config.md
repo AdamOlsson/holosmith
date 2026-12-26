@@ -213,6 +213,8 @@ image — is the one that shows whether the image can write the tree it is given
 |---|---|---|---|
 | `agent.subagent_checkpoint_ms` | integer | `600000` | How long before `subagent_timeout_ms`'s deadline a delegated run is asked to checkpoint and stop: finish the current tool call, report what changed and what is unrun, and start no new work. Milliseconds, and the unit is in the key's name. |
 | `agent.subagent_timeout_ms` | integer | `3600000` | The run-level deadline a delegated piece of work defaults to when the launch names none. Milliseconds, and the unit is in the key's name. |
+| `agent.skill_dirs` | array of strings | `[]` | Absolute host directories mounted **read-write** into every session as Pi skill sources at `<pi-home>/resources/skills/<index>` and passed to Pi with `--skill`; a Retrospective run mounts them read-only. Paths must be clean absolute paths without `.`/`..`, and duplicates are refused. Adding or editing files inside a listed directory needs no rebuild or restart; changing the list needs `docker compose restart controller`. A missing source fails the session create through Docker `--mount`; `doctor` reports configured paths as unchecked unless they lie under `data_root` or `projects_root` (ADR-0215). |
+| `agent.prompt_dirs` | array of strings | `[]` | Absolute host directories mounted **read-write** into every session as Pi prompt-template sources at `<pi-home>/resources/prompts/<index>` and passed to Pi with `--prompt-template`; a Retrospective run mounts them read-only. Same path, duplicate, restart and validation rules as `agent.skill_dirs`. |
 
 The delegation extension (`pi-subagents`) is in the **base image**, so a project that extends the base has it, and a
 session's launch line loads it with `-e` from the image's own global package directory: nothing is read from the pi
@@ -228,10 +230,12 @@ What the agent directory holds instead is a rendering: these two values are writ
 written even on an image that carries no extension, where it is inert: it is this machine's two values and not a
 statement about the image, and the file's presence is what keeps the rendering out of a per-session question.
 
-The same start writes the product's pi resources into the agent directory: `AGENTS.md` from `prompts/session.md`,
-`APPEND_SYSTEM.md` from `prompts/APPEND_SYSTEM.md`, and the skill tree from `prompts/skills/` into `skills/`
-(ADR-0204). The append and the skills sit beside the container environment description, so a session's agent gets
-the host's global instructions and skills in addition to the environment facts.
+The same start writes the product's pi instructions into the agent directory: `AGENTS.md` from `prompts/session.md`
+and `APPEND_SYSTEM.md` from `prompts/APPEND_SYSTEM.md` (ADR-0204). Skills and prompt templates are not built in: they
+come from the machine's `agent.skill_dirs` and `agent.prompt_dirs` host directories, mounted under
+`<pi-home>/resources/` and passed to Pi with the repeatable `--skill` and `--prompt-template` flags (ADR-0215). The
+flags leave repository-local `.pi/skills` and `.pi/prompts` ahead on name collisions. A Retrospective run gets the same
+directories read-only and the global append, and keeps its built-in `prompts/retrospective.md` template.
 
 The extension validates the file when it loads, and neither value is a switch: `checkpointBeforeDeadlineMs` must be a
 positive integer no larger than 2147483647, and one that breaks a key it refuses fails the **extension's** load rather
