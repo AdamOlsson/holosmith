@@ -102,15 +102,10 @@ impl Provisioner {
             // Somebody else may have ended this session's provisioning: a delete moves the row to
             // `deleting` whatever state it was in, and this task must then stop building
             // resources for a session that is going away. Nothing is undone — the delete's
-            // `SessionBackend::delete` is what removes them, and undoing here would race it. A
-            // step already in flight when the row moved is the to make safe.
-            if !self.still_starting(&session.id) {
-                tracing::info!(
-                    target: "holosmith::provisioner",
-                    session = %session.id,
-                    step = step.as_str(),
-                    "the session left starting, so provisioning stopped"
-                );
+            // `SessionBackend::delete` is what removes them, and undoing here would race it. The
+            // same check runs again when the step finishes, because a step in flight when the row
+            // moved is the delete's to clean up, not this provision's to undo or fail.
+            if self.left_starting(&session, step) {
                 return;
             }
             self.announce(&session, step).await;
@@ -126,6 +121,9 @@ impl Provisioner {
             }) as StepNotes);
             match self.backend.provision(&session, step, notes).await {
                 Ok(provisioned) => {
+                    if self.left_starting(&session, step) {
+                        return;
+                    }
                     if noted.load(Ordering::Relaxed) {
                         self.clear_reason(&session);
                     }
@@ -164,6 +162,9 @@ impl Provisioner {
                         %error,
                         "a provisioning step failed"
                     );
+                    if self.left_starting(&session, step) {
+                        return;
+                    }
                     self.undo(&session, &completed).await;
                     self.fail(&session, reason, fetch).await;
                     return;
@@ -273,6 +274,25 @@ impl Provisioner {
                 "the expected-stop flag was not cleared for the new container"
             );
         }
+    }
+
+    /// Whether the session left `starting` while a provisioning step was in flight, logging the stop once.
+    ///
+    /// This is the boundary after a step as well as before one: a delete can move the row to `deleting` while
+    /// a step is running, and the in-flight step's result — success or failure — then belongs to the delete's
+    /// teardown rather than to this provision. Undoing or failing it would race the delete and ask the table
+    /// for a transition the row no longer admits.
+    fn left_starting(&self, session: &Session, step: Step) -> bool {
+        if self.still_starting(&session.id) {
+            return false;
+        }
+        tracing::info!(
+            target: "holosmith::provisioner",
+            session = %session.id,
+            step = step.as_str(),
+            "the session left starting, so provisioning stopped"
+        );
+        true
     }
 
     /// Whether `session_id` is still `starting`, which is the only state this task provisions.

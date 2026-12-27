@@ -887,6 +887,72 @@ async fn the_provisioner_creates_nothing_for_a_session_that_left_starting() {
 }
 
 #[tokio::test]
+async fn a_step_failing_after_the_delete_does_not_undo_or_fail_the_row() {
+    // A delete can arrive while a provisioning step is in flight. When that step then fails, the
+    // delete's teardown owns the resources: the provisioner must not undo the completed steps or
+    // ask the table for `provisioning_failed` from `deleting`, which would both race the delete
+    // and log an illegal transition.
+    use holosmith_controller::backend::StubBackend;
+
+    let dir = TempDir::new("delete-in-flight-failure");
+    let stub = StubBackend::new(Duration::from_millis(200)).failing_at(Step::Network);
+    let state = with_stub(state_in(&dir, config(&dir)), stub.clone());
+    let starting = {
+        let database = state.database.lock().expect("the lock is not poisoned");
+        database
+            .sessions()
+            .create(
+                &NewSession {
+                    project: "holosmith".to_string(),
+                    model: "claude-sonnet-4.5".to_string(),
+                    thinking: "high".to_string(),
+                    network: false,
+                    client_key: Some("delete-in-flight".to_string()),
+                    base_commit: None,
+                },
+                holosmith_controller::clock::unix_now(),
+            )
+            .expect("a session is created")
+    };
+    let provisioner = Provisioner::new(
+        state.backend.clone(),
+        Arc::clone(&state.database),
+        state.events.clone(),
+    );
+    let id = starting.id.clone();
+    let task = tokio::spawn({
+        let session = starting.clone();
+        async move { provisioner.run(session).await }
+    });
+    wait_until("the network step is in flight", || {
+        stub.calls().contains(&Call::Provision(Step::Network))
+    })
+    .await;
+    drive(&state, &id, Trigger::Delete, None).await;
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the provisioner finishes")
+        .expect("the task joins");
+
+    let calls = stub.calls();
+    assert!(
+        !calls.iter().any(|call| matches!(call, Call::Undo(_))),
+        "the provisioner undid steps after the delete took the row: {calls:?}"
+    );
+    assert!(
+        !calls.contains(&Call::Provision(Step::Pi)),
+        "the provisioner kept provisioning after the delete: {calls:?}"
+    );
+    assert_eq!(
+        row(&state, &id)
+            .expect("the row waits for the delete's removal")
+            .status,
+        Status::Deleting,
+        "the provisioner moved a row the delete owns"
+    );
+}
+
+#[tokio::test]
 async fn a_delete_without_the_client_header_is_refused_by_the_guard() {
     // The route is the crate's first `DELETE`, so this is the proof that the guard layer applies to
     // it exactly as it does to a prompt: nothing about a new method is special-cased.

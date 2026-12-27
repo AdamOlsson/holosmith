@@ -615,9 +615,28 @@ impl Transitioner {
     /// One runner's transition, reported: a refusal the table does not have is a bug at the caller and a stopped
     /// writer is a dying process, and neither may make the task lie about the outcome it already produced. One place
     /// because every runner's ending logs the two the same way.
+    ///
+    /// A row the operator is deleting is the one exception that is not a bug: `delete` is legal from every state,
+    /// so a runner's ending that arrives after the row moved to `deleting` — or after its removal — is an ordinary
+    /// race with the delete, logged at `debug` rather than as an error.
     fn report(&self, session_id: &str, result: Result<Applied, StateError>) {
         match result {
             Ok(_) => {}
+            Err(StateError::Illegal {
+                from: Status::Deleting,
+                trigger,
+            }) => tracing::debug!(
+                target: "holosmith::sessions::state",
+                session = session_id,
+                from = Status::Deleting.as_str(),
+                trigger = trigger.as_str(),
+                "a runner's transition was refused: the session is being deleted"
+            ),
+            Err(StateError::UnknownSession(_)) => tracing::debug!(
+                target: "holosmith::sessions::state",
+                session = session_id,
+                "a runner's transition was refused: the session is gone"
+            ),
             Err(error @ StateError::Illegal { .. }) => tracing::error!(
                 target: "holosmith::sessions::state",
                 session = session_id,

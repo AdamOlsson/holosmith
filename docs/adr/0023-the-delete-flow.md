@@ -9,6 +9,11 @@ past it in the app; and a worktree that is not there at all is not that refusal 
 holds no work, so that delete carries on. Everything below about the order and about `?force=true` being a literal is
 unchanged.
 
+**Amended:** the provisioner now checks the row again when an in-flight step returns, not only before the next step.
+A delete that moved the row to `deleting` while a step ran owns that step's resources: a failed step is neither undone
+nor moved to `error`, and a runner's ending refused because the row is deleting or gone is logged at `debug` as an
+ordinary race with the delete rather than as an error.
+
 **Superseded in its first half by ADR-0182.** There is no snapshot and no `409 unsaved_work`: a delete is never refused,
 it takes every name the session had (the branch and the WIP ref included) and it keeps only the session's record under
 `<data>/archive`. The point of no return this file describes still holds — the request moves the row to `deleting` and
