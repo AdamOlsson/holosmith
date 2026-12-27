@@ -217,15 +217,26 @@ RUN cmake -S /src/worker -B /src/build \
  && cmake --install /src/build --prefix /usr/local
 
 FROM dictation-source AS dictation-vulkan-builder
+ARG HOLOSMITH_VULKAN_HEADERS_URL
+ARG HOLOSMITH_VULKAN_HEADERS_SHA256
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake libvulkan-dev glslc glslang-tools \
  && rm -rf /var/lib/apt/lists/*
+# Debian bookworm's libvulkan-dev headers predate VK_EXT_layer_settings, which whisper.cpp's ggml-vulkan uses;
+# fetch the pinned Khronos headers and point FindVulkan at them rather than the distribution's copy.
+RUN curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors -o /tmp/vulkan-headers.tgz "${HOLOSMITH_VULKAN_HEADERS_URL}" \
+ && echo "${HOLOSMITH_VULKAN_HEADERS_SHA256}  /tmp/vulkan-headers.tgz" | sha256sum -c - \
+ && mkdir -p /opt/vulkan-headers \
+ && tar -xzf /tmp/vulkan-headers.tgz -C /opt/vulkan-headers --strip-components=1 \
+ && rm /tmp/vulkan-headers.tgz \
+ && test -f /opt/vulkan-headers/include/vulkan/vulkan.hpp
 RUN cmake -S /src/worker -B /src/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_SHARED_LIBS=OFF \
       -DWHISPER_BUILD_TESTS=OFF \
       -DWHISPER_BUILD_EXAMPLES=OFF \
       -DWHISPER_BUILD_SERVER=OFF \
+      -DVulkan_INCLUDE_DIR=/opt/vulkan-headers/include \
       -DGGML_VULKAN=ON -DGGML_HIP=OFF \
       -DHOLOSMITH_DICTATION_BACKEND=VULKAN \
  && cmake --build /src/build --parallel \
@@ -311,6 +322,8 @@ ARG HOLOSMITH_MUSL_TOOLCHAIN_URL
 ARG HOLOSMITH_MUSL_TOOLCHAIN_SHA256
 ARG HOLOSMITH_WHISPER_CRATE_URL
 ARG HOLOSMITH_WHISPER_CRATE_SHA256
+ARG HOLOSMITH_VULKAN_HEADERS_URL
+ARG HOLOSMITH_VULKAN_HEADERS_SHA256
 ARG HOLOSMITH_ROCM_IMAGE
 ENV HOLOSMITH_RUST_IMAGE=${HOLOSMITH_RUST_IMAGE} \
     HOLOSMITH_NODE_IMAGE=${HOLOSMITH_NODE_IMAGE} \
@@ -328,6 +341,8 @@ ENV HOLOSMITH_RUST_IMAGE=${HOLOSMITH_RUST_IMAGE} \
     HOLOSMITH_MUSL_TOOLCHAIN_SHA256=${HOLOSMITH_MUSL_TOOLCHAIN_SHA256} \
     HOLOSMITH_WHISPER_CRATE_URL=${HOLOSMITH_WHISPER_CRATE_URL} \
     HOLOSMITH_WHISPER_CRATE_SHA256=${HOLOSMITH_WHISPER_CRATE_SHA256} \
+    HOLOSMITH_VULKAN_HEADERS_URL=${HOLOSMITH_VULKAN_HEADERS_URL} \
+    HOLOSMITH_VULKAN_HEADERS_SHA256=${HOLOSMITH_VULKAN_HEADERS_SHA256} \
     HOLOSMITH_ROCM_IMAGE=${HOLOSMITH_ROCM_IMAGE} \
     RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/tmp/cargo \

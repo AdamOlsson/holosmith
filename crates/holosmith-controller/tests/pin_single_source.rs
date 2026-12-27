@@ -248,6 +248,14 @@ fn the_embedded_pins_are_the_compose_values() {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
         "{whisper_sha}"
     );
+    let vulkan_headers_sha = compose_arg("HOLOSMITH_VULKAN_HEADERS_SHA256");
+    assert_eq!(vulkan_headers_sha.len(), 64, "{vulkan_headers_sha}");
+    assert!(
+        vulkan_headers_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{vulkan_headers_sha}"
+    );
 }
 
 #[test]
@@ -259,6 +267,7 @@ fn no_other_tracked_file_repeats_a_pinned_value() {
         compose_arg("HOLOSMITH_SUBAGENTS_VERSION"),
         compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_SHA256"),
         compose_arg("HOLOSMITH_WHISPER_CRATE_SHA256"),
+        compose_arg("HOLOSMITH_VULKAN_HEADERS_SHA256"),
         compose_arg("HOLOSMITH_DOCKER_CE_VERSION"),
         compose_arg("HOLOSMITH_DOCKER_CLI_VERSION"),
         compose_arg("HOLOSMITH_CONTAINERD_VERSION"),
@@ -378,6 +387,8 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
         "HOLOSMITH_WHISPER_CRATE_URL",
         "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_VULKAN_HEADERS_URL",
+        "HOLOSMITH_VULKAN_HEADERS_SHA256",
     ] {
         assert!(
             docker
@@ -421,6 +432,8 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
             compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_SHA256"),
             compose_arg("HOLOSMITH_WHISPER_CRATE_URL"),
             compose_arg("HOLOSMITH_WHISPER_CRATE_SHA256"),
+            compose_arg("HOLOSMITH_VULKAN_HEADERS_URL"),
+            compose_arg("HOLOSMITH_VULKAN_HEADERS_SHA256"),
             compose_arg("HOLOSMITH_ROCM_IMAGE"),
             compose_arg("HOLOSMITH_DOCKER_CE_VERSION"),
             compose_arg("HOLOSMITH_DOCKER_CLI_VERSION"),

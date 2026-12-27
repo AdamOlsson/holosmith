@@ -17,6 +17,8 @@ x-build-args: &build-args
   HOLOSMITH_MUSL_TOOLCHAIN_SHA256: "c5d410d9f82a4f24c549fe5d24f988f85b2679b452413a9f7e5f7b956f2fe7ea"
   HOLOSMITH_WHISPER_CRATE_URL: "https://static.crates.io/crates/whisper-rs-sys/whisper-rs-sys-0.15.0.crate"
   HOLOSMITH_WHISPER_CRATE_SHA256: "6986c0fe081241d391f09b9a071fbcbb59720c3563628c3c829057cf69f2a56f"
+  HOLOSMITH_VULKAN_HEADERS_URL: "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.296.tar.gz"
+  HOLOSMITH_VULKAN_HEADERS_SHA256: "e204e0b3c19f622d197df945737f5db913d6621830999b8578d34e80a7c90585"
   HOLOSMITH_ROCM_IMAGE: "rocm/dev-ubuntu-22.04:6.4.4@sha256:af175a51072a2ea8d501c4b0fae5b5628d5138e6142ec49b830a87a459b488cd"
 
 networks:

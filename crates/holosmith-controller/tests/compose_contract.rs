@@ -138,6 +138,8 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
         "HOLOSMITH_WHISPER_CRATE_URL",
         "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_VULKAN_HEADERS_URL",
+        "HOLOSMITH_VULKAN_HEADERS_SHA256",
         "HOLOSMITH_ROCM_IMAGE",
     ] {
         let value = compose_arg(&compose, name);
@@ -161,6 +163,14 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
         "{whisper_sha}"
+    );
+    let vulkan_headers_sha = compose_arg(&compose, "HOLOSMITH_VULKAN_HEADERS_SHA256");
+    assert_eq!(vulkan_headers_sha.len(), 64, "{vulkan_headers_sha}");
+    assert!(
+        vulkan_headers_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "{vulkan_headers_sha}"
     );
 
     let services = [
@@ -595,6 +605,24 @@ fn the_root_dockerfile_builds_the_ten_targets_without_pinned_values_or_build_sh(
             "{builder} does not install the worker at /usr/local/bin:\n{block}"
         );
     }
+    let vulkan_builder = stage(&dockerfile, "dictation-vulkan-builder");
+    for needle in [
+        "ARG HOLOSMITH_VULKAN_HEADERS_URL",
+        "ARG HOLOSMITH_VULKAN_HEADERS_SHA256",
+        "\"${HOLOSMITH_VULKAN_HEADERS_URL}\"",
+        "sha256sum -c -",
+        "-DVulkan_INCLUDE_DIR=/opt/vulkan-headers/include",
+        "test -f /opt/vulkan-headers/include/vulkan/vulkan.hpp",
+    ] {
+        assert!(
+            vulkan_builder.contains(needle),
+            "dictation-vulkan-builder lacks {needle}:\n{vulkan_builder}"
+        );
+    }
+    assert!(
+        !vulkan_builder.contains("github.com/KhronosGroup"),
+        "dictation-vulkan-builder repeats the pinned Vulkan-Headers URL:\n{vulkan_builder}"
+    );
     // The ROCm builder and runtime take the pinned ROCm >= 6.1 image (whisper.cpp requires HIP 6.1+ and
     // hipBLAS/rocBLAS); the shared source stage still supplies the verified whisper tree and worker.
     assert!(
@@ -676,6 +704,8 @@ fn the_root_dockerfile_builds_the_ten_targets_without_pinned_values_or_build_sh(
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
         "HOLOSMITH_WHISPER_CRATE_URL",
         "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_VULKAN_HEADERS_URL",
+        "HOLOSMITH_VULKAN_HEADERS_SHA256",
         "HOLOSMITH_ROCM_IMAGE",
     ] {
         assert!(
@@ -732,6 +762,8 @@ fn the_root_dockerfile_builds_the_ten_targets_without_pinned_values_or_build_sh(
         "HOLOSMITH_MUSL_TOOLCHAIN_SHA256",
         "HOLOSMITH_WHISPER_CRATE_URL",
         "HOLOSMITH_WHISPER_CRATE_SHA256",
+        "HOLOSMITH_VULKAN_HEADERS_URL",
+        "HOLOSMITH_VULKAN_HEADERS_SHA256",
         "HOLOSMITH_ROCM_IMAGE",
     ] {
         let value = compose_arg(&compose, name);

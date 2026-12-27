@@ -567,7 +567,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   network `holosmith-selftest`, proxy aliases `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`.
 - `x-build-args` at the top of `compose.yaml` is the one tracked source for pinned builder images and build inputs
   (rust, node, alpine/debian/ROCm bases, the Caddy pin, pi and subagents versions, Docker packages, musl toolchain URL
-  and SHA-256, whisper-rs-sys crate URL and SHA-256). The Dockerfiles declare `ARG` names and repeat no value; the
+  and SHA-256, whisper-rs-sys crate URL and SHA-256, Khronos Vulkan-Headers URL and SHA-256). The Dockerfiles declare
+  `ARG` names and repeat no value; the
   workspace target exports the values as `ENV`; the binary's embedded pins read the same compose values when built
   (ADR-0201).
 - The root `Dockerfile` has ten targets: the eight default service images `controller`, `broker`, `proxy`, `tls`, `cli`,
@@ -649,7 +650,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   because `build.rs`'s `rerun-if-changed` lines opt out of cargo's default rerun, only the script guarantees fresh
   values.
 - **`compose.yaml`'s `x-build-args` is the only copy of every pin.** It also carries the Whisper source crate URL and
-  SHA-256, without adding a pinned host. Do not repeat a pinned value or digest in code,
+  SHA-256 and the Khronos Vulkan-Headers URL and SHA-256, without adding a pinned host. Do not repeat a pinned value
+  or digest in code,
   comments, docs or tests — `crates/holosmith-controller/tests/pin_single_source.rs` and
   `crates/holosmith-core/tests/version_pin_single_source.rs` fail if it appears in a second tracked file. There is no
   pin file under `pins/` other than `pins/pinned-hosts.txt`, which is the runtime allow-list and not a build pin.
@@ -695,8 +697,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   the mismatch sentence and is never deleted automatically (ADR-0202). A future change edits the schema and bumps
   `SCHEMA_VERSION`.
 - **One pin source.** `compose.yaml`'s `x-build-args` is the only tracked copy of pinned builder images and build
-  inputs (including the Whisper source crate URL and SHA-256); Dockerfiles declare `ARG` names only and repeat no
-  pinned values (ADR-0201).
+  inputs (including the Whisper source crate URL and SHA-256 and the Khronos Vulkan-Headers URL and SHA-256);
+  Dockerfiles declare `ARG` names only and repeat no pinned values (ADR-0201).
 - **The web app is embedded.** `build.rs` embeds `web/dist` (or a placeholder when it is absent). A release build must
   set `HOLOSMITH_REQUIRE_WEB=1`; `scripts/build.sh` and the root Dockerfile do.
 - **No browser in the gate.** Browser-only behaviour belongs in `web/test/` (`npm test`), not in `scripts/verify.sh`;
