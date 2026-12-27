@@ -30,6 +30,7 @@
 //! `std::env::temp_dir()`, which is the only way to answer it without owning a project.
 
 pub mod device;
+pub mod resources;
 pub mod runtime;
 
 use std::collections::BTreeMap;
@@ -344,6 +345,7 @@ pub fn run(config: &Config, depth: Depth, tools: &Tools, machine: &dyn Machine) 
         config, machine, docker_ok, because, depth,
     ));
     findings.extend(device::findings(config, machine, depth));
+    findings.extend(resources::findings(config));
     findings.extend(dictation(config, depth));
     findings.push(archive(config));
     if depth == Depth::Full {

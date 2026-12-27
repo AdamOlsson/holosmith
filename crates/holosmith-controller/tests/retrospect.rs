@@ -500,3 +500,48 @@ async fn an_eleventh_report_moves_the_oldest_to_the_archive_and_keeps_ten_curren
     ));
     assert_eq!(stamps.len(), 10);
 }
+
+#[tokio::test]
+async fn host_resources_and_the_append_reach_a_retrospective_run() {
+    let fixture = Fixture::new("host-resources");
+    fixture.add_session(
+        "20260101T000000Z-0123456789abcdef",
+        "session.jsonl",
+        TRANSCRIPT,
+    );
+    let _ = fixture.plan_complete("# Title\n\n## Findings\nbody\n");
+    let gate = fixture.broker.pause_run();
+    let retrospect = fixture
+        .retrospect()
+        .with_agent(holosmith_core::config::Agent {
+            skill_dirs: vec![std::path::PathBuf::from("/host/skills")],
+            prompt_dirs: vec![std::path::PathBuf::from("/host/prompts")],
+            ..holosmith_core::config::Agent::default()
+        });
+    assert!(matches!(
+        retrospect.trigger().await,
+        TriggerOutcome::Started
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fixture.broker.view().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the run never reached the broker"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let pi_home = shared::pi_home(&fixture.data);
+    assert!(pi_home.join("resources/skills/0").is_dir());
+    assert!(pi_home.join("resources/prompts/0").is_dir());
+    assert_eq!(
+        std::fs::read_to_string(pi_home.join("APPEND_SYSTEM.md")).expect("APPEND_SYSTEM.md"),
+        holosmith_controller::agent::APPEND_SYSTEM
+    );
+    assert!(
+        !pi_home.join("AGENTS.md").exists(),
+        "a Retrospective run must not get the session environment instructions"
+    );
+    gate.notify_one();
+    settle(&retrospect).await;
+    assert_eq!(retrospect.status().error, None);
+}

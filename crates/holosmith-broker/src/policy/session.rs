@@ -103,8 +103,15 @@ fn validate_inner(
         .join("sessions")
         .join(&request.session_id)
         .join("pi-home");
-    let standard = Mounts::of(&worktree, home, helper);
-    mounts::validate_session(settings, helper, &standard, &request.mounts)?;
+    let standard = Mounts::of(&worktree, home.clone(), helper);
+    mounts::validate_session(
+        settings,
+        helper,
+        &standard,
+        &request.mounts,
+        &home,
+        &request.resources,
+    )?;
     Ok(ValidatedSession { runtime, devices })
 }
 

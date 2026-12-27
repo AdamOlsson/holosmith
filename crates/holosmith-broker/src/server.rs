@@ -343,7 +343,10 @@ impl Broker {
                     shared::RUN_TIMEOUT_SECS
                 ),
             )),
-            Err(error) => Err(docker_refusal(error)),
+            Err(error) => match resource_mount_refusal(&container.resources, &error) {
+                Some(refusal) => Err(refusal),
+                None => Err(docker_refusal(error)),
+            },
         }
     }
 
@@ -717,7 +720,12 @@ impl Broker {
         let arguments = container.run_args(request.subagents);
         self.docker
             .create_container(&container.name, &arguments)
-            .map_err(docker_refusal)?;
+            .map_err(
+                |error| match resource_mount_refusal(&request.resources, &error) {
+                    Some(refusal) => refusal,
+                    None => docker_refusal(error),
+                },
+            )?;
         Ok(Outcome::Created {
             name: container.name,
         })
@@ -946,6 +954,45 @@ fn docker_refusal(error: DockerError) -> Refusal {
             error.operation
         ),
     )
+}
+
+/// A configured Pi resource mount the host daemon refused, named for the operator instead of the generic Docker
+/// failure (ADR-0215). Only Docker's own missing/invalid bind-source wording is classified; any other failure keeps
+/// the ordinary refusal.
+fn resource_mount_refusal(
+    resources: &[holosmith_core::container::ResourceSource],
+    error: &DockerError,
+) -> Option<Refusal> {
+    if resources.is_empty() {
+        return None;
+    }
+    let lower = error.sentence.to_lowercase();
+    let missing = lower.contains("bind source path does not exist")
+        || lower.contains("invalid mount config")
+        || lower.contains("not a directory");
+    if !missing {
+        return None;
+    }
+    let named: Vec<&holosmith_core::container::ResourceSource> = resources
+        .iter()
+        .filter(|source| error.sentence.contains(&source.host.display().to_string()))
+        .collect();
+    let chosen: Vec<&holosmith_core::container::ResourceSource> = if named.is_empty() {
+        resources.iter().collect()
+    } else {
+        named
+    };
+    let paths = chosen
+        .iter()
+        .map(|source| source.host.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(Refusal::new(
+        "mount_missing",
+        format!(
+            "the configured Pi resource source {paths} could not be mounted: it is missing or not a directory on the host; create it or remove it from `[agent]` `skill_dirs`/`prompt_dirs` (a missing bind source is not created as an empty directory)"
+        ),
+    ))
 }
 
 /// Preserve both failures when a session operation and its companion cleanup both refused.
@@ -1180,4 +1227,47 @@ fn relay(stream: UnixStream, attached: crate::docker::AttachedProcess) -> io::Re
     let _ = control.shutdown(Shutdown::Both);
     let _ = reader.join();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use holosmith_core::container::{ResourceKind, ResourceSource};
+
+    fn source(host: &str) -> ResourceSource {
+        ResourceSource {
+            kind: ResourceKind::Skill,
+            index: 0,
+            host: std::path::PathBuf::from(host),
+        }
+    }
+
+    #[test]
+    fn a_refused_resource_mount_names_the_configured_source() {
+        let resources = [source("/host/pi-skills")];
+        let error = DockerError::new(
+            "create container",
+            "docker: Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: /host/pi-skills.",
+        );
+        let refusal = resource_mount_refusal(&resources, &error).expect("classified");
+        assert_eq!(refusal.code, "mount_missing");
+        assert!(
+            refusal.sentence.contains("/host/pi-skills"),
+            "{}",
+            refusal.sentence
+        );
+        assert!(
+            !refusal.sentence.contains("docker:"),
+            "{}",
+            refusal.sentence
+        );
+    }
+
+    #[test]
+    fn an_ordinary_docker_failure_keeps_the_generic_refusal() {
+        let resources = [source("/host/pi-skills")];
+        let error = DockerError::new("create container", "the daemon closed the connection");
+        assert!(resource_mount_refusal(&resources, &error).is_none());
+        assert!(resource_mount_refusal(&[], &error).is_none());
+    }
 }

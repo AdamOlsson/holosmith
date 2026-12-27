@@ -32,6 +32,8 @@ allow = []
 [agent]
 subagent_timeout_ms = 3600000
 subagent_checkpoint_ms = 600000
+skill_dirs = []
+prompt_dirs = []
 
 [linear]
 mcp = "off"

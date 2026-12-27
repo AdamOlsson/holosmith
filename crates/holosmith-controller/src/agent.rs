@@ -90,13 +90,6 @@ pub const APPEND_SYSTEM: &str = include_str!("../../../prompts/APPEND_SYSTEM.md"
 /// The file [`APPEND_SYSTEM`] is written to, beside [`INSTRUCTIONS_FILE`] in the agent directory.
 pub const APPEND_SYSTEM_FILE: &str = "APPEND_SYSTEM.md";
 
-/// The subdirectory of the agent directory holding the skills every session receives.
-pub const SKILLS_DIR: &str = "skills";
-
-/// The skill files written into [`SKILLS_DIR`] on every start.
-static SKILLS: include_dir::Dir<'static> =
-    include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../prompts/skills");
-
 /// The file [`INSTRUCTIONS`] is written to, inside the agent directory.
 ///
 /// pi's own name for user-level instructions: `<agent dir>/AGENTS.md` is applied across working directories
@@ -207,30 +200,12 @@ pub fn ensure_home(home: &Path, session: &Session) -> io::Result<Created> {
     Ok(Created::Seeded)
 }
 
-/// Write the product-owned pi resources into `home`: the container instructions, the system-prompt append and the
-/// skills tree. Every start rewrites them, so a new release's text and skills reach the next start.
+/// Write the product-owned pi texts into `home`: the container instructions and the global system-prompt append.
+/// Every start rewrites them, so a new release's text reaches the next start. Skills and prompt templates are not
+/// product-owned: they come from the machine's host resource directories (ADR-0215).
 pub fn write_environment(home: &Path) -> io::Result<()> {
     std::fs::write(home.join(INSTRUCTIONS_FILE), INSTRUCTIONS)?;
     std::fs::write(home.join(APPEND_SYSTEM_FILE), APPEND_SYSTEM)?;
-    write_skills(&home.join(SKILLS_DIR), &SKILLS)
-}
-
-fn write_skills(base: &Path, directory: &include_dir::Dir<'_>) -> io::Result<()> {
-    for entry in directory.entries() {
-        match entry {
-            include_dir::DirEntry::Dir(child) => {
-                std::fs::create_dir_all(base.join(child.path()))?;
-                write_skills(base, child)?;
-            }
-            include_dir::DirEntry::File(file) => {
-                let path = base.join(file.path());
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(path, file.contents())?;
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1317,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn the_environment_writes_the_append_and_skills_beside_the_instructions() {
+    fn the_environment_writes_the_append_beside_the_instructions() {
         let dir = scratch("environment");
         let home = dir.join(HOME);
         std::fs::create_dir_all(&home).expect("the agent directory is creatable");
@@ -1330,23 +1305,10 @@ mod tests {
             std::fs::read_to_string(home.join(APPEND_SYSTEM_FILE)).expect("APPEND_SYSTEM.md"),
             APPEND_SYSTEM
         );
-        let principles = std::fs::read_to_string(home.join(SKILLS_DIR).join("principles/SKILL.md"))
-            .expect("the principles skill is written");
         assert!(
-            principles.contains("$PI_CODING_AGENT_DIR/skills/principles/SKILL.md"),
-            "the copied skill does not name the session's own skills path: {principles}"
+            !home.join("skills").exists(),
+            "a session start wrote a built-in skills tree"
         );
-        for path in [
-            "architect/SKILL.md",
-            "codebase-design/DESIGN-IT-TWICE.md",
-            "codebase-design/agents/openai.yaml",
-            "tdd/tests.md",
-        ] {
-            assert!(
-                home.join(SKILLS_DIR).join(path).is_file(),
-                "the skills tree is missing {path}"
-            );
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1733,6 +1695,7 @@ mod tests {
         let written = crate::config::Agent {
             subagent_timeout_ms: 90_000,
             subagent_checkpoint_ms: 5_000,
+            ..crate::config::Agent::default()
         };
         let text = subagent_config(&written);
         let document: Value = serde_json::from_str(&text).expect("the rendered file is JSON");

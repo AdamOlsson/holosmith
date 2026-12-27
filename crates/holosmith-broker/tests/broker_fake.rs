@@ -154,6 +154,7 @@ impl Machine {
             devices: Vec::new(),
             subagents: true,
             mounts: Vec::new(),
+            resources: Vec::new(),
         }
     }
 }
@@ -1390,6 +1391,105 @@ fn policy_refuses_mounts_outside_the_machine_roots_and_secret_mounts_on_sessions
         force: false,
     });
     assert_eq!(code, "secret_mount_forbidden");
+}
+
+#[test]
+fn configured_host_resources_are_mounted_read_write_and_passed_as_pi_flags() {
+    let mut machine = Machine::new("host-resources");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let skills = PathBuf::from("/host/pi-skills");
+    let prompts = PathBuf::from("/host/pi-prompts");
+    machine.reconfigure(|settings| {
+        settings.config.agent.skill_dirs = vec![skills.clone()];
+        settings.config.agent.prompt_dirs = vec![prompts.clone()];
+    });
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.resources = holosmith_core::container::configured_resources(
+        std::slice::from_ref(&skills),
+        std::slice::from_ref(&prompts),
+    );
+    let outcome = machine
+        .request(1, Operation::CreateSession { session: request })
+        .outcome;
+    assert!(matches!(outcome, Outcome::Created { .. }), "{outcome:?}");
+    let arguments = run_args(&machine.fake, "s_0123456789abcdef");
+    let home = machine
+        .settings
+        .config
+        .data_root
+        .join("sessions/0123456789abcdef/pi-home");
+    assert_eq!(
+        all_flag_values(&arguments, "--mount"),
+        [
+            format!(
+                "type=bind,source={},target={}",
+                skills.display(),
+                home.join("resources/skills/0").display()
+            ),
+            format!(
+                "type=bind,source={},target={}",
+                prompts.display(),
+                home.join("resources/prompts/0").display()
+            ),
+        ]
+    );
+    assert!(
+        !all_flag_values(&arguments, "--mount")
+            .iter()
+            .any(|mount| mount.contains("readonly")),
+        "a session's host resource mount was read-only: {arguments:?}"
+    );
+    assert_eq!(
+        all_flag_values(&arguments, "--skill"),
+        [home.join("resources/skills/0").display().to_string()]
+    );
+    assert_eq!(
+        all_flag_values(&arguments, "--prompt-template"),
+        [home.join("resources/prompts/0").display().to_string()]
+    );
+}
+
+#[test]
+fn a_session_resource_source_must_be_configured_and_never_secret_or_socket() {
+    use holosmith_core::container::{ResourceKind, ResourceSource};
+
+    let mut machine = Machine::new("resource-policy");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let base = machine.session_request("demo", "0123456789abcdef");
+
+    let mut outside = base.clone();
+    outside.resources = vec![ResourceSource {
+        kind: ResourceKind::Skill,
+        index: 0,
+        host: PathBuf::from("/host/unconfigured"),
+    }];
+    let (code, sentence) = machine.refused(Operation::CreateSession { session: outside });
+    assert_eq!(code, "mount_not_allowed");
+    assert!(sentence.contains("/host/unconfigured"), "{sentence}");
+
+    let secrets = machine.settings.config.data_root.join("secrets");
+    machine.reconfigure(|settings| settings.config.agent.skill_dirs = vec![secrets.clone()]);
+    let mut secret = machine.session_request("demo", "0123456789abcdef");
+    secret.resources = vec![ResourceSource {
+        kind: ResourceKind::Skill,
+        index: 0,
+        host: secrets.clone(),
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession { session: secret });
+    assert_eq!(code, "secret_mount_forbidden");
+
+    let socket = machine.settings.docker_socket.clone();
+    machine.reconfigure(|settings| settings.config.agent.skill_dirs = vec![socket.clone()]);
+    let mut socket_request = machine.session_request("demo", "0123456789abcdef");
+    socket_request.resources = vec![ResourceSource {
+        kind: ResourceKind::Skill,
+        index: 0,
+        host: socket,
+    }];
+    let (code, _) = machine.refused(Operation::CreateSession {
+        session: socket_request,
+    });
+    assert_eq!(code, "mount_not_allowed");
 }
 
 #[test]

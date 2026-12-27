@@ -3,12 +3,14 @@
 use std::path::Path;
 
 use holosmith_core::broker_protocol::{MountSource, MountSpec};
-use holosmith_core::container::{Mount, Mounts, Source};
+use holosmith_core::container::{Mount, Mounts, ResourceSource, Source, resource_at};
 
 use crate::settings::Settings;
 
 use super::Refusal;
-use super::mounts_whitelist::{validate_destination, validate_session_source};
+use super::mounts_whitelist::{
+    validate_destination, validate_resource_source, validate_session_source,
+};
 
 fn source_of(source: MountSource) -> Source {
     match source {
@@ -69,12 +71,14 @@ fn validate_explicit(
     Ok(())
 }
 
-/// Validate a session's derived six mounts and its explicit extra mounts.
+/// Validate a session's derived six mounts, its explicit extra mounts and its configured host Pi resources.
 pub fn validate_session(
     settings: &Settings,
     helper: &Path,
     standard: &Mounts,
     explicit: &[MountSpec],
+    home: &Path,
+    resources: &[ResourceSource],
 ) -> Result<(), Refusal> {
     for mount in standard.all() {
         validate_destination(&mount.at)?;
@@ -83,7 +87,24 @@ pub fn validate_session(
     if let Err(unmountable) = standard.check() {
         return Err(Refusal::new("mount_missing", unmountable.to_string()));
     }
-    validate_explicit(settings, explicit, Some(helper))
+    validate_explicit(settings, explicit, Some(helper))?;
+    validate_resources(settings, home, resources)
+}
+
+/// Validate configured host Pi resource sources and their mount destinations under `home`.
+///
+/// A source that does not exist on the host is not refused here because the broker may not see it; the container
+/// is composed with `--mount`, which fails the create rather than creating an empty directory (ADR-0215).
+pub fn validate_resources(
+    settings: &Settings,
+    home: &Path,
+    resources: &[ResourceSource],
+) -> Result<(), Refusal> {
+    for source in resources {
+        validate_resource_source(settings, source)?;
+        validate_destination(&resource_at(home, source.kind, source.index))?;
+    }
+    Ok(())
 }
 
 /// Validate a companion's explicit mounts. A companion has no standard session mounts of its own yet.

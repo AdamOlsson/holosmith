@@ -20,6 +20,7 @@ use holosmith_core::retrospect as shared;
 
 use crate::broker_client::BrokerPort;
 use crate::http::error::ApiError;
+use holosmith_core::config::Agent;
 
 pub use ledger::{
     CappedPartial, CoverageEntry, CoverageError, CoverageSidecar, CoverageStatus, FileKey, Ledger,
@@ -56,6 +57,7 @@ pub struct Retrospective {
     projects_root: PathBuf,
     broker: Option<Arc<dyn BrokerPort>>,
     state: Arc<Mutex<RunState>>,
+    agent: Agent,
 }
 
 impl Retrospective {
@@ -72,7 +74,15 @@ impl Retrospective {
                 running: false,
                 error: None,
             })),
+            agent: Agent::default(),
         }
+    }
+
+    /// Give the handle the machine's `[agent]` resource sources, so a Retrospective run gets the same host
+    /// directories read-only and the built-in global append.
+    pub fn with_agent(mut self, agent: Agent) -> Self {
+        self.agent = agent;
+        self
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, RunState> {

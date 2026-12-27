@@ -313,11 +313,18 @@ pub struct Egress {
 /// that is not a positive integer no larger than 2147483647 is refused — and a refused key fails the extension's own
 /// load, so what a session pays for a bad value is the delegation tool rather than a short deadline. The rendered file
 /// is inert on an image that holds no extension.
+///
+/// `skill_dirs` and `prompt_dirs` are the host directories mounted read-write into every session as that session's
+/// pi skill sources and prompt-template sources (ADR-0215). They are paths the host daemon resolves; the controller
+/// and broker never require them to exist, `--mount` fails a create when one is missing, and empty lists are the
+/// ordinary case for a machine that carries no host resources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Agent {
     pub subagent_timeout_ms: u64,
     pub subagent_checkpoint_ms: u64,
+    pub skill_dirs: Vec<PathBuf>,
+    pub prompt_dirs: Vec<PathBuf>,
 }
 
 impl Default for Agent {
@@ -327,6 +334,8 @@ impl Default for Agent {
         Self {
             subagent_timeout_ms: 3_600_000,
             subagent_checkpoint_ms: 600_000,
+            skill_dirs: Vec::new(),
+            prompt_dirs: Vec::new(),
         }
     }
 }
@@ -926,7 +935,56 @@ fn semantic_problems(
         &config.egress.allow,
     );
 
+    let mut resource_paths: HashSet<PathBuf> = HashSet::new();
+    for (key, dirs) in [
+        ("agent.skill_dirs", config.agent.skill_dirs.as_slice()),
+        ("agent.prompt_dirs", config.agent.prompt_dirs.as_slice()),
+    ] {
+        for dir in dirs {
+            if let Some(message) = resource_path_problem(dir) {
+                report(
+                    &mut problems,
+                    document,
+                    text,
+                    key,
+                    format!("{dir:?} {message}"),
+                );
+                continue;
+            }
+            if !resource_paths.insert(dir.clone()) {
+                report(
+                    &mut problems,
+                    document,
+                    text,
+                    key,
+                    format!("{:?} is listed twice", dir.to_string_lossy()),
+                );
+            }
+        }
+    }
+
     problems
+}
+
+/// Why a configured Pi resource directory is not a usable source, or `None` when it is.
+///
+/// A resource source is a host path the broker hands to the Docker daemon and never reads itself: the rule checks
+/// the spelling only — absolute, and no `.` or `..` component (ADR-0215).
+fn resource_path_problem(path: &Path) -> Option<&'static str> {
+    if !path.is_absolute() {
+        return Some("must be an absolute path");
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+        || path
+            .to_string_lossy()
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
+    {
+        return Some("must not contain `.` or `..` components");
+    }
+    None
 }
 
 /// What the two roots broke: both must be absolute, and neither may contain the other, because
@@ -1454,6 +1512,56 @@ gpu = "vulkan"
             let problem = problems_of(text);
             assert!(problem.contains(key), "{text:?} answered {problem:?}");
             assert!(problem.contains("must not be negative"), "{problem}");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_resource_dirs_are_clean_absolute_unique_paths() {
+        assert!(Config::default().agent.skill_dirs.is_empty());
+        assert!(Config::default().agent.prompt_dirs.is_empty());
+        let config = parse(
+            "[agent]\nskill_dirs = [\"/host/skills\", \"/host/more\"]\nprompt_dirs = [\"/host/prompts\"]\n",
+        )
+        .expect("a machine with host resource dirs is valid");
+        assert_eq!(
+            config.agent.skill_dirs,
+            [PathBuf::from("/host/skills"), PathBuf::from("/host/more")]
+        );
+        assert_eq!(config.agent.prompt_dirs, [PathBuf::from("/host/prompts")]);
+
+        for (text, key, expected) in [
+            (
+                "[agent]\nskill_dirs = [\"relative/skills\"]\n",
+                "agent.skill_dirs",
+                "must be an absolute path",
+            ),
+            (
+                "[agent]\nprompt_dirs = [\"/host/../prompts\"]\n",
+                "agent.prompt_dirs",
+                "must not contain `.` or `..` components",
+            ),
+            (
+                "[agent]\nskill_dirs = [\"/host/./skills\"]\n",
+                "agent.skill_dirs",
+                "must not contain `.` or `..` components",
+            ),
+            (
+                "[agent]\nskill_dirs = [\"/host/skills\", \"/host/skills\"]\n",
+                "agent.skill_dirs",
+                "is listed twice",
+            ),
+            (
+                "[agent]\nskill_dirs = [\"/host/shared\"]\nprompt_dirs = [\"/host/shared\"]\n",
+                "agent.prompt_dirs",
+                "is listed twice",
+            ),
+        ] {
+            let problem = problems_of(text);
+            assert!(problem.contains(key), "{text:?} answered {problem:?}");
+            assert!(
+                problem.contains(expected),
+                "{text:?} answered {problem:?} instead of {expected:?}"
+            );
         }
     }
 

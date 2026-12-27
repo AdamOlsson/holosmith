@@ -480,7 +480,17 @@ impl BrokerBackend {
         })?;
         agent::write_environment(&home).map_err(|error| {
             BackendError::failed(format!(
-                "the container step: the agent's instructions and skills in {} could not be written ({error})",
+                "the container step: the agent's instructions in {} could not be written ({error})",
+                home.display()
+            ))
+        })?;
+        let resources = crate::container::configured_resources(
+            &self.settings.agent_config.skill_dirs,
+            &self.settings.agent_config.prompt_dirs,
+        );
+        crate::container::create_resource_dirs(&home, &resources).map_err(|error| {
+            BackendError::failed(format!(
+                "the container step: the agent's resource mount targets in {} could not be made ({error})",
                 home.display()
             ))
         })?;
@@ -519,6 +529,7 @@ impl BrokerBackend {
                 .collect(),
             subagents,
             mounts: Vec::new(),
+            resources,
         };
         // Remove any leftover session container and companion containers, then create the new one through the
         // broker's policy.

@@ -368,9 +368,6 @@ def repo_root() -> Path:
     except (OSError, subprocess.CalledProcessError) as error:
         raise SetupError(f"not inside a git repository ({error})") from None
     root = Path(out)
-    prompt = root / "prompts" / "orchestrate.md"
-    if not prompt.is_file():
-        raise SetupError(f"no orchestrate prompt at {prompt}: run this from the Holosmith repository")
     return root
 
 
@@ -411,8 +408,7 @@ class Runner:
         return [
             self.pi_bin,
             "-p",
-            # Trust this repository's project files for the run: it is how
-            # prompts/orchestrate.md loads at all.
+            # Trust this repository's project files for the run.
             "--approve",
             "-n",
             f"orchestrate {identifier}",

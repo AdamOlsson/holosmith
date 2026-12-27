@@ -52,6 +52,20 @@ fn fixture(label: &str) -> Fixture {
 }
 
 fn fixture_with(label: &str, network: bool, mcp: LinearMcp) -> Fixture {
+    fixture_agent(
+        label,
+        network,
+        mcp,
+        holosmith_controller::config::Agent::default(),
+    )
+}
+
+fn fixture_agent(
+    label: &str,
+    network: bool,
+    mcp: LinearMcp,
+    agent_config: holosmith_controller::config::Agent,
+) -> Fixture {
     let root = std::env::temp_dir().join(format!(
         "holosmith-controller-agent-{label}-{}",
         std::process::id()
@@ -102,7 +116,7 @@ fn fixture_with(label: &str, network: bool, mcp: LinearMcp) -> Fixture {
         image: "holosmith-base:test".to_string(),
         limits: Limits::default(),
         mcp,
-        agent_config: holosmith_controller::config::Agent::default(),
+        agent_config,
     };
     let backend =
         BrokerBackend::for_test(settings, Arc::new(fake.clone())).with_helper(helper.clone());
@@ -367,6 +381,47 @@ fn stop_and_delete_go_through_the_broker() {
 }
 
 #[test]
+fn configured_host_resource_dirs_reach_the_broker_and_have_mount_targets() {
+    let agent = holosmith_controller::config::Agent {
+        skill_dirs: vec![std::path::PathBuf::from("/host/skills")],
+        prompt_dirs: vec![std::path::PathBuf::from("/host/prompts")],
+        ..holosmith_controller::config::Agent::default()
+    };
+    let fixture = fixture_agent("resources", false, LinearMcp::Off, agent);
+    let runtime = runtime();
+    runtime.block_on(async {
+        provision_session(&fixture.backend, &fixture.session).await;
+    });
+    let operations = fixture.fake.operations();
+    let request = operations
+        .iter()
+        .find_map(|operation| match operation {
+            holosmith_core::broker_protocol::Operation::CreateSession { session } => Some(session),
+            _ => None,
+        })
+        .expect("CreateSession request");
+    assert_eq!(
+        request.resources,
+        holosmith_core::container::configured_resources(
+            &[std::path::PathBuf::from("/host/skills")],
+            &[std::path::PathBuf::from("/host/prompts")],
+        )
+    );
+    let home = fixture
+        .root
+        .join("data")
+        .join("sessions")
+        .join(ID)
+        .join("pi-home");
+    assert!(home.join("resources/skills/0").is_dir());
+    assert!(home.join("resources/prompts/0").is_dir());
+    assert!(
+        !home.join("skills").exists(),
+        "the controller wrote a built-in skills tree"
+    );
+}
+
+#[test]
 fn a_projects_session_runtime_and_devices_reach_the_broker_request() {
     let fixture = fixture("project-runtime");
     std::fs::write(
@@ -435,7 +490,6 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "prompts/session.md",
-        "prompts/orchestrate.md",
         "AGENTS.md",
         "docs/architecture.md",
         "docs/gate.md",

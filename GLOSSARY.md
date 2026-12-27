@@ -631,11 +631,29 @@ _Avoid_: Container (the container is what runs it, and a stopped session has nei
 `<data>/sessions/<id>/pi-home`: the directory the agent process reads its configuration from, as
 `PI_CODING_AGENT_DIR` names it. It is a **mount** of the session's container, at its own host path. pi's own part is
 seeded once and only where it is missing — `settings.json`, the session's model and thinking level and no secrets — and
-this build writes five paths on every start: `models.json` (the session's **Dummy key**), `mcp.json` (the **MCP
-server (the session's)**, taken away when `[linear] mcp` is `off`), `gitconfig`, `AGENTS.md`, and the **Delegation
-extension**'s `extensions/subagent/config.json`. A resume therefore re-renders those five and leaves pi's own files
-where pi wrote them — the session file among them being what a resume continues (ADR-0185).
+this build writes `models.json` (the session's **Dummy key**), `mcp.json` (the **MCP server (the session's)**, taken
+away when `[linear] mcp` is `off`), `gitconfig`, `AGENTS.md`, `APPEND_SYSTEM.md` and the **Delegation extension**'s
+`extensions/subagent/config.json`, plus the mount targets under `resources/` for the machine's **Host resources**. A
+resume therefore re-renders those files and leaves pi's own files where pi wrote them — the session file among them
+being what a resume continues (ADR-0185).
 _Avoid_: Pi home, config dir, profile
+
+**Host resource**:
+One host directory the machine's `[agent]` config lists as a Pi resource source — `skill_dirs` or `prompt_dirs` —
+mounted read-write into every session (read-only into a Retrospective) at
+`<pi-home>/resources/<kind>/<index>` and passed to Pi with `--skill` or `--prompt-template`. Editing files inside it
+needs no rebuild; changing the list needs a controller restart (ADR-0215).
+_Avoid_: Built-in skill, embedded prompt, prompt directory, Pi mount, image resource
+
+**Skill source**:
+One entry of `[agent] skill_dirs`: a host directory Pi loads as a skill tree with `--skill`, mounted read-write in a
+session so an agent can add a skill and read-only in a Retrospective.
+_Avoid_: Skills directory, skill mount, built-in skill
+
+**Prompt-template source**:
+One entry of `[agent] prompt_dirs`: a host directory Pi loads as prompt templates with `--prompt-template`, mounted
+read-write in a session and read-only in a Retrospective.
+_Avoid_: Prompt, prompt directory, slash command
 
 **Delegation extension**:
 `pi-subagents`, the package that lets a session's agent hand part of a ticket to child agents. It is the **base

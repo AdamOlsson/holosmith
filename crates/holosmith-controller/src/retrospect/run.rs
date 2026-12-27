@@ -8,6 +8,7 @@ use holosmith_core::broker_protocol::{Operation, Outcome};
 use holosmith_core::hash;
 use holosmith_core::retrospect as shared;
 
+use crate::agent as session_agent;
 use crate::broker_client::BrokerPort;
 use crate::key::{self, Store as KeyStore};
 
@@ -96,6 +97,23 @@ async fn run_inner(
         format!(
             "the Retrospective output directory {} could not be created ({error})",
             pi_home.display()
+        )
+    })?;
+    let resources = holosmith_core::container::configured_resources(
+        &retrospect.agent.skill_dirs,
+        &retrospect.agent.prompt_dirs,
+    );
+    holosmith_core::container::create_resource_dirs(&pi_home, &resources).map_err(|error| {
+        format!(
+            "the Retrospective resource mount targets in {} could not be created ({error})",
+            pi_home.display()
+        )
+    })?;
+    let append_path = pi_home.join(session_agent::APPEND_SYSTEM_FILE);
+    std::fs::write(&append_path, session_agent::APPEND_SYSTEM).map_err(|error| {
+        format!(
+            "the Retrospective append file {} could not be written ({error})",
+            append_path.display()
         )
     })?;
 

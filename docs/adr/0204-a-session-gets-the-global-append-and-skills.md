@@ -1,5 +1,8 @@
 # The session agent gets a system append and skills
 
+> **Amended by ADR-0215.** The built-in skill tree is gone: skills and prompt templates come from host resource
+directories (`[agent] skill_dirs` / `prompt_dirs`), and the global append and environment prompt stay built in.
+
 The host's pi installation carries user-level instructions in `<agent-dir>/APPEND_SYSTEM.md` and skill directories
 under `<agent-dir>/skills/`. A session's agent had only the container facts in `<pi-home>/AGENTS.md`, so it lacked that
 global append and those skills.

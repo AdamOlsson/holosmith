@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use holosmith_core::container::{Limits, SessionShape};
+use holosmith_core::container::{
+    Limits, ResourceSource, SessionShape, bind_mount_argument, configured_resources, resource_at,
+};
 use holosmith_core::retrospect as shared;
 
 use crate::policy::Refusal;
@@ -25,6 +27,7 @@ pub struct RetrospectContainer {
     pub reports: PathBuf,
     pub out: PathBuf,
     pub shape: SessionShape,
+    pub resources: Vec<ResourceSource>,
 }
 
 impl RetrospectContainer {
@@ -41,6 +44,15 @@ impl RetrospectContainer {
             memory_mb: settings.config.container_memory_mb,
             pids: settings.config.container_pids,
         };
+        let resources = configured_resources(
+            &settings.config.agent.skill_dirs,
+            &settings.config.agent.prompt_dirs,
+        );
+        crate::policy::mounts::validate_resources(
+            settings,
+            std::path::Path::new(shared::PI_HOME_AT),
+            &resources,
+        )?;
         Ok(Self {
             image: settings.config.base_image.clone(),
             repo,
@@ -48,12 +60,14 @@ impl RetrospectContainer {
             reports,
             out,
             shape: SessionShape::of(&settings.config.data_root, limits),
+            resources,
         })
     }
 
-    /// The command after the image: one-shot pi with the delegation extension and the staged prompt file.
+    /// The command after the image: one-shot pi with the delegation extension, the host resource sources and the
+    /// staged prompt file.
     pub fn command(&self) -> Vec<String> {
-        [
+        let mut command = [
             "pi",
             "-p",
             "--approve",
@@ -65,13 +79,21 @@ impl RetrospectContainer {
             shared::THINKING,
         ]
         .map(str::to_string)
-        .into_iter()
-        .chain(std::iter::once(format!(
-            "@{}/{}",
-            shared::OUT_AT,
-            shared::PROMPT_FILE
-        )))
-        .collect()
+        .to_vec();
+        for source in &self.resources {
+            command.push(source.kind.flag().to_string());
+            command.push(
+                resource_at(
+                    std::path::Path::new(shared::PI_HOME_AT),
+                    source.kind,
+                    source.index,
+                )
+                .display()
+                .to_string(),
+            );
+        }
+        command.push(format!("@{}/{}", shared::OUT_AT, shared::PROMPT_FILE));
+        command
     }
 
     /// The exact `docker run` argument vector, with no request-supplied value in it.
@@ -109,6 +131,15 @@ impl RetrospectContainer {
             } else {
                 format!("{}:{at}", host.display())
             });
+        }
+        for source in &self.resources {
+            let at = resource_at(
+                std::path::Path::new(shared::PI_HOME_AT),
+                source.kind,
+                source.index,
+            );
+            arguments.push("--mount".to_string());
+            arguments.push(bind_mount_argument(&source.host, &at, true));
         }
         arguments.push(self.image.clone());
         arguments.extend(self.command());
@@ -280,6 +311,41 @@ mod tests {
             &arguments[image_at + 1..],
             container.command().as_slice(),
             "the command follows the image"
+        );
+    }
+
+    #[test]
+    fn configured_host_resources_are_mounted_read_only_and_passed_to_pi() {
+        let (_scratch, mut settings) = machine("host-resources");
+        settings.config.agent.skill_dirs = vec![PathBuf::from("/host/skills")];
+        settings.config.agent.prompt_dirs = vec![PathBuf::from("/host/prompts")];
+        let container = RetrospectContainer::build(&settings).expect("valid container");
+        assert_eq!(
+            container.command(),
+            vec![
+                "pi",
+                "-p",
+                "--approve",
+                "-e",
+                "/usr/local/lib/node_modules/pi-subagents",
+                "--model",
+                "opencode-go/deepseek-v4.1-flash",
+                "--thinking",
+                "high",
+                "--skill",
+                "/out/pi-home/resources/skills/0",
+                "--prompt-template",
+                "/out/pi-home/resources/prompts/0",
+                "@/out/PROMPT.md",
+            ]
+        );
+        let arguments = container.run_args();
+        assert_eq!(
+            all_flag_values(&arguments, "--mount"),
+            [
+                "type=bind,source=/host/skills,target=/out/pi-home/resources/skills/0,readonly",
+                "type=bind,source=/host/prompts,target=/out/pi-home/resources/prompts/0,readonly",
+            ]
         );
     }
 

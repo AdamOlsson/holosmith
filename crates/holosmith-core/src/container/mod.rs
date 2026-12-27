@@ -4,9 +4,11 @@
 //! and one image run read.
 
 mod mounts;
+mod resources;
 mod shape;
 
 pub use mounts::*;
+pub use resources::*;
 pub use shape::*;
 
 #[cfg(test)]
