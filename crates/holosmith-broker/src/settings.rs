@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use holosmith_core::config::Config;
 
-use crate::policy::devices::DeviceCatalog;
 use crate::policy::runtimes::RuntimeCatalog;
 
 /// Facts a product image build labels the image with.
@@ -64,8 +63,6 @@ pub struct Settings {
     pub product_binary: PathBuf,
     /// Logical runtime names the machine maps to host Docker runtimes.
     pub runtimes: RuntimeCatalog,
-    /// Logical device names the machine maps to approved host device bindings.
-    pub devices: DeviceCatalog,
     /// Product image label facts.
     pub product: ProductInfo,
     /// The host Docker socket. No container a caller names may mount this path.
@@ -79,13 +76,11 @@ impl Settings {
     /// The machine settings for `config`, mounting `helper` as the session helper.
     pub fn new(config: Config, helper: PathBuf) -> Self {
         let runtimes = RuntimeCatalog::from_config(&config);
-        let devices = DeviceCatalog::from_config(&config);
         Self {
             config,
             product_binary: helper.clone(),
             helper,
             runtimes,
-            devices,
             product: ProductInfo::default(),
             docker_socket: PathBuf::from("/var/run/docker.sock"),
             update: None,

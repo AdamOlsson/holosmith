@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use holosmith_broker::docker::{BuildSource, DockerCall, FakeDocker};
-use holosmith_broker::policy::devices::{DeviceBinding, DeviceCatalog};
+use holosmith_broker::policy::devices::DeviceBinding;
 use holosmith_broker::policy::runtimes::RuntimeCatalog;
 use holosmith_broker::{Broker, Settings};
 use holosmith_core::broker_protocol::{
@@ -100,6 +100,28 @@ impl Machine {
         let root = self.settings.config.projects_root.join(project);
         std::fs::create_dir_all(root.join("docker")).expect("recipe dir");
         std::fs::write(root.join("docker/Dockerfile"), recipe).expect("recipe file");
+    }
+
+    fn set_project_devices(&self, project: &str, bindings: &[(&str, DeviceBinding)]) {
+        let root = self.settings.config.projects_root.join(project);
+        std::fs::create_dir_all(&root).expect("project dir");
+        let mut text = String::from("[devices]\n");
+        for (logical, binding) in bindings {
+            let mut fields = vec![format!("path = {:?}", binding.path.display().to_string())];
+            if let Some(gid) = binding.gid {
+                fields.push(format!("gid = {gid}"));
+            }
+            if let Some(projects) = &binding.projects {
+                let list = projects
+                    .iter()
+                    .map(|project| format!("{project:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                fields.push(format!("projects = [{list}]"));
+            }
+            text.push_str(&format!("{logical} = {{ {} }}\n", fields.join(", ")));
+        }
+        std::fs::write(root.join("holosmith.toml"), text).expect("project file");
     }
 
     fn project_with_companion(
@@ -1198,7 +1220,7 @@ fn list_sweep_inspect_and_exists_work_through_the_fake() {
 
 #[test]
 fn policy_refuses_unknown_runtimes_devices_and_bad_session_shape() {
-    let mut machine = Machine::new("refusals-shape");
+    let machine = Machine::new("refusals-shape");
     machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
     let mut base = machine.session_request("demo", "0123456789abcdef");
 
@@ -1231,9 +1253,7 @@ fn policy_refuses_unknown_runtimes_devices_and_bad_session_shape() {
 
     // A configured device whose host path is absent and one restricted to another project.
     let missing_device = machine.root.join("missing-device");
-    machine.reconfigure(|settings| {
-        settings.devices = DeviceCatalog::new().with("esp32", DeviceBinding::new(&missing_device));
-    });
+    machine.set_project_devices("demo", &[("esp32", DeviceBinding::new(&missing_device))]);
     base.devices = vec!["esp32".to_string()];
     let (code, _) = machine.refused(Operation::CreateSession {
         session: base.clone(),
@@ -1242,14 +1262,16 @@ fn policy_refuses_unknown_runtimes_devices_and_bad_session_shape() {
 
     let present = machine.root.join("device");
     std::fs::write(&present, "").expect("device stand-in");
-    machine.reconfigure(|settings| {
-        settings.devices = DeviceCatalog::new()
-            .with("esp32", DeviceBinding::new(&present))
-            .with(
+    machine.set_project_devices(
+        "demo",
+        &[
+            ("esp32", DeviceBinding::new(&present)),
+            (
                 "other",
                 DeviceBinding::new(&present).restricted_to(vec!["elsewhere".to_string()]),
-            );
-    });
+            ),
+        ],
+    );
     base.devices = vec!["other".to_string()];
     let (code, _) = machine.refused(Operation::CreateSession {
         session: base.clone(),
@@ -1500,13 +1522,17 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
     // The path is deliberately absent on the host; the fake Docker adapter's device filesystem says it is there.
     machine.reconfigure(|settings| {
         settings.runtimes = RuntimeCatalog::default().with("sysbox", "sysbox-runc");
-        settings.devices = DeviceCatalog::new()
-            .with("esp32", DeviceBinding::new(&device_path).gid(993))
-            .with(
+    });
+    machine.set_project_devices(
+        "demo",
+        &[
+            ("esp32", DeviceBinding::new(&device_path).gid(993)),
+            (
                 "restricted",
                 DeviceBinding::new(&device_path).restricted_to(vec!["elsewhere".to_string()]),
-            );
-    });
+            ),
+        ],
+    );
     machine.fake.set_device_present(&device_path, true);
     machine.fake.insert_runtime("sysbox-runc");
 
@@ -1736,16 +1762,11 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
 }
 
 #[test]
-fn settings_read_the_machine_catalogues_from_the_config() {
-    let device_path = std::path::PathBuf::from("/dev/ttyUSB0");
+fn settings_read_the_machine_runtime_catalogue_from_the_config() {
     let mut config = holosmith_core::config::Config::default();
     config.runtimes.insert(
         holosmith_core::runtime::RuntimeName::parse("sysbox").expect("valid runtime"),
         "sysbox-runc".to_string(),
-    );
-    config.devices.insert(
-        holosmith_core::device::DeviceName::parse("esp32").expect("valid device"),
-        DeviceBinding::new(&device_path).gid(993),
     );
     let settings = Settings::new(config, std::path::PathBuf::from("/bin/true"));
     assert_eq!(
@@ -1755,14 +1776,6 @@ fn settings_read_the_machine_catalogues_from_the_config() {
             .expect("config runtime mapping")
             .host,
         "sysbox-runc"
-    );
-    assert_eq!(
-        settings
-            .devices
-            .binding("esp32")
-            .expect("config device mapping")
-            .path,
-        device_path
     );
 }
 
@@ -2104,7 +2117,7 @@ fn project_image_build_failure_names_the_failing_step_and_the_log() {
 
 #[test]
 fn policy_refuses_bad_thinking_helper_duplicate_devices_prefix_and_names() {
-    let mut machine = Machine::new("refusals-more");
+    let machine = Machine::new("refusals-more");
     machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
     let base = machine.session_request("demo", "0123456789abcdef");
 
@@ -2120,11 +2133,13 @@ fn policy_refuses_bad_thinking_helper_duplicate_devices_prefix_and_names() {
 
     let present = machine.root.join("device");
     std::fs::write(&present, "").expect("device stand-in");
-    machine.reconfigure(|settings| {
-        settings.devices = DeviceCatalog::new()
-            .with("esp32", DeviceBinding::new(&present))
-            .with("other", DeviceBinding::new(&present));
-    });
+    machine.set_project_devices(
+        "demo",
+        &[
+            ("esp32", DeviceBinding::new(&present)),
+            ("other", DeviceBinding::new(&present)),
+        ],
+    );
     let mut duplicate = machine.session_request("demo", "0123456789abcdef");
     duplicate.devices = vec!["esp32".to_string(), "esp32".to_string()];
     let (code, sentence) = machine.refused(Operation::CreateSession { session: duplicate });

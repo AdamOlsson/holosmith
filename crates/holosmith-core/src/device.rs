@@ -1,4 +1,4 @@
-//! Logic device declarations requested by a project file, and the machine's catalogue of approved bindings.
+//! Logical device declarations requested by a project file, and the project's catalogue of approved bindings.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,9 @@ use crate::runtime::CatalogError;
 
 /// A logical device name, as a project file declares it.
 ///
-/// The name is a logical request, never a host path: the machine's catalogue maps it to a stable host device path
-/// and group. It is lowercase ASCII letters, digits, `-` and `_`, starting with a lowercase letter, at most 64
-/// characters.
+/// The name is a logical request, never a host path: the project's `[devices]` catalogue maps it to a stable host
+/// device path and group. It is lowercase ASCII letters, digits, `-` and `_`, starting with a lowercase letter, at
+/// most 64 characters.
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -48,7 +48,7 @@ pub fn duplicate_device_problem(devices: &[DeviceName]) -> Option<String> {
     None
 }
 
-/// One approved host device binding for a logical name, as `[devices]` writes it.
+/// One approved host device binding for a logical name, as the project file's `[devices]` writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceBinding {
@@ -110,7 +110,7 @@ impl DeviceFilesystem for HostDeviceFilesystem {
     }
 }
 
-/// The machine's catalogue of logical device names, built from `[devices]`.
+/// The project's catalogue of logical device names, built from its `[devices]` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceCatalog {
     bindings: BTreeMap<String, DeviceBinding>,
@@ -121,10 +121,10 @@ impl DeviceCatalog {
         Self::default()
     }
 
-    /// Build the catalogue from the machine config's approved device bindings.
-    pub fn from_config(config: &crate::config::Config) -> Self {
+    /// Build the catalogue from a project file's approved device bindings.
+    pub fn from_bindings(bindings: &BTreeMap<DeviceName, DeviceBinding>) -> Self {
         let mut catalog = Self::new();
-        for (logical, binding) in &config.devices {
+        for (logical, binding) in bindings {
             catalog
                 .bindings
                 .insert(logical.as_str().to_string(), binding.clone());
@@ -166,7 +166,7 @@ impl DeviceCatalog {
             return Err(CatalogError::new(
                 "unknown_device",
                 format!(
-                    "the device `{}` is not mapped on this machine (mapped devices: {known}); add it under [devices]",
+                    "the device `{}` is not mapped in the project's holosmith.toml (mapped devices: {known}); add it under [devices]",
                     logical.as_str()
                 ),
             ));

@@ -547,31 +547,26 @@ fn doctor_reports_runtime_and_device_mappings_and_project_requests_clearly() {
         holosmith_cli::runtime::RuntimeName::parse("sysbox").expect("runtime name"),
         "sysbox-runc".to_string(),
     );
-    cfg.devices.insert(
-        holosmith_cli::device::DeviceName::parse("esp32").expect("device name"),
-        holosmith_cli::device::DeviceBinding::new(&configured_device).gid(993),
-    );
-    cfg.devices.insert(
-        holosmith_cli::device::DeviceName::parse("missing").expect("device name"),
-        holosmith_cli::device::DeviceBinding::new(&missing_device),
-    );
-    cfg.devices.insert(
-        holosmith_cli::device::DeviceName::parse("restricted").expect("device name"),
-        holosmith_cli::device::DeviceBinding::new(&configured_device)
-            .restricted_to(vec!["elsewhere".to_string()]),
-    );
-
     let demo = projects.join("demo");
     std::fs::create_dir_all(&demo).expect("project dir");
     std::fs::write(
         demo.join(holosmith_cli::projectfile::FILE),
-        r#"name = "demo"
+        format!(
+            r#"name = "demo"
 dockerfile = "docker/Dockerfile"
+
+[devices]
+esp32 = {{ path = "{configured}", gid = 993 }}
+missing = {{ path = "{missing}" }}
+restricted = {{ path = "{configured}", projects = ["elsewhere"] }}
 
 [session]
 runtime = "sysbox"
 devices = ["esp32", "missing", "restricted", "camera"]
 "#,
+            configured = configured_device.display(),
+            missing = missing_device.display(),
+        ),
     )
     .expect("project file");
     let unmapped = projects.join("unmapped");
@@ -672,7 +667,7 @@ devices = ["esp32", "missing", "restricted", "camera"]
     assert!(
         device_lines
             .iter()
-            .any(|finding| finding.sentence.contains("not mapped on this machine")),
+            .any(|finding| finding.sentence.contains("not mapped in the project")),
         "unknown device line does not name the mapping:\n{}",
         report.render()
     );

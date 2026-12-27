@@ -148,9 +148,9 @@ spelling and is not a command inside a session.
 
 The session's three limits (`container_cpus`, `container_memory_mb`, `container_pids`) bound the session, its inner
 daemon and nested containers together, and `session_disk_soft_gb` counts the worktree's `target/` plus
-`<data>/sessions/<id>/docker`. A mapped device (`[devices]`) is attached at container create; if it was absent the
-create or resume refused `device_absent` / `device_not_allowed`, and after plugging it in resume or recreate the
-session.
+`<data>/sessions/<id>/docker`. A mapped device (`[devices]` in the project's `holosmith.toml`) is attached at
+container create; if it was absent the create or resume refused `device_absent` / `device_not_allowed`, and after
+plugging it in resume or recreate the session.
 
 ## When something refuses
 
@@ -158,7 +158,7 @@ session.
 | --- | --- |
 | `sysbox` missing | the host daemon does not offer `sysbox-runc`; install Sysbox CE on the host and register the runtime, then add `sysbox = "sysbox-runc"` under `[runtimes]` in `/var/lib/holosmith/config.toml`. `doctor --quick` reports a missing/unavailable configured mapping as `info`; `--full` reports it as `fail` |
 | inner `docker info` fails in a session | the project does not request a mapped `sysbox` runtime, or its recipe installs no Docker Engine; check `holosmith.toml`, `[runtimes]`, the recipe and the host's `sysbox-runc` |
-| `device_absent` or `device_not_allowed` | the logical device is mapped to an absent host path or restricted to another project: plug it in, add or widen its `[devices]` mapping, then resume or recreate the session (devices attach at create) |
+| `device_absent` or `device_not_allowed` | the logical device is mapped in the project's `holosmith.toml` `[devices]` to an absent host path or restricted to another project: plug it in, add or widen its `[devices]` binding in that file, then resume or recreate the session (devices attach at create) |
 | `403 bad_host` | the `Host` sent is not in `allowed_hosts`: add the exact name. `localhost` and `127.0.0.1` always load, `[::1]` does not |
 | `403 bad_origin` | a write whose `Origin` is not `control_origin`, character for character, port included — a scheme or port change needs the controller restarted (`docker compose restart controller`) |
 | `403 bad_client` | the request carried neither `X-Holosmith-Client: 1` nor a JSON content type: a stale tab, a script or `curl`, not the app |

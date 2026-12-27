@@ -23,7 +23,10 @@ Tools are the **image's**. Nothing installed here outlives the container, so a t
 the recipe, `docker/Dockerfile` at the project root — `/work/docker/Dockerfile` in your worktree, extending it if it is
 there. Which file that is, the project states itself: `/work/holosmith.toml` carries `dockerfile`, the recipe's path from
 the project root, so **moving the recipe means editing that line in the same commit** — a recipe at a path the file does
-not name is a file nothing builds. The base image's tag is not yours to know, so the recipe starts with both lines:
+not name is a file nothing builds. The same file is also where this project's `[devices]` bindings live (`path`, optional
+`gid` and `projects`); `[session] devices` and companion `devices` select logical names from it, and a binding change
+takes effect only after merge and in a new session. The base image's tag is not yours to know, so the recipe starts with
+both lines:
 
     ARG HOLOSMITH_BASE_IMAGE
     FROM ${HOLOSMITH_BASE_IMAGE}

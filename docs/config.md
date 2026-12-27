@@ -99,26 +99,23 @@ ROCm target from the pinned ROCm base image in `compose.yaml`'s `x-build-args`; 
 the base and project images remain lazily built by the broker, not Compose services. `holosmith image build
 --base` and `holosmith image build <project>` are the lazy build verbs; there is no separate product build verb.
 
-### Host runtimes and devices
+### Host runtimes and project devices
 
-A project names **logical** capabilities; the machine owns which host object each one is. `[runtimes]` maps a logical
-runtime to a Docker runtime name and `[devices]` maps a logical device to an approved host path, optional group id and
-optional project allow-list. A project with no declaration gets the default runtime `runc`, which maps to Docker's own
-`runc` runtime and needs no `[runtimes]` row.
+The machine's config owns the host runtime catalogue: `[runtimes]` maps a project's logical runtime name to a Docker
+runtime. Device bindings are **not** a machine-config key: each project's own `holosmith.toml` carries a `[devices]`
+table mapping its logical device names to host paths, optional group ids and optional project allow-lists (see
+[project-file.md](project-file.md)). A machine file naming `[devices]` is refused as an unknown key. A project with no
+runtime declaration gets the default runtime `runc`, which maps to Docker's own `runc` runtime and needs no `[runtimes]`
+row.
 
 ```toml
 [runtimes]
 sysbox = "sysbox-runc"
-
-[devices]
-esp32 = { path = "/dev/ttyUSB0", gid = 993, projects = ["firmware"] }
-camera = { path = "/dev/video0" }
 ```
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `[runtimes] <logical>` | string | `runc = "runc"` | A logical runtime name (lowercase letters, digits, `-`, `_`) mapped to a host Docker runtime name (letters, digits, `.`, `_`, `-`, starting with a letter or digit). The broker passes the host runtime to Docker as `--runtime`; a runtime the daemon does not offer is refused. A mapping to `sysbox-runc` selects the Sysbox session shape described below. The built-in default config writes only the `runc` row, so `sysbox = "sysbox-runc"` is an operator opt-in in `/var/lib/holosmith/config.toml` after installing Sysbox on the host, while this repository's own `holosmith.toml` requests `runtime = "sysbox"`. |
-| `[devices] <logical>` | table | `{}` | A logical device name mapped to `path` (required, absolute host path), `gid` (optional integer group id added with `--group-add`) and `projects` (optional array of project names allowed to request it). An unknown field, a non-absolute path, an invalid project name or a duplicate is refused at its line. |
 
 ### Sysbox sessions and their inner Docker daemon
 
@@ -147,9 +144,9 @@ can leave host-root-owned files there that the host user cannot delete. Stop, me
 whose entries the inner daemon left host-root-owned to the host worktree owner through a broker-owned `chown` helper
 mounted only on that worktree.
 
-The broker validates every create against the daemon's runtime list and the device path: an unmapped logical name, a host
-runtime the daemon does not offer, a known device whose path is absent, or a device restricted to another project is a
-refusal naming the logical name and the mapping. Devices are attached when a container is created, so a **hotplugged
+The broker validates every create against the daemon's runtime list and the device path from the project's own
+`[devices]` table: an unmapped logical name, a host runtime the daemon does not offer, a known device whose path is
+absent, or a device restricted to another project is a refusal naming the logical name and the mapping. Devices are attached when a container is created, so a **hotplugged
 device needs a resume or recreate** after it appears; a create or resume while it is absent is refused rather than
 silently starting without it. `doctor --quick` reports configured mappings and project requests with `runtime:` and
 `device:` lines as `info` so an optional device or runtime cannot refuse a boot; `--full` reports those same cases as
@@ -473,8 +470,9 @@ no promotion or restore path to keep an old spelling loadable.
 The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed config, defaults < file < CLI), ADR-0010
 (the four browser-facing checks), ADR-0044 and ADR-0054 (the preflight), ADR-0155 (the delegation extension in the
 base image and the two `[agent]` deadlines it reads), ADR-0157 (`[linear] mcp` as the MCP proxy's attach rule, and the
-`linear` finding that says when a configured machine has no key to spend), ADR-0193 (`[runtimes]`/`[devices]`
-catalogues and the broker's logical capability resolution), ADR-0201 (the single-machine Compose stack and its fixed
+`linear` finding that says when a configured machine has no key to spend), ADR-0193 (the `[runtimes]` catalogue and
+the broker's logical capability resolution), ADR-0216 (project-owned `[devices]` bindings moved from the machine
+config), ADR-0201 (the single-machine Compose stack and its fixed
 layout), ADR-0202 (the single embedded schema and mismatch refusal), ADR-0213 (the TLS proxy as the one external
 listener) and ADR-0214 (dictation as a fixed local service with a terminal bar, AMD-only GPU overlays, server-side
 sanitization and no transcript persistence).

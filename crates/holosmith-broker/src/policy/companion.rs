@@ -2,7 +2,7 @@
 
 use holosmith_core::broker_protocol::CompanionRequest;
 use holosmith_core::companion::Companion;
-use holosmith_core::device::{DeviceFilesystem, HostDeviceFilesystem};
+use holosmith_core::device::{DeviceCatalog, DeviceFilesystem, HostDeviceFilesystem};
 
 use crate::settings::Settings;
 
@@ -24,8 +24,16 @@ pub fn validate(
     settings: &Settings,
     project: &str,
     request: &CompanionRequest,
+    catalog: &DeviceCatalog,
 ) -> Result<ValidatedCompanion, Refusal> {
-    validate_inner(settings, project, request, None, &HostDeviceFilesystem)
+    validate_inner(
+        settings,
+        project,
+        request,
+        None,
+        &HostDeviceFilesystem,
+        catalog,
+    )
 }
 
 /// Validate a companion against the daemon's runtime list and the device filesystem adapter.
@@ -35,8 +43,9 @@ pub fn validate_with(
     request: &CompanionRequest,
     runtimes: &dyn RuntimeAvailability,
     devices: &dyn DeviceFilesystem,
+    catalog: &DeviceCatalog,
 ) -> Result<ValidatedCompanion, Refusal> {
-    validate_inner(settings, project, request, Some(runtimes), devices)
+    validate_inner(settings, project, request, Some(runtimes), devices, catalog)
 }
 
 fn validate_inner(
@@ -45,6 +54,7 @@ fn validate_inner(
     request: &CompanionRequest,
     runtimes: Option<&dyn RuntimeAvailability>,
     device_filesystem: &dyn DeviceFilesystem,
+    catalog: &DeviceCatalog,
 ) -> Result<ValidatedCompanion, Refusal> {
     if !holosmith_core::project::name_is_valid(project) {
         return Err(Refusal::new(
@@ -82,10 +92,7 @@ fn validate_inner(
         None => settings.runtimes.resolve(request.runtime.as_deref())?,
         Some(probe) => resolve_available(&settings.runtimes, request.runtime.as_deref(), probe)?,
     };
-    let resolved_devices =
-        settings
-            .devices
-            .resolve_all_in(&request.devices, project, device_filesystem)?;
+    let resolved_devices = catalog.resolve_all_in(&request.devices, project, device_filesystem)?;
     mounts::validate_companion(settings, &request.mounts)?;
     Ok(ValidatedCompanion {
         companion,

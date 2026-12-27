@@ -564,7 +564,7 @@ the create and rolls the partial resources back, and stop/delete/resume carry th
 a natural agent exit (the companions stop). Its image is `hs-<project>-<name>:<digest>` built under the same
 machine/per-image locks and `<data>/images` log as a project image; the digest is the SHA-256 of the length-prefixed
 repository name (`hs-<project>-<name>`), the length-prefixed recipe bytes and the base image's tag. There are no
-free-form Docker arguments; the broker validates and composes every flag from the shared catalogs. The fixed
+free-form Docker arguments; the broker validates and composes every flag from the machine runtime catalogue and the project's device bindings. The fixed
 **dictation service** is not a companion: it belongs to the machine and runs once, not per session or per project.
 _Avoid_: Sidecar (alone — say **Companion**), service, plugin
 
@@ -594,15 +594,15 @@ start instant.
 _Avoid_: Runtime (alone — say **logical runtime** or **host runtime**), runtime engine, Docker backend
 
 **Device catalogue**:
-The machine's `[devices]` table, a `DeviceCatalog` mapping each **logical device** (`DeviceName`) to an approved
-**DeviceBinding**: an absolute host `path`, an optional `gid` added as `--group-add`, and an optional `projects`
-allow-list. A project's `[session] devices` and a companion's `devices` name only logical devices; the broker resolves
-each for the project against the host filesystem to a `ResolvedDevice`, passes `--device <path>:<path>`, and refuses
-an unknown, restricted or absent device. A device is attached at create, so a hotplugged one needs a **resume** or
-recreate. `doctor --quick` prints the mappings and requests and reports a problem as `info`; `doctor --full` reports it
-as `fail` (ADR-0193).
-_Avoid_: Device list, device config, host device path (in a project file), catalogue (alone — say **runtime
-catalogue** or **device catalogue**)
+A project's `[devices]` table in its **Project file**, a `DeviceCatalog` mapping each **logical device** (`DeviceName`)
+to an approved **DeviceBinding**: an absolute host `path`, an optional `gid` added as `--group-add`, and an optional
+`projects` allow-list. The project's `[session] devices` and a companion's `devices` select logical names from that
+table; the broker resolves each for the project against the host filesystem to a `ResolvedDevice`, passes
+`--device <path>:<path>`, and refuses an unknown, restricted or absent device. A device is attached at create, so a
+hotplugged one needs a **resume** or recreate. `doctor --quick` prints the bindings and requests and reports a problem
+as `info`; `doctor --full` reports it as `fail` (ADR-0193, ADR-0216).
+_Avoid_: Device list, device config, host device path (when a logical device name is meant), catalogue (alone — say
+**runtime catalogue** or **device catalogue**)
 
 **Stub backend**:
 A session backend that performs the lifecycle without Docker, git or a real agent: a provisioning step is a delay and a

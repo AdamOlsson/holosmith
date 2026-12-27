@@ -45,5 +45,3 @@ gpu = "off"
 
 [runtimes]
 runc = "runc"
-
-[devices]

@@ -1,8 +1,9 @@
 # A project's own file
 
-Every project carries a `holosmith.toml`, committed with it. It states which file its sessions' image is built from and
-may request logical runtimes and devices that the machine's config maps to host objects. It is read from the project's
-own checkout on the machine, never from a session's worktree (ADR-0189).
+Every project carries a `holosmith.toml`, committed with it. It states which file its sessions' image is built from,
+which host runtime its sessions request through the machine's runtime catalogue, and which host devices its sessions
+and companions attach. It is read from the project's own checkout on the machine, never from a session's worktree
+(ADR-0189).
 
 ```toml
 # holosmith.toml — this project's own file, committed with it.
@@ -10,15 +11,18 @@ own checkout on the machine, never from a session's worktree (ADR-0189).
 name = "myrepo"          # generated from the directory name; never read
 dockerfile = "docker/Dockerfile"
 
+[devices]
+esp32 = { path = "/dev/ttyUSB0", gid = 993 }   # host path and optional group id
+
 [session]
 runtime = "sysbox"               # logical name; machine [runtimes] maps it to a host runtime
-devices = ["esp32"]              # logical names; machine [devices] maps them to host paths
+devices = ["esp32"]              # logical names from this file's [devices] table
 
 [[companion]]
 name = "firmware-runner"
 dockerfile = "docker/firmware-runner.Dockerfile"
 runtime = "sysbox"               # optional; default is runc
-devices = ["esp32"]              # optional; same [devices] catalogue
+devices = ["esp32"]              # optional; same project [devices] catalogue
 ```
 
 **This is not the machine's config.** That one is `/var/lib/holosmith/config.toml`, it holds `projects_root` and
@@ -32,12 +36,15 @@ name because both are one file a person edits, and nothing else: this one is ins
 | `name` | **Generated and never read.** The directory is authoritative: it is the tag `hs-<name>`, the branch base and the backup bundle's name. Nothing checks it against the directory, so renaming the directory needs no edit here. |
 | `dockerfile` | The recipe's path, from the project root: relative, with no `..`, not absolute. `DEFAULT_RECIPE` — `docker/Dockerfile` — when the file is absent or names nothing. A project requesting `runtime = "sysbox"` installs Docker Engine in this recipe (this repository's `docker/Dockerfile` installs Docker CE, CLI, containerd, buildx and compose from Docker's pinned repository with the `docker` shim), keeps `pi` at the pin, sets no `ENTRYPOINT`, and keeps the base's final `USER node`. |
 | `[session] runtime` | Optional logical runtime name for the project's sessions. Default is `runc`. The machine's `[runtimes]` in `/var/lib/holosmith/config.toml` maps it to a host Docker runtime; an unmapped or unavailable name is refused at create. A mapping to `sysbox-runc` runs the session in Sysbox with `session-init`, an inner Docker daemon backed by `<data>/sessions/<id>/docker`, and the Docker CLI shim; the host must offer `sysbox-runc` and the machine must opt into the mapping, as [config.md](config.md) describes. When that inner daemon answers `docker info`, the session runs the full `scripts/verify.sh` including the daemon, network and image cases; a plain session has no daemon. This repository's own file requests `sysbox`. |
-| `[session] devices` | Optional array of logical device names. Each must be mapped under the machine's `[devices]`, present on the host, and either unrestricted or allow-listed for this project. |
-| `[[companion]]` | Optional one or more companion containers, each with a unique `name`, a `dockerfile` confined to the project, and optional logical `runtime`/`devices` resolved through the same machine catalogues. Every declared companion starts with every session of the project, joined to that session's `agents_<id>` network under its own name alias; a companion start failure refuses the create and rolls the partial resources back. Companions stop, are removed and restart on resume with their session, and stop when the session's agent exits on its own. Their image is `hs-<project>-<name>:<digest>`, the digest being the SHA-256 over the length-prefixed repository name (`hs-<project>-<name>`), the length-prefixed recipe bytes and the base image's tag, built under the same per-image lock and `<data>/images/<repository>.log` as a project image. |
+| `[devices]` | Optional table of approved device bindings for this project, keyed by logical device name: `path` (required, absolute host path), `gid` (optional integer group id added with `--group-add`) and `projects` (optional allow-list kept from the machine table's schema). The broker reads this table from the host project checkout and resolves requests against it. |
+| `[session] devices` | Optional array of logical device names from this file's `[devices]` table. Each must be mapped there, present on the host, and either unrestricted or allow-listed for this project. |
+| `[[companion]]` | Optional one or more companion containers, each with a unique `name`, a `dockerfile` confined to the project, and optional logical `runtime`/`devices` resolved through the machine `[runtimes]` catalogue and this project's `[devices]` table. Every declared companion starts with every session of the project, joined to that session's `agents_<id>` network under its own name alias; a companion start failure refuses the create and rolls the partial resources back. Companions stop, are removed and restart on resume with their session, and stop when the session's agent exits on its own. Their image is `hs-<project>-<name>:<digest>`, the digest being the SHA-256 over the length-prefixed repository name (`hs-<project>-<name>`), the length-prefixed recipe bytes and the base image's tag, built under the same per-image lock and `<data>/images/<repository>.log` as a project image. |
 
 Logical runtime and device names are lowercase letters, digits, `-` and `_`, starting with a lowercase letter, at most 64
-characters. They are requests, not host paths or Docker flags: the machine's config (`[runtimes]` and `[devices]`) owns
-the host mapping, and the broker resolves the logical names to `--runtime`, `--device` and `--group-add` at create.
+characters. A runtime is a logical name mapped by the machine's `[runtimes]` table; a device binding (`[devices]`) is
+this project's own host mapping, and `[session] devices` / companion `devices` select from it. The broker resolves them
+to `--runtime`, `--device` and `--group-add` at create. Because a device binding names a host path and group id and is
+committed in the repository, a project file is a trust boundary: only add repositories whose device table you trust.
 Devices are attached at container creation, so a device that appears after the container is running needs a **resume or
 recreate**; a session whose device is absent at create/resume is refused. `holosmith image run` does not apply the
 file's `[session]` runtime or devices: it is the standard default runtime shape for CI.
@@ -80,22 +87,23 @@ tag (ADR-0123 D2). **The file's own bytes are not in the digest**, so moving a r
 points at it produces the same tag — and the same image, since the bytes are the same. `holosmith image build <project>`
 builds what the file names, `doctor` prints the tag it resolved, and a project's own CI can run `holosmith image run`.
 
-A session's agent is told the file exists and that moving the recipe means editing it in the same commit (ADR-0183):
-the container's `AGENTS.md` carries it, so an agent that needs a tool edits the right file rather than guessing at the
-default path.
+A session's agent is told the file exists, that moving the recipe means editing it in the same commit, and that the
+project's `[devices]` bindings live there (ADR-0183): the container's `AGENTS.md` carries it, so an agent that needs a
+tool edits the right file rather than guessing at the default path.
 
 ## Symptoms worth recognising
 
 - **`422 project_file` on a create.** The sentence names the file and the position, usually an unknown key left over
-  from a hand-written file or a `dockerfile` with a `..` in it.
+  from a hand-written file, a `[devices]` entry with a bad path/group, or a `dockerfile` with a `..` in it.
 - **Sessions still run the base image after a recipe was added.** The file names a different path than the recipe that
   was written, or the recipe was written in a session's worktree and not yet merged — the file is read from the
   project's checkout, so a branch's edit takes effect after the merge and in a new session.
 - **`422 unusable_image` naming a path you can see.** It is a directory, a link to nothing, an empty file, or a project
   name Docker cannot spell as a repository.
-- **The broker refuses a runtime or device with a logical name in the sentence.** Add the mapping to
-  `/var/lib/holosmith/config.toml`'s `[runtimes]` / `[devices]`, check the host runtime with `docker info` or plug in
-  the device path, or narrow the device's `projects` allow-list. A `sysbox` request needs Sysbox installed on the host
+- **The broker refuses a runtime or device with a logical name in the sentence.** Add the runtime mapping to
+  `/var/lib/holosmith/config.toml`'s `[runtimes]`, add the device binding to this project's `[devices]`, check the host
+  runtime with `docker info` or plug in the device path, or narrow the device's `projects` allow-list. A `sysbox`
+  request needs Sysbox installed on the host
   and `sysbox = "sysbox-runc"` under `[runtimes]`; the broker refuses a create whose runtime is unavailable or
   unmapped, while `doctor --quick` reports it as `info` and `--full` as `fail`. A mapped device that was plugged in
   after the container started needs a resume or recreate before the create-time `--device` attachment runs again.

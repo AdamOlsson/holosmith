@@ -11513,10 +11513,10 @@ case_companions() {
   assertions=$((assertions + 1))
 }
 
-# The runtime and device catalogues: machine config maps logical names to host runtimes/devices, the broker resolves
-# them (with a fake Docker runtime list and device filesystem, so no daemon is needed), and doctor --quick prints the
-# missing mapping and absent-device lines as information for a project that requests them — never as failures, because
-# quick is the unit's ExecStartPre and the deploy preflight.
+# The runtime and device catalogues: machine config maps logical runtimes, each project file maps its own devices,
+# the broker resolves them (with a fake Docker runtime list and device filesystem, so no daemon is needed), and doctor
+# --quick prints the missing mapping and absent-device lines as information for a project that requests them — never as
+# failures, because quick is the unit's ExecStartPre and the deploy preflight.
 case_runtime_device_catalogues() {
   local name=case_runtime_device_catalogues root="$WORK/runtime-device-case"
   local out="$WORK/responses/$name.out" device
@@ -11524,11 +11524,11 @@ case_runtime_device_catalogues() {
   mkdir -p "$root/projects/demo" || fail "$name/mkdir" "could not create $root"
   install -d -m 0755 "$root/data" || fail "$name/mkdir" "could not create $root/data"
   device="$root/missing-device"
-  printf 'name = "demo"\ndockerfile = "docker/Dockerfile"\n\n[session]\nruntime = "sysbox"\ndevices = ["esp32", "camera"]\n' \
-    >"$root/projects/demo/holosmith.toml" ||
+  printf 'name = "demo"\ndockerfile = "docker/Dockerfile"\n\n[devices]\nesp32 = { path = "%s", gid = 993, projects = ["demo"] }\n\n[session]\nruntime = "sysbox"\ndevices = ["esp32", "camera"]\n' \
+    "$device" >"$root/projects/demo/holosmith.toml" ||
     fail "$name/project" "could not write the project file"
-  printf 'backend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n\n[runtimes]\nsysbox = "sysbox-runc"\n\n[devices]\nesp32 = { path = "%s", gid = 993, projects = ["demo"] }\n' \
-    "$root/data" "$root/projects" "$root" "$device" >"$WORK/config-runtime-device.toml" ||
+  printf 'backend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ndocker_host = "unix://%s/no-such.sock"\nmin_free_gb = 1\n\n[runtimes]\nsysbox = "sysbox-runc"\n' \
+    "$root/data" "$root/projects" "$root" >"$WORK/config-runtime-device.toml" ||
     fail "$name/config" "could not write the config"
   chmod 0644 "$WORK/config-runtime-device.toml" || fail "$name/chmod" "could not set the config to 0644"
 

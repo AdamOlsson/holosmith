@@ -53,20 +53,25 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `Dockerfile` | Multi-stage root Dockerfile with ten targets: `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`, `dictation`, `dictation-vulkan`, `dictation-rocm`; it declares ARG names and repeats no pinned value |
 | `.env.example` | The four `.env` values: required `HOLOSMITH_UID`/`HOLOSMITH_GID` and optional GPU-overlay `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` |
 | `VERSION` | The single semantic version source, read into the binaries |
-| `holosmith.toml` | This repository's own **project file**: names its recipe `docker/Dockerfile` and requests `runtime = "sysbox"` |
+| `holosmith.toml` | This repository's own **project file**: names its recipe `docker/Dockerfile`, requests `runtime = "sysbox"`, and carries any `[devices]` bindings selected by `[session] devices` |
 | `docker/Dockerfile` | This repository's session/project recipe, built from the project root; installs Docker Engine for a Sysbox inner daemon |
 | `web/` | Vite + TypeScript PWA (including the terminal bar and dictation client); built into `web/dist` and embedded in the controller binary |
 | `scripts/` | `verify.sh` (full gate), `gate-quick.sh` (worker gate), `gates.sh` (shared gate contract), `gate-cleanup.sh`, `build.sh` (workspace/test helper only), `build-web.sh`, `check-static.sh`, `check-crate-set.sh`, `check-embed.sh` |
 | `README.md` | Human overview: quick start, Compose layout, secrets, schema, everyday commands, building and testing |
 | `docs/*.md` | Operator guides: requirements, egress, remote access, keys, troubleshooting, architecture, config, project file, gate |
 | `docs/config.md` | Every config key: type, default, rule, and what reads it — the **machine's** file, not a project's |
-| `docs/project-file.md` | The project's own `holosmith.toml`: the recipe it names, what writes it, and what a project without one runs |
+| `docs/project-file.md` | The project's own `holosmith.toml`: the recipe it names, its `[devices]` bindings and `[session]`/companion selections, what writes it, and what a project without one runs |
 | `docs/keys.md` | The tool-key runbook: rotating a stored key, why no restart is needed, and the `tool-key` and `linear` lines `doctor --full` prints |
 | `docs/gate.md` | What a full verification measures, phase by phase and case by case, and indicative costs |
 | `docs/adr/` | Architecture decisions, one decision per file |
 | `prompts/` | The texts Holosmith gives pi: `session.md`, written to a session's `<pi-home>/AGENTS.md` on every start — the container's environment facts and the one way to extend the image (ADR-0183) — `APPEND_SYSTEM.md`, written to `<pi-home>/APPEND_SYSTEM.md`, and `retrospective.md`, the Retrospective feature's embedded prompt template. Skills and prompt templates are host resource directories configured under `[agent]` `skill_dirs` / `prompt_dirs` (ADR-0215) |
 | `pins/pinned-hosts.txt` | The fixed hosts the pinned-source proxy allows an inner Docker daemon to reach — the only file under `pins/` |
 | `GLOSSARY.md` | The project vocabulary — read it before naming anything |
+
+The machine's config (`docs/config.md`) owns host `[runtimes]` only. A project's `holosmith.toml` owns its `[devices]`
+bindings (`path`, optional `gid`/`projects`), and its `[session] devices` / companion `devices` select logical names from
+that table; the broker reads the host project checkout and resolves them against that project's bindings (ADR-0216).
+`[devices]` in machine config is an unknown key.
 
 ## Build and gates
 

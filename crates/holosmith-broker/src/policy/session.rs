@@ -2,7 +2,7 @@
 
 use holosmith_core::broker_protocol::SessionRequest;
 use holosmith_core::container::{Mounts, WorktreePaths};
-use holosmith_core::device::{DeviceFilesystem, HostDeviceFilesystem};
+use holosmith_core::device::{DeviceCatalog, DeviceFilesystem, HostDeviceFilesystem};
 
 use crate::settings::Settings;
 
@@ -23,8 +23,9 @@ pub struct ValidatedSession {
 pub fn validate(
     settings: &Settings,
     request: &SessionRequest,
+    catalog: &DeviceCatalog,
 ) -> Result<ValidatedSession, Refusal> {
-    validate_inner(settings, request, None, &HostDeviceFilesystem)
+    validate_inner(settings, request, None, &HostDeviceFilesystem, catalog)
 }
 
 /// Validate a session request, including the daemon's runtime list and the device filesystem adapter.
@@ -33,8 +34,9 @@ pub fn validate_with(
     request: &SessionRequest,
     runtimes: &dyn RuntimeAvailability,
     devices: &dyn DeviceFilesystem,
+    catalog: &DeviceCatalog,
 ) -> Result<ValidatedSession, Refusal> {
-    validate_inner(settings, request, Some(runtimes), devices)
+    validate_inner(settings, request, Some(runtimes), devices, catalog)
 }
 
 fn validate_inner(
@@ -42,6 +44,7 @@ fn validate_inner(
     request: &SessionRequest,
     runtimes: Option<&dyn RuntimeAvailability>,
     device_filesystem: &dyn DeviceFilesystem,
+    catalog: &DeviceCatalog,
 ) -> Result<ValidatedSession, Refusal> {
     networks::validate_session_id(&request.session_id)?;
     networks::session_network_name(&request.session_id)?;
@@ -89,10 +92,7 @@ fn validate_inner(
     if let Some(problem) = holosmith_core::device::duplicate_device_problem(&parsed_devices) {
         return Err(Refusal::new("invalid_device", problem));
     }
-    let devices =
-        settings
-            .devices
-            .resolve_all_in(&request.devices, &request.project, device_filesystem)?;
+    let devices = catalog.resolve_all_in(&request.devices, &request.project, device_filesystem)?;
 
     let (worktree_path, repository) =
         worktree_path(settings, &request.project, &request.session_id);

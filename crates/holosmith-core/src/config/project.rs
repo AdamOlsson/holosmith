@@ -8,7 +8,7 @@
 //! What the file is for, who writes it and what a project without one runs are [`crate::project`]'s subject: this
 //! module is the reader, and that one is the file's name, its bytes and the two writers that commit it (ADR-0189).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -16,7 +16,7 @@ use toml_edit::{Document, Item, Key, Value};
 
 use super::{Position, Problem, Problems};
 use crate::companion::Companion;
-use crate::device::{DeviceName, duplicate_device_problem};
+use crate::device::{DeviceBinding, DeviceName, duplicate_device_problem};
 use crate::project::{DEFAULT_RECIPE, FILE, SessionSpec, recipe_path_problem};
 use crate::runtime::RuntimeName;
 
@@ -29,6 +29,8 @@ pub struct ProjectFile {
     pub session: SessionSpec,
     /// The companion declarations, in file order.
     pub companions: Vec<Companion>,
+    /// The project's `[devices]` bindings: logical device names mapped to approved host paths and group ids.
+    pub devices: BTreeMap<DeviceName, DeviceBinding>,
 }
 
 impl Default for ProjectFile {
@@ -38,6 +40,7 @@ impl Default for ProjectFile {
             dockerfile: DEFAULT_RECIPE.to_string(),
             session: SessionSpec::default(),
             companions: Vec::new(),
+            devices: BTreeMap::new(),
         }
     }
 }
@@ -110,6 +113,15 @@ fn parse(path: &Path, text: &str) -> Result<ProjectFile, Problems> {
             "session" => parse_session(text, item, position, &mut file.session, &mut problems),
             "companion" => {
                 parse_companions(text, item, position, &mut file.companions, &mut problems)
+            }
+            "devices" => {
+                file.devices = super::schema::parse_devices_table(
+                    text,
+                    &document,
+                    item,
+                    position,
+                    &mut problems,
+                );
             }
             unknown => problems.push(Problem::new(
                 position,
@@ -713,6 +725,97 @@ devices = ["esp32"]
             .to_string();
         assert!(sentence.contains("session.devices:"), "{sentence}");
         assert!(sentence.contains("listed twice"), "{sentence}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_devices_parse_into_typed_bindings_and_refuse_bad_values_at_their_key() {
+        let root = scratch("devices");
+        std::fs::write(
+            root.join(FILE),
+            r#"[devices]
+esp32 = { path = "/dev/ttyUSB0", gid = 993, projects = ["demo", "other"] }
+camera = { path = "/dev/video0" }
+
+[devices.nested]
+path = "/dev/ttyACM0"
+gid = 20
+"#,
+        )
+        .expect("the file is writable");
+        let file = read(&root).expect("the device table is valid");
+        let esp32 = file
+            .devices
+            .get(&DeviceName::parse("esp32").expect("valid"))
+            .expect("esp32 parsed");
+        assert_eq!(esp32.path, Path::new("/dev/ttyUSB0"));
+        assert_eq!(esp32.gid, Some(993));
+        assert_eq!(
+            esp32.projects,
+            Some(vec!["demo".to_string(), "other".to_string()])
+        );
+        let camera = file
+            .devices
+            .get(&DeviceName::parse("camera").expect("valid"))
+            .expect("camera parsed");
+        assert_eq!(camera.gid, None);
+        assert_eq!(camera.projects, None);
+        let nested = file
+            .devices
+            .get(&DeviceName::parse("nested").expect("valid"))
+            .expect("nested parsed");
+        assert_eq!(nested.path, Path::new("/dev/ttyACM0"));
+        assert_eq!(nested.gid, Some(20));
+
+        for (text, wanted) in [
+            (
+                "[devices]\nESP32 = { path = \"/dev/ttyUSB0\" }\n",
+                "devices.ESP32: device",
+            ),
+            (
+                "[devices]\nesp32 = \"ttyUSB0\"\n",
+                "devices.esp32: expected a table",
+            ),
+            (
+                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", mode = \"rw\" }\n",
+                "devices.esp32.mode: unknown key",
+            ),
+            (
+                "[devices]\nesp32 = { path = 3 }\n",
+                "devices.esp32.path: expected string, found integer",
+            ),
+            (
+                "[devices]\nesp32 = { path = \"dev/ttyUSB0\" }\n",
+                "devices.esp32.path: must be an absolute path",
+            ),
+            (
+                "[devices]\nesp32 = { gid = 993 }\n",
+                "devices.esp32.path: is required",
+            ),
+            (
+                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", gid = -1 }\n",
+                "devices.esp32.gid: must be between 0",
+            ),
+            (
+                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", projects = \"demo\" }\n",
+                "devices.esp32.projects: expected array of strings",
+            ),
+            (
+                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", projects = [\"../bad\"] }\n",
+                "devices.esp32.projects:",
+            ),
+            (
+                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", projects = [\"demo\", \"demo\"] }\n",
+                "devices.esp32.projects:",
+            ),
+        ] {
+            std::fs::write(root.join(FILE), text).expect("the file is writable");
+            let sentence = read(&root).expect_err(text).to_string();
+            assert!(
+                sentence.contains(wanted),
+                "{text:?} answered {sentence:?}, wanted {wanted:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

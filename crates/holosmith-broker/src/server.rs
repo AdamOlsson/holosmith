@@ -13,6 +13,7 @@ use holosmith_core::broker_protocol::{
     SessionRequest, StreamMessage, UPDATER_CONTAINER_NAME,
 };
 
+use holosmith_core::device::DeviceCatalog;
 use holosmith_core::retrospect as shared;
 
 use crate::containers::{companion, session};
@@ -179,12 +180,14 @@ impl Broker {
             } => {
                 let runtimes = DockerRuntimes(self.docker.as_ref());
                 let devices = DockerDevices(self.docker.as_ref());
+                let catalog = self.project_devices(project)?;
                 let validated = policy::companion::validate_with(
                     &self.settings,
                     project,
                     companion,
                     &runtimes,
                     &devices,
+                    &catalog,
                 )?;
                 let artifact = self.artifact()?;
                 let built = images::imagebuild::build_companion(
@@ -665,11 +668,25 @@ impl Broker {
         Ok(Outcome::Ok)
     }
 
+    fn project_devices(&self, project: &str) -> Result<DeviceCatalog, Refusal> {
+        if !holosmith_core::project::name_is_valid(project) {
+            return Err(Refusal::new(
+                "invalid_project",
+                format!("`{project}` is not a safe project name"),
+            ));
+        }
+        let root = self.settings.config.projects_root.join(project);
+        let file = holosmith_core::project::read(&root)
+            .map_err(|problems| Refusal::new("unusable_image", problems.to_string()))?;
+        Ok(DeviceCatalog::from_bindings(&file.devices))
+    }
+
     fn create_session(&self, request: &SessionRequest) -> Result<Outcome, Refusal> {
         let runtimes = DockerRuntimes(self.docker.as_ref());
         let devices = DockerDevices(self.docker.as_ref());
+        let catalog = self.project_devices(&request.project)?;
         let validated =
-            policy::session::validate_with(&self.settings, request, &runtimes, &devices)?;
+            policy::session::validate_with(&self.settings, request, &runtimes, &devices, &catalog)?;
         let (_, repository) =
             policy::session::worktree_path(&self.settings, &request.project, &request.session_id);
         let resolved = images::project_image::resolve(
@@ -831,12 +848,14 @@ impl Broker {
         policy::networks::validate_session_id(session_id)?;
         let runtimes = DockerRuntimes(self.docker.as_ref());
         let devices = DockerDevices(self.docker.as_ref());
+        let catalog = self.project_devices(project)?;
         let validated = policy::companion::validate_with(
             &self.settings,
             project,
             request,
             &runtimes,
             &devices,
+            &catalog,
         )?;
         let root = self.settings.config.projects_root.join(project);
         let tag = images::companion_image::resolve(

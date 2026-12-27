@@ -1,3 +1,8 @@
+> **Amended by ADR-0216:** the `[devices]` binding table moved from the machine config to each project's
+> `holosmith.toml`. The machine config keeps only `[runtimes]`; the device half of this record's ownership split,
+> including the security argument against project-named host paths, is superseded. Resolution, hotplug and doctor
+> behaviour below still hold with the per-project catalogue.
+
 # Machine config owns host runtimes and devices; projects name logical capabilities
 
 A project's `holosmith.toml` runs in containers on a machine the project does not own. The project may need a Docker

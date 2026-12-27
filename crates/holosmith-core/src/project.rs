@@ -16,7 +16,7 @@ use crate::runtime::RuntimeName;
 pub struct SessionSpec {
     /// The logical runtime the project requests, or `None` for the default runtime.
     pub runtime: Option<RuntimeName>,
-    /// Logical device names the project's sessions request.
+    /// Logical device names the project's sessions request from the project file's `[devices]` table.
     pub devices: Vec<DeviceName>,
 }
 

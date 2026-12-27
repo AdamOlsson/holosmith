@@ -4,7 +4,7 @@
 //! read into [`Config`]. Adding a key later is one field, one row here, one semantic rule
 //! if the value can be impossible, and one test (ADR-0006).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -258,7 +258,7 @@ pub const KNOWN_KEYS: &[KeySpec] = &[
 ];
 
 /// The machine-config map sections, whose keys are logical names rather than fixed fields.
-pub const MAP_SECTIONS: [&str; 2] = ["runtimes", "devices"];
+pub const MAP_SECTIONS: [&str; 1] = ["runtimes"];
 
 /// Whether `name` is a map section rather than a fixed-key section.
 pub fn is_map_section(name: &str) -> bool {
@@ -545,9 +545,20 @@ fn build_maps(
     if let Some(table) = document.as_table().get("runtimes") {
         build_runtimes(table, document, text, config, problems);
     }
-    if let Some(table) = document.as_table().get("devices") {
-        build_devices(table, document, text, config, problems);
-    }
+}
+
+/// Parse a project file's top-level `[devices]` table with the same strict rules and positions as any other key.
+pub(crate) fn parse_devices_table(
+    text: &str,
+    document: &Document<&str>,
+    item: &Item,
+    item_position: Option<Position>,
+    problems: &mut Vec<Problem>,
+) -> BTreeMap<DeviceName, DeviceBinding> {
+    walk_map_section(text, "devices", item, item_position, problems);
+    let mut devices = BTreeMap::new();
+    build_devices_into(item, document, text, &mut devices, problems);
+    devices
 }
 
 fn build_runtimes(
@@ -602,11 +613,11 @@ type DeviceEntry<'a> = (
     Option<Position>,
 );
 
-fn build_devices(
+fn build_devices_into(
     item: &Item,
     document: &Document<&str>,
     text: &str,
-    config: &mut Config,
+    devices: &mut BTreeMap<DeviceName, DeviceBinding>,
     problems: &mut Vec<Problem>,
 ) {
     let mut entries: Vec<DeviceEntry<'_>> = Vec::new();
@@ -639,7 +650,7 @@ fn build_devices(
         ) else {
             continue;
         };
-        config.devices.insert(name, binding);
+        devices.insert(name, binding);
     }
 }
 
@@ -1213,7 +1224,7 @@ mod tests {
                     };
                     // Map sections hold operator-chosen logical names, not fixed rows in `KNOWN_KEYS`; the config
                     // tests cover them directly instead of walking a default map's entries as if they were keys.
-                    if path == "runtimes" || path == "devices" {
+                    if path == "runtimes" {
                         assert!(field.is_object(), "{path} is not a table in Config");
                         continue;
                     }

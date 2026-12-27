@@ -48,37 +48,10 @@ pub fn render(config: &Config) -> Result<String, RenderError> {
     for section in MAP_SECTIONS {
         out.push('\n');
         out.push_str(&format!("[{section}]\n"));
-        match section {
-            "runtimes" => {
-                for (logical, host) in &config.runtimes {
-                    out.push_str(&format!("{} = {}\n", logical.as_str(), quoted(host)));
-                }
+        if section == "runtimes" {
+            for (logical, host) in &config.runtimes {
+                out.push_str(&format!("{} = {}\n", logical.as_str(), quoted(host)));
             }
-            "devices" => {
-                for (logical, binding) in &config.devices {
-                    let mut fields = vec![format!(
-                        "path = {}",
-                        quoted(binding.path.to_str().ok_or(RenderError::NotUtf8Path)?)
-                    )];
-                    if let Some(gid) = binding.gid {
-                        fields.push(format!("gid = {gid}"));
-                    }
-                    if let Some(projects) = &binding.projects {
-                        let list = projects
-                            .iter()
-                            .map(|project| quoted(project))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        fields.push(format!("projects = [{list}]"));
-                    }
-                    out.push_str(&format!(
-                        "{} = {{ {} }}\n",
-                        logical.as_str(),
-                        fields.join(", ")
-                    ));
-                }
-            }
-            _ => {}
         }
     }
     Ok(out)
@@ -283,35 +256,15 @@ mod tests {
     }
 
     #[test]
-    fn map_sections_render_and_round_trip_devices_with_and_without_optional_fields() {
+    fn map_sections_render_and_round_trip_runtimes() {
         let mut config = Config::default();
         config.runtimes.insert(
             crate::runtime::RuntimeName::parse("sysbox").expect("valid logical runtime"),
             "sysbox-runc".to_string(),
         );
-        config.devices.insert(
-            crate::device::DeviceName::parse("esp32").expect("valid logical device"),
-            crate::device::DeviceBinding::new("/dev/ttyUSB0")
-                .gid(993)
-                .restricted_to(vec!["demo".to_string()]),
-        );
-        config.devices.insert(
-            crate::device::DeviceName::parse("camera").expect("valid logical device"),
-            crate::device::DeviceBinding::new("/dev/video0"),
-        );
         let rendered = rendered(&config);
         assert!(
             rendered.contains("[runtimes]\nrunc = \"runc\"\nsysbox = \"sysbox-runc\"\n"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains(
-                "esp32 = { path = \"/dev/ttyUSB0\", gid = 993, projects = [\"demo\"] }\n"
-            ),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("camera = { path = \"/dev/video0\" }\n"),
             "{rendered}"
         );
         let reparsed = validate_text(Path::new("rendered.toml"), &rendered)

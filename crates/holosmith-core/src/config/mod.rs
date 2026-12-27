@@ -25,7 +25,6 @@ pub use render::{RenderError, Resolved, render, render_show, resolved};
 // Re-exported for the project file reader.
 pub(crate) use problem::{Position, Problem};
 
-use crate::device::{DeviceBinding, DeviceName};
 use crate::dictation::DictationGpu;
 use crate::runtime::{Backend, RuntimeName};
 
@@ -454,9 +453,6 @@ pub struct Config {
     ///
     /// The built-in default is `runc = "runc"`, so a project that names no runtime still resolves to `runc`.
     pub runtimes: BTreeMap<RuntimeName, String>,
-    /// Machine-owned device catalogue: `[devices]` maps a logical device name to an approved host device path,
-    /// optional group id, and optional projects allow-list.
-    pub devices: BTreeMap<DeviceName, DeviceBinding>,
     /// What one session's container may use (spec item 6's resource limits): whole CPUs,
     /// mebibytes of memory, and a process count. Three integers because a config value has no decimal
     /// and Docker's `--cpus` accepts the integer form; the defaults are `docs/config.md`'s three `container_*` keys.
@@ -518,7 +514,6 @@ impl Default for Config {
                     .expect("the built-in runtime name is valid"),
                 crate::runtime::DEFAULT_RUNTIME.to_string(),
             )]),
-            devices: BTreeMap::new(),
             container_cpus: 2,
             container_memory_mb: 4096,
             container_pids: 512,
@@ -1566,22 +1561,14 @@ gpu = "vulkan"
     }
 
     #[test]
-    fn the_machine_catalogues_parse_into_typed_maps_and_keep_the_runc_default() {
+    fn the_machine_runtime_catalogue_parses_and_keeps_the_runc_default() {
         let config = parse(
             r#"
 [runtimes]
 sysbox = "sysbox-runc"
-
-[devices]
-esp32 = { path = "/dev/ttyUSB0", gid = 993, projects = ["demo", "other"] }
-camera = { path = "/dev/video0" }
-
-[devices.nested]
-path = "/dev/ttyACM0"
-gid = 20
 "#,
         )
-        .expect("a machine with catalogues is valid");
+        .expect("a machine with a runtime catalogue is valid");
         assert_eq!(
             config
                 .runtimes
@@ -1595,32 +1582,10 @@ gid = 20
             Some(&"runc".to_string()),
             "the built-in runc mapping is kept beside the file's rows"
         );
-        let esp32 = config
-            .devices
-            .get(&DeviceName::parse("esp32").expect("valid"))
-            .expect("esp32 parsed");
-        assert_eq!(esp32.path, Path::new("/dev/ttyUSB0"));
-        assert_eq!(esp32.gid, Some(993));
-        assert_eq!(
-            esp32.projects,
-            Some(vec!["demo".to_string(), "other".to_string()])
-        );
-        let camera = config
-            .devices
-            .get(&DeviceName::parse("camera").expect("valid"))
-            .expect("camera parsed");
-        assert_eq!(camera.gid, None);
-        assert_eq!(camera.projects, None);
-        let nested = config
-            .devices
-            .get(&DeviceName::parse("nested").expect("valid"))
-            .expect("nested parsed");
-        assert_eq!(nested.path, Path::new("/dev/ttyACM0"));
-        assert_eq!(nested.gid, Some(20));
     }
 
     #[test]
-    fn catalogue_entries_refuse_unknown_fields_wrong_types_and_bad_values_at_their_key() {
+    fn runtime_entries_refuse_unknown_fields_wrong_types_and_bad_values_at_their_key() {
         for (text, wanted) in [
             (
                 "[runtimes]\nSysbox = \"sysbox-runc\"\n",
@@ -1634,46 +1599,6 @@ gid = 20
                 "[runtimes]\nsysbox = \"/usr/bin/sysbox-runc\"\n",
                 "runtimes.sysbox:",
             ),
-            (
-                "[devices]\nESP32 = { path = \"/dev/ttyUSB0\" }\n",
-                "devices.ESP32: device",
-            ),
-            (
-                "[devices]\nesp32 = \"ttyUSB0\"\n",
-                "devices.esp32: expected a table",
-            ),
-            (
-                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", mode = \"rw\" }\n",
-                "devices.esp32.mode: unknown key",
-            ),
-            (
-                "[devices]\nesp32 = { path = 3 }\n",
-                "devices.esp32.path: expected string, found integer",
-            ),
-            (
-                "[devices]\nesp32 = { path = \"dev/ttyUSB0\" }\n",
-                "devices.esp32.path: must be an absolute path",
-            ),
-            (
-                "[devices]\nesp32 = { gid = 993 }\n",
-                "devices.esp32.path: is required",
-            ),
-            (
-                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", gid = -1 }\n",
-                "devices.esp32.gid: must be between 0",
-            ),
-            (
-                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", projects = \"demo\" }\n",
-                "devices.esp32.projects: expected array of strings",
-            ),
-            (
-                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", projects = [\"../bad\"] }\n",
-                "devices.esp32.projects:",
-            ),
-            (
-                "[devices]\nesp32 = { path = \"/dev/ttyUSB0\", projects = [\"demo\", \"demo\"] }\n",
-                "devices.esp32.projects:",
-            ),
         ] {
             let problem = problems_of(text);
             assert!(
@@ -1681,6 +1606,12 @@ gid = 20
                 "{text:?} answered {problem:?}, wanted {wanted:?}"
             );
         }
+    }
+
+    #[test]
+    fn devices_are_a_project_file_table_not_a_machine_config_key() {
+        let problem = problems_of("[devices]\nesp32 = { path = \"/dev/ttyUSB0\" }\n");
+        assert!(problem.contains("devices: unknown key"), "{problem}");
     }
 
     #[test]
