@@ -128,6 +128,36 @@ test("the microphone is a 48 px touch target with no touch delay and a plain dis
   assert.match(SHEET, /@keyframes dictation-spin\s*\{/);
 });
 
+test("the listening indicator is a fixed translucent pill with animated bars and reduced motion", () => {
+  const overlay = block(SHEET, ".dictation-overlay");
+  assert.equal(declaration(overlay, "position"), "fixed");
+  assert.equal(declaration(overlay, "left"), "50%");
+  assert.equal(declaration(overlay, "transform"), "translateX(-50%)");
+  const top = declaration(overlay, "top");
+  assert.notEqual(top, null);
+  assert.match(top ?? "", /var\(--screen-visible-top/);
+  assert.match(top ?? "", /env\(safe-area-inset-top/);
+  assert.equal(declaration(overlay, "pointer-events"), "none");
+  assert.match(declaration(overlay, "background") ?? "", /rgb\([^)]*\/\s*0?\.\d+\)/);
+  assert.equal(declaration(overlay, "border-radius"), "999px");
+
+  const bar = block(SHEET, ".dictation-overlay-bar");
+  assert.match(declaration(bar, "animation") ?? "", /dictation-bar-pulse/);
+  for (const child of [1, 2, 3]) {
+    const delay = declaration(block(SHEET, `.dictation-overlay-bar:nth-child(${child})`), "animation-delay");
+    assert.notEqual(delay, null, `the indicator bar ${child} has no animation delay`);
+  }
+  assert.match(SHEET, /@keyframes dictation-bar-pulse\s*\{/);
+
+  const reducedStart = SHEET.indexOf(
+    "@media (prefers-reduced-motion: reduce) {",
+    SHEET.indexOf(".dictation-overlay-bar {"),
+  );
+  assert.notEqual(reducedStart, -1, "the sheet has no reduced-motion rule for the indicator bars");
+  const reducedBar = block(SHEET.slice(reducedStart), ".dictation-overlay-bar");
+  assert.equal(declaration(reducedBar, "animation"), "none");
+});
+
 test("the draft bubble is non-interactive and bounded, and the notice is above it", () => {
   const draft = block(SHEET, ".dictation-draft");
   assert.equal(declaration(draft, "pointer-events"), "none");

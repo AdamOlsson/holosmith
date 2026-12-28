@@ -7,9 +7,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  DICTATION_FAILED_NOTICE,
+  DICTATION_MAX_NOTICE,
   DICTATION_TERMINAL_GONE_NOTICE,
 } from "../src/copy.ts";
-import type { DictationStatus } from "../src/dictation.ts";
+import { DICTATION_MAX_HOLD_MS, type DictationStatus } from "../src/dictation.ts";
 import { mountDictationBar } from "../src/dictation-bar.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -160,8 +162,75 @@ function pointerEvent(overrides: Record<string, unknown> = {}) {
   return event;
 }
 
-function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {}) {
+type AudioParamCall = { method: string; value: number; time: number };
+
+type StubAudioParam = {
+  value: number;
+  calls: AudioParamCall[];
+  setValueAtTime(value: number, time: number): void;
+  linearRampToValueAtTime(value: number, time: number): void;
+};
+
+type StubOscillator = {
+  type: string;
+  frequency: StubAudioParam;
+  connections: unknown[];
+  startedAt: number | null;
+  stoppedAt: number | null;
+  connect(target: unknown): void;
+  start(time: number): void;
+  stop(time: number): void;
+};
+
+type StubGain = {
+  gain: StubAudioParam;
+  connections: unknown[];
+  connect(target: unknown): void;
+  disconnect(): void;
+};
+
+type AudioContextRole = "cue" | "capture";
+
+type AudioContextRecord = {
+  role: AudioContextRole;
+  sampleRate: number;
+  state: string;
+  resumes: number;
+  closes: number;
+  currentTime: number;
+  destination: object;
+  oscillators: StubOscillator[];
+  gains: StubGain[];
+};
+
+function stubAudioParam(initial: number): StubAudioParam {
+  const param: StubAudioParam = {
+    value: initial,
+    calls: [],
+    setValueAtTime(value: number, time: number) {
+      param.calls.push({ method: "setValueAtTime", value, time });
+      param.value = value;
+    },
+    linearRampToValueAtTime(value: number, time: number) {
+      param.calls.push({ method: "linearRampToValueAtTime", value, time });
+      param.value = value;
+    },
+  };
+  return param;
+}
+
+function browserEnv(
+  options: {
+    status?: DictationStatus;
+    audio?: boolean;
+    cue?: "normal" | "suspended" | "rejected" | "throws";
+    captureFallback?: boolean;
+    audioContext?: boolean;
+    vibrate?: "normal" | "absent" | "throws";
+  } = {},
+) {
   const events: string[] = [];
+  const expectedContextRoles: AudioContextRole[] = [];
   const worklets: { port: { onmessage: ((event: { data: unknown }) => void) | null } }[] = [];
   const sockets: {
     url: string;
@@ -174,7 +243,8 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
     error(): void;
     closeFromServer(): void;
   }[] = [];
-  const contexts: { sampleRate: number; state: string; resumes: number; closes: number }[] = [];
+  const contexts: AudioContextRecord[] = [];
+  const vibrations: number[] = [];
   const statusCalls: number[] = [];
   const inserts: string[] = [];
   const layouts: number[] = [];
@@ -190,43 +260,97 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
   class StubAudioContext {
     sampleRate: number;
     state = "suspended";
+    currentTime = 10;
     destination = {};
     audioWorklet = { addModule: async () => {} };
+    isCue: boolean;
+    record: AudioContextRecord;
     constructor(opts?: { sampleRate?: number }) {
+      const role = expectedContextRoles[0];
+      if (role === undefined) {
+        throw new Error("unexpected AudioContext construction");
+      }
+      if (
+        role === "capture" &&
+        options.captureFallback === true &&
+        opts?.sampleRate !== undefined
+      ) {
+        throw new Error("sample-rate audio context refused");
+      }
+      expectedContextRoles.shift();
+      this.isCue = role === "cue";
+      if (this.isCue && options.cue === "throws") {
+        throw new Error("cue audio context refused");
+      }
       this.sampleRate = opts?.sampleRate ?? 48000;
+      this.record = {
+        role,
+        sampleRate: this.sampleRate,
+        state: this.state,
+        resumes: 0,
+        closes: 0,
+        currentTime: this.currentTime,
+        destination: this.destination,
+        oscillators: [],
+        gains: [],
+      };
+      contexts.push(this.record);
       events.push("audio-context");
     }
     createMediaStreamSource() {
       return { connect() {}, disconnect() {} };
     }
-    createGain() {
-      return { gain: { value: 0 }, connect() {}, disconnect() {} };
+    createGain(): StubGain {
+      const node: StubGain = {
+        gain: stubAudioParam(1),
+        connections: [],
+        connect(target: unknown) {
+          node.connections.push(target);
+        },
+        disconnect() {},
+      };
+      this.record.gains.push(node);
+      return node;
+    }
+    createOscillator(): StubOscillator {
+      const node: StubOscillator = {
+        type: "square",
+        frequency: stubAudioParam(440),
+        connections: [],
+        startedAt: null,
+        stoppedAt: null,
+        connect(target: unknown) {
+          node.connections.push(target);
+        },
+        start(time: number) {
+          node.startedAt = time;
+        },
+        stop(time: number) {
+          node.stoppedAt = time;
+        },
+      };
+      this.record.oscillators.push(node);
+      return node;
     }
     resume() {
       events.push("resume");
+      this.record.resumes += 1;
+      if (this.isCue && options.cue === "rejected") {
+        return Promise.reject(new Error("audio resume refused"));
+      }
+      if (this.isCue && options.cue === "suspended") {
+        return Promise.resolve();
+      }
       this.state = "running";
+      this.record.state = this.state;
       return Promise.resolve();
     }
     close() {
       events.push("close");
-      return Promise.resolve();
-    }
-  }
-  class CountingAudioContext extends StubAudioContext {
-    record: { sampleRate: number; state: string; resumes: number; closes: number };
-    constructor(opts?: { sampleRate?: number }) {
-      super(opts);
-      this.record = { sampleRate: this.sampleRate, state: this.state, resumes: 0, closes: 0 };
-      contexts.push(this.record);
-    }
-    resume() {
-      this.record.resumes += 1;
-      this.record.state = "running";
-      return super.resume();
-    }
-    close() {
       this.record.closes += 1;
-      return super.close();
+      this.state = "closed";
+      this.record.state = this.state;
+      return Promise.resolve();
     }
   }
 
@@ -310,25 +434,36 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
     },
   };
 
+  const navigatorStub: Record<string, unknown> = {
+    mediaDevices: {
+      getUserMedia: async () => {
+        getUserMediaCalls += 1;
+        events.push("getUserMedia");
+        if (!options.audio) {
+          return new Promise(() => {});
+        }
+        return { getTracks: () => [] };
+      },
+    },
+  };
+  if (options.vibrate !== "absent") {
+    navigatorStub.vibrate = (pattern: number) => {
+      vibrations.push(pattern);
+      if (options.vibrate === "throws") {
+        throw new Error("vibration refused");
+      }
+      return true;
+    };
+  }
+
   const restore = installGlobals({
     document,
     window,
     location: { protocol: "http:", host: "holosmith.test" },
     WebSocket: StubWebSocket,
-    AudioContext: CountingAudioContext,
+    AudioContext: options.audioContext === false ? undefined : StubAudioContext,
     AudioWorkletNode: StubAudioWorkletNode,
-    navigator: {
-      mediaDevices: {
-        getUserMedia: async () => {
-          getUserMediaCalls += 1;
-          events.push("getUserMedia");
-          if (!options.audio) {
-            return new Promise(() => {});
-          }
-          return { getTracks: () => [] };
-        },
-      },
-    },
+    navigator: navigatorStub,
   });
 
   const bar = mountDictationBar({
@@ -346,6 +481,7 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
   const mic = findByClass(dock, "dictation-mic");
   const notice = findByClass(dock, "dictation-notice");
   const draft = findByClass(dock, "dictation-draft");
+  const overlay = findByClass(dock, "dictation-overlay");
 
   return {
     bar,
@@ -353,8 +489,21 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
     mic,
     notice,
     draft,
+    overlay,
     sockets,
     contexts,
+    press(roles: AudioContextRole[], overrides: Record<string, unknown> = {}) {
+      expectedContextRoles.push(...roles);
+      const event = pointerEvent(overrides);
+      mic.dispatch("pointerdown", event);
+      assert.equal(
+        expectedContextRoles.length,
+        0,
+        "a press did not construct every expected AudioContext",
+      );
+      return event;
+    },
+    vibrations,
     worklets,
     statusCalls,
     inserts,
@@ -363,6 +512,13 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
     timers,
     document,
     window,
+    fireTimer(ms: number) {
+      const entry = [...timers.entries()].find(([, timer]) => timer.ms === ms);
+      assert.notEqual(entry, undefined, `no timer for ${ms} ms`);
+      const [id, timer] = entry!;
+      timers.delete(id);
+      timer.cb();
+    },
     get getUserMediaCalls() {
       return getUserMediaCalls;
     },
@@ -382,8 +538,62 @@ function browserEnv(options: { status?: DictationStatus; audio?: boolean } = {})
   };
 }
 
-async function mountedReady() {
-  const env = browserEnv();
+function cueContextOf(env: ReturnType<typeof browserEnv>): AudioContextRecord {
+  const cue = env.contexts.find((context) => context.role === "cue");
+  assert.notEqual(cue, undefined, "no cue AudioContext");
+  return cue!;
+}
+
+function microphoneContextOf(env: ReturnType<typeof browserEnv>): AudioContextRecord {
+  const microphone = env.contexts.find((context) => context.role === "capture");
+  assert.notEqual(microphone, undefined, "no microphone AudioContext");
+  return microphone!;
+}
+
+function cueShape(context: AudioContextRecord, index: number) {
+  const oscillator = context.oscillators[index]!;
+  const gain = context.gains[index]!;
+  return {
+    type: oscillator.type,
+    frequency: oscillator.frequency.calls,
+    gain: gain.gain.calls,
+    start: oscillator.startedAt,
+    stop: oscillator.stoppedAt,
+    oscillatorToGain: oscillator.connections.length === 1 && oscillator.connections[0] === gain,
+    gainToDestination: gain.connections.length === 1 && gain.connections[0] === context.destination,
+  };
+}
+
+function assertCueTimes(calls: AudioParamCall[], expected: AudioParamCall[]): void {
+  assert.equal(calls.length, expected.length);
+  for (let index = 0; index < expected.length; index += 1) {
+    const actual = calls[index]!;
+    const want = expected[index]!;
+    assert.equal(actual.method, want.method, `cue call ${index} method`);
+    assert.equal(actual.value, want.value, `cue call ${index} value`);
+    assert.ok(
+      Math.abs(actual.time - want.time) < 1e-9,
+      `cue call ${index} time ${actual.time} is not ${want.time}`,
+    );
+  }
+}
+
+async function beginHold(
+  env: ReturnType<typeof browserEnv>,
+  pointerId = 1,
+  roles: AudioContextRole[] = ["cue", "capture"],
+) {
+  env.press(roles, { pointerId });
+  const ws = env.sockets.at(-1);
+  assert.notEqual(ws, undefined, "no socket was opened");
+  ws!.open();
+  await tick();
+  assert.equal(env.overlay.hidden, false, "the hold did not enter listening");
+  return ws!;
+}
+
+async function mountedReady(options: Parameters<typeof browserEnv>[0] = {}) {
+  const env = browserEnv(options);
   env.bar.setLive(true);
   await tick();
   assert.equal(env.mic.disabled, false);
@@ -396,9 +606,10 @@ test("a disabled bar ignores pointerdown and still suppresses its context menu",
     env.bar.setLive(true);
     await tick();
     assert.equal(env.mic.disabled, true);
-    env.mic.dispatch("pointerdown", pointerEvent());
+    env.press([]);
     assert.equal(env.sockets.length, 0);
     assert.equal(env.contexts.length, 0);
+    assert.equal(env.vibrations.length, 0);
     const menu = pointerEvent();
     env.mic.dispatch("contextmenu", menu);
     assert.equal(menu.prevented, true);
@@ -410,23 +621,28 @@ test("a disabled bar ignores pointerdown and still suppresses its context menu",
 test("pointerdown requires a primary left press and prepares audio synchronously before socket open", async () => {
   const env = await mountedReady();
   try {
-    env.mic.dispatch("pointerdown", pointerEvent({ isPrimary: false }));
-    env.mic.dispatch("pointerdown", pointerEvent({ button: 2 }));
+    env.press([], { isPrimary: false });
+    env.press([], { button: 2 });
     assert.equal(env.sockets.length, 0);
     assert.equal(env.contexts.length, 0);
     assert.equal(env.events.length, 0);
 
-    const press = pointerEvent({ pointerId: 7 });
-    env.mic.dispatch("pointerdown", press);
+    const press = env.press(["cue", "capture"], { pointerId: 7 });
     assert.equal(press.prevented, true);
     assert.deepEqual([...env.mic.captured], [7]);
     assert.equal(env.sockets.length, 1);
     const ws = env.sockets[0]!;
     assert.equal(ws.url, "ws://holosmith.test/api/dictation/stream");
     assert.equal(ws.binaryType, "arraybuffer");
-    assert.equal(env.contexts.length, 1);
-    assert.equal(env.contexts[0]!.sampleRate, 16000);
-    assert.equal(env.contexts[0]!.resumes, 1);
+    assert.equal(env.contexts.length, 2);
+    const cue = cueContextOf(env);
+    const microphone = microphoneContextOf(env);
+    assert.notEqual(cue, microphone);
+    assert.equal(cue.sampleRate, 48000);
+    assert.equal(cue.state, "running");
+    assert.equal(cue.resumes, 1);
+    assert.equal(microphone.sampleRate, 16000);
+    assert.equal(microphone.resumes, 1);
     assert.equal(env.getUserMediaCalls, 0, "permission was requested before the socket opened");
     assert.equal(env.mic.getAttribute("aria-pressed"), "true");
     assert.equal(env.mic.classList.contains("holding"), true);
@@ -441,7 +657,7 @@ test("pointerdown requires a primary left press and prepares audio synchronously
 test("pointerup releases capture from anywhere and the button's own pointerup also commits", async () => {
   const env = await mountedReady();
   try {
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 11 }));
+    env.press(["cue", "capture"], { pointerId: 11 });
     const ws = env.sockets[0]!;
     env.window.dispatch("pointerup", pointerEvent({ pointerId: 12 }));
     assert.deepEqual(env.mic.released, []);
@@ -453,13 +669,15 @@ test("pointerup releases capture from anywhere and the button's own pointerup al
     assert.equal(env.mic.getAttribute("aria-pressed"), "false");
     assert.equal(env.mic.classList.contains("holding"), false);
     assert.equal(ws.closeCount, 1);
-    assert.equal(env.contexts[0]!.closes, 1);
+    assert.equal(microphoneContextOf(env).closes, 1);
 
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 12 }));
+    env.press(["capture"], { pointerId: 12 });
     const second = env.sockets[1]!;
     env.mic.dispatch("pointerup", pointerEvent({ pointerId: 12 }));
     assert.deepEqual(env.mic.released, [11, 12]);
     assert.equal(second.closeCount, 1);
+    assert.equal(env.contexts.filter((context) => context.role === "capture").length, 2);
+    assert.equal(cueContextOf(env).closes, 0);
   } finally {
     env.cleanup();
   }
@@ -474,11 +692,12 @@ test("cancel sources close without stop, discard the draft and ignore late frame
     "pagehide",
   ] as const;
   for (const source of sources) {
-    const env = await mountedReady();
+    const env = await mountedReady({ audio: true });
     try {
-      env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 5 }));
+      env.press(["cue", "capture"], { pointerId: 5 });
       const ws = env.sockets[0]!;
       ws.open();
+      await tick();
       ws.message('{"partial":"draft"}');
       assert.equal(env.draft.textContent, "draft");
 
@@ -499,6 +718,9 @@ test("cancel sources close without stop, discard the draft and ignore late frame
       assert.equal(env.mic.getAttribute("aria-pressed"), "false", source);
       assert.equal(env.draft.textContent, "", source);
       assert.equal(env.draft.hidden, true, source);
+      assert.equal(env.overlay.hidden, true, source);
+      assert.equal(cueContextOf(env).oscillators.length, 2, source);
+      assert.deepEqual(env.vibrations, [30, 30], source);
       ws.message('{"final":"late"}');
       assert.equal(env.inserts.length, 0, source);
     } finally {
@@ -525,7 +747,7 @@ test("setLive shows and refreshes, hides and cancels, and is idempotent; dispose
     assert.equal(env.statusCalls.length, 1);
     assert.equal(env.layouts.length, 1);
 
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 3 }));
+    env.press(["cue", "capture"], { pointerId: 3 });
     const ws = env.sockets[0]!;
     const layoutsBeforeHide = env.layouts.length;
     env.bar.setLive(false);
@@ -561,7 +783,7 @@ test("processing disables the button and swaps to the spinner until the final ar
   try {
     env.bar.setLive(true);
     await tick();
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 3 }));
+    env.press(["cue", "capture"], { pointerId: 3 });
     const ws = env.sockets[0]!;
     ws.open();
     await tick();
@@ -575,7 +797,7 @@ test("processing disables the button and swaps to the spinner until the final ar
     assert.equal(env.mic.classList.contains("processing"), true);
     assert.equal(env.mic.getAttribute("aria-busy"), "true");
     const socketsBefore = env.sockets.length;
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 4 }));
+    env.press([]);
     assert.equal(env.sockets.length, socketsBefore, "a press during processing started another hold");
 
     ws.message('{"final":"done"}');
@@ -591,7 +813,7 @@ test("processing disables the button and swaps to the spinner until the final ar
 test("a final frame inserts sanitized text once through the terminal seam and shows the gone notice on refusal", async () => {
   const env = await mountedReady();
   try {
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 2 }));
+    env.press(["cue", "capture"], { pointerId: 2 });
     const ws = env.sockets[0]!;
     ws.open();
     const layoutsBeforeDraft = env.layouts.length;
@@ -608,7 +830,7 @@ test("a final frame inserts sanitized text once through the terminal seam and sh
     assert.equal(env.mic.getAttribute("aria-pressed"), "false");
     env.mic.dispatch("pointerup", pointerEvent({ pointerId: 2 }));
 
-    env.mic.dispatch("pointerdown", pointerEvent({ pointerId: 4 }));
+    env.press(["capture"], { pointerId: 4 });
     const second = env.sockets[1]!;
     second.open();
     env.setInsertResult(false);
@@ -616,6 +838,368 @@ test("a final frame inserts sanitized text once through the terminal seam and sh
     assert.deepEqual(env.inserts, ["hi; there", "kept"]);
     assert.equal(env.notice.hidden, false);
     assert.equal(env.notice.textContent, DICTATION_TERMINAL_GONE_NOTICE);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("the overlay is a hidden non-text child of the dock, shown only while listening without a layout", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    assert.ok(env.dock.children.includes(env.overlay));
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.overlay.getAttribute("aria-hidden"), "true");
+    assert.equal(env.overlay.textContent, "");
+    findByClass(env.overlay, "dictation-overlay-dot");
+    const bars = findByClass(env.overlay, "dictation-overlay-bars");
+    assert.equal(
+      bars.children.filter((child) =>
+        child.className.split(/\s+/).includes("dictation-overlay-bar"),
+      ).length,
+      3,
+    );
+    assert.equal(env.overlay.children.length, 2);
+
+    const layoutsBefore = env.layouts.length;
+    const ws = await beginHold(env, 3);
+    assert.equal(env.overlay.hidden, false);
+    assert.equal(env.layouts.length, layoutsBefore, "showing the overlay refit the terminal");
+
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 3 }));
+    assert.equal(env.mic.classList.contains("processing"), true);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.layouts.length, layoutsBefore, "hiding the overlay refit the terminal");
+
+    ws.message('{"final":"ok"}');
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.layouts.length, layoutsBefore);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("the overlay hides on max hold, socket loss, final and setLive(false)", async () => {
+  {
+    const env = await mountedReady({ audio: true });
+    try {
+      await beginHold(env, 4);
+      env.fireTimer(DICTATION_MAX_HOLD_MS);
+      assert.equal(env.overlay.hidden, true);
+    } finally {
+      env.cleanup();
+    }
+  }
+  for (const source of ["error", "close"] as const) {
+    const env = await mountedReady({ audio: true });
+    try {
+      const ws = await beginHold(env, 4);
+      if (source === "error") {
+        ws.error();
+      } else {
+        ws.closeFromServer();
+      }
+      assert.equal(env.overlay.hidden, true, source);
+    } finally {
+      env.cleanup();
+    }
+  }
+  {
+    const env = await mountedReady({ audio: true });
+    try {
+      const ws = await beginHold(env, 4);
+      ws.message('{"final":"done"}');
+      assert.equal(env.overlay.hidden, true);
+    } finally {
+      env.cleanup();
+    }
+  }
+  {
+    const env = await mountedReady({ audio: true });
+    try {
+      await beginHold(env, 4);
+      env.bar.setLive(false);
+      assert.equal(env.dock.hidden, true);
+      assert.equal(env.overlay.hidden, true);
+    } finally {
+      env.cleanup();
+    }
+  }
+});
+
+test("max hold while connecting closes the pending hold without feedback and keeps the overlay hidden", async () => {
+  const env = await mountedReady();
+  try {
+    env.press(["cue", "capture"], { pointerId: 14 });
+    const cue = cueContextOf(env);
+    const microphone = microphoneContextOf(env);
+    const ws = env.sockets[0]!;
+    ws.open();
+    await tick();
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.classList.contains("holding"), true);
+    assert.equal(cue.oscillators.length, 0);
+    assert.deepEqual(env.vibrations, []);
+
+    env.fireTimer(DICTATION_MAX_HOLD_MS);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(microphone.closes, 1);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.classList.contains("holding"), false);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(env.notice.hidden, false);
+    assert.equal(env.notice.textContent, DICTATION_MAX_NOTICE);
+    assert.equal(cue.oscillators.length, 0);
+    assert.deepEqual(env.vibrations, []);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("releasing a listening hold with no captured audio hides the overlay without processing", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    const ws = await beginHold(env, 15);
+    assert.equal(env.overlay.hidden, false);
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 15 }));
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.classList.contains("processing"), false);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(ws.sent.length, 0);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(cueContextOf(env).oscillators.length, 2);
+    assert.deepEqual(env.vibrations, [30, 30]);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("a 16 kHz-less capture fallback is tagged as the microphone, not the cue", async () => {
+  const env = await mountedReady({ audio: true, captureFallback: true });
+  try {
+    const ws = await beginHold(env, 13);
+    const cue = cueContextOf(env);
+    const microphone = microphoneContextOf(env);
+    assert.notEqual(cue, microphone);
+    assert.equal(cue.sampleRate, 48000);
+    assert.equal(microphone.sampleRate, 48000);
+    assert.equal(cue.oscillators.length, 1);
+    assert.equal(microphone.oscillators.length, 0);
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 13 }));
+    assert.equal(microphone.closes, 1);
+    assert.equal(cue.closes, 0);
+    assert.equal(cue.oscillators.length, 2);
+    ws.message('{"final":"ok"}');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("listening plays one 880 Hz sine cue and a 30 ms vibration, and release stops with the identical cue", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    const layoutsBefore = env.layouts.length;
+    env.press(["cue", "capture"], { pointerId: 3 });
+    const cue = cueContextOf(env);
+    assert.equal(cue.oscillators.length, 0, "cue played before listening");
+    assert.deepEqual(env.vibrations, [], "vibration fired before listening");
+    const ws = env.sockets[0]!;
+    ws.open();
+    assert.equal(cue.oscillators.length, 0, "cue played before audio resolved");
+    assert.deepEqual(env.vibrations, []);
+    await tick();
+    assert.equal(env.overlay.hidden, false);
+    assert.equal(cue.oscillators.length, 1);
+    assert.deepEqual(env.vibrations, [30]);
+
+    const now = cue.currentTime;
+    const first = cueShape(cue, 0);
+    assert.equal(first.type, "sine");
+    assert.equal(first.start, now);
+    assert.ok(first.stop !== null && Math.abs(first.stop - (now + 0.08)) < 1e-9);
+    assert.equal(first.oscillatorToGain, true);
+    assert.equal(first.gainToDestination, true);
+    assertCueTimes(first.frequency, [{ method: "setValueAtTime", value: 880, time: now }]);
+    assertCueTimes(first.gain, [
+      { method: "setValueAtTime", value: 0, time: now },
+      { method: "linearRampToValueAtTime", value: 0.08, time: now + 0.008 },
+      { method: "setValueAtTime", value: 0.08, time: now + 0.055 },
+      { method: "linearRampToValueAtTime", value: 0, time: now + 0.08 },
+    ]);
+
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 3 }));
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(cue.oscillators.length, 2);
+    assert.equal(cue.gains.length, 2);
+    assert.deepEqual(env.vibrations, [30, 30]);
+    assert.deepEqual(cueShape(cue, 1), first);
+
+    ws.message('{"final":"ok"}');
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 3 }));
+    assert.equal(cue.oscillators.length, 2, "a stop cue played twice");
+    assert.deepEqual(env.vibrations, [30, 30]);
+    assert.equal(env.layouts.length, layoutsBefore);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("a hold that stays connecting fires no start or stop feedback", async () => {
+  const env = await mountedReady();
+  try {
+    env.press(["cue", "capture"], { pointerId: 9 });
+    const cue = cueContextOf(env);
+    const ws = env.sockets[0]!;
+    ws.open();
+    await tick();
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(cue.oscillators.length, 0);
+    assert.deepEqual(env.vibrations, []);
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 9 }));
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(cue.oscillators.length, 0);
+    assert.deepEqual(env.vibrations, []);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("a suspended or resume-rejecting cue context is a silent no-op and never blocks the hold", async () => {
+  for (const cueOption of ["suspended", "rejected"] as const) {
+    const env = await mountedReady({ audio: true, cue: cueOption });
+    try {
+      env.press(["cue", "capture"], { pointerId: 6 });
+      const cue = cueContextOf(env);
+      assert.equal(cue.state, "suspended", cueOption);
+      assert.equal(cue.resumes, 1, cueOption);
+      const ws = env.sockets[0]!;
+      ws.open();
+      await tick();
+      assert.equal(env.overlay.hidden, false, cueOption);
+      assert.equal(cue.oscillators.length, 0, cueOption);
+      assert.deepEqual(env.vibrations, [30], cueOption);
+      env.window.dispatch("pointerup", pointerEvent({ pointerId: 6 }));
+      assert.equal(env.overlay.hidden, true, cueOption);
+      assert.equal(cue.oscillators.length, 0, cueOption);
+      assert.deepEqual(env.vibrations, [30, 30], cueOption);
+    } finally {
+      env.cleanup();
+    }
+  }
+});
+
+test("a refused cue context construction is swallowed while the hold and microphone still work", async () => {
+  const env = await mountedReady({ audio: true, cue: "throws" });
+  try {
+    const ws = await beginHold(env, 5);
+    assert.equal(env.contexts.filter((context) => context.role === "cue").length, 0);
+    assert.equal(env.overlay.hidden, false);
+    assert.deepEqual(env.vibrations, [30]);
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 5 }));
+    assert.equal(env.overlay.hidden, true);
+    assert.deepEqual(env.vibrations, [30, 30]);
+    assert.equal(ws.closeCount, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("pointerdown without AudioContext does not throw and shows the failure with no feedback", async () => {
+  const env = await mountedReady({ audioContext: false });
+  try {
+    env.press([], { pointerId: 8 });
+    assert.equal(env.sockets.length, 1);
+    assert.equal(env.sockets[0]!.closeCount, 1);
+    assert.equal(env.notice.hidden, false);
+    assert.equal(env.notice.textContent, DICTATION_FAILED_NOTICE);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(env.contexts.length, 0);
+    assert.deepEqual(env.vibrations, []);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("missing or throwing navigator.vibrate is swallowed while the cue and hold still work", async () => {
+  for (const vibrateOption of ["absent", "throws"] as const) {
+    const env = await mountedReady({ audio: true, vibrate: vibrateOption });
+    try {
+      await beginHold(env, 7);
+      const cue = cueContextOf(env);
+      assert.equal(env.overlay.hidden, false, vibrateOption);
+      assert.equal(cue.oscillators.length, 1, vibrateOption);
+      assert.deepEqual(env.vibrations, vibrateOption === "absent" ? [] : [30], vibrateOption);
+      env.window.dispatch("pointerup", pointerEvent({ pointerId: 7 }));
+      assert.equal(env.overlay.hidden, true, vibrateOption);
+      assert.equal(cue.oscillators.length, 2, vibrateOption);
+      assert.deepEqual(
+        env.vibrations,
+        vibrateOption === "absent" ? [] : [30, 30],
+        vibrateOption,
+      );
+    } finally {
+      env.cleanup();
+    }
+  }
+});
+
+test("dispose closes the cue context, suppresses stop feedback and removes the dock with its overlay", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    await beginHold(env, 9);
+    const cue = cueContextOf(env);
+    assert.equal(cue.closes, 0);
+    assert.equal(cue.oscillators.length, 1);
+    assert.deepEqual(env.vibrations, [30]);
+    env.bar.dispose();
+    assert.equal(env.dock.removed, true);
+    assert.ok(env.dock.children.includes(env.overlay));
+    assert.equal(cue.closes, 1);
+    assert.equal(cue.state, "closed");
+    assert.equal(cue.oscillators.length, 1, "dispose played a stop cue");
+    assert.deepEqual(env.vibrations, [30], "dispose vibrated");
+    assert.equal(env.mic.listenerCount(), 0);
+    assert.equal(env.window.listenerCount(), 0);
+    assert.equal(env.document.listenerCount(), 0);
+    env.bar.dispose();
+    assert.equal(cue.closes, 1, "a second dispose closed the cue context twice");
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("the cue context is reused across holds and closed on dispose while each hold gets its own capture context", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    await beginHold(env, 11);
+    const cue = cueContextOf(env);
+    assert.equal(env.contexts.length, 2);
+    assert.equal(cue.resumes, 1);
+    const firstMic = microphoneContextOf(env);
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 11 }));
+    assert.equal(firstMic.closes, 1);
+    assert.equal(cue.closes, 0);
+    env.sockets[0]!.message('{"final":"one"}');
+
+    await beginHold(env, 12, ["capture"]);
+    assert.equal(env.contexts.length, 3);
+    assert.equal(env.contexts.filter((context) => context.role === "cue").length, 1);
+    assert.equal(cue.resumes, 1, "the running cue context was resumed again");
+    const microphones = env.contexts.filter((context) => context.role === "capture");
+    assert.equal(microphones.length, 2);
+    assert.notEqual(microphones[1], firstMic);
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 12 }));
+    assert.equal(microphones[1]!.closes, 1);
+    assert.equal(cue.oscillators.length, 4);
+    assert.deepEqual(env.vibrations, [30, 30, 30, 30]);
+    assert.equal(cue.closes, 0);
+
+    env.bar.dispose();
+    assert.equal(cue.closes, 1);
   } finally {
     env.cleanup();
   }

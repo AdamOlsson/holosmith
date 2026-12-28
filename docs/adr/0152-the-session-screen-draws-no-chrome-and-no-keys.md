@@ -1,5 +1,9 @@
 # The session screen draws no chrome and no keys
 
+**Amended by ADR-0217:** the session screen gains one transient, non-interactive top indicator over the terminal while
+dictation is listening. No persistent chrome, key row, header or facts row returns; the empty-chrome rule stands
+outside that listening-only overlay.
+
 **Amended by ADR-0153:** the header this ADR leaves standing is gone from the session screen too, so D1's "the way back
 is the header's" describes a screen that no longer draws one: the way back is a drag from the left edge. The header's
 *Sessions* link is still there on every other screen, and the argument below about the back link being a second

@@ -1,6 +1,7 @@
 // The dictation terminal bar: the DOM dock under the terminal pane, its microphone button (or processing spinner), the
-// live draft bubble, the notice line, pointer capture and the browser adapters for the controller's seam. The rules
-// live in `dictation-client.ts`; this file owns the elements and the one WebSocket/audio adapter they are wired to.
+// live draft bubble, the notice line, the listening overlay, the feedback cue, pointer capture and the browser adapters
+// for the controller's seam. The rules live in `dictation-client.ts`; this file owns the elements and the one
+// WebSocket/audio adapter they are wired to.
 
 import { DICTATION_MIC_LABEL, dictationStreamPath } from "./copy.ts";
 import { type DictationStatus } from "./dictation.ts";
@@ -25,6 +26,91 @@ export type DictationBar = {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+const CUE_FREQUENCY_HZ = 880;
+const CUE_DURATION_S = 0.08;
+const CUE_ATTACK_S = 0.008;
+const CUE_RELEASE_S = 0.025;
+const CUE_PEAK_GAIN = 0.08;
+const VIBRATION_MS = 30;
+
+type FeedbackCue = {
+  prepare(): void;
+  play(): void;
+  dispose(): void;
+};
+
+// The cue context is separate from the 16 kHz capture context: it is created and resumed in the press gesture so the
+// listening cue can play later, without waiting on microphone permission or sharing capture's lifecycle.
+function createFeedbackCue(): FeedbackCue {
+  let context: AudioContext | null = null;
+
+  function prepare(): void {
+    if (typeof AudioContext === "undefined") {
+      return;
+    }
+    try {
+      if (context === null || context.state === "closed") {
+        context = new AudioContext();
+      }
+      if (context.state === "suspended") {
+        void context.resume().catch(() => {});
+      }
+    } catch {
+      // A browser that refuses the cue context is silent, never a failed press.
+    }
+  }
+
+  function play(): void {
+    const current = context;
+    if (current === null || current.state !== "running") {
+      return;
+    }
+    try {
+      const now = current.currentTime;
+      const oscillator = current.createOscillator();
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(CUE_FREQUENCY_HZ, now);
+      const gain = current.createGain();
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(CUE_PEAK_GAIN, now + CUE_ATTACK_S);
+      gain.gain.setValueAtTime(CUE_PEAK_GAIN, now + CUE_DURATION_S - CUE_RELEASE_S);
+      gain.gain.linearRampToValueAtTime(0, now + CUE_DURATION_S);
+      oscillator.connect(gain);
+      gain.connect(current.destination);
+      oscillator.start(now);
+      oscillator.stop(now + CUE_DURATION_S);
+    } catch {
+      // A refused cue leaves the hold silent and never throws out of the gesture.
+    }
+  }
+
+  function dispose(): void {
+    const current = context;
+    context = null;
+    if (current === null) {
+      return;
+    }
+    try {
+      void current.close().catch(() => {});
+    } catch {
+      // Closing a context that is already closed is the rest state.
+    }
+  }
+
+  return { prepare, play, dispose };
+}
+
+function pulseVibration(): void {
+  if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") {
+    return;
+  }
+  try {
+    navigator.vibrate(VIBRATION_MS);
+  } catch {
+    // Vibration is optional; a refused call leaves the cue silent.
+  }
+}
+
 export function mountDictationBar(options: DictationBarOptions): DictationBar {
   const dock = document.createElement("div");
   dock.className = "terminal-dock";
@@ -44,6 +130,21 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
 
   const bar = document.createElement("div");
   bar.className = "terminal-bar";
+
+  const overlay = document.createElement("div");
+  overlay.className = "dictation-overlay";
+  overlay.setAttribute("aria-hidden", "true");
+  overlay.hidden = true;
+  const overlayDot = document.createElement("span");
+  overlayDot.className = "dictation-overlay-dot";
+  const overlayBars = document.createElement("span");
+  overlayBars.className = "dictation-overlay-bars";
+  for (let index = 0; index < 3; index += 1) {
+    const overlayBar = document.createElement("span");
+    overlayBar.className = "dictation-overlay-bar";
+    overlayBars.append(overlayBar);
+  }
+  overlay.append(overlayDot, overlayBars);
 
   const mic = document.createElement("button");
   mic.className = "dictation-mic";
@@ -74,12 +175,13 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
   spinner.setAttribute("aria-hidden", "true");
   mic.append(icon, spinner);
   bar.append(mic);
-  dock.append(notice, draft, bar);
+  dock.append(notice, draft, bar, overlay);
 
   let currentView: DictationView = {
     available: false,
     holding: false,
     processing: false,
+    listening: false,
     draft: "",
     notice: null,
   };
@@ -91,6 +193,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
   let capturedPointer = false;
 
   function renderView(view: DictationView): void {
+    const wasListening = currentView.listening;
     currentView = { ...view };
     mic.disabled = !view.available || view.processing;
     mic.classList.toggle("holding", view.holding);
@@ -117,9 +220,18 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
       layout = true;
     }
     notice.textContent = view.notice ?? "";
+    if (view.listening !== wasListening) {
+      overlay.hidden = !view.listening;
+    }
     if (layout) {
       options.onLayout();
     }
+  }
+
+  const cue = createFeedbackCue();
+  function playFeedback(): void {
+    cue.play();
+    pulseVibration();
   }
 
   const seam: DictationSeam = {
@@ -168,6 +280,10 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
       };
     },
     prepareAudio: () => prepareMicrophone(),
+    feedback: {
+      start: playFeedback,
+      stop: playFeedback,
+    },
     setTimer: (cb, ms) => window.setTimeout(cb, ms),
     clearTimer: (handle) => window.clearTimeout(handle),
     show: renderView,
@@ -195,6 +311,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     } catch {
       capturedPointer = false;
     }
+    cue.prepare();
     controller.press();
   }
 
@@ -305,6 +422,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     clearPointer();
     controller.dispose();
+    cue.dispose();
     dock.remove();
   }
 

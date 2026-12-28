@@ -34,6 +34,7 @@ type StatusSource = DictationStatus | null | Error | Promise<DictationStatus | n
 function fakeSeam() {
   const views: DictationView[] = [];
   const inserts: string[] = [];
+  const feedback: ("start" | "stop")[] = [];
   const statusCalls: Promise<DictationStatus | null>[] = [];
   const statusQueue: StatusSource[] = [];
   const timers = new Map<number, { cb: () => void; ms: number; cleared: boolean }>();
@@ -131,6 +132,14 @@ function fakeSeam() {
       audioCalls.push(call);
       return { start: call.start, cancel: call.cancel };
     },
+    feedback: {
+      start: () => {
+        feedback.push("start");
+      },
+      stop: () => {
+        feedback.push("stop");
+      },
+    },
     insert: (text) => {
       inserts.push(text);
       return insertResult;
@@ -157,6 +166,7 @@ function fakeSeam() {
     seam,
     views,
     inserts,
+    feedback,
     statusCalls,
     sockets,
     audioCalls,
@@ -232,6 +242,7 @@ test("the initial view is unavailable and a status read enables or disables the 
     available: false,
     holding: false,
     processing: false,
+    listening: false,
     draft: "",
     notice: null,
   });
@@ -259,6 +270,8 @@ test("press while unavailable is ignored: no socket, no audio", async () => {
   assert.equal(harness.sockets.length, 0);
   assert.equal(harness.audioCalls.length, 0);
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, []);
 });
 
 test("press prepares audio synchronously and starts capture only after the upgrade", async () => {
@@ -273,9 +286,13 @@ test("press prepares audio synchronously and starts capture only after the upgra
   harness.lastSocket().emit({ kind: "open" });
   assert.equal(harness.audioCalls[0]!.startCalls, 1);
   assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 1);
+  assert.equal(harness.lastView().listening, false, "listening before audio resolved");
+  assert.deepEqual(harness.feedback, [], "feedback before audio resolved");
   harness.lastAudio().resolve();
   await tick();
   assert.equal(harness.lastView().holding, true);
+  assert.equal(harness.lastView().listening, true);
+  assert.deepEqual(harness.feedback, ["start"]);
 });
 
 test("partial frames update the sanitized draft and never insert or touch the socket", async () => {
@@ -309,6 +326,8 @@ test("release stops audio, flushes its chunks, sends the stop frame, and the fin
   assert.equal(socket.sent[2], DICTATION_STOP_FRAME);
   assert.equal(typeof socket.sent[2], "string");
   assert.equal(harness.lastView().holding, true);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 
   controller.release();
   assert.equal(audio.handle.stopCalls, 1, "a second release stopped audio twice");
@@ -336,6 +355,7 @@ test("release stops audio, flushes its chunks, sends the stop frame, and the fin
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.lastView().notice, null);
   assert.equal(harness.statusCalls.length, statusBefore + 1);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 });
 
 test("an empty final inserts nothing and shows the empty notice", async () => {
@@ -375,10 +395,12 @@ test("release with no captured audio closes without stop and does nothing", asyn
   assert.equal(socket.sent.length, 0);
   assert.equal(socket.closeCount, 1);
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
   assert.equal(harness.lastView().notice, null);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.inserts.length, 0);
   assert.equal(harness.statusCalls.length, 1);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 });
 
 test("audio chunks arriving after release entered stopping are ignored", async () => {
@@ -409,6 +431,8 @@ test("cancelling while capture is still starting cancels the preparation and sto
   await tick();
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(harness.inserts.length, 0);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, []);
 });
 
 test("release while connecting closes the socket without stop, notice or audio", async () => {
@@ -419,7 +443,9 @@ test("release while connecting closes the socket without stop, notice or audio",
   assert.equal(socket.sent.length, 0);
   assert.equal(socket.closeCount, 1);
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
   assert.equal(harness.lastView().notice, null);
+  assert.deepEqual(harness.feedback, []);
   assert.equal(harness.audioCalls.length, 1);
   assert.equal(harness.audioCalls[0]!.startCalls, 0);
   assert.equal(harness.audioCalls[0]!.cancelCalls, 1);
@@ -437,9 +463,11 @@ test("a denied microphone closes without stop and shows the permission notice; o
     await tick();
     assert.equal(harness.lastView().notice, DICTATION_MIC_DENIED_NOTICE);
     assert.equal(harness.lastView().holding, false);
+    assert.equal(harness.lastView().listening, false);
     assert.equal(socket.sent.length, 0);
     assert.equal(socket.closeCount, 1);
     assert.equal(harness.statusCalls.length, 2);
+    assert.deepEqual(harness.feedback, []);
   }
   {
     const { harness, controller } = await availableController();
@@ -449,6 +477,8 @@ test("a denied microphone closes without stop and shows the permission notice; o
     harness.lastAudio().reject({ kind: "denied" });
     await tick();
     assert.equal(harness.lastView().notice, DICTATION_MIC_DENIED_NOTICE);
+    assert.equal(harness.lastView().listening, false);
+    assert.deepEqual(harness.feedback, []);
   }
   {
     const { harness, controller } = await availableController();
@@ -458,8 +488,10 @@ test("a denied microphone closes without stop and shows the permission notice; o
     harness.lastAudio().reject(new Error("device lost"));
     await tick();
     assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
+    assert.equal(harness.lastView().listening, false);
     assert.equal(socket.closeCount, 1);
     assert.equal(harness.statusCalls.length, 2);
+    assert.deepEqual(harness.feedback, []);
   }
 });
 
@@ -470,8 +502,10 @@ test("socket construction failure finishes with the failure notice and refreshes
   await tick();
   assert.equal(harness.lastView().holding, false);
   assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
+  assert.equal(harness.lastView().listening, false);
   assert.equal(harness.statusCalls.length, 2);
   assert.equal(harness.audioCalls.length, 0);
+  assert.deepEqual(harness.feedback, []);
 });
 
 test("a synchronous audio preparation failure closes the socket and refreshes status", async () => {
@@ -484,8 +518,10 @@ test("a synchronous audio preparation failure closes the socket and refreshes st
   assert.equal(harness.audioCalls.length, 0);
   await tick();
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
   assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
   assert.equal(harness.statusCalls.length, 2);
+  assert.deepEqual(harness.feedback, []);
 });
 
 test("the max hold timer flushes, stops once, shows the max notice and still inserts the final", async () => {
@@ -499,6 +535,8 @@ test("the max hold timer flushes, stops once, shows the max notice and still ins
   assert.equal(harness.lastView().notice, DICTATION_MAX_NOTICE);
   assert.equal(harness.lastView().holding, true);
   assert.equal(harness.lastView().processing, true);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(socket.sent.length, 3);
   assert.equal(socket.sent[2], DICTATION_STOP_FRAME);
@@ -506,11 +544,13 @@ test("the max hold timer flushes, stops once, shows the max notice and still ins
   controller.release();
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(socket.sent.length, 3);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 
   socket.emit({ kind: "message", data: '{"final":"kept"}' });
   assert.deepEqual(harness.inserts, ["kept"]);
   assert.equal(harness.lastView().holding, false);
   assert.equal(harness.lastView().processing, false);
+  assert.equal(harness.lastView().listening, false);
   assert.equal(harness.lastView().notice, DICTATION_MAX_NOTICE);
   assert.equal(socket.closeCount, 1);
   await tick();
@@ -523,6 +563,8 @@ test("max hold with no captured audio closes with the max notice, no stop, and r
   harness.fireTimer(DICTATION_MAX_HOLD_MS);
   assert.equal(harness.lastView().notice, DICTATION_MAX_NOTICE);
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
   assert.equal(socket.sent.length, 0);
   assert.equal(socket.closeCount, 1);
   await tick();
@@ -545,6 +587,8 @@ test("an error frame maps its token, closes, discards and refreshes status", asy
     assert.equal(harness.lastView().draft, "", token);
     assert.equal(harness.lastView().holding, false, token);
     assert.equal(harness.lastView().processing, false, token);
+    assert.equal(harness.lastView().listening, false, token);
+    assert.deepEqual(harness.feedback, ["start", "stop"], token);
     assert.equal(harness.inserts.length, 0, token);
     assert.equal(socket.closeCount, 1, token);
     assert.equal(socket.sent.length, 0, token);
@@ -570,6 +614,8 @@ test("a close before open classifies itself through one status refresh", async (
     assert.equal(harness.lastView().notice, notice);
     assert.equal(harness.lastView().available, available);
     assert.equal(harness.lastView().holding, false);
+    assert.equal(harness.lastView().listening, false);
+    assert.deepEqual(harness.feedback, []);
     assert.equal(harness.inserts.length, 0);
     assert.equal(harness.sockets.length, 1);
     assert.equal(harness.statusCalls.length, 2, "one refresh for the refused attempt");
@@ -586,6 +632,8 @@ test("a close after open without final is a failure notice and discards the draf
   assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(harness.inserts.length, 0);
   assert.equal(harness.statusCalls.length, 2);
@@ -593,6 +641,7 @@ test("a close after open without final is a failure notice and discards the draf
   assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
   await tick();
   assert.equal(harness.statusCalls.length, 2, "error and close were handled twice");
+  assert.deepEqual(harness.feedback, ["start", "stop"], "close after error fired a second stop");
 });
 
 test("a close after open past max keeps the max notice", async () => {
@@ -605,6 +654,7 @@ test("a close after open past max keeps the max notice", async () => {
   assert.equal(harness.lastView().notice, DICTATION_MAX_NOTICE);
   assert.equal(harness.lastView().holding, false);
   assert.equal(harness.statusCalls.length, 2);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 });
 
 test("cancel closes without stop, discards audio and draft, and late events are ignored", async () => {
@@ -618,17 +668,21 @@ test("cancel closes without stop, discards audio and draft, and late events are 
   assert.equal(socket.closeCount, 1);
   assert.equal(harness.lastView().holding, false);
   assert.equal(harness.lastView().processing, false);
+  assert.equal(harness.lastView().listening, false);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.lastView().notice, null);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
   socket.emit({ kind: "message", data: '{"final":"late"}' });
   socket.emit({ kind: "message", data: '{"partial":"late"}' });
   socket.emit({ kind: "close" });
   assert.equal(harness.inserts.length, 0);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.statusCalls.length, 1);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 
   controller.cancel();
   assert.equal(audio.handle.stopCalls, 1);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
 });
 
 test("dispose cancels, clears timers, suppresses further views and ignores late events", async () => {
@@ -639,11 +693,13 @@ test("dispose cancels, clears timers, suppresses further views and ignores late 
   audio.resolve();
   const viewsBefore = harness.views.length;
   const statusBefore = harness.statusCalls.length;
+  assert.deepEqual(harness.feedback, ["start"]);
   controller.dispose();
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(socket.sent.length, 0);
   assert.equal(socket.closeCount, 1);
   assert.ok(harness.timers.size === 0, "dispose left timers running");
+  assert.deepEqual(harness.feedback, ["start"], "dispose fired a stop cue");
   socket.emit({ kind: "message", data: '{"final":"late"}' });
   socket.emit({ kind: "open" });
   await controller.refreshStatus();
@@ -655,6 +711,7 @@ test("dispose cancels, clears timers, suppresses further views and ignores late 
   controller.release();
   controller.cancel();
   assert.equal(harness.views.length, viewsBefore);
+  assert.deepEqual(harness.feedback, ["start"], "late operations fired feedback after dispose");
 });
 
 test("a notice clears after its timeout, a new notice replaces the timer, and press clears it", async () => {
@@ -691,4 +748,72 @@ test("a notice clears after its timeout, a new notice replaces the timer, and pr
   assert.equal(harness.lastView().notice, null);
   assert.ok(harness.clearedTimers.includes(pendingNoticeId));
   assert.equal(harness.timerCount(DICTATION_NOTICE_MS), 0);
+});
+
+test("the view's listening flag is true only while capture is active", async () => {
+  const { harness, controller } = await availableController();
+  assert.equal(harness.lastView().listening, false);
+  controller.press();
+  assert.equal(harness.lastView().listening, false);
+  const socket = harness.lastSocket();
+  socket.emit({ kind: "open" });
+  assert.equal(harness.lastView().listening, false, "listening before audio resolved");
+  harness.lastAudio().resolve();
+  await tick();
+  assert.equal(harness.lastView().listening, true);
+  harness.lastAudio().onChunk(new Uint8Array([1]));
+  controller.release();
+  assert.equal(harness.lastView().listening, false);
+  assert.equal(harness.lastView().processing, true);
+  socket.emit({ kind: "message", data: '{"final":"ok"}' });
+  assert.equal(harness.lastView().listening, false);
+});
+
+test("start feedback fires exactly once when capture begins", async () => {
+  const { harness, controller } = await listeningController();
+  assert.deepEqual(harness.feedback, ["start"]);
+  harness.lastSocket().emit({ kind: "message", data: '{"partial":"first"}' });
+  harness.lastSocket().emit({ kind: "message", data: '{"partial":"second"}' });
+  assert.deepEqual(harness.feedback, ["start"], "a listening emission fired feedback again");
+});
+
+test("an error frame while stopping in processing does not fire a second stop", async () => {
+  const { harness, controller } = await listeningController();
+  const socket = harness.lastSocket();
+  harness.lastAudio().onChunk(new Uint8Array([1, 2]));
+  controller.release();
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+  assert.equal(harness.lastView().processing, true);
+  socket.emit({ kind: "message", data: '{"error":"failed"}' });
+  assert.equal(harness.lastView().processing, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+});
+
+test("a final frame while listening stops feedback exactly once", async () => {
+  const { harness, controller } = await listeningController();
+  const socket = harness.lastSocket();
+  assert.deepEqual(harness.feedback, ["start"]);
+  socket.emit({ kind: "message", data: '{"final":"hello"}' });
+  assert.deepEqual(harness.inserts, ["hello"]);
+  assert.equal(harness.lastView().listening, false);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+  controller.release();
+  socket.emit({ kind: "message", data: '{"partial":"late"}' });
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+});
+
+test("socket error and close while listening each fire stop exactly once", async () => {
+  const events: SocketEvent[] = [{ kind: "error" }, { kind: "close" }];
+  for (const event of events) {
+    const { harness } = await listeningController();
+    assert.deepEqual(harness.feedback, ["start"], event.kind);
+    const socket = harness.lastSocket();
+    socket.emit(event);
+    assert.equal(harness.lastView().listening, false, event.kind);
+    assert.deepEqual(harness.feedback, ["start", "stop"], event.kind);
+    socket.emit({ kind: "close" });
+    socket.emit({ kind: "error" });
+    assert.deepEqual(harness.feedback, ["start", "stop"], `${event.kind} repeated stop`);
+  }
 });

@@ -1376,6 +1376,81 @@ select:disabled {
   color: var(--ink-dim);
 }
 
+/* The listening indicator: a transient, non-interactive pill pinned to the top of the visible app viewport while
+   capture is live. It is a fixed child of the dock rather than a layout row, so showing or hiding it never resizes the
+   terminal, and pointer-events: none keeps every touch on the surface underneath. */
+.dictation-overlay {
+  position: fixed;
+  top: calc(var(--screen-visible-top, 0px) + env(safe-area-inset-top, 0px) + 8px);
+  left: 50%;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-bright);
+  border-radius: 999px;
+  background: rgb(10 17 48 / 0.82);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
+  transform: translateX(-50%);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dictation-overlay-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--action);
+}
+
+.dictation-overlay-bars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+}
+
+.dictation-overlay-bar {
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--action);
+  transform-origin: center;
+  animation: dictation-bar-pulse 0.9s ease-in-out infinite;
+}
+
+.dictation-overlay-bar:nth-child(1) {
+  animation-delay: 0s;
+}
+
+.dictation-overlay-bar:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.dictation-overlay-bar:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes dictation-bar-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dictation-overlay-bar {
+    animation: none;
+    transform: scaleY(0.7);
+  }
+}
+
 /* ---- the Changes sheet (ADR-0067) -------------------------------------------------------------- */
 
 .changes {
