@@ -295,9 +295,24 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
   };
   const controller = dictationController(seam);
 
-  function clearPointer(): void {
+  function detachActivePointer(): { pointer: number; captured: boolean } | null {
+    const pointer = activePointer;
+    const captured = capturedPointer;
     activePointer = null;
     capturedPointer = false;
+    return pointer === null ? null : { pointer, captured };
+  }
+
+  function releaseActivePointer(): void {
+    const active = detachActivePointer();
+    if (active === null || !active.captured) {
+      return;
+    }
+    try {
+      mic.releasePointerCapture(active.pointer);
+    } catch {
+      // Pointer capture was already released by the platform.
+    }
   }
 
   function onPointerDown(event: PointerEvent): void {
@@ -324,16 +339,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     if (activePointer === null || event.pointerId !== activePointer) {
       return;
     }
-    const pointer = activePointer;
-    const hadCapture = capturedPointer;
-    clearPointer();
-    if (hadCapture) {
-      try {
-        mic.releasePointerCapture(pointer);
-      } catch {
-        // Pointer capture was already released by the platform.
-      }
-    }
+    releaseActivePointer();
     controller.release();
   }
 
@@ -345,7 +351,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     if (activePointer === null || event.pointerId !== activePointer) {
       return;
     }
-    clearPointer();
+    releaseActivePointer();
     controller.cancel();
   }
 
@@ -353,14 +359,13 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     if (activePointer === null || event.pointerId !== activePointer) {
       return;
     }
-    clearPointer();
-    controller.cancel();
+    // The platform already released capture, so detach without releasing it again.
+    detachActivePointer();
+    controller.release();
   }
 
   function onCancelHold(): void {
-    if (activePointer !== null) {
-      clearPointer();
-    }
+    releaseActivePointer();
     controller.cancel();
   }
 
@@ -405,6 +410,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
       options.onLayout();
       return;
     }
+    releaseActivePointer();
     dock.hidden = true;
     controller.cancel();
     options.onLayout();
@@ -425,7 +431,7 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("pagehide", onPageHide);
     document.removeEventListener("visibilitychange", onVisibilityChange);
-    clearPointer();
+    releaseActivePointer();
     controller.dispose();
     cue.dispose();
     dock.remove();

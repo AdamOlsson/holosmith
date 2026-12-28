@@ -5,6 +5,17 @@ Changes icon immediately left of the still-rightmost microphone; where no live t
 Changes trigger only for `stopped` and `error` (ADR-0221), and the Changes sheet's top toggle is gone. D1's "one microphone button" and "No future helper
 buttons" are amended accordingly; hold semantics, the live draft, the overlay and the rest of D1-D6 stand.
 
+**Amended by ADR-0222:** D1's hold semantics are amended: `lostpointercapture` now releases and commits like
+pointer-up instead of cancelling, while pointer cancel, blur, visibility loss and pagehide still cancel and discard; a
+release with no captured audio now shows `DICTATION_EMPTY_NOTICE` and refreshes status instead of doing nothing; and
+pointer capture is released and cleared when a hold is cancelled or the bar is hidden or disposed. D4's energy VAD is
+an adaptive integer gate (`SPEECH_RMS_MIN_S16 = 128` plus a 40 RMS margin over a learned noise floor, the floor
+smoothed over 8 non-speech frames only while no segment is active), and a listening stream has a 30 s inbound
+read-idle timeout that emits `{"error":"idle_timeout"}`, closes with 1011 reason `dictation idle timeout`, resets on
+inbound binary audio and Ping/Pong while listening, is disabled while stopping, and releases the machine-wide hold.
+D6's verification gains the new capture-liveness, adaptive-VAD, pointer-capture and idle-timeout tests; the gate
+cases and the browser facts it lists stand, and the rest of D1-D6 stands.
+
 Dictation adds hold-to-talk speech input to a live session's terminal: a **terminal bar** at the bottom of the
 **session screen** records a held utterance in the browser, a fixed machine-wide **dictation service** transcribes it
 locally with an operator-provided model, and the released, sanitized text is inserted once through the existing

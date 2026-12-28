@@ -25,6 +25,13 @@ import {
   type AudioPreparation,
 } from "./dictation-audio.ts";
 
+// How long capture may deliver no audio at all before the controller treats the stream as dead. A live AudioWorklet
+// posts blocks continuously (silence included), so this bounds a dead track or context rather than speech pauses. The
+// watchdog is one timer armed on entering `listening`; each tick re-arms for another interval while non-empty chunks
+// arrived since the previous tick, so a stalled stream is detected within 2 * DICTATION_CAPTURE_STALL_MS of its last
+// chunk without recreating a timer per chunk.
+export const DICTATION_CAPTURE_STALL_MS = 1500;
+
 export type AudioHandle = {
   /**
    * Stop capture synchronously and answer with any final PCM. No `onChunk` callback fires after `stop()` is called or
@@ -111,6 +118,8 @@ export function dictationController(
   let notice: string | null = null;
   let noticeTimer: number | null = null;
   let maxTimer: number | null = null;
+  let stallTimer: number | null = null;
+  let chunksSinceStallCheck = false;
   let socket: DictationSocket | null = null;
   let audioPreparation: AudioPreparation | null = null;
   let audioHandle: AudioHandle | null = null;
@@ -138,6 +147,9 @@ export function dictationController(
   function setPhase(next: Phase): void {
     const previous = phase;
     phase = next;
+    if (previous === "listening" && next !== "listening") {
+      clearStallTimer();
+    }
     if (disposed) {
       return;
     }
@@ -180,6 +192,33 @@ export function dictationController(
       seam.clearTimer(maxTimer);
       maxTimer = null;
     }
+  }
+
+  function clearStallTimer(): void {
+    if (stallTimer !== null) {
+      seam.clearTimer(stallTimer);
+      stallTimer = null;
+    }
+  }
+
+  function armStallWatch(token: number): void {
+    chunksSinceStallCheck = false;
+    let handle = 0;
+    handle = seam.setTimer(() => {
+      if (stallTimer !== handle) {
+        return;
+      }
+      stallTimer = null;
+      if (disposed || token !== generation || !holding || phase !== "listening") {
+        return;
+      }
+      if (chunksSinceStallCheck) {
+        armStallWatch(token);
+        return;
+      }
+      handleCaptureLost(token);
+    }, DICTATION_CAPTURE_STALL_MS);
+    stallTimer = handle;
   }
 
   function safeClose(sock: DictationSocket | null): void {
@@ -285,9 +324,26 @@ export function dictationController(
     maxTimer = handle;
   }
 
-  function reachMaxHold(): void {
-    maxReached = true;
-    setNotice(DICTATION_MAX_NOTICE);
+  /** End the current hold, resetting the listening view and applying only the requested notice and refresh. */
+  function endHold(options: { notice?: string; refresh?: boolean } = {}): void {
+    clearMaxTimer();
+    stopAudio();
+    closeOwnSocket();
+    setPhase("idle");
+    holding = false;
+    draft = "";
+    if (options.notice !== undefined) {
+      setNotice(options.notice);
+    }
+    emit();
+    if (options.refresh === true) {
+      void refreshStatus();
+    }
+  }
+
+  /** Stop capture and flush its tail; enqueue the stop frame and answer true when any audio was captured. */
+  function commitCapture(): boolean {
+    clearMaxTimer();
     const flushed = stopAudio();
     for (const chunk of flushed) {
       if (chunk.length === 0) {
@@ -298,20 +354,24 @@ export function dictationController(
         socket?.send(chunk);
       }
     }
-    if (capturedBytes > 0) {
-      if (!closed) {
-        socket?.send(DICTATION_STOP_FRAME);
-      }
-      setPhase("stopping");
-      emit();
+    if (capturedBytes === 0) {
+      return false;
+    }
+    if (!closed) {
+      socket?.send(DICTATION_STOP_FRAME);
+    }
+    setPhase("stopping");
+    emit();
+    return true;
+  }
+
+  function reachMaxHold(): void {
+    maxReached = true;
+    setNotice(DICTATION_MAX_NOTICE);
+    if (commitCapture()) {
       return;
     }
-    closeOwnSocket();
-    setPhase("idle");
-    holding = false;
-    draft = "";
-    emit();
-    void refreshStatus();
+    endHold({ refresh: true });
   }
 
   function handleSocketLoss(token: number, sock: DictationSocket | null, closeTransport: boolean): void {
@@ -325,22 +385,15 @@ export function dictationController(
     if (closeTransport) {
       safeClose(sock);
     }
-    stopAudio();
-    clearMaxTimer();
     if (!opened) {
-      setPhase("idle");
-      holding = false;
-      draft = "";
-      emit();
+      endHold();
       void classifyRefusal(token);
       return;
     }
-    setPhase("idle");
-    holding = false;
-    draft = "";
-    setNotice(maxReached ? DICTATION_MAX_NOTICE : DICTATION_FAILED_NOTICE);
-    emit();
-    void refreshStatus();
+    endHold({
+      notice: maxReached ? DICTATION_MAX_NOTICE : DICTATION_FAILED_NOTICE,
+      refresh: true,
+    });
   }
 
   function handleAudioFailure(token: number, error: unknown): void {
@@ -350,14 +403,24 @@ export function dictationController(
     if (!holding || phase !== "connecting") {
       return;
     }
-    clearMaxTimer();
-    closeOwnSocket();
-    setPhase("idle");
-    holding = false;
-    draft = "";
-    setNotice(errorIsDenied(error) ? DICTATION_MIC_DENIED_NOTICE : DICTATION_FAILED_NOTICE);
-    emit();
-    void refreshStatus();
+    endHold({
+      notice: errorIsDenied(error) ? DICTATION_MIC_DENIED_NOTICE : DICTATION_FAILED_NOTICE,
+      refresh: true,
+    });
+  }
+
+  function handleCaptureLost(token: number): void {
+    if (
+      disposed ||
+      token !== generation ||
+      closed ||
+      !holding ||
+      (phase !== "connecting" && phase !== "listening")
+    ) {
+      return;
+    }
+    generation += 1;
+    endHold({ notice: DICTATION_FAILED_NOTICE, refresh: true });
   }
 
   function handleAudioResolved(
@@ -390,6 +453,7 @@ export function dictationController(
     audioHandle = handle;
     setPhase("listening");
     capturedBytes = 0;
+    armStallWatch(token);
     emit();
   }
 
@@ -407,6 +471,7 @@ export function dictationController(
     }
     capturedBytes += bytes.length;
     socket?.send(bytes);
+    chunksSinceStallCheck = true;
   }
 
   function handleMessage(token: number, data: unknown): void {
@@ -433,35 +498,27 @@ export function dictationController(
         return;
       }
       finalHandled = true;
-      clearMaxTimer();
-      stopAudio();
-      setPhase("idle");
-      holding = false;
-      draft = "";
       const text = sanitizeDictation(frame.text);
       let inserted = false;
       if (text !== "") {
-        inserted = seam.insert(text);
+        try {
+          inserted = seam.insert(text);
+        } catch {
+          inserted = false;
+        }
       }
-      if (text === "") {
-        setNotice(DICTATION_EMPTY_NOTICE);
-      } else if (!inserted) {
-        setNotice(DICTATION_TERMINAL_GONE_NOTICE);
-      }
-      closeOwnSocket();
-      emit();
-      void refreshStatus();
+      endHold({
+        notice:
+          text === ""
+            ? DICTATION_EMPTY_NOTICE
+            : !inserted
+              ? DICTATION_TERMINAL_GONE_NOTICE
+              : undefined,
+        refresh: true,
+      });
       return;
     }
-    clearMaxTimer();
-    stopAudio();
-    closeOwnSocket();
-    setPhase("idle");
-    holding = false;
-    draft = "";
-    setNotice(dictationErrorNotice(frame.message));
-    emit();
-    void refreshStatus();
+    endHold({ notice: dictationErrorNotice(frame.message), refresh: true });
   }
 
   function onSocketEvent(
@@ -492,7 +549,10 @@ export function dictationController(
       }
       let result: Promise<AudioHandle>;
       try {
-        result = preparation.start((bytes) => onAudio(token, bytes));
+        result = preparation.start(
+          (bytes) => onAudio(token, bytes),
+          () => handleCaptureLost(token),
+        );
       } catch (error) {
         try {
           preparation.cancel();
@@ -563,15 +623,7 @@ export function dictationController(
       if (disposed || token !== generation) {
         return;
       }
-      clearMaxTimer();
-      closed = true;
-      socket = null;
-      setPhase("idle");
-      holding = false;
-      draft = "";
-      setNotice(DICTATION_FAILED_NOTICE);
-      emit();
-      void refreshStatus();
+      endHold({ notice: DICTATION_FAILED_NOTICE, refresh: true });
       return;
     }
     socket = created;
@@ -579,15 +631,7 @@ export function dictationController(
       audioPreparation = seam.prepareAudio();
     } catch {
       queued = null;
-      closed = true;
-      socket = null;
-      safeClose(created);
-      setPhase("idle");
-      holding = false;
-      draft = "";
-      setNotice(DICTATION_FAILED_NOTICE);
-      emit();
-      void refreshStatus();
+      endHold({ notice: DICTATION_FAILED_NOTICE, refresh: true });
       return;
     }
     const early = queued;
@@ -605,62 +649,24 @@ export function dictationController(
       return;
     }
     if (phase === "connecting") {
-      clearMaxTimer();
-      stopAudio();
-      closeOwnSocket();
-      setPhase("idle");
-      holding = false;
-      draft = "";
-      emit();
+      endHold();
       return;
     }
     if (phase !== "listening") {
       return;
     }
-    clearMaxTimer();
-    const flushed = stopAudio();
-    for (const chunk of flushed) {
-      if (chunk.length === 0) {
-        continue;
-      }
-      capturedBytes += chunk.length;
-      if (!closed) {
-        socket?.send(chunk);
-      }
-    }
-    if (capturedBytes > 0) {
-      if (!closed) {
-        socket?.send(DICTATION_STOP_FRAME);
-      }
-      setPhase("stopping");
-      emit();
+    if (commitCapture()) {
       return;
     }
-    closeOwnSocket();
-    setPhase("idle");
-    holding = false;
-    draft = "";
-    emit();
-  }
-
-  function cancelInternal(emitView: boolean): void {
-    generation += 1;
-    clearMaxTimer();
-    stopAudio();
-    closeOwnSocket();
-    setPhase("idle");
-    holding = false;
-    draft = "";
-    if (emitView) {
-      emit();
-    }
+    endHold({ notice: DICTATION_EMPTY_NOTICE, refresh: true });
   }
 
   function cancel(): void {
     if (disposed) {
       return;
     }
-    cancelInternal(true);
+    generation += 1;
+    endHold();
   }
 
   function dispose(): void {
@@ -668,7 +674,8 @@ export function dictationController(
       return;
     }
     disposed = true;
-    cancelInternal(false);
+    generation += 1;
+    endHold();
     clearNoticeTimer();
     notice = null;
   }

@@ -1,5 +1,14 @@
 # Dictation signals listening with cues and a top indicator
 
+**Amended by ADR-0222:** D1's `listening` exits and cancellation paths are amended: lost pointer capture is no longer
+a cancellation — it releases and commits like pointer-up — and `listening` also ends when a captured track ends or
+mutes, the capture context leaves `running`, or the no-chunk watchdog reaches its failing check 1.5 s–3.0 s after the
+last non-empty chunk; those capture-loss and stall exits show the failure notice, close without a stop frame, refresh
+status and play the stop cue if the start cue fired. A zero-audio release now ends with the empty notice and a status
+refresh while its stop cue on leaving `listening` stands. D4's node and DOM tests extend the same stubs for capture
+loss, the stall watchdog and `lostpointercapture` commit paths. D2's cues and top indicator, D3's always-on rule, D4's
+remaining coverage and D5's rejected alternatives stand.
+
 ADR-0214 gave the live session screen a **terminal bar** with a hold-to-talk microphone and a **live draft**; ADR-0152
 had otherwise removed the screen's chrome. The bar shows the hold and the post-release wait, but it does not say when
 audio capture actually begins: a press passes through `connecting` while the socket opens and microphone permission

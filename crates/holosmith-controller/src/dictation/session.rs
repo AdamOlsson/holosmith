@@ -10,9 +10,9 @@ use holosmith_core::dictation::sanitize;
 
 use super::vad::{FIRST_PARTIAL_SPEECH_FRAMES, PARTIAL_INTERVAL_FRAMES, Segment, Vad};
 use super::{
-    CLOSE_CODE_ERROR, CLOSE_CODE_NORMAL, CLOSE_REASON_FAILED, CLOSE_REASON_MAX_HOLD,
-    CLOSE_REASON_STOPPED, CLOSE_REASON_UNAVAILABLE, DictationError, DictationServerFrame,
-    ERROR_FAILED, ERROR_UNAVAILABLE,
+    CLOSE_CODE_ERROR, CLOSE_CODE_NORMAL, CLOSE_REASON_FAILED, CLOSE_REASON_IDLE_TIMEOUT,
+    CLOSE_REASON_MAX_HOLD, CLOSE_REASON_STOPPED, CLOSE_REASON_UNAVAILABLE, DictationError,
+    DictationServerFrame, ERROR_FAILED, ERROR_IDLE_TIMEOUT, ERROR_UNAVAILABLE,
 };
 
 /// What an in-flight inference request is for.
@@ -247,6 +247,23 @@ impl Session {
         Vec::new()
     }
 
+    pub fn on_idle_timeout(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.phase != Phase::Listening {
+            return effects;
+        }
+        self.phase = Phase::Closed;
+        effects.push(Effect::Frame(DictationServerFrame::Error(
+            ERROR_IDLE_TIMEOUT.to_string(),
+        )));
+        effects.push(Effect::Close {
+            code: CLOSE_CODE_ERROR,
+            reason: CLOSE_REASON_IDLE_TIMEOUT,
+        });
+        self.clear();
+        effects
+    }
+
     fn advance(&mut self, effects: &mut Vec<Effect>) {
         match self.phase {
             Phase::Closed => {}
@@ -388,16 +405,20 @@ mod tests {
     use crate::dictation::vad::{FRAME_BYTES, HARD_CUT_FRAMES, SILENCE_GAP_FRAMES};
     use holosmith_core::dictation::SAMPLE_RATE_HZ;
 
-    fn speech(count: usize) -> Vec<u8> {
+    fn tone(amplitude: i16, count: usize) -> Vec<u8> {
         let mut frame = [0u8; FRAME_BYTES];
         for sample in frame.as_chunks_mut::<2>().0 {
-            sample.copy_from_slice(&1000i16.to_le_bytes());
+            sample.copy_from_slice(&amplitude.to_le_bytes());
         }
         let mut out = Vec::with_capacity(count * FRAME_BYTES);
         for _ in 0..count {
             out.extend_from_slice(&frame);
         }
         out
+    }
+
+    fn speech(count: usize) -> Vec<u8> {
+        tone(1000, count)
     }
 
     fn silence(count: usize) -> Vec<u8> {
@@ -434,6 +455,80 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn quiet_speech_reaches_first_partial_and_final() {
+        let mut session = Session::new();
+        assert!(session.on_bytes(&tone(200, 59)).is_empty());
+        let effects = session.on_bytes(&tone(200, 1));
+        assert_eq!(
+            infer_parts(&effects),
+            vec![(0, 0, InferKind::Partial, 60 * FRAME_BYTES)]
+        );
+        let effects = session.on_inference(0, Ok("quiet".to_string()));
+        assert_eq!(
+            effects,
+            vec![Effect::Frame(DictationServerFrame::Partial(
+                "quiet".to_string()
+            ))]
+        );
+        let effects = session.on_stop();
+        assert_eq!(
+            infer_parts(&effects),
+            vec![(1, 0, InferKind::Final, 60 * FRAME_BYTES)]
+        );
+        let effects = session.on_inference(1, Ok("quiet".to_string()));
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Frame(DictationServerFrame::Final("quiet".to_string())),
+                Effect::Close {
+                    code: CLOSE_CODE_NORMAL,
+                    reason: CLOSE_REASON_STOPPED,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn idle_timeout_closes_listening_with_error_frame_and_reason() {
+        let mut session = Session::new();
+        assert_eq!(infer_ids(&session.on_bytes(&speech(60))), vec![0]);
+        let effects = session.on_idle_timeout();
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Frame(DictationServerFrame::Error(ERROR_IDLE_TIMEOUT.to_string())),
+                Effect::Close {
+                    code: CLOSE_CODE_ERROR,
+                    reason: CLOSE_REASON_IDLE_TIMEOUT,
+                },
+            ]
+        );
+        assert!(!session.listening());
+        assert!(session.on_idle_timeout().is_empty());
+        assert!(session.on_bytes(&speech(60)).is_empty());
+        assert!(session.on_inference(0, Ok("late".to_string())).is_empty());
+        assert!(session.on_inference(1, Ok("late".to_string())).is_empty());
+        assert!(session.on_stop().is_empty());
+        assert!(session.on_max_hold().is_empty());
+    }
+
+    #[test]
+    fn idle_timeout_is_ignored_outside_listening() {
+        let mut stopping = Session::new();
+        assert_eq!(infer_ids(&stopping.on_bytes(&speech(60))), vec![0]);
+        assert!(
+            !stopping
+                .on_stop()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Close { .. }))
+        );
+        assert!(stopping.on_idle_timeout().is_empty());
+        let mut closed = Session::new();
+        closed.on_cancel();
+        assert!(closed.on_idle_timeout().is_empty());
     }
 
     #[test]

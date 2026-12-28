@@ -1,9 +1,9 @@
-//! Pure PCM framing and energy voice-activity segmentation.
+//! Pure PCM framing and adaptive energy voice-activity segmentation.
 //!
 //! Audio arrives as an arbitrary byte stream of 16 kHz mono signed 16-bit little-endian PCM. Complete 10 ms frames
-//! drive an integer energy test; leading silence is dropped, a segment opens on the first speech frame, closes after
-//! the configured silence gap once enough speech was heard, or at the hard cut. Timing comes from the shared core
-//! constants; only the controller's speech-energy threshold lives here.
+//! drive an integer energy gate over a learned noise floor; leading silence is dropped, a segment opens on the first
+//! speech frame, closes after the configured silence gap once enough speech was heard, or at the hard cut. Timing
+//! comes from the shared core constants; only the controller's energy gate lives here.
 
 use std::fmt;
 
@@ -40,8 +40,14 @@ pub const FIRST_PARTIAL_SPEECH_FRAMES: u32 = frames_for_ms(FIRST_PARTIAL_MS);
 /// Active-segment audio frames between partial requests.
 pub const PARTIAL_INTERVAL_FRAMES: u32 = frames_for_ms(PARTIAL_INTERVAL_MS);
 
-/// RMS threshold for a frame to count as speech, in signed 16-bit sample amplitude.
-pub const SPEECH_RMS_S16: u32 = 500;
+/// Minimum RMS for a frame to count as speech, in signed 16-bit sample amplitude.
+pub const SPEECH_RMS_MIN_S16: u32 = 128;
+
+/// Margin above the learned noise floor an RMS must reach to count as speech.
+pub const NOISE_MARGIN_RMS_S16: u32 = 40;
+
+/// Frames averaged into the learned noise floor while non-speech audio arrives.
+pub const NOISE_SMOOTH_FRAMES: u32 = 8;
 
 /// One closed PCM segment.
 #[derive(Clone, PartialEq, Eq)]
@@ -105,6 +111,7 @@ pub struct Vad {
     pending: Vec<u8>,
     active: Option<Active>,
     next_id: u64,
+    noise_rms: u32,
 }
 
 impl Vad {
@@ -113,6 +120,7 @@ impl Vad {
             pending: Vec::with_capacity(FRAME_BYTES * 2),
             active: None,
             next_id: 0,
+            noise_rms: 0,
         }
     }
 
@@ -126,7 +134,7 @@ impl Vad {
             let mut frame = [0u8; FRAME_BYTES];
             frame.copy_from_slice(&self.pending[offset..offset + FRAME_BYTES]);
             offset += FRAME_BYTES;
-            let speech = is_speech_frame(&frame);
+            let speech = self.observe_frame(&frame);
             self.advance_frame(&frame, speech, &mut closed);
         }
         if offset > 0 {
@@ -161,6 +169,16 @@ impl Vad {
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    fn observe_frame(&mut self, frame: &[u8; FRAME_BYTES]) -> bool {
+        let rms = frame_rms(frame);
+        let speech = rms >= speech_threshold_rms(self.noise_rms);
+        if !speech && self.active.is_none() {
+            self.noise_rms =
+                (self.noise_rms * (NOISE_SMOOTH_FRAMES - 1) + rms) / NOISE_SMOOTH_FRAMES;
+        }
+        speech
     }
 
     fn advance_frame(
@@ -220,19 +238,23 @@ impl fmt::Debug for Vad {
             .field("pending_bytes", &self.pending.len())
             .field("active_id", &self.active.as_ref().map(|active| active.id))
             .field("frames", &self.active.as_ref().map(|active| active.frames))
+            .field("noise_rms", &self.noise_rms)
             .finish()
     }
 }
 
-fn is_speech_frame(frame: &[u8; FRAME_BYTES]) -> bool {
+fn frame_rms(frame: &[u8; FRAME_BYTES]) -> u32 {
     let mut sum: u64 = 0;
     for sample in frame.as_chunks::<2>().0 {
         let value = i64::from(i16::from_le_bytes([sample[0], sample[1]]));
         sum += (value * value) as u64;
     }
     let mean = sum / FRAME_SAMPLES as u64;
-    let threshold = u64::from(SPEECH_RMS_S16) * u64::from(SPEECH_RMS_S16);
-    mean >= threshold
+    mean.isqrt() as u32
+}
+
+fn speech_threshold_rms(noise_rms: u32) -> u32 {
+    SPEECH_RMS_MIN_S16.max(noise_rms.saturating_add(NOISE_MARGIN_RMS_S16))
 }
 
 #[cfg(test)]
@@ -243,12 +265,16 @@ mod tests {
         [0u8; FRAME_BYTES]
     }
 
-    fn speech_frame() -> [u8; FRAME_BYTES] {
+    fn constant_frame(amplitude: i16) -> [u8; FRAME_BYTES] {
         let mut frame = [0u8; FRAME_BYTES];
         for sample in frame.as_chunks_mut::<2>().0 {
-            sample.copy_from_slice(&1000i16.to_le_bytes());
+            sample.copy_from_slice(&amplitude.to_le_bytes());
         }
         frame
+    }
+
+    fn speech_frame() -> [u8; FRAME_BYTES] {
+        constant_frame(1000)
     }
 
     fn frames(frame: &[u8; FRAME_BYTES], count: usize) -> Vec<u8> {
@@ -260,23 +286,133 @@ mod tests {
     }
 
     #[test]
-    fn rms_threshold_is_exact() {
-        for (amp, expected) in [
-            (0i16, false),
-            (499, false),
-            (500, true),
-            (501, true),
-            (1000, true),
-            (-500, true),
-            (i16::MAX, true),
-        ] {
-            let mut frame = [0u8; FRAME_BYTES];
-            for sample in frame.as_chunks_mut::<2>().0 {
-                sample.copy_from_slice(&amp.to_le_bytes());
-            }
-            assert_eq!(is_speech_frame(&frame), expected, "amplitude {amp}");
+    fn adaptive_threshold_boundary_at_zero_floor_and_learned_floor() {
+        assert_eq!(speech_threshold_rms(0), SPEECH_RMS_MIN_S16);
+        assert_eq!(speech_threshold_rms(88), SPEECH_RMS_MIN_S16);
+        assert_eq!(speech_threshold_rms(89), 129);
+        assert_eq!(speech_threshold_rms(100), 140);
+
+        for (amp, expected) in [(127i16, false), (128, true), (-127, false), (-128, true)] {
+            let mut vad = Vad::new();
+            assert!(vad.push(&constant_frame(amp)).is_empty());
+            assert_eq!(vad.is_active(), expected, "zero-floor amplitude {amp}");
         }
-        assert!(!is_speech_frame(&silence_frame()));
+
+        for (amp, expected) in [(132i16, false), (133, true)] {
+            let mut vad = Vad::new();
+            assert!(vad.push(&frames(&constant_frame(100), 100)).is_empty());
+            assert!(vad.push(&constant_frame(amp)).is_empty());
+            assert_eq!(vad.is_active(), expected, "learned-floor amplitude {amp}");
+        }
+    }
+
+    #[test]
+    fn rms_is_root_mean_square_at_the_threshold_boundary() {
+        let alternating = |amplitude: i16| {
+            let mut frame = [0u8; FRAME_BYTES];
+            for (index, sample) in frame.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let value = if index % 2 == 0 { amplitude } else { 0 };
+                sample.copy_from_slice(&value.to_le_bytes());
+            }
+            frame
+        };
+
+        assert_eq!(frame_rms(&alternating(181)), 127);
+        assert_eq!(frame_rms(&alternating(182)), 128);
+        assert_eq!(frame_rms(&constant_frame(-1000)), 1000);
+
+        for (amplitude, expected) in [(181i16, false), (182, true), (-181, false), (-182, true)] {
+            let mut vad = Vad::new();
+            assert!(vad.push(&alternating(amplitude)).is_empty());
+            assert_eq!(
+                vad.is_active(),
+                expected,
+                "alternating amplitude {amplitude}"
+            );
+        }
+    }
+
+    #[test]
+    fn steady_low_noise_never_opens_a_segment() {
+        for amp in [100i16, 120] {
+            let mut vad = Vad::new();
+            assert!(vad.push(&frames(&constant_frame(amp), 100)).is_empty());
+            assert!(!vad.is_active(), "amplitude {amp}");
+            assert!(vad.finish().is_none());
+        }
+    }
+
+    #[test]
+    fn quiet_speech_opens_and_closes_a_segment() {
+        for amp in [150i16, 250] {
+            let mut vad = Vad::new();
+            assert!(
+                vad.push(&frames(&constant_frame(amp), MIN_SPEECH_FRAMES as usize))
+                    .is_empty()
+            );
+            assert!(vad.is_active(), "amplitude {amp}");
+            let closed = vad.push(&frames(&silence_frame(), SILENCE_GAP_FRAMES as usize));
+            assert_eq!(closed.len(), 1, "amplitude {amp}");
+            assert_eq!(closed[0].speech_frames, MIN_SPEECH_FRAMES);
+            assert!(!vad.is_active());
+        }
+    }
+
+    #[test]
+    fn speech_over_learned_noise_opens_and_closes() {
+        for amp in [180i16, 200] {
+            let mut vad = Vad::new();
+            assert!(vad.push(&frames(&constant_frame(100), 100)).is_empty());
+            assert!(!vad.is_active());
+            assert!(
+                vad.push(&frames(&constant_frame(amp), MIN_SPEECH_FRAMES as usize))
+                    .is_empty()
+            );
+            assert!(vad.is_active(), "amplitude {amp}");
+            let closed = vad.push(&frames(&constant_frame(100), SILENCE_GAP_FRAMES as usize));
+            assert_eq!(closed.len(), 1, "amplitude {amp}");
+            assert_eq!(closed[0].speech_frames, MIN_SPEECH_FRAMES);
+            assert!(!vad.is_active());
+            assert!(vad.push(&frames(&constant_frame(100), 20)).is_empty());
+            assert!(!vad.is_active());
+        }
+    }
+
+    #[test]
+    fn learned_noise_floor_survives_trailing_silence_inside_an_active_segment() {
+        let mut vad = Vad::new();
+        // Learn a floor near 100, which puts the speech threshold at 133.
+        assert!(vad.push(&frames(&constant_frame(100), 100)).is_empty());
+        assert!(!vad.is_active());
+        assert!(
+            vad.push(&frames(&constant_frame(200), MIN_SPEECH_FRAMES as usize))
+                .is_empty()
+        );
+        assert!(vad.is_active());
+        // Trailing silence inside the active segment must not decay the learned floor.
+        assert!(
+            vad.push(&frames(&silence_frame(), SILENCE_GAP_FRAMES as usize - 1))
+                .is_empty()
+        );
+        assert!(vad.is_active());
+        // Ambient noise above the minimum 128 but below the learned 133 closes the segment and
+        // never opens one, rather than sticking as speech until the hard cut.
+        let closed = vad.push(&frames(&constant_frame(130), 100));
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].speech_frames, MIN_SPEECH_FRAMES);
+        assert!(!vad.is_active());
+        assert!(vad.push(&frames(&constant_frame(130), 100)).is_empty());
+        assert!(!vad.is_active());
+    }
+
+    #[test]
+    fn short_quiet_burst_is_discarded() {
+        let mut vad = Vad::new();
+        let mut input = frames(&constant_frame(200), MIN_SPEECH_FRAMES as usize - 1);
+        input.extend_from_slice(&frames(&silence_frame(), SILENCE_GAP_FRAMES as usize));
+        assert!(vad.push(&input).is_empty());
+        assert!(!vad.is_active());
+        assert!(vad.finish().is_none());
     }
 
     #[test]
