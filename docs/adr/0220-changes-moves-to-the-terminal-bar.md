@@ -1,5 +1,8 @@
 # Changes moves to the terminal bar
 
+**Amended by ADR-0221:** the Box carries Changes only for `stopped` and `error`, not while `starting` (a session
+being provisioned, including an image build) or `deleting`.
+
 The session screen drew a full-width Changes button at the top above the terminal (ADR-0067 D1). It was the only
 thing between the session screen's top edge and the terminal, and closed it still reserved a row's height and bottom
 margin; when opened, it pushed the terminal down and its merge controls sat below the file list, so landing a branch

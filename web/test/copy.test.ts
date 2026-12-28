@@ -872,11 +872,11 @@ test("the Changes sheet's trigger label is copy's one word", () => {
   assert.equal(CHANGES_LABEL, "Changes");
 });
 
-test("the Box carries Changes in the four states with no live terminal", () => {
-  for (const state of ["starting", "stopped", "error", "deleting"] as SessionState[]) {
+test("the Box carries Changes only in the two recorded states, not while provisioning or deleting", () => {
+  for (const state of ["stopped", "error"] as SessionState[]) {
     assert.equal(changesBoxVisible(state), true, state);
   }
-  for (const state of ["idle", "running"] as SessionState[]) {
+  for (const state of ["starting", "idle", "running", "deleting"] as SessionState[]) {
     assert.equal(changesBoxVisible(state), false, state);
   }
 });

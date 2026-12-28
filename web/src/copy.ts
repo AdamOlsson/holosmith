@@ -1246,9 +1246,13 @@ export function dictationBarVisible(state: SessionState): boolean {
   return state === "idle" || state === "running";
 }
 
-/** The Box carries Changes whenever no live terminal exists to carry the terminal-bar icon (ADR-0220). */
+/**
+ * The Box carries Changes only when the session has a record to inspect (`stopped` and `error`, the same two states
+ * that offer Resume); `starting` and `deleting` have no action and no live terminal to carry the terminal-bar icon
+ * (ADR-0220, ADR-0221).
+ */
 export function changesBoxVisible(state: SessionState): boolean {
-  return !dictationBarVisible(state);
+  return state === "stopped" || state === "error";
 }
 
 export function dictationPath(): string {

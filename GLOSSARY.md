@@ -263,10 +263,11 @@ not draw — the **Changes sheet** (closed, it takes no height; open, it unfolds
 says why when there is no terminal behind it (ADR-0145, ADR-0152). While a live terminal is drawn the screen carries
 the **terminal bar** with the **Changes sheet**'s icon toggle, the **dictation** microphone and the **live draft**
 above it (ADR-0214, ADR-0220, amending ADR-0152's empty-chrome rule); where there is no live terminal the bar is
-absent and the **Box** says why and carries the **Changes sheet**'s button. It draws **no header**: not the machine's name and its facts, not the **session name**, not the links to the other
+absent and the **Box** says why, carrying the **Changes sheet**'s button only for a stopped or failed session with a
+record to inspect (ADR-0221). It draws **no header**: not the machine's name and its facts, not the **session name**, not the links to the other
 screens, and not a back link — the screen is the terminal and fills the page, and the way back to the **sessions
 screen** is a drag from the left edge of the screen (`web/src/swipe.ts`, ADR-0153). Where the session has no terminal behind it — `starting`, `stopped`, `error`, `deleting` — the
-**Box** says why in a sentence, offers the **resume** where the table has one and the **Changes sheet**'s button, and the recorded screen the route
+**Box** says why in a sentence, offers the **resume** where the table has one and (for `stopped` and `error`) the **Changes sheet**'s button, and the recorded screen the route
 still serves is drawn under that sentence (ADR-0145). It composes no keystroke and no prompt of its own: there is no
 prompt box, steering is typing, and **abort** is Ctrl-C — the three requests it still posts are the **Changes sheet**'s
 own actions, plus the **resume** its **Box** offers; a delete is asked for and confirmed on the row, never here. Its path
@@ -1010,7 +1011,7 @@ _Avoid_: Diff viewer, explorer, file tree
 
 **Changes sheet**:
 The **Session screen**'s folded section for reviewing and landing a session's branch (spec item 12's UI), triggered by
-the changes icon in the **terminal bar** while a live terminal exists and by a Changes button in the **Box** otherwise.
+the changes icon in the **terminal bar** while a live terminal exists and by a Changes button in the **Box** when the session is `stopped` or `error` (ADR-0221).
 Closed it takes no height; open it unfolds above the terminal, with the notice, the ahead and behind counts and the
 `touches_ci` warning, the target and **Merge strategy** pickers with the Merge button and its disabled reason, rule
 3's conflict state with the paths git named, the file list from the **Changes view** with each file's **Unified

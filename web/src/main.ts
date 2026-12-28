@@ -3000,8 +3000,8 @@ function sessionScreen(
     // is the terminal; `stopped` and `error` are the two whose container is gone but whose *record* the route may still
     // serve (ADR-0140, ADR-0145). `starting` and `deleting` have nothing to draw.
     const drawing = dictationBarVisible(state);
-    // Resume stays the row's rule, while Changes is offered by the Box whenever no live terminal exists to carry its
-    // terminal-bar icon (ADR-0220).
+    // Resume stays the row's rule, while Changes is offered by the Box only where a stopped or failed session has a
+    // record to inspect; provisioning and deleting show no action (ADR-0220, ADR-0221).
     boxResume.hidden = !text.resume;
     changes.triggers.box.hidden = !changesBoxVisible(state);
     boxActions.hidden = boxResume.hidden && changes.triggers.box.hidden;

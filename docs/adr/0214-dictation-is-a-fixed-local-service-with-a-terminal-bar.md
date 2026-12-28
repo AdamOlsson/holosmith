@@ -2,7 +2,7 @@
 
 **Amended by ADR-0220:** the terminal bar is no longer dictation's alone. While a live terminal exists it carries a
 Changes icon immediately left of the still-rightmost microphone; where no live terminal exists the Box carries the
-Changes trigger, and the Changes sheet's top toggle is gone. D1's "one microphone button" and "No future helper
+Changes trigger only for `stopped` and `error` (ADR-0221), and the Changes sheet's top toggle is gone. D1's "one microphone button" and "No future helper
 buttons" are amended accordingly; hold semantics, the live draft, the overlay and the rest of D1-D6 stand.
 
 Dictation adds hold-to-talk speech input to a live session's terminal: a **terminal bar** at the bottom of the
