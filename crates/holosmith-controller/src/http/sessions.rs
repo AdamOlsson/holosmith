@@ -91,9 +91,10 @@ fn parse_body(bytes: &[u8]) -> Result<CreateBody, ApiError> {
     serde_json::from_value(value).map_err(|_| ApiError::bad_body())
 }
 
-/// The create's key: exactly one header value, non-empty, at most 200 characters, stored
-/// verbatim (the header's bytes as HTTP parsed them, with no folding or normalisation).
-fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
+/// A create's or update repair's key: exactly one header value, non-empty, at most 200
+/// characters, stored verbatim (the header's bytes as HTTP parsed them, with no folding or
+/// normalisation).
+pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
     let mut values = headers.get_all(KEY_HEADER).iter();
     let value = values
         .next()
@@ -207,6 +208,33 @@ fn request_parts<'a>(
     Ok((parsed, key))
 }
 
+/// What a create or an update repair inserts, after the route's own request validation and
+/// machine refusals: the row's fields and the optional base commit a repair carries.
+///
+/// One value rather than six arguments, so `POST /api/sessions` and `POST /api/update/repair`
+/// travel through the same lookup, cap, eviction and insert path and cannot drift.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionSpec {
+    pub project: String,
+    pub model: String,
+    pub thinking: String,
+    pub network: bool,
+    pub base_commit: Option<String>,
+}
+
+/// The machine's own refusals before a create's project read, in their one order: the drain, the
+/// disk floor and the model provider. Shared with the update repair route so a draining, full or
+/// unserved machine answers both starts the same way.
+pub(crate) async fn machine_refusal(state: &AppState, model: &str) -> Option<ApiError> {
+    if state.drain.is_draining() {
+        Some(ApiError::draining())
+    } else if let Some(floor) = crate::http::disk::refusal(state).await {
+        Some(floor)
+    } else {
+        model_provider_refusal(state, model)
+    }
+}
+
 /// The row on the wire plus the one key the table does not have: where its event stream will be
 /// served. Flattening `Session` is what keeps the body the row rather than a hand-built
 /// copy of it.
@@ -262,37 +290,42 @@ pub async fn create(
     // The model's provider is the third, and it is asked before the project's read for the disk floor's reason:
     // the key store is one file and the project's answer is a `git` child, and no repository can make a provider
     // this machine holds no key for servable.
-    let refusal = if state.drain.is_draining() {
-        Some(ApiError::draining())
-    } else if let Some(floor) = crate::http::disk::refusal(state).await {
-        Some(floor)
-    } else if let Some(unserved) = model_provider_refusal(state, &parsed.model) {
-        Some(unserved)
-    } else {
-        refuse_project(state, &parsed.project).await
+    let refusal = match machine_refusal(state, &parsed.model).await {
+        Some(refusal) => Some(refusal),
+        None => refuse_project(state, &parsed.project).await,
     };
-    match slot_for(state, &parsed, key, refusal).await {
-        Ok((session, inserted)) => {
-            // The handoff, and the only place this story spawns anything. The answer is built
-            // first, from the `starting` row this call just wrote, and only then does the
-            // provisioner get the session on another task — so the 202 can never wait for a step,
-            // and the body can never show a state a step has already moved past. A retry of the
-            // same key inserts nothing and is answered from the row it already has, so one
-            // session is provisioned once.
-            let response = created(session.clone());
-            if inserted {
-                // Spec item 1's `project_backup`: the day's bundle is taken **before** the session can
-                // touch the repository, because the whole point of the recovery point is that it predates
-                // the agent. It is awaited rather than spawned so that ordering is a fact, and it is
-                // awaited *here* rather than on the request's first line so a retry, a refusal and a
-                // full machine do not pay for it.
-                back_up(state, &session.project).await;
-                state.provisioner().spawn(session);
-            }
-            response
-        }
+    let spec = SessionSpec {
+        project: parsed.project,
+        model: parsed.model,
+        thinking: parsed.thinking,
+        network: parsed.network,
+        base_commit: None,
+    };
+    match slot_for(state, &spec, key, refusal, None).await {
+        Ok((session, inserted)) => hand_off(state, session, inserted).await,
         Err(error) => error.into_response(),
     }
+}
+
+/// The handoff after a create or repair wrote its row: build the 202 first, then take the day's
+/// backup and spawn the provisioner — only when this call inserted the row.
+///
+/// The answer is built from the `starting` row this call wrote, and only then does the
+/// provisioner get the session on another task — so the 202 can never wait for a step, and the
+/// body can never show a state a step has already moved past. A retry of the same key inserts
+/// nothing and is answered from the row it already has, so one session is provisioned once.
+pub(crate) async fn hand_off(state: &AppState, session: Session, inserted: bool) -> Response {
+    let response = created(session.clone());
+    if inserted {
+        // Spec item 1's `project_backup`: the day's bundle is taken **before** the session can
+        // touch the repository, because the whole point of the recovery point is that it predates
+        // the agent. It is awaited rather than spawned so that ordering is a fact, and it is
+        // awaited *here* rather than on the request's first line so a retry, a refusal and a
+        // full machine do not pay for it.
+        back_up(state, &session.project).await;
+        state.provisioner().spawn(session);
+    }
+    response
 }
 
 /// Take today's bundle of the project's repository, if this machine keeps one and has not today.
@@ -352,7 +385,7 @@ async fn back_up(state: &AppState, project: &str) {
 /// which is the stub's answer (`Backends::refuse`). A `Some` is the envelope the create answers **if** it
 /// would otherwise write a row, so a retry of a key that already names a session, and a create that
 /// finds the machine full, are unaffected.
-async fn refuse_project(state: &AppState, project: &str) -> Option<ApiError> {
+pub(crate) async fn refuse_project(state: &AppState, project: &str) -> Option<ApiError> {
     let backend = state.backend.clone();
     let project = project.to_string();
     match tokio::task::spawn_blocking(move || backend.refuse_project(&project)).await {
@@ -391,6 +424,41 @@ pub fn refusal_error(refusal: Refusal) -> ApiError {
     }
 }
 
+/// The row an idempotency key already names, if any, read under the database lock.
+///
+/// Shared by the update repair route, whose retry must answer its row before any refusal — a drain,
+/// a report that changed, a missing project or a missing commit — and by the create's lock scope.
+fn lookup_key_locked(
+    repository: &crate::state::sessions::repository::SessionRepository<'_>,
+    key: &str,
+) -> Result<Option<Session>, ApiError> {
+    repository
+        .by_client_key(key)
+        .map_err(|error| internal("by_client_key", error))
+}
+
+/// The row an idempotency key already names, if any.
+pub(crate) fn lookup_key(state: &AppState, key: &str) -> Result<Option<Session>, ApiError> {
+    let database = state
+        .database
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    lookup_key_locked(&database.sessions(), key)
+}
+
+/// Reserve one session id that no row holds before a row exists, so a route that must prepare
+/// files under `<data_root>/sessions/<id>` can do so before the insert.
+pub(crate) fn allocate_id(state: &AppState) -> Result<String, ApiError> {
+    let database = state
+        .database
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    database
+        .sessions()
+        .next_id()
+        .map_err(|error| internal("next_id", error))
+}
+
 /// What one attempt at the create's single lock scope found.
 ///
 /// Three answers rather than an `Option` or a sentinel: the machine can have room (insert), the key can
@@ -414,11 +482,12 @@ enum Slot {
 /// bound is there for a create racing another create, where the honest answer is the refusal rather
 /// than a wait that has no end.
 ///
-async fn slot_for(
+pub(crate) async fn slot_for(
     state: &AppState,
-    body: &CreateBody,
+    spec: &SessionSpec,
     key: &str,
     refusal: Option<ApiError>,
+    prepared_id: Option<&str>,
 ) -> Result<(Session, bool), ApiError> {
     // `saturating_add`, not `+ 1`: the bound is a safety net, and an arithmetic panic in a request
     // path for a number nobody can reach is still a panic waiting for a 32-bit build.
@@ -426,7 +495,7 @@ async fn slot_for(
         .unwrap_or(usize::MAX)
         .saturating_add(1);
     for _ in 0..bound {
-        match create_locked(state, body, key, refusal.as_ref())? {
+        match create_locked(state, spec, key, refusal.as_ref(), prepared_id)? {
             Slot::Inserted(session) => return Ok((session, true)),
             Slot::Existing(session) => return Ok((session, false)),
             Slot::Full => {
@@ -565,9 +634,10 @@ async fn evict_one(state: &AppState) -> bool {
 /// refusal rather than stop somebody else's session to make room for work that will not happen.
 fn create_locked(
     state: &AppState,
-    body: &CreateBody,
+    spec: &SessionSpec,
     key: &str,
     refusal: Option<&ApiError>,
+    prepared_id: Option<&str>,
 ) -> Result<Slot, ApiError> {
     let database = state
         .database
@@ -577,10 +647,7 @@ fn create_locked(
     // The lookup runs before the cap: a retry whose first attempt filled the last slot must get
     // its own session, not 409 — and, must not evict a session on the way to finding
     // out it already had one.
-    if let Some(existing) = repository
-        .by_client_key(key)
-        .map_err(|error| internal("by_client_key", error))?
-    {
+    if let Some(existing) = lookup_key_locked(&repository, key)? {
         return Ok(Slot::Existing(existing));
     }
     if let Some(refusal) = refusal {
@@ -593,16 +660,20 @@ fn create_locked(
         return Ok(Slot::Full);
     }
     let new = NewSession {
-        project: body.project.clone(),
-        model: body.model.clone(),
-        thinking: body.thinking.clone(),
-        network: body.network,
+        project: spec.project.clone(),
+        model: spec.model.clone(),
+        thinking: spec.thinking.clone(),
+        network: spec.network,
         client_key: Some(key.to_string()),
-        base_commit: None,
+        base_commit: spec.base_commit.clone(),
     };
-    match repository.create(&new, clock::unix_now()) {
+    let inserted = match prepared_id {
+        Some(id) => repository.create_with_id(id, &new, clock::unix_now()),
+        None => repository.create(&new, clock::unix_now()),
+    };
+    match inserted {
         Ok(session) => Ok(Slot::Inserted(session)),
-        Err(RepoError::DuplicateClientKey) => match repository.by_client_key(key) {
+        Err(RepoError::DuplicateClientKey) => match lookup_key_locked(&repository, key) {
             Ok(Some(winner)) => Ok(Slot::Existing(winner)),
             Ok(None) => {
                 // The insert said the key exists and the re-read says it does not; a retry must
@@ -614,13 +685,13 @@ fn create_locked(
                 );
                 Err(ApiError::internal())
             }
-            Err(error) => Err(internal("by_client_key", error)),
+            Err(error) => Err(error),
         },
         Err(error) => Err(internal("create", error)),
     }
 }
 
-fn created(session: Session) -> Response {
+pub(crate) fn created(session: Session) -> Response {
     let location = format!("/api/sessions/{}", session.id);
     let mut response = (StatusCode::ACCEPTED, Json(CreatedSession::of(session))).into_response();
     response.headers_mut().insert(

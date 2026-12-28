@@ -54,6 +54,7 @@ import {
   UPDATE_BUTTON_LABEL,
   UPDATE_MENU_LABEL,
   UPDATE_POLL_MS,
+  UPDATE_REPAIR_BUTTON_LABEL,
   UPDATE_TITLE,
   autoResumeOnEnter,
   apiPath,
@@ -111,6 +112,9 @@ import {
   updatePath,
   updatePolling,
   updatePreviousLine,
+  updateRepairMessage,
+  updateRepairPath,
+  updateRepairVisible,
   updateStatusText,
   type Changes,
   type Merged,
@@ -143,6 +147,9 @@ import { follow, settle } from "./viewport";
 // The address's two rules: which screen an address is, and what a press on it does to history (ADR-0181). Pure, and
 // imported by a test, so this is the one file whose imports carry their extension (see `screens.ts`).
 import { navigationOf, screenFor } from "./screens";
+// The repair session's opening-message rule: one send-once message per idle terminal, retained while starting or
+// running or the socket refuses it, and dropped when the session leaves the live states.
+import { deliverRepairMessage } from "./repair";
 
 type Health = {
   name: string;
@@ -207,6 +214,12 @@ function newKey(): string {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+// The one sentence both sheets show when the browser has no CSPRNG to make an idempotency key with: a dead button
+// explains nothing, so say which failure it is.
+function keyFailure(failure: unknown): string {
+  return `this page cannot make a key: ${String(failure)}`;
 }
 
 // The list's body: the rows and the machine settings the screen starts from (ADR-0017).
@@ -1094,9 +1107,7 @@ function openCreateSheet(
       try {
         pendingKey = newKey();
       } catch (failure) {
-        // A browser with no CSPRNG cannot make a request the server will accept, and a dead button explains
-        // nothing: say which failure it is.
-        fail("unreachable", `this page cannot create a key: ${String(failure)}`);
+        fail("unreachable", keyFailure(failure));
         return;
       }
     }
@@ -1299,7 +1310,7 @@ function textWell(name: string, id: string, placeholder: string, extra: string):
   return input;
 }
 
-// ---- the Update sheet (ADR-0212) --------------------------------------------------------------
+// ---- the Update sheet (ADR-0212, ADR-0216) ----------------------------------------------------
 
 // The server's six-key report, checked defensively: a response without a string `status` is not a report, and every
 // optional field becomes null unless it has the type the contract names. A newer updater's unknown status word is kept
@@ -1327,6 +1338,10 @@ function normalizeUpdateReport(raw: unknown): UpdateReport | null {
     message: typeof data.message === "string" ? data.message : null,
   };
 }
+
+// The repair session's opening message, keyed by the session id its route answered. Memory only: a tab closed before
+// the session goes idle loses its pending message, and a session that reaches a terminal state drops it.
+const pendingRepairMessages = new Map<string, string>();
 
 // A native `<dialog>` sheet opened from the app bar menu. The report and log are read on open and polled only while a
 // run is known to be active; a controller restart during an update makes the polls fail without dropping the last
@@ -1356,6 +1371,9 @@ function openUpdateSheet(): void {
   errorLine.hidden = true;
   const button = make("button", "button button-primary", UPDATE_BUTTON_LABEL);
   button.type = "button";
+  const repairButton = make("button", "button button-secondary", UPDATE_REPAIR_BUTTON_LABEL);
+  repairButton.type = "button";
+  repairButton.hidden = true;
   const closeButton = make("button", "button button-secondary", CLOSE_LABEL);
   closeButton.type = "button";
   closeButton.addEventListener("click", () => {
@@ -1370,6 +1388,7 @@ function openUpdateSheet(): void {
     logBlock,
     errorLine,
     button,
+    repairButton,
     closeButton,
   );
   dialog.append(make("div", "sheet-handle"), body);
@@ -1383,6 +1402,8 @@ function openUpdateSheet(): void {
   let timer: number | null = null;
   let errorText: string | null = null;
   let errorSource: "status" | "action" | null = null;
+  let repairing = false;
+  let repairKey: string | null = null;
 
   function render(): void {
     statusLine.textContent = updateStatusText(report, waiting);
@@ -1400,7 +1421,9 @@ function openUpdateSheet(): void {
     logBlock.hidden = tail === "";
     errorLine.textContent = errorText ?? "";
     errorLine.hidden = errorText === null;
-    button.disabled = updateButtonDisabled(report, posting, waiting);
+    button.disabled = updateButtonDisabled(report, posting, waiting) || repairing;
+    repairButton.hidden = !updateRepairVisible(report, waiting);
+    repairButton.disabled = repairing || posting;
   }
 
   function clearTimer(): void {
@@ -1505,13 +1528,10 @@ function openUpdateSheet(): void {
         return;
       }
       if (!response.ok) {
-        const envelope = envelopeOf(text);
-        const code = envelope?.code ?? "internal";
-        const message =
-          envelope?.message ?? (text.trim() !== "" ? text.trim() : response.statusText);
-        errorText = sheetFailure(code, message);
+        const refusal = refusalEnvelope(response, text);
+        errorText = sheetFailure(refusal.code, refusal.message);
         errorSource = "action";
-        if (code === "update_running") {
+        if (refusal.code === "update_running") {
           posting = false;
           await refresh();
           return;
@@ -1556,8 +1576,99 @@ function openUpdateSheet(): void {
     }
   }
 
+  async function startRepair(): Promise<void> {
+    if (repairing || posting || !updateRepairVisible(report, waiting)) {
+      return;
+    }
+    repairing = true;
+    errorText = null;
+    errorSource = null;
+    const snapshot = report;
+    if (repairKey === null) {
+      try {
+        repairKey = newKey();
+      } catch (failure) {
+        repairing = false;
+        errorText = sheetFailure("unreachable", keyFailure(failure));
+        errorSource = "action";
+        render();
+        return;
+      }
+    }
+    const key = repairKey;
+    render();
+    try {
+      const response = await fetch(updateRepairPath(), {
+        method: "POST",
+        headers: { accept: "application/json", ...JSON_HEADERS, "idempotency-key": key },
+        body: "{}",
+      });
+      if (!response.ok) {
+        if (stopped) {
+          return;
+        }
+        const text = await response.text();
+        if (stopped) {
+          return;
+        }
+        const refusal = refusalEnvelope(response, text);
+        errorText = sheetFailure(refusal.code, refusal.message);
+        errorSource = "action";
+        if (refusal.code === "update_not_failed") {
+          repairing = false;
+          await refresh();
+          return;
+        }
+        return;
+      }
+      // A 2xx means the session exists; a sheet closed while the answer was in flight still stages its opening message,
+      // without touching the closed sheet or navigating.
+      const text = await response.text();
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      const record =
+        typeof parsed === "object" && parsed !== null
+          ? (parsed as { id?: unknown })
+          : null;
+      const id =
+        record !== null && typeof record.id === "string" ? record.id.trim() : "";
+      if (id !== "") {
+        pendingRepairMessages.set(id, updateRepairMessage(snapshot));
+      }
+      if (stopped) {
+        return;
+      }
+      if (id === "") {
+        errorText = sheetFailure("internal", "the repair session did not start");
+        errorSource = "action";
+        return;
+      }
+      repairKey = null;
+      dialog.close();
+      void navigate(sessionHref(id));
+    } catch (failure) {
+      if (stopped) {
+        return;
+      }
+      errorText = sheetFailure("unreachable", String(failure));
+      errorSource = "action";
+    } finally {
+      if (!stopped) {
+        repairing = false;
+        render();
+      }
+    }
+  }
+
   button.addEventListener("click", () => {
     void startUpdate();
+  });
+  repairButton.addEventListener("click", () => {
+    void startRepair();
   });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
@@ -1961,11 +2072,12 @@ function seqOf(text: string): number | null {
   }
 }
 
-// What a pane tells the screen, in three channels because the screen answers each one differently.
+// What a pane tells the screen, in four channels because the screen answers each one differently.
 type PaneNews = {
   says(sentence: string | null): void;
   ended(): void;
   refused(): void;
+  opened(): void;
 };
 
 function openTerminal(id: string, kept: KeptScreen, news: PaneNews): TerminalView {
@@ -2060,6 +2172,7 @@ function openTerminal(id: string, kept: KeptScreen, news: PaneNews): TerminalVie
       attached = true;
       news.says(null);
       report();
+      news.opened();
     });
     connection.addEventListener("message", (message) => {
       const data: unknown = message.data;
@@ -2167,6 +2280,18 @@ function envelopeOf(text: string): ErrorEnvelope | null {
   } catch {
     return null;
   }
+}
+
+// One refused action response: its envelope when the body carries one, else `internal` with the body's plain text,
+// or the status line when the body is empty.
+function refusalEnvelope(response: Response, text: string): ErrorEnvelope {
+  const envelope = envelopeOf(text);
+  return (
+    envelope ?? {
+      code: "internal",
+      message: text.trim() !== "" ? text.trim() : response.statusText,
+    }
+  );
 }
 
 // One refusal as the notice area renders it, whichever shape the body has: an envelope, or the plain text a route
@@ -2846,6 +2971,7 @@ function sessionScreen(
           says: sayFromPane,
           ended: endedFromPane,
           refused: refusedFromPane,
+          opened: sendPendingRepair,
         });
       }
     }
@@ -2857,6 +2983,20 @@ function sessionScreen(
     }
     // The dictation bar exists only while a live terminal exists; each state paint tells it which side it is on.
     dictation.setLive(drawing);
+    sendPendingRepair();
+  }
+
+  // A repair session's opening message goes in once its terminal is open and idle; starting and running keep it, a
+  // socket that is not open yet (or refused the send) keeps it for the next open, and a terminal state drops it.
+  // Memory only, so a tab closed before idle loses it.
+  function sendPendingRepair(): void {
+    if (gone) {
+      return;
+    }
+    deliverRepairMessage(pendingRepairMessages, session.id, shown.status, (text) => {
+      const connection = kept?.connection;
+      return connection?.send(textEncoder.encode(text)) === true;
+    });
   }
 
   // Where a pane's sentences about the *connection* go: a close's reason, or the clear a socket's open makes.

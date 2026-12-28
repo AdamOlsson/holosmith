@@ -1038,11 +1038,12 @@ export function retroCopyLabel(heading: string): string {
   return `Copy ticket for ${heading}`;
 }
 
-// ---- the Update sheet (ADR-0212) ---------------------------------------------------------------
+// ---- the Update sheet (ADR-0212, ADR-0216) -----------------------------------------------------
 //
-// The app bar menu's second item opens a sheet over the current screen: the updater's report, its log tail and the
-// one press that asks the broker to launch the fixed ephemeral updater. Every sentence and rule is here, pure and
-// tested without a browser; `main.ts` is the sheet itself.
+// The app bar menu's second item opens a sheet over the current screen: the updater's report, its log tail and two
+// presses — the Update press that asks the broker to launch the fixed ephemeral updater, and the Update repair press
+// (`Fix update`) that starts a repair session from a failed report. The sheet's sentences and rules are here, pure and
+// tested without a browser; `main.ts` is the sheet itself and `repair.ts` holds the repair-message delivery rule.
 
 export type UpdateStatus = "idle" | "running" | "succeeded" | "failed" | "rolled_back";
 
@@ -1058,6 +1059,7 @@ export type UpdateReport = {
 export const UPDATE_MENU_LABEL = "Update";
 export const UPDATE_TITLE = "Update";
 export const UPDATE_BUTTON_LABEL = "Update";
+export const UPDATE_REPAIR_BUTTON_LABEL = "Fix update";
 export const UPDATE_IDLE_TEXT = "No update has run on this machine yet.";
 export const UPDATE_RUNNING_TEXT = "Update running...";
 export const UPDATE_SUCCEEDED_TEXT = "Update complete.";
@@ -1073,6 +1075,10 @@ export function updatePath(): string {
 
 export function updateLogPath(): string {
   return apiPath("update/log");
+}
+
+export function updateRepairPath(): string {
+  return apiPath("update/repair");
 }
 
 // A commit id as the Update sheet shows it: seven characters or nothing, because a null or empty value names no
@@ -1145,6 +1151,51 @@ export function updateMessage(report: UpdateReport | null): string | null {
   }
   const trimmed = report.message.trim();
   return trimmed === "" ? null : trimmed;
+}
+
+// Whether the Update sheet offers its repair press: only a report that says the update failed or rolled back, and
+// never while a newer run is waiting for its report.
+export function updateRepairVisible(report: UpdateReport | null, waiting: boolean): boolean {
+  if (waiting || report === null) {
+    return false;
+  }
+  return report.status === "failed" || report.status === "rolled_back";
+}
+
+// Control characters in a report field become spaces so the repair message stays one terminal line.
+const REPAIR_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+const REPAIR_WHITESPACE = /\s+/g;
+
+function repairField(value: string | null): string | null {
+  if (value === null) {
+    return null;
+  }
+  const clean = value.replace(REPAIR_CONTROL_CHARS, " ").replace(REPAIR_WHITESPACE, " ").trim();
+  return clean === "" ? null : clean;
+}
+
+// The opening message the repair session receives in its terminal: one line naming whichever report fields survive
+// cleaning, the two copied files and the worktree, and asking for the fix to be committed on the current branch.
+export function updateRepairMessage(report: UpdateReport | null): string {
+  const parts: string[] = [];
+  const status = repairField(report?.status ?? null);
+  if (status !== null) {
+    parts.push(`status: ${status}`);
+  }
+  const commit = repairField(report?.commit ?? null);
+  if (commit !== null) {
+    parts.push(`commit: ${commit}`);
+  }
+  const previous = repairField(report?.previous_commit ?? null);
+  if (previous !== null) {
+    parts.push(`previous commit: ${previous}`);
+  }
+  const message = repairField(report?.message ?? null);
+  if (message !== null) {
+    parts.push(`message: ${message}`);
+  }
+  const summary = parts.length === 0 ? "" : ` (${parts.join(", ")})`;
+  return `The last update failed${summary}. Read $PI_CODING_AGENT_DIR/update/report.json and $PI_CODING_AGENT_DIR/update/update.log, diagnose and fix the update failure in /work, and commit the fix on the current branch.`;
 }
 
 // ---- the dictation terminal bar -----------------------------------------------------------------

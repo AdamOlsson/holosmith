@@ -126,7 +126,8 @@ removes the stack. Data stays under `/var/lib/holosmith` unless the operator del
 sheet: the ephemeral `holosmith-updater` archives local `master` (ignoring uncommitted changes), rebuilds its image
 then the stack, waits for a fresh healthy controller and broker, records the deployed commit under
 `data/update/deployment.json`, and rebuilds the recorded previous commit when the new stack fails. Running sessions
-are dropped and no drain is performed.
+are dropped and no drain is performed. When an update fails or rolls back, `POST /api/update/repair` creates one
+session in `holosmith` at the report's commit with the report and log snapshotted under its agent directory (ADR-0216).
 
 The database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`). A
 missing or empty database creates the schema and records the version in one transaction; a database recording any

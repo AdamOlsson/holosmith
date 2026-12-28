@@ -622,7 +622,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   deployed commit under `data/update/deployment.json`, and rebuilds the recorded previous commit when the new stack
   fails. Running sessions
   are dropped and no drain is performed. A browser press is `POST /api/update`, status is `GET /api/update` and its
-  log `GET /api/update/log`; the app's app bar menu opens the Update sheet. There is no release tree, `current`
+  log `GET /api/update/log`; when the last update failed or rolled back, `POST /api/update/repair` creates an Update
+  repair session; the app's app bar menu opens the Update sheet. There is no release tree, `current`
   symlink, promotion, remote deploy, signed manifest, systemd unit, or synthetic rollback image tag. The updater
   container is the one container request allowed to mount the host Docker socket; it is broker-composed and fixed,
   and its name is the single-flight lock. The database's single-schema refusal is a manual delete-and-recreate

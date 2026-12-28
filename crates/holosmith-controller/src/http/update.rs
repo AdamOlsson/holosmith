@@ -1,4 +1,5 @@
-//! The three Update routes: the report, the trigger and the log (ADR-0212).
+//! The Update report, trigger and log routes (ADR-0212); the repair route beside them is
+//! `http::update_repair` (ADR-0216).
 
 use axum::Json;
 use axum::http::{StatusCode, header};

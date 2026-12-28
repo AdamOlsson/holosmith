@@ -158,46 +158,96 @@ impl<'a> SessionRepository<'a> {
         Self { connection }
     }
 
+    /// Generate one session id unused by any row: sixteen lowercase hex characters from the
+    /// database that stores them (ADR-0011).
+    ///
+    /// A caller that must know a session's id before its row exists — the update repair session
+    /// writes its evidence under `<data_root>/sessions/<id>` first — reserves one here and inserts
+    /// it with [`Self::create_with_id`]. The caller holds the database lock across the read, so
+    /// the id stays absent from `sessions` until the prepared files and the insert are done.
+    pub fn next_id(&self) -> Result<String, RepoError> {
+        loop {
+            let id = self.generate_id("next_id")?;
+            if self.one("next_id", "WHERE id = ?1", &[&id])?.is_none() {
+                return Ok(id);
+            }
+        }
+    }
+
+    /// Insert a session in `starting` under `id` and return the row as stored.
+    ///
+    /// The id comes from [`Self::next_id`], so the caller can prepare files under the session's
+    /// directory before the row exists; `create` is the id-generating shortcut for every caller
+    /// that does not need that.
+    pub fn create_with_id(
+        &self,
+        id: &str,
+        new: &NewSession,
+        now: i64,
+    ) -> Result<Session, RepoError> {
+        self.insert(id, new, now, "create_with_id")
+    }
+
     /// Insert a session in `starting` and return the row as stored.
     ///
     /// The id is generated before the insert, not by a column default, so the caller can log it
     /// and a test can assert its shape.
     pub fn create(&self, new: &NewSession, now: i64) -> Result<Session, RepoError> {
-        let sqlite = |error| RepoError::sqlite("create", error);
-        let id: String = self
-            .connection
-            .query_row(NEW_ID, [], |row| row.get(0))
-            .map_err(sqlite)?;
+        let id = self.generate_id("create")?;
+        self.insert(&id, new, now, "create")
+    }
+
+    /// One generated id, with `operation` naming the public method whose call failed.
+    fn generate_id(&self, operation: &'static str) -> Result<String, RepoError> {
         self.connection
-            .execute(
-                INSERT,
-                params![
-                    &id,
-                    new.project,
-                    new.model,
-                    new.thinking,
-                    new.base_commit,
-                    // The table's `none` row, not a second spelling of "a create starts in
-                    // starting". `initial_status` panics only if the table loses its
-                    // create row, which its own test refuses.
-                    super::state::initial_status().as_str(),
-                    new.client_key,
-                    new.network,
-                    now,
-                ],
-            )
-            .map_err(|error| {
-                if is_duplicate_key(&error) {
-                    RepoError::DuplicateClientKey
-                } else {
-                    sqlite(error)
-                }
-            })?;
+            .query_row(NEW_ID, [], |row| row.get(0))
+            .map_err(|error| RepoError::sqlite(operation, error))
+    }
+
+    /// The one insert statement, shared by [`Self::create`] and [`Self::create_with_id`].
+    fn insert(
+        &self,
+        id: &str,
+        new: &NewSession,
+        now: i64,
+        operation: &'static str,
+    ) -> Result<Session, RepoError> {
+        let sqlite = |error| RepoError::sqlite(operation, error);
+        if let Err(error) = self.connection.execute(
+            INSERT,
+            params![
+                id,
+                new.project,
+                new.model,
+                new.thinking,
+                new.base_commit,
+                // The table's `none` row, not a second spelling of "a create starts in
+                // starting". `initial_status` panics only if the table loses its
+                // create row, which its own test refuses.
+                super::state::initial_status().as_str(),
+                new.client_key,
+                new.network,
+                now,
+            ],
+        ) {
+            // The table has two UNIQUE constraints — the `id` primary key and `client_key` — and
+            // SQLite reports both with SQLITE_CONSTRAINT_UNIQUE. Only a key that a row actually
+            // holds is `DuplicateClientKey`; a collision on `id` stays the SQLite error.
+            if is_unique_violation(&error)
+                && new
+                    .client_key
+                    .as_deref()
+                    .is_some_and(|key| matches!(self.by_client_key(key), Ok(Some(_))))
+            {
+                return Err(RepoError::DuplicateClientKey);
+            }
+            return Err(sqlite(error));
+        }
         // Read the row back rather than assembling what was written: the returned session is the
         // one a later `get` sees. `query_row` makes "the row vanished" an error, not an `Option`
         // this call would have to unwrap.
         self.connection
-            .query_row(&select("WHERE id = ?1"), [&id], row_to_session)
+            .query_row(&select("WHERE id = ?1"), [id], row_to_session)
             .map_err(sqlite)?
     }
 
@@ -613,11 +663,14 @@ fn select(filter: &str) -> String {
     format!("SELECT {COLUMNS} FROM sessions {filter}")
 }
 
-/// Whether `error` is SQLite's `UNIQUE` constraint violation, which on this table can only be
-/// `client_key` (ADR-0011). The extended code is what separates it from every other constraint:
-/// `ErrorCode` answers only `ConstraintViolation`, which a `NOT NULL` failure produces too. A
-/// message match would pass a naive test and break on a SQLite upgrade.
-fn is_duplicate_key(error: &rusqlite::Error) -> bool {
+/// Whether `error` is SQLite's `UNIQUE` constraint violation (not a `NOT NULL` or another
+/// constraint, which share the primary code). On this table that extended code covers both the
+/// `id` primary key and the unique `client_key`, so [`SessionRepository::insert`] confirms which
+/// one by reading the key's row before mapping it to `DuplicateClientKey`. The extended code is
+/// what separates it from every other constraint: `ErrorCode` answers only `ConstraintViolation`,
+/// which a `NOT NULL` failure produces too. A message match would pass a naive test and break on a
+/// SQLite upgrade.
+fn is_unique_violation(error: &rusqlite::Error) -> bool {
     error.sqlite_error().map(|error| error.extended_code)
         == Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
 }
@@ -720,17 +773,23 @@ mod tests {
     }
 
     #[test]
-    fn the_duplicate_key_mapping_only_fires_on_a_unique_violation() {
-        // `ffi::Error` is constructible, so the mapping is proved against the codes rather than
-        // against a SQLite version's message text.
-        let unique = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error {
-                code: rusqlite::ffi::ErrorCode::ConstraintViolation,
-                extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
-            },
-            Some("UNIQUE constraint failed: sessions.client_key".to_string()),
-        );
-        assert!(is_duplicate_key(&unique), "{unique}");
+    fn the_unique_violation_predicate_only_fires_on_a_unique_violation() {
+        // `ffi::Error` is constructible, so the predicate is proved against the codes rather than
+        // against a SQLite version's message text. Both UNIQUE columns share the extended code;
+        // the insert distinguishes them by reading the key's row.
+        for message in [
+            "UNIQUE constraint failed: sessions.client_key",
+            "UNIQUE constraint failed: sessions.id",
+        ] {
+            let unique = rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code: rusqlite::ffi::ErrorCode::ConstraintViolation,
+                    extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+                },
+                Some(message.to_string()),
+            );
+            assert!(is_unique_violation(&unique), "{unique}");
+        }
 
         // 1299 is `SQLITE_CONSTRAINT_NOTNULL`: the same primary code, a different failure.
         let not_null = rusqlite::Error::SqliteFailure(
@@ -740,8 +799,10 @@ mod tests {
             },
             Some("NOT NULL constraint failed: sessions.project".to_string()),
         );
-        assert!(!is_duplicate_key(&not_null), "{not_null}");
-        assert!(!is_duplicate_key(&rusqlite::Error::ExecuteReturnedResults));
+        assert!(!is_unique_violation(&not_null), "{not_null}");
+        assert!(!is_unique_violation(
+            &rusqlite::Error::ExecuteReturnedResults
+        ));
     }
 
     #[test]

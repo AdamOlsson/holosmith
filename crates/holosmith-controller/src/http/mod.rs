@@ -18,6 +18,7 @@ mod streams;
 // `pub(crate)`: the route table is the only caller, and the module's constants are the pane's own vocabulary.
 mod terminal;
 pub mod update;
+mod update_repair;
 
 pub use app::{
     App, AppState, ManifestEntry, RequestCounter, RouteKind, Routes, is_guard_exempt, router,

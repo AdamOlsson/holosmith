@@ -283,12 +283,24 @@ Retired with the old browser updater and update API; the **Update sheet** is a b
 _Avoid_: Service screen, deploy screen, promote page, release page
 
 **Update sheet**:
-The bottom sheet the app bar's **Update** item opens: it shows the **Update report** and log and offers the press that starts the **Updater**.
+The bottom sheet the app bar's **Update** item opens: it shows the **Update report** and **Update log** and offers the press that starts the **Updater**, plus the press that starts an **Update repair session** when the last Update failed or rolled back.
 _Avoid_: Update screen, deploy sheet
 
 **Update report**:
 The record under `<data_root>/update/report.json` of the latest **Update** attempt: its status, commit, previous commit, start and finish times, and message.
 _Avoid_: Deploy report, promotion report
+
+**Update log**:
+The output of the latest **Update** under `<data_root>/update/update.log`, truncated at the start of each Update.
+_Avoid_: Build log, deploy log
+
+**Update repair session**:
+A **Session** created from the **Update sheet** to diagnose and fix one failed or rolled-back **Update**, against the `holosmith` **Project** and starting at the failed commit. It carries a snapshot of the **Update report** and **Update log** in its **Agent directory** and receives an **Update repair message** in its terminal.
+_Avoid_: Fix agent, repair agent, update agent (the agent is the **Agent process**; the work unit is a Session)
+
+**Update repair message**:
+The opening text automatically inserted and submitted in an **Update repair session**'s terminal, naming the failed commit, status, message and the paths of the copied Update report and log.
+_Avoid_: Repair prompt, fix prompt
 
 **Terminal keys** (retired):
 The row of keys that used to sit under a session screen's **pane**: Esc, Tab, Ctrl, the four arrows, and the key that
