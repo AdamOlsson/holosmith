@@ -27,7 +27,7 @@ The public Caddy internal-CA root certificate exposed at `<data_root>/tls/root.c
 _Avoid_: Certificate authority, TLS cert, key store
 
 **CLI service**:
-The profile-gated Compose service that runs the main `holosmith` CLI with the mounted state, config, projects, credentials and Docker socket for operator commands. It is invoked with `docker compose --profile cli run --rm cli ...`.
+The profile-gated Compose service that runs the main `holosmith` CLI with the mounted state, config, projects, credentials, Docker socket and host `/dev` tree read-only for operator commands. It is invoked with `docker compose --profile cli run --rm cli ...`.
 _Avoid_: Host CLI, admin binary
 
 **Workspace service**:
@@ -91,7 +91,7 @@ no `useradd`, no `chown` and no `sudo -u`. A sentence that needs one is describi
 _Avoid_: Service account, holosmith user, deploy user, run-as user
 
 **Root**:
-The fixed directory `/var/lib/holosmith` where the machine's state lives, owned by the operator's account: it holds `config.toml`, `data/` (including the operator-provided dictation model directory) and `projects/`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the host Docker daemon and `tls-proxy` writes `<data_root>/tls`; the four session proxies mount only the read-only `config.toml` (plus `data/secrets` for `key-proxy` and `mcp-proxy`), `tls-proxy` also mounts the root read-write (and `config.toml` read-only), the fixed **dictation service** mounts `config.toml` and its model directory read-only, and `workspace` mounts the checkout and the Docker socket.
+The fixed directory `/var/lib/holosmith` where the machine's state lives, owned by the operator's account: it holds `config.toml`, `data/` (including the operator-provided dictation model directory) and `projects/`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy` because the broker passes session paths to the host Docker daemon and `tls-proxy` writes `<data_root>/tls`; the four session proxies mount only the read-only `config.toml` (plus `data/secrets` for `key-proxy` and `mcp-proxy`), `tls-proxy` also mounts the root read-write (and `config.toml` read-only), the fixed **dictation service** mounts `config.toml` and its model directory read-only, `workspace` mounts the checkout and the Docker socket, and `broker` and `cli` also mount the host `/dev` tree read-only.
 _Avoid_: Install dir, home dir, prefix, release tree
 
 **Hub**:
@@ -597,10 +597,10 @@ _Avoid_: Runtime (alone — say **logical runtime** or **host runtime**), runtim
 A project's `[devices]` table in its **Project file**, a `DeviceCatalog` mapping each **logical device** (`DeviceName`)
 to an approved **DeviceBinding**: an absolute host `path`, an optional `gid` added as `--group-add`, and an optional
 `projects` allow-list. The project's `[session] devices` and a companion's `devices` select logical names from that
-table; the broker resolves each for the project against the host filesystem to a `ResolvedDevice`, passes
-`--device <path>:<path>`, and refuses an unknown, restricted or absent device. A device is attached at create, so a
-hotplugged one needs a **resume** or recreate. `doctor --quick` prints the bindings and requests and reports a problem
-as `info`; `doctor --full` reports it as `fail` (ADR-0193, ADR-0216).
+table; the broker resolves each for the project against the container's view of the host filesystem (host `/dev` mounted
+read-only) to a `ResolvedDevice`, passes `--device <path>:<path>`, and refuses an unknown, restricted or absent device.
+A device is attached at create, so a hotplugged one needs a **resume** or recreate. `doctor --quick` prints the bindings
+and requests and reports a problem as `info`; `doctor --full` reports it as `fail` (ADR-0193, ADR-0216, ADR-0218).
 _Avoid_: Device list, device config, host device path (when a logical device name is meant), catalogue (alone — say
 **runtime catalogue** or **device catalogue**)
 

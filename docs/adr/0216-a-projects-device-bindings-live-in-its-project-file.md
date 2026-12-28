@@ -1,3 +1,6 @@
+> **Amended by ADR-0218:** `broker` and `cli` now mount the host `/dev` tree read-only, so device-presence checks
+> resolve against the container's view of that host tree rather than Docker's minimal container `/dev`.
+
 # A project's device bindings live in its project file
 
 ADR-0193 split logical capabilities into machine-owned catalogues: `[runtimes]` and `[devices]` lived in

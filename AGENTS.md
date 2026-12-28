@@ -49,7 +49,7 @@ Issue tracking is remote only. Do not add `HS-*`/`HOL-*`/`PER-*` citations to co
 | `crates/holosmith-session/tests/` | Session helper tests |
 | `crates/holosmith-updater/src/` | Updater binary (`holosmith-updater`): archives the deployment checkout's local `master`, selects the Compose GPU overlay from `[dictation] gpu`, rebuilds the Compose stack, polls health, and rolls back to the recorded previous commit |
 | `crates/holosmith-cli/src/` | Operator CLI (`holosmith` binary): version, config, key, doctor (including the dictation model/backend check), project, image, proxy, drain, container helpers, pty; `tests/` holds CLI integration tests and `tests/golden/` the golden config fixture |
-| `compose.yaml` | The single-machine Compose stack: fixed services `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`, `tls-proxy` and `dictation`, profile-gated `cli`, `workspace` and `updater`; fixed `egress` network and project-scoped `dictation` bridge network; tracked `compose.vulkan.yaml`/`compose.rocm.yaml` GPU overlays; top-level `x-build-args` is the one tracked pin source |
+| `compose.yaml` | The single-machine Compose stack: fixed services `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`, `tls-proxy` and `dictation`, profile-gated `cli`, `workspace` and `updater`; fixed `egress` network and project-scoped `dictation` bridge network; tracked `compose.vulkan.yaml`/`compose.rocm.yaml` GPU overlays; `broker` and `cli` bind host `/dev` read-only; top-level `x-build-args` is the one tracked pin source |
 | `Dockerfile` | Multi-stage root Dockerfile with ten targets: `controller`, `broker`, `proxy`, `tls`, `cli`, `workspace`, `updater`, `dictation`, `dictation-vulkan`, `dictation-rocm`; it declares ARG names and repeats no pinned value |
 | `.env.example` | The four `.env` values: required `HOLOSMITH_UID`/`HOLOSMITH_GID` and optional GPU-overlay `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` |
 | `VERSION` | The single semantic version source, read into the binaries |
@@ -106,8 +106,9 @@ indicative costs are in `docs/gate.md`.
 their last line naming what did not run and end `verify: <n> assertions over <k> of <m> cases, ok`; they are never the
 proof. `--list` is the authoritative case vocabulary. The gate includes `case_compose_stack` (a real Compose build of
 the root Dockerfile's eight default service images, a workspace, tls and dictation image smoke, overlay
-config rendering, and a start with a generated override asserting the controller/broker healthchecks, the four session
-proxies, `dictation`'s hardening/loopback/mounts and `tls-proxy`'s refusal and shape),
+config rendering, and a start with a generated override asserting the controller/broker healthchecks, the broker's
+read-only `/dev` mount, the four session proxies, `dictation`'s hardening/loopback/mounts and `tls-proxy`'s refusal and
+shape),
 `case_tls_proxy` (the TLS proxy over the shipped artifact with the shared stand-in `ip`/`caddy` fixtures), `case_tls_proxy_serve`
 (the built Caddy image against a node upstream for TLS, WebSocket, SSE and socket/move facts), `case_doctor_quick`
 (whose dictation arms cover disabled, quick missing/present, and full mismatch/unknown; the full missing-model `fail`
@@ -603,8 +604,8 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` also mounts `config.toml` read-only and
   writes `<data_root>/tls`; `dictation` mounts `config.toml` and `data/dictation` read-only with `create_host_path:
   false` on its own bridge network and loopback publish `127.0.0.1:8091`; `workspace` mounts the checkout and the
-  Docker socket. Config and git credentials bind read-only with `create_host_path: false`, so the operator creates them
-  first.
+  Docker socket; `broker` and `cli` also mount host `/dev` read-only (ADR-0218). Config and git credentials bind
+  read-only with `create_host_path: false`, so the operator creates them first.
 - `key-proxy` and `mcp-proxy` mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches
   existing proxy containers to a session network under their aliases; it never starts or replaces proxies.
 - **Dictation is a fixed local service.** `[dictation]` has only `enabled` (default `false`), `language` (default

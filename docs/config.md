@@ -7,11 +7,11 @@ broker passes session paths to the host Docker daemon and `tls-proxy` writes its
 `data_root`. The four session proxies (`key-proxy` and `mcp-proxy` also `data/secrets`) and `tls-proxy` mount
 `config.toml` read-only, `tls-proxy` mounts the root read-write, the fixed `dictation` service mounts `config.toml` and
 `/var/lib/holosmith/data/dictation` read-only with `create_host_path: false`, and `workspace` mounts the checkout and
-the Docker socket. `.env` carries the required `HOLOSMITH_UID`/`HOLOSMITH_GID` for every stack and the optional
-`HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` read only by the GPU overlays (`compose.vulkan.yaml`/`compose.rocm.yaml`).
-A missing file at the default path means the built-in defaults
-for a local run; the Compose stack binds the file read-only with `create_host_path: false`, so the operator creates it
-before `docker compose up -d --build`.
+the Docker socket; `broker` and `cli` also mount the host `/dev` tree read-only (ADR-0218). `.env` carries the required
+`HOLOSMITH_UID`/`HOLOSMITH_GID` for every stack and the optional `HOLOSMITH_VIDEO_GID`/`HOLOSMITH_RENDER_GID` read only
+by the GPU overlays (`compose.vulkan.yaml`/`compose.rocm.yaml`). A missing file at the default path means the built-in
+defaults for a local run; the Compose stack binds the file read-only with `create_host_path: false`, so the operator
+creates it before `docker compose up -d --build`.
 
 This is the **machine's** file. A project has a file of its own with the same name — `holosmith.toml` in the project's
 repository, which names its image recipe — and that one is [project-file.md](project-file.md)'s subject, not this
@@ -146,12 +146,14 @@ mounted only on that worktree.
 
 The broker validates every create against the daemon's runtime list and the device path from the project's own
 `[devices]` table: an unmapped logical name, a host runtime the daemon does not offer, a known device whose path is
-absent, or a device restricted to another project is a refusal naming the logical name and the mapping. Devices are attached when a container is created, so a **hotplugged
-device needs a resume or recreate** after it appears; a create or resume while it is absent is refused rather than
-silently starting without it. `doctor --quick` reports configured mappings and project requests with `runtime:` and
-`device:` lines as `info` so an optional device or runtime cannot refuse a boot; `--full` reports those same cases as
-`fail`. `holosmith image run` stays the normal default `runc` shape: it does not apply a project's `[session]` runtime
-or devices.
+absent, or a device restricted to another project is a refusal naming the logical name and the mapping. Devices are
+attached when a container is created, so a **hotplugged device needs a resume or recreate** after it appears; a create
+or resume while it is absent is refused rather than silently starting without it. The broker and `cli` mount the host
+`/dev` tree read-only (ADR-0218), so a *host* device path outside `/dev` and outside Compose's existing mounts is still
+refused as absent; paths under Compose's existing mounts (such as `/var/lib/holosmith`) or in the image can still exist.
+`doctor --quick` reports configured mappings and project requests with `runtime:` and `device:` lines as `info` so an
+optional device or runtime cannot refuse a boot; `--full` reports those same cases as `fail`. `holosmith image run`
+stays the normal default `runc` shape: it does not apply a project's `[session]` runtime or devices.
 
 A Sysbox session's inner Docker daemon answers `docker info` on the container's local `/var/run/docker.sock`, so
 `scripts/verify.sh` detects that working daemon and runs the daemon, network and image cases inside the session as the
@@ -398,11 +400,11 @@ mounts `config.toml` read-only inside it with `create_host_path: false`. The fou
 `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` also mounts the root
 read-write for its `<data_root>/tls` state, the fixed `dictation` service mounts `config.toml` and
 `/var/lib/holosmith/data/dictation` read-only with `create_host_path: false`, and `workspace` mounts the checkout and
-the Docker socket. Every deployment command runs from the deployment checkout's project root; Compose passes `${PWD}` as
-`HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the broker, and mounts the deployment checkout read-only at `/deployment`
-for validation. `.env` carries `HOLOSMITH_UID` and `HOLOSMITH_GID` for every stack, plus the optional
-`HOLOSMITH_VIDEO_GID` and `HOLOSMITH_RENDER_GID` used only by the GPU overlays (`compose.vulkan.yaml` and
-`compose.rocm.yaml`).
+the Docker socket; `broker` and `cli` also mount the host `/dev` tree read-only (ADR-0218). Every deployment command
+runs from the deployment checkout's project root; Compose passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}`
+to the broker, and mounts the deployment checkout read-only at `/deployment` for validation. `.env` carries
+`HOLOSMITH_UID` and `HOLOSMITH_GID` for every stack, plus the optional `HOLOSMITH_VIDEO_GID` and `HOLOSMITH_RENDER_GID`
+used only by the GPU overlays (`compose.vulkan.yaml` and `compose.rocm.yaml`).
 
 The operator creates the fixed layout before `docker compose up -d --build`, owned by `HOLOSMITH_UID:HOLOSMITH_GID`:
 `/var/lib/holosmith`, `/var/lib/holosmith/projects`, `/var/lib/holosmith/data`,
@@ -467,12 +469,12 @@ no promotion or restore path to keep an old spelling loadable.
 
 ## Where the reasons are
 
-The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed config, defaults < file < CLI), ADR-0010
-(the four browser-facing checks), ADR-0044 and ADR-0054 (the preflight), ADR-0155 (the delegation extension in the
-base image and the two `[agent]` deadlines it reads), ADR-0157 (`[linear] mcp` as the MCP proxy's attach rule, and the
-`linear` finding that says when a configured machine has no key to spend), ADR-0193 (the `[runtimes]` catalogue and
-the broker's logical capability resolution), ADR-0216 (project-owned `[devices]` bindings moved from the machine
-config), ADR-0201 (the single-machine Compose stack and its fixed
+The design notes behind these keys are in `docs/adr/`: ADR-0006 (one typed config, defaults < file < CLI), ADR-0010 (the
+four browser-facing checks), ADR-0044 and ADR-0054 (the preflight), ADR-0155 (the delegation extension in the base image
+and the two `[agent]` deadlines it reads), ADR-0157 (`[linear] mcp` as the MCP proxy's attach rule, and the `linear`
+finding that says when a configured machine has no key to spend), ADR-0193 (the `[runtimes]` catalogue and the broker's
+logical capability resolution), ADR-0216 (project-owned `[devices]` bindings moved from the machine config), ADR-0218
+(the broker and cli see the host `/dev` tree read-only), ADR-0201 (the single-machine Compose stack and its fixed
 layout), ADR-0202 (the single embedded schema and mismatch refusal), ADR-0213 (the TLS proxy as the one external
 listener) and ADR-0214 (dictation as a fixed local service with a terminal bar, AMD-only GPU overlays, server-side
 sanitization and no transcript persistence).

@@ -483,6 +483,41 @@ fn compose_has_the_fixed_single_machine_stack_and_pinned_build_args() {
 }
 
 #[test]
+fn the_broker_and_cli_see_the_host_device_tree_read_only() {
+    let compose = read("compose.yaml");
+    for name in [
+        "controller",
+        "broker",
+        "egress-proxy",
+        "key-proxy",
+        "mcp-proxy",
+        "pinned-proxy",
+        "tls-proxy",
+        "dictation",
+        "cli",
+        "workspace",
+        "updater",
+    ] {
+        let block = service(&compose, name);
+        if matches!(name, "broker" | "cli") {
+            assert!(
+                has_strict_bind(&block, "/dev", "/dev"),
+                "{name} does not bind the host device tree read-only:\n{block}"
+            );
+        } else {
+            assert!(
+                !block.contains("/dev"),
+                "{name} must not mount /dev:\n{block}"
+            );
+        }
+    }
+    assert!(
+        !compose.contains("devices:"),
+        "base compose.yaml must not declare devices:"
+    );
+}
+
+#[test]
 fn the_root_dockerfile_builds_the_ten_targets_without_pinned_values_or_build_sh() {
     let dockerfile = read("Dockerfile");
     for target in [

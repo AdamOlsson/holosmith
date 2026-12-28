@@ -19,7 +19,7 @@ See [requirements](docs/requirements.md) for what each dependency is for.
 
 ## Quick start
 
-Run every deployment command from a clone's project root. That clone is the **deployment checkout**: an update builds its local `master` and ignores uncommitted changes. The stack lives at fixed root `/var/lib/holosmith`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy`. The four session proxies mount only read-only `config.toml`, plus `data/secrets` for `key-proxy` and `mcp-proxy`; `tls-proxy` also mounts `config.toml` read-only and writes `<data_root>/tls`; the fixed `dictation` service mounts `config.toml` and `data/dictation` read-only on its own bridge network with loopback publish `127.0.0.1:8091`. The `workspace` service mounts the checkout and the Docker socket; the broker mounts the checkout read-only to validate it for the updater.
+Run every deployment command from a clone's project root. That clone is the **deployment checkout**: an update builds its local `master` and ignores uncommitted changes. The stack lives at fixed root `/var/lib/holosmith`. Compose mounts that same absolute path into `controller`, `broker`, `cli` and `tls-proxy`. The four session proxies mount only read-only `config.toml`, plus `data/secrets` for `key-proxy` and `mcp-proxy`; `tls-proxy` also mounts `config.toml` read-only and writes `<data_root>/tls`; the fixed `dictation` service mounts `config.toml` and `data/dictation` read-only on its own bridge network with loopback publish `127.0.0.1:8091`. The `workspace` service mounts the checkout and the Docker socket; the broker mounts the checkout read-only to validate it for the updater. The `broker` and `cli` services also mount host `/dev` read-only so device-presence checks see host devices.
 
 Clone and set `.env`:
 
@@ -155,7 +155,7 @@ docker compose down                                # stop and remove the stack; 
 
 Update either by pressing **Update** in the app bar menu (the ephemeral updater container archives local `master`, rebuilds the stack, polls health, and rolls back to the recorded previous commit on failure) or by hand: check out the new tree on `master` and run `docker compose up -d --build`. Running sessions drop with no drain wait. Data at `/var/lib/holosmith` and the update report under `/var/lib/holosmith/data/update/` persist until you delete them.
 
-Operator commands run through the profile-gated `cli` service, which mounts config, state, projects, git credentials and Docker socket:
+Operator commands run through the profile-gated `cli` service, which mounts config, state, projects, git credentials and the Docker socket, plus host `/dev` read-only:
 
 ```bash
 docker compose --profile cli run --rm cli holosmith version

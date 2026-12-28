@@ -90,6 +90,12 @@ services:
           create_host_path: false
       - /var/run/docker.sock:/var/run/docker.sock
       - type: bind
+        source: /dev
+        target: /dev
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${PWD}
         target: /deployment
         read_only: true
@@ -284,6 +290,12 @@ services:
       - ${HOME}/.ssh:${HOME}/.ssh:ro
       - ${HOME}/.config/git:${HOME}/.config/git:ro
       - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: /dev
+        target: /dev
+        read_only: true
+        bind:
+          create_host_path: false
 
   workspace:
     image: holosmith-workspace:local

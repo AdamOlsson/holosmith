@@ -6116,6 +6116,12 @@ EOF
         source: /var/run/docker.sock
         target: /var/run/docker.sock
       - type: bind
+        source: /dev
+        target: /dev
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: $root/deployment
         target: /deployment
         read_only: true
@@ -6192,6 +6198,12 @@ EOF
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
+      - type: bind
+        source: /dev
+        target: /dev
+        read_only: true
+        bind:
+          create_host_path: false
 EOF
     service_head workspace
     cat <<EOF
@@ -6413,6 +6425,11 @@ PY
   check "$name/broker/user" "$(id -u):$(id -g)" "$(docker inspect --format '{{.Config.User}}' "$broker_name")"
   mounts="$(docker inspect --format '{{json .Mounts}}' "$broker_name")"
   case "$mounts" in *docker.sock*) assertions=$((assertions + 1)) ;; *) fail "$name/broker/socket" "broker does not mount the Docker socket: $mounts" ;; esac
+  out="$(docker inspect --format '{{range .Mounts}}{{.Source}}->{{.Destination}}:{{.RW}} {{end}}' "$broker_name" 2>/dev/null || true)"
+  case "$out" in
+    *"/dev->/dev:false"*) assertions=$((assertions + 1)) ;;
+    *) fail "$name/broker/dev" "broker does not mount the host device tree read-only: $out" ;;
+  esac
 
   for n in "${proxy_names[@]}"; do
     [ "$(docker inspect --format '{{.State.Running}}' "$n" 2>/dev/null | tr -d '\r')" = true ] ||

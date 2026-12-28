@@ -68,7 +68,9 @@ validation. Compose mounts the same absolute `/var/lib/holosmith` path into `con
 `tls-proxy` because the broker passes session paths to the host Docker daemon and `tls-proxy` writes `<data_root>/tls`,
 while the four session proxies mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and
 `mcp-proxy`); `tls-proxy` also mounts `config.toml` read-only, `dictation` mounts `config.toml` and
-`data/dictation` read-only, and `workspace` mounts the checkout and the Docker socket.
+`data/dictation` read-only, and `workspace` mounts the checkout and the Docker socket. `broker` and `cli` also mount
+the host `/dev` tree read-only so device-presence checks and `doctor` see host devices instead of Docker's minimal
+container `/dev` (ADR-0218).
 `.env` carries `HOLOSMITH_UID` and `HOLOSMITH_GID` for every stack and the optional `HOLOSMITH_VIDEO_GID` and
 `HOLOSMITH_RENDER_GID` used only by the GPU overlays. The operator runs the CLI through the profile-gated `cli`
 service (`docker compose --profile cli run --rm cli holosmith ...`); stack state, logs and teardown are Compose

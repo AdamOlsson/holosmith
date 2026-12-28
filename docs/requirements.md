@@ -46,13 +46,13 @@ multi-stage `Dockerfile` whose targets are `controller`, `broker`, `proxy`, `tls
   `/api/health` through its loaded config.
 - `broker` owns the Docker socket, runs as `HOLOSMITH_UID:HOLOSMITH_GID`, has a healthcheck that connects to its Unix
   socket (`<data_root>/run/broker.sock`) and expects a broker Ping/Pong answer, and mounts `/var/lib/holosmith`, the
-  read-only config file, the read-only deployment checkout at `/deployment` and `/var/run/docker.sock`. Compose
-  passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to it, and every deployment command runs from the
-  checkout's project root; a missing `compose.yaml` or `.git` refuses the broker at startup. Its image carries the
-  main `holosmith` helper binary, `holosmith-broker` and the Docker CLI, and no git. It stages the helper at
-  `<data_root>/bin/holosmith` before serving, so the host Docker daemon can mount it into a session and the controller
-  names the same path. The broker launches the ephemeral `holosmith-updater` container for an update; that fixed,
-  broker-composed request is the one container allowed to mount the host Docker socket.
+  read-only config file, the read-only deployment checkout at `/deployment`, `/var/run/docker.sock` and the host `/dev`
+  tree read-only. Compose passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to it, and every deployment
+  command runs from the checkout's project root; a missing `compose.yaml` or `.git` refuses the broker at startup.
+  Its image carries the main `holosmith` helper binary, `holosmith-broker` and the Docker CLI, and no git. It stages
+  the helper at `<data_root>/bin/holosmith` before serving, so the host Docker daemon can mount it into a session and
+  the controller names the same path. The broker launches the ephemeral `holosmith-updater` container for an update;
+  that fixed, broker-composed request is the one container allowed to mount the host Docker socket.
 - `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` are long-lived session-proxy Compose services on the
   fixed `egress` network with fixed container names. They mount only `config.toml` read-only and read it themselves;
   `key-proxy` and `mcp-proxy` also mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches
@@ -75,7 +75,7 @@ multi-stage `Dockerfile` whose targets are `controller`, `broker`, `proxy`, `tls
   unless-stopped`; `doctor` reports a missing/unreadable model (`info` under `--quick`, `fail` under `--full` when
   enabled) and `--full` reports a config/overlay/backend mismatch through the controller's status.
 - `cli` is a profile-gated operator service: it mounts the full `/var/lib/holosmith`, config read-only, git
-  credentials read-only and the Docker socket, and runs on the host network.
+  credentials read-only, the Docker socket and the host `/dev` tree read-only, and runs on the host network.
 - `workspace` is a profile-gated test/developer service from the same toolchain target, mounting the checkout at its
   absolute path and the Docker socket on the host network (not `/var/lib/holosmith`); it carries the pinned toolchain
   and runs tests or the full gate without a host installation.
@@ -99,17 +99,16 @@ cp .env.example .env
 
 The fixed layout is `/var/lib/holosmith`: `config.toml` (0644, owned by `HOLOSMITH_UID:HOLOSMITH_GID`), `data/` and
 `data/secrets/` (0700), `data/dictation/` (0700, holding the operator-provided `model.bin` mode 0600 when dictation is
-enabled), `projects/`, update state under `data/update/`, and the TLS state under `data/tls/` (0700) with
-its exposed public **TLS root** `root.crt` symlink. Compose mounts the root at the same absolute path into `controller`,
-`broker`, `cli` and `tls-proxy` because the broker passes session paths to the host daemon; the four session proxies
-mount only `config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), the `dictation` service mounts
-`config.toml` and `data/dictation` read-only, and `workspace` mounts the checkout and the Docker socket. `config.toml`,
-`${HOME}/.gitconfig`, the secrets directory and the dictation directory are bind mounts whose missing host path fails
-the mount (`create_host_path: false`); the dictation directory must exist even while dictation is disabled. Create the
-directories and config file first, ensure `~/.gitconfig` exists,
-build the updater and CLI images, and store the provider key with
-`docker compose --profile cli run --rm cli holosmith key set <provider>` before (or around) `docker compose up -d
---build`.
+enabled), `projects/`, update state under `data/update/`, and the TLS state under `data/tls/` (0700) with its exposed
+public **TLS root** `root.crt` symlink. Compose mounts the root at the same absolute path into `controller`, `broker`,
+`cli` and `tls-proxy` because the broker passes session paths to the host daemon; the four session proxies mount only
+`config.toml` read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`), the `dictation` service mounts
+`config.toml` and `data/dictation` read-only, `workspace` mounts the checkout and the Docker socket, and `broker` and
+`cli` also mount the host `/dev` tree read-only. `config.toml`, `${HOME}/.gitconfig`, the secrets directory and the
+dictation directory are bind mounts whose missing host path fails the mount (`create_host_path: false`); the dictation
+directory must exist even while dictation is disabled. Create the directories and config file first, ensure
+`~/.gitconfig` exists, build the updater and CLI images, and store the provider key with `docker compose --profile cli
+run --rm cli holosmith key set <provider>` before (or around) `docker compose up -d --build`.
 
 The stack starts with:
 

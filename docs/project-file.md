@@ -46,8 +46,11 @@ this project's own host mapping, and `[session] devices` / companion `devices` s
 to `--runtime`, `--device` and `--group-add` at create. Because a device binding names a host path and group id and is
 committed in the repository, a project file is a trust boundary: only add repositories whose device table you trust.
 Devices are attached at container creation, so a device that appears after the container is running needs a **resume or
-recreate**; a session whose device is absent at create/resume is refused. `holosmith image run` does not apply the
-file's `[session]` runtime or devices: it is the standard default runtime shape for CI.
+recreate**; a session whose device is absent at create/resume is refused. The broker mounts the host `/dev` tree
+read-only (ADR-0218), so a *host* device path outside `/dev` and outside Compose's existing mounts is not visible to the
+containerized check and is reported absent; paths under Compose's existing mounts (such as `/var/lib/holosmith`) or in
+the image can still exist. `holosmith image run` does not apply the file's `[session]` runtime or devices: it is the
+standard default runtime shape for CI.
 
 **An unknown key is refused**, as it is in the machine's config, with the same position in the sentence: the create
 answers `422 project_file` with `path:line:col: key: message` for each problem and a count under them. `doctor` prints
