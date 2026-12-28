@@ -138,9 +138,11 @@ export type Capture = {
 export type AudioPreparation = {
   /**
    * Request permission and start capture using the context prepared in the gesture; called after socket open.
-   * `onChunk` receives PCM only until the returned handle's `stop()` is called and returns.
+   * `onChunk` receives PCM only until the returned handle's `stop()` is called and returns. `onLost` fires at most
+   * once per capture if a track ends or mutes or the context leaves "running"; it never fires after `stop()` or after
+   * a prior fire.
    */
-  start(onChunk: (bytes: Uint8Array) => void): Promise<Capture>;
+  start(onChunk: (bytes: Uint8Array) => void, onLost: () => void): Promise<Capture>;
   /** Close the prepared context if the press ends before capture starts; idempotent. */
   cancel(): void;
 };
@@ -195,7 +197,7 @@ export function prepareMicrophone(): AudioPreparation {
 
   return {
     cancel: closeContext,
-    async start(onChunk) {
+    async start(onChunk, onLost) {
       const media =
         typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
       if (
@@ -215,8 +217,9 @@ export function prepareMicrophone(): AudioPreparation {
         closeContext();
         throw new MicrophoneError(micErrorKind(error));
       }
+      const tracks = stream.getTracks();
       if (closed) {
-        for (const track of stream.getTracks()) {
+        for (const track of tracks) {
           track.stop();
         }
         throw new MicrophoneError("failed");
@@ -225,14 +228,14 @@ export function prepareMicrophone(): AudioPreparation {
       try {
         await resumed;
       } catch {
-        for (const track of stream.getTracks()) {
+        for (const track of tracks) {
           track.stop();
         }
         closeContext();
         throw new MicrophoneError("failed");
       }
       if (closed) {
-        for (const track of stream.getTracks()) {
+        for (const track of tracks) {
           track.stop();
         }
         throw new MicrophoneError("failed");
@@ -242,8 +245,28 @@ export function prepareMicrophone(): AudioPreparation {
       let workletNode: AudioWorkletNode | null = null;
       let sink: GainNode | null = null;
       let stopped = false;
+      let reportedLost = false;
+
+      function noteLost(): void {
+        if (stopped || reportedLost) {
+          return;
+        }
+        reportedLost = true;
+        onLost();
+      }
+
+      function onContextStateChange(): void {
+        if (context.state !== "running") {
+          noteLost();
+        }
+      }
 
       function release(): void {
+        context.removeEventListener("statechange", onContextStateChange);
+        for (const track of tracks) {
+          track.removeEventListener("ended", noteLost);
+          track.removeEventListener("mute", noteLost);
+        }
         if (workletNode !== null) {
           workletNode.port.onmessage = null;
           try {
@@ -266,9 +289,23 @@ export function prepareMicrophone(): AudioPreparation {
             // The node was never connected.
           }
         }
-        for (const track of stream.getTracks()) {
+        for (const track of tracks) {
           track.stop();
         }
+      }
+
+      for (const track of tracks) {
+        track.addEventListener("ended", noteLost);
+        track.addEventListener("mute", noteLost);
+      }
+      context.addEventListener("statechange", onContextStateChange);
+      if (
+        context.state !== "running" ||
+        tracks.some((track) => track.readyState === "ended" || track.muted)
+      ) {
+        release();
+        closeContext();
+        throw new MicrophoneError("failed");
       }
 
       try {

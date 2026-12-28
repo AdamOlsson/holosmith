@@ -242,6 +242,129 @@ function installGlobals(values: Record<string, unknown>): () => void {
   };
 }
 
+function eventTargetStub() {
+  const listeners = new Map<string, (() => void)[]>();
+  return {
+    addEventListener(type: string, listener: () => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    removeEventListener(type: string, listener: () => void) {
+      const list = listeners.get(type) ?? [];
+      listeners.set(
+        type,
+        list.filter((entry) => entry !== listener),
+      );
+    },
+    dispatch(type: string) {
+      for (const listener of [...(listeners.get(type) ?? [])]) {
+        listener();
+      }
+    },
+    count(type?: string): number {
+      if (type !== undefined) {
+        return listeners.get(type)?.length ?? 0;
+      }
+      return [...listeners.values()].reduce((sum, list) => sum + list.length, 0);
+    },
+  };
+}
+
+function trackStub(options: { readyState?: string; muted?: boolean } = {}) {
+  const target = eventTargetStub();
+  const track = {
+    readyState: options.readyState ?? "live",
+    muted: options.muted ?? false,
+    stopCalls: 0,
+    stop() {
+      track.stopCalls += 1;
+    },
+    addEventListener: target.addEventListener,
+    removeEventListener: target.removeEventListener,
+    dispatch: target.dispatch,
+    count: target.count,
+  };
+  return track;
+}
+
+function audioRig(
+  options: {
+    initialState?: string;
+    resumeState?: string | null;
+    tracks?: ReturnType<typeof trackStub>[];
+  } = {},
+) {
+  const contextTarget = eventTargetStub();
+  const tracks = options.tracks ?? [trackStub()];
+  const initialState = options.initialState ?? "suspended";
+  const resumeState = options.resumeState === undefined ? "running" : options.resumeState;
+  let contextRef: { state: string } | null = null;
+  let closeCalls = 0;
+  class StubContext {
+    sampleRate = 16000;
+    state = initialState;
+    destination = {};
+    audioWorklet = { addModule: async () => {} };
+    constructor() {
+      contextRef = this;
+    }
+    addEventListener(type: string, listener: () => void) {
+      contextTarget.addEventListener(type, listener);
+    }
+    removeEventListener(type: string, listener: () => void) {
+      contextTarget.removeEventListener(type, listener);
+    }
+    resume() {
+      if (resumeState !== null) {
+        this.state = resumeState;
+      }
+      return Promise.resolve();
+    }
+    close() {
+      closeCalls += 1;
+      this.state = "closed";
+      return Promise.resolve();
+    }
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+  }
+  class StubWorkletNode {
+    port = { onmessage: null as ((event: { data: unknown }) => void) | null };
+    connect() {}
+    disconnect() {}
+  }
+  const restore = installGlobals({
+    AudioContext: StubContext,
+    AudioWorkletNode: StubWorkletNode,
+    navigator: {
+      mediaDevices: {
+        getUserMedia: async () => ({ getTracks: () => tracks }),
+      },
+    },
+  });
+  const prepared = prepareMicrophone();
+  return {
+    prepared,
+    context: contextRef,
+    contextTarget,
+    tracks,
+    get closeCalls() {
+      return closeCalls;
+    },
+    setContextState(next: string) {
+      if (contextRef !== null) {
+        contextRef.state = next;
+      }
+    },
+    restore,
+  };
+}
+
 test("prepareMicrophone constructs and resumes synchronously, and start asks for permission and streams early", async () => {
   const events: string[] = [];
   let workletUrl = "";
@@ -259,8 +382,11 @@ test("prepareMicrophone constructs and resumes synchronously, and start asks for
     constructor(options?: { sampleRate?: number }) {
       events.push(`construct:${options?.sampleRate ?? "default"}`);
     }
+    addEventListener() {}
+    removeEventListener() {}
     resume() {
       events.push("resume");
+      this.state = "running";
       return Promise.resolve();
     }
     close() {
@@ -298,14 +424,17 @@ test("prepareMicrophone constructs and resumes synchronously, and start asks for
       events.push("worklet-disconnect");
     }
   }
+  const track = {
+    readyState: "live",
+    muted: false,
+    stop: () => {
+      events.push("track-stop");
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
   const stream = {
-    getTracks: () => [
-      {
-        stop: () => {
-          events.push("track-stop");
-        },
-      },
-    ],
+    getTracks: () => [track],
   };
   const restore = installGlobals({
     AudioContext: StubContext,
@@ -324,7 +453,10 @@ test("prepareMicrophone constructs and resumes synchronously, and start asks for
     assert.deepEqual(events, ["construct:16000", "resume"]);
 
     const chunks: Uint8Array[] = [];
-    const capture = await prepared.start((bytes) => chunks.push(bytes));
+    const capture = await prepared.start(
+      (bytes) => chunks.push(bytes),
+      () => {},
+    );
     assert.equal(workletUrl, DICTATION_WORKLET_PATH);
     assert.equal(events[2], "getUserMedia");
     assert.ok(events.indexOf("getUserMedia") < events.indexOf("addModule"));
@@ -385,7 +517,10 @@ test("cancelling a prepared microphone closes the context without requesting per
     assert.equal(closes, 1);
     assert.equal(resumes, 0);
     await assert.rejects(
-      prepared.start(() => {}),
+      prepared.start(
+        () => {},
+        () => {},
+      ),
       (error: unknown) => error instanceof MicrophoneError && error.kind === "failed",
     );
     assert.equal(asked, false);
@@ -435,12 +570,113 @@ test("prepareMicrophone falls back to the default context rate and a denied requ
     const prepared = prepareMicrophone();
     assert.deepEqual(events, ["reject-rate", "fallback"]);
     await assert.rejects(
-      prepared.start(() => {}),
+      prepared.start(
+        () => {},
+        () => {},
+      ),
       (error: unknown) => error instanceof MicrophoneError && error.kind === "denied",
     );
     assert.deepEqual(events, ["reject-rate", "fallback", "getUserMedia"]);
     assert.equal(closes, 1);
   } finally {
     restore();
+  }
+});
+
+test("capture reports loss once when a track ends or mutes or the context leaves running", async () => {
+  for (const cause of ["ended", "mute", "suspended", "closed"] as const) {
+    const rig = audioRig();
+    try {
+      let lost = 0;
+      const capture = await rig.prepared.start(
+        () => {},
+        () => {
+          lost += 1;
+        },
+      );
+      const track = rig.tracks[0]!;
+      assert.equal(rig.contextTarget.count("statechange"), 1, cause);
+      assert.equal(track.count("ended"), 1, cause);
+      assert.equal(track.count("mute"), 1, cause);
+      if (cause === "ended") {
+        track.dispatch("ended");
+      } else if (cause === "mute") {
+        track.dispatch("mute");
+      } else {
+        rig.setContextState(cause);
+        rig.contextTarget.dispatch("statechange");
+      }
+      assert.equal(lost, 1, cause);
+      track.dispatch("ended");
+      track.dispatch("mute");
+      rig.setContextState("suspended");
+      rig.contextTarget.dispatch("statechange");
+      assert.equal(lost, 1, `${cause} fired onLost more than once`);
+      capture.stop();
+    } finally {
+      rig.restore();
+    }
+  }
+});
+
+test("a statechange while the context stays running is not loss, and stop removes every listener", async () => {
+  const rig = audioRig();
+  try {
+    let lost = 0;
+    const capture = await rig.prepared.start(
+      () => {},
+      () => {
+        lost += 1;
+      },
+    );
+    const track = rig.tracks[0]!;
+    rig.setContextState("running");
+    rig.contextTarget.dispatch("statechange");
+    assert.equal(lost, 0);
+
+    capture.stop();
+    assert.equal(rig.contextTarget.count("statechange"), 0);
+    assert.equal(track.count(), 0);
+    assert.equal(track.stopCalls, 1);
+    assert.equal(rig.closeCalls, 1);
+
+    rig.setContextState("suspended");
+    rig.contextTarget.dispatch("statechange");
+    track.dispatch("ended");
+    track.dispatch("mute");
+    assert.equal(lost, 0, "an event after stop reported loss");
+  } finally {
+    rig.restore();
+  }
+});
+
+test("start rejects as failed when the context is not running or a track is muted or ended", async () => {
+  const cases = [
+    { name: "context stays suspended", options: { resumeState: null } },
+    { name: "ended track", options: { tracks: [trackStub({ readyState: "ended" })] } },
+    { name: "muted track", options: { tracks: [trackStub({ muted: true })] } },
+  ];
+  for (const { name, options } of cases) {
+    const rig = audioRig(options);
+    try {
+      let lost = 0;
+      await assert.rejects(
+        rig.prepared.start(
+          () => {},
+          () => {
+            lost += 1;
+          },
+        ),
+        (error: unknown) => error instanceof MicrophoneError && error.kind === "failed",
+        name,
+      );
+      assert.equal(lost, 0, name);
+      assert.equal(rig.tracks[0]!.stopCalls, 1, `${name} did not stop the track`);
+      assert.equal(rig.closeCalls, 1, `${name} did not close the context`);
+      assert.equal(rig.contextTarget.count(), 0, `${name} leaked a context listener`);
+      assert.equal(rig.tracks[0]!.count(), 0, `${name} leaked a track listener`);
+    } finally {
+      rig.restore();
+    }
   }
 });

@@ -7,11 +7,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  DICTATION_EMPTY_NOTICE,
   DICTATION_FAILED_NOTICE,
   DICTATION_MAX_NOTICE,
   DICTATION_TERMINAL_GONE_NOTICE,
 } from "../src/copy.ts";
-import { DICTATION_MAX_HOLD_MS, type DictationStatus } from "../src/dictation.ts";
+import {
+  DICTATION_MAX_HOLD_MS,
+  DICTATION_STOP_FRAME,
+  type DictationStatus,
+} from "../src/dictation.ts";
+import { DICTATION_CAPTURE_STALL_MS } from "../src/dictation-client.ts";
 import { mountDictationBar } from "../src/dictation-bar.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -119,6 +125,8 @@ function element(tag: string) {
     },
     releasePointerCapture(id: number): void {
       released.push(id);
+      captured.delete(id);
+      target.dispatch("lostpointercapture", { pointerId: id });
     },
     remove(): void {
       removed = true;
@@ -198,12 +206,14 @@ type AudioContextRecord = {
   role: AudioContextRole;
   sampleRate: number;
   state: string;
+  setState(state: string): void;
   resumes: number;
   closes: number;
   currentTime: number;
   destination: object;
   oscillators: StubOscillator[];
   gains: StubGain[];
+  target: ReturnType<typeof eventTarget>;
 };
 
 function stubAudioParam(initial: number): StubAudioParam {
@@ -226,6 +236,7 @@ function browserEnv(
   options: {
     status?: DictationStatus;
     audio?: boolean;
+    track?: { readyState?: string; muted?: boolean };
     cue?: "normal" | "suspended" | "rejected" | "throws";
     captureFallback?: boolean;
     audioContext?: boolean;
@@ -260,6 +271,32 @@ function browserEnv(
     backend: "cpu",
   };
   let insertResult = true;
+  const tracks: {
+    readyState: string;
+    muted: boolean;
+    stopCalls: number;
+    stop(): void;
+    addEventListener(type: string, listener: Listener): void;
+    removeEventListener(type: string, listener: Listener): void;
+    dispatch(type: string, event: unknown): void;
+    listenerCount(type?: string): number;
+  }[] = [];
+  if (options.audio && options.track !== undefined) {
+    const target = eventTarget();
+    const track = {
+      readyState: options.track.readyState ?? "live",
+      muted: options.track.muted ?? false,
+      stopCalls: 0,
+      stop() {
+        track.stopCalls += 1;
+      },
+      addEventListener: target.addEventListener,
+      removeEventListener: target.removeEventListener,
+      dispatch: target.dispatch,
+      listenerCount: target.count,
+    };
+    tracks.push(track);
+  }
 
   class StubAudioContext {
     sampleRate: number;
@@ -267,8 +304,15 @@ function browserEnv(
     currentTime = 10;
     destination = {};
     audioWorklet = { addModule: async () => {} };
+    target = eventTarget();
     isCue: boolean;
     record: AudioContextRecord;
+    addEventListener(type: string, listener: Listener): void {
+      this.target.addEventListener(type, listener);
+    }
+    removeEventListener(type: string, listener: Listener): void {
+      this.target.removeEventListener(type, listener);
+    }
     constructor(opts?: { sampleRate?: number }) {
       const role = expectedContextRoles[0];
       if (role === undefined) {
@@ -287,16 +331,22 @@ function browserEnv(
         throw new Error("cue audio context refused");
       }
       this.sampleRate = opts?.sampleRate ?? 48000;
+      const self = this;
       this.record = {
         role,
         sampleRate: this.sampleRate,
         state: this.state,
+        setState(next: string) {
+          self.state = next;
+          self.record.state = next;
+        },
         resumes: 0,
         closes: 0,
         currentTime: this.currentTime,
         destination: this.destination,
         oscillators: [],
         gains: [],
+        target: this.target,
       };
       contexts.push(this.record);
       events.push("audio-context");
@@ -446,7 +496,7 @@ function browserEnv(
         if (!options.audio) {
           return new Promise(() => {});
         }
-        return { getTracks: () => [] };
+        return { getTracks: () => tracks };
       },
     },
   };
@@ -499,6 +549,7 @@ function browserEnv(
     overlay,
     sockets,
     contexts,
+    tracks,
     press(roles: AudioContextRole[], overrides: Record<string, unknown> = {}) {
       expectedContextRoles.push(...roles);
       const event = pointerEvent(overrides);
@@ -715,7 +766,6 @@ test("pointerup releases capture from anywhere and the button's own pointerup al
 test("cancel sources close without stop, discard the draft and ignore late frames", async () => {
   const sources = [
     "pointercancel",
-    "lostpointercapture",
     "blur",
     "visibilitychange",
     "pagehide",
@@ -744,6 +794,7 @@ test("cancel sources close without stop, discard the draft and ignore late frame
 
       assert.equal(ws.closeCount, 1, source);
       assert.equal(ws.sent.length, 0, source);
+      assert.deepEqual(env.mic.released, [5], source);
       assert.equal(env.mic.getAttribute("aria-pressed"), "false", source);
       assert.equal(env.draft.textContent, "", source);
       assert.equal(env.draft.hidden, true, source);
@@ -985,7 +1036,7 @@ test("max hold while connecting closes the pending hold without feedback and kee
   }
 });
 
-test("releasing a listening hold with no captured audio hides the overlay without processing", async () => {
+test("releasing a listening hold with no captured audio hides the overlay, shows the empty notice and refreshes", async () => {
   const env = await mountedReady({ audio: true });
   try {
     const ws = await beginHold(env, 15);
@@ -998,6 +1049,10 @@ test("releasing a listening hold with no captured audio hides the overlay withou
     assert.equal(ws.closeCount, 1);
     assert.equal(cueContextOf(env).oscillators.length, 2);
     assert.deepEqual(env.vibrations, [30, 30]);
+    assert.equal(env.notice.hidden, false);
+    assert.equal(env.notice.textContent, DICTATION_EMPTY_NOTICE);
+    await tick();
+    assert.equal(env.statusCalls.length, 2);
   } finally {
     env.cleanup();
   }
@@ -1229,6 +1284,261 @@ test("the cue context is reused across holds and closed on dispose while each ho
 
     env.bar.dispose();
     assert.equal(cue.closes, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("track end or mute or capture context suspension ends listening, hides the overlay, cues stop and closes without stop", async () => {
+  for (const cause of ["ended", "mute", "suspended"] as const) {
+    const env = await mountedReady({ audio: true, track: {} });
+    try {
+      const ws = await beginHold(env, 21);
+      assert.equal(env.overlay.hidden, false, cause);
+      assert.equal(cueContextOf(env).oscillators.length, 1, cause);
+      assert.deepEqual(env.vibrations, [30], cause);
+      env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+      assert.equal(ws.sent.length, 1, cause);
+      ws.message('{"partial":"draft"}');
+      assert.equal(env.draft.textContent, "draft", cause);
+
+      const microphone = microphoneContextOf(env);
+      if (cause === "ended") {
+        env.tracks[0]!.dispatch("ended", {});
+      } else if (cause === "mute") {
+        env.tracks[0]!.dispatch("mute", {});
+      } else {
+        microphone.setState("suspended");
+        microphone.target.dispatch("statechange", {});
+      }
+
+      assert.equal(env.overlay.hidden, true, cause);
+      assert.equal(env.mic.classList.contains("holding"), false, cause);
+      assert.equal(env.mic.classList.contains("processing"), false, cause);
+      assert.equal(env.mic.getAttribute("aria-pressed"), "false", cause);
+      assert.equal(env.draft.hidden, true, cause);
+      assert.equal(env.draft.textContent, "", cause);
+      assert.equal(env.notice.hidden, false, cause);
+      assert.equal(env.notice.textContent, DICTATION_FAILED_NOTICE, cause);
+      assert.equal(ws.closeCount, 1, cause);
+      assert.equal(ws.sent.length, 1, `${cause} sent the flushed tail or a stop frame`);
+      assert.equal(cueContextOf(env).oscillators.length, 2, cause);
+      assert.deepEqual(env.vibrations, [30, 30], cause);
+      assert.equal(microphone.closes, 1, cause);
+      assert.equal(env.tracks[0]!.stopCalls, 1, cause);
+      assert.equal(env.tracks[0]!.listenerCount(), 0, cause);
+      assert.equal(microphone.target.count("statechange"), 0, cause);
+
+      env.tracks[0]!.dispatch("ended", {});
+      env.tracks[0]!.dispatch("mute", {});
+      microphone.setState("suspended");
+      microphone.target.dispatch("statechange", {});
+      assert.equal(cueContextOf(env).oscillators.length, 2, `${cause} fired a second stop cue`);
+      assert.equal(ws.closeCount, 1, cause);
+      await tick();
+      assert.equal(env.statusCalls.length, 2, cause);
+    } finally {
+      env.cleanup();
+    }
+  }
+});
+
+test("the capture stall watchdog in the bar ends listening with the failure notice and no stop frame", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    const ws = await beginHold(env, 23);
+    assert.equal(env.overlay.hidden, false);
+    const stallEntry = [...env.timers.entries()].find(
+      ([, timer]) => timer.ms === DICTATION_CAPTURE_STALL_MS,
+    );
+    assert.notEqual(stallEntry, undefined, "the bar did not arm the capture stall timer");
+    env.fireTimer(DICTATION_CAPTURE_STALL_MS);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(ws.sent.length, 0);
+    assert.equal(env.mic.classList.contains("holding"), false);
+    assert.equal(env.mic.classList.contains("processing"), false);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(env.notice.hidden, false);
+    assert.equal(env.notice.textContent, DICTATION_FAILED_NOTICE);
+    assert.equal(cueContextOf(env).oscillators.length, 2);
+    assert.deepEqual(env.vibrations, [30, 30]);
+    assert.equal(microphoneContextOf(env).closes, 1);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("lostpointercapture while connecting closes the pending hold once and ignores later pointer events", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    env.press(["cue", "capture"], { pointerId: 61 });
+    const ws = env.sockets[0]!;
+    assert.equal(ws.closeCount, 0);
+    env.mic.dispatch("lostpointercapture", pointerEvent({ pointerId: 61 }));
+
+    assert.deepEqual(env.mic.released, []);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(microphoneContextOf(env).closes, 1);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.classList.contains("holding"), false);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(env.notice.hidden, true);
+    assert.equal(cueContextOf(env).oscillators.length, 0);
+    assert.deepEqual(env.vibrations, []);
+    assert.equal(env.getUserMediaCalls, 0);
+
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 61 }));
+    env.mic.dispatch("pointercancel", pointerEvent({ pointerId: 61 }));
+    env.mic.dispatch("lostpointercapture", pointerEvent({ pointerId: 61 }));
+    assert.equal(ws.closeCount, 1);
+    assert.equal(microphoneContextOf(env).closes, 1);
+    assert.equal(env.statusCalls.length, 1);
+    assert.equal(env.notice.hidden, true);
+    assert.equal(cueContextOf(env).oscillators.length, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("lostpointercapture with zero captured audio empties through release once", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    const ws = await beginHold(env, 62);
+    assert.equal(ws.sent.length, 0);
+    env.mic.dispatch("lostpointercapture", pointerEvent({ pointerId: 62 }));
+
+    assert.deepEqual(env.mic.released, []);
+    assert.equal(ws.sent.length, 0);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.classList.contains("holding"), false);
+    assert.equal(env.mic.classList.contains("processing"), false);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(env.notice.hidden, false);
+    assert.equal(env.notice.textContent, DICTATION_EMPTY_NOTICE);
+    assert.equal(cueContextOf(env).oscillators.length, 2);
+    assert.deepEqual(env.vibrations, [30, 30]);
+    assert.equal(microphoneContextOf(env).closes, 1);
+    await tick();
+    assert.equal(env.statusCalls.length, 2);
+
+    env.window.dispatch("pointerup", pointerEvent({ pointerId: 62 }));
+    env.mic.dispatch("pointercancel", pointerEvent({ pointerId: 62 }));
+    env.mic.dispatch("lostpointercapture", pointerEvent({ pointerId: 62 }));
+    assert.equal(ws.sent.length, 0);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(cueContextOf(env).oscillators.length, 2);
+    assert.deepEqual(env.vibrations, [30, 30]);
+    assert.equal(env.statusCalls.length, 2);
+    assert.equal(env.notice.textContent, DICTATION_EMPTY_NOTICE);
+    assert.deepEqual(env.mic.released, []);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("lostpointercapture commits captured audio instead of canceling", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    const ws = await beginHold(env, 31);
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    assert.equal(ws.sent.length, 1);
+
+    env.mic.dispatch("lostpointercapture", pointerEvent({ pointerId: 99 }));
+    assert.equal(ws.sent.length, 1, "a lostpointercapture for another pointer released the hold");
+    assert.equal(ws.closeCount, 0);
+    assert.equal(env.mic.classList.contains("processing"), false);
+
+    env.mic.dispatch("lostpointercapture", pointerEvent({ pointerId: 31 }));
+    assert.deepEqual(
+      env.mic.released,
+      [],
+      "lostpointercapture tried to release a capture that was already lost",
+    );
+    assert.equal(ws.sent.length, 2);
+    assert.equal(ws.sent[1], DICTATION_STOP_FRAME);
+    assert.equal(ws.closeCount, 0);
+    assert.equal(env.mic.classList.contains("processing"), true);
+    assert.equal(env.mic.disabled, true);
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(cueContextOf(env).oscillators.length, 2);
+    assert.deepEqual(env.vibrations, [30, 30]);
+
+    env.mic.dispatch("pointerup", pointerEvent({ pointerId: 31 }));
+    assert.deepEqual(env.mic.released, [], "a late pointerup released the already-lost capture");
+    assert.equal(ws.sent.length, 2);
+    assert.equal(ws.closeCount, 0);
+
+    ws.message('{"final":"committed"}');
+    assert.deepEqual(env.inserts, ["committed"]);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(env.mic.classList.contains("processing"), false);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(env.notice.hidden, true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("setLive(false) mid-hold releases pointer capture and a later press is accepted", async () => {
+  const env = await mountedReady({ audio: true });
+  try {
+    const ws = await beginHold(env, 41);
+    env.worklets[0]!.port.onmessage?.({ data: new Float32Array([0.5]) });
+    assert.equal(ws.sent.length, 1);
+    env.bar.setLive(false);
+    assert.equal(env.dock.hidden, true);
+    assert.deepEqual(env.mic.released, [41]);
+    assert.equal(ws.closeCount, 1);
+    assert.equal(ws.sent.length, 1, "setLive(false) sent audio or a stop frame");
+    assert.equal(env.overlay.hidden, true);
+    assert.equal(env.mic.getAttribute("aria-pressed"), "false");
+    assert.equal(cueContextOf(env).oscillators.length, 2);
+
+    env.bar.setLive(true);
+    await tick();
+    const next = env.press(["capture"], { pointerId: 42 });
+    assert.equal(next.prevented, true);
+    assert.equal(env.sockets.length, 2);
+    assert.ok(env.mic.captured.has(42));
+    const second = env.sockets[1]!;
+    second.open();
+    await tick();
+    assert.equal(env.overlay.hidden, false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test("dispose releases pointer capture and removes capture listeners before the dock is gone", async () => {
+  const env = await mountedReady({ audio: true, track: {} });
+  try {
+    await beginHold(env, 51);
+    const microphone = microphoneContextOf(env);
+    assert.equal(env.tracks[0]!.listenerCount(), 2);
+    assert.equal(microphone.target.count("statechange"), 1);
+    const cue = cueContextOf(env);
+    const oscillatorsBefore = cue.oscillators.length;
+    const vibrationsBefore = [...env.vibrations];
+
+    env.bar.dispose();
+    assert.deepEqual(env.mic.released, [51]);
+    assert.equal(env.tracks[0]!.listenerCount(), 0);
+    assert.equal(microphone.target.count("statechange"), 0);
+    assert.equal(env.tracks[0]!.stopCalls, 1);
+    assert.equal(microphone.closes, 1);
+    assert.equal(cue.closes, 1);
+    assert.equal(cue.oscillators.length, oscillatorsBefore, "dispose played a stop cue");
+    assert.deepEqual(env.vibrations, vibrationsBefore, "dispose vibrated");
+    assert.equal(env.dock.removed, true);
+
+    env.tracks[0]!.dispatch("ended", {});
+    env.tracks[0]!.dispatch("mute", {});
+    microphone.setState("suspended");
+    microphone.target.dispatch("statechange", {});
+    assert.equal(cue.oscillators.length, oscillatorsBefore);
+    assert.deepEqual(env.vibrations, vibrationsBefore);
   } finally {
     env.cleanup();
   }

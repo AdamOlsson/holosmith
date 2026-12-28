@@ -1,9 +1,11 @@
-//! Thin WebSocket driver for one dictation hold: socket I/O, the max-hold timer and the one spawned inference task.
+//! Thin WebSocket driver for one dictation hold: socket I/O, the max-hold and inbound idle timers, and the one
+//! spawned inference task.
 //!
 //! All policy is in [`super::session::Session`]. This module executes its effects in order, maps transport and join
 //! errors to static failure tokens, cancels on every abnormal exit, aborts any in-flight inference and releases the
 //! hold. Only metadata (reason, duration, byte and call counts) is logged; audio and transcript never are.
 
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,6 +31,13 @@ pub(crate) async fn run(
     let mut session = Session::new();
     let max_hold = tokio::time::sleep(limits.max_hold);
     tokio::pin!(max_hold);
+    let idle = tokio::time::sleep(limits.idle_timeout);
+    tokio::pin!(idle);
+    let reset_idle = |listening: bool, sleep: Pin<&mut tokio::time::Sleep>| {
+        if listening {
+            sleep.reset(tokio::time::Instant::now() + limits.idle_timeout);
+        }
+    };
     let mut max_pending = true;
     let mut in_flight: Option<(u64, JoinHandle<Result<String, DictationError>>)> = None;
     let mut audio_bytes: usize = 0;
@@ -41,12 +50,14 @@ pub(crate) async fn run(
     'run: loop {
         enum Selected {
             MaxHold,
+            IdleTimeout,
             Message(Option<Result<Message, axum::Error>>),
             Inference(u64, Result<Result<String, DictationError>, JoinError>),
         }
 
         let selected = tokio::select! {
             _ = &mut max_hold, if max_pending => Selected::MaxHold,
+            _ = &mut idle, if session.listening() => Selected::IdleTimeout,
             message = socket.recv() => Selected::Message(message),
             (id, result) = await_inference(&mut in_flight) => Selected::Inference(id, result),
         };
@@ -56,6 +67,7 @@ pub(crate) async fn run(
                 max_pending = false;
                 session.on_max_hold()
             }
+            Selected::IdleTimeout => session.on_idle_timeout(),
             Selected::Inference(id, outcome) => {
                 in_flight = None;
                 let result = match outcome {
@@ -66,6 +78,7 @@ pub(crate) async fn run(
             }
             Selected::Message(message) => match message {
                 Some(Ok(Message::Binary(bytes))) => {
+                    reset_idle(session.listening(), idle.as_mut());
                     audio_bytes = audio_bytes.saturating_add(bytes.len());
                     session.on_bytes(&bytes)
                 }
@@ -95,7 +108,10 @@ pub(crate) async fn run(
                     session.on_cancel();
                     break 'run;
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue 'run,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                    reset_idle(session.listening(), idle.as_mut());
+                    continue 'run;
+                }
             },
         };
 

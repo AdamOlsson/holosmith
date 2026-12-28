@@ -22,6 +22,7 @@ import {
 } from "../src/dictation.ts";
 import { MicrophoneError } from "../src/dictation-audio.ts";
 import {
+  DICTATION_CAPTURE_STALL_MS,
   dictationController,
   type AudioHandle,
   type DictationSeam,
@@ -46,6 +47,7 @@ function fakeSeam() {
   }[] = [];
   const audioCalls: {
     onChunk: ((bytes: Uint8Array) => void) | null;
+    onLost: (() => void) | null;
     handle: AudioHandle & { stopCalls: number; flush: Uint8Array[] };
     startCalls: number;
     cancelCalls: number;
@@ -57,6 +59,7 @@ function fakeSeam() {
   let prepareAudioThrows = false;
   let sendResult = true;
   let insertResult = true;
+  let insertThrows = false;
 
   const seam: DictationSeam = {
     status: () => {
@@ -112,12 +115,14 @@ function fakeSeam() {
       });
       const call = {
         onChunk: null as ((bytes: Uint8Array) => void) | null,
+        onLost: null as (() => void) | null,
         handle,
         startCalls: 0,
         cancelCalls: 0,
-        start: (onChunk: (bytes: Uint8Array) => void) => {
+        start: (onChunk: (bytes: Uint8Array) => void, onLost: () => void) => {
           call.startCalls += 1;
           call.onChunk = onChunk;
+          call.onLost = onLost;
           return promise;
         },
         cancel: () => {
@@ -142,6 +147,9 @@ function fakeSeam() {
     },
     insert: (text) => {
       inserts.push(text);
+      if (insertThrows) {
+        throw new Error("insert failed");
+      }
       return insertResult;
     },
     setTimer: (cb, ms) => {
@@ -211,6 +219,9 @@ function fakeSeam() {
     },
     setInsertResult(result: boolean) {
       insertResult = result;
+    },
+    setInsertThrows(throws: boolean) {
+      insertThrows = throws;
     },
   };
   return harness;
@@ -286,12 +297,14 @@ test("press prepares audio synchronously and starts capture only after the upgra
   harness.lastSocket().emit({ kind: "open" });
   assert.equal(harness.audioCalls[0]!.startCalls, 1);
   assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 1);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
   assert.equal(harness.lastView().listening, false, "listening before audio resolved");
   assert.deepEqual(harness.feedback, [], "feedback before audio resolved");
   harness.lastAudio().resolve();
   await tick();
   assert.equal(harness.lastView().holding, true);
   assert.equal(harness.lastView().listening, true);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 1);
   assert.deepEqual(harness.feedback, ["start"]);
 });
 
@@ -386,21 +399,230 @@ test("a final whose terminal insertion fails shows the terminal-gone notice and 
   assert.equal(harness.statusCalls.length, 2);
 });
 
-test("release with no captured audio closes without stop and does nothing", async () => {
+test("a throwing terminal insertion still ends the hold with the terminal-gone notice", async () => {
+  const { harness, controller } = await listeningController();
+  harness.setInsertThrows(true);
+  const socket = harness.lastSocket();
+  const audio = harness.lastAudio();
+  audio.onChunk(new Uint8Array([1]));
+  controller.release();
+  socket.emit({ kind: "message", data: '{"final":"hello"}' });
+  assert.deepEqual(harness.inserts, ["hello"]);
+  assert.equal(audio.handle.stopCalls, 1);
+  assert.equal(socket.closeCount, 1);
+  assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.equal(harness.lastView().notice, DICTATION_TERMINAL_GONE_NOTICE);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+  assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 0);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+  await tick();
+  assert.equal(harness.statusCalls.length, 2);
+});
+
+test("release with no captured audio closes without stop, shows the empty notice and refreshes status", async () => {
   const { harness, controller } = await listeningController();
   const socket = harness.lastSocket();
   const audio = harness.lastAudio();
+  const statusBefore = harness.statusCalls.length;
   controller.release();
   assert.equal(audio.handle.stopCalls, 1);
   assert.equal(socket.sent.length, 0);
   assert.equal(socket.closeCount, 1);
   assert.equal(harness.lastView().holding, false);
   assert.equal(harness.lastView().listening, false);
-  assert.equal(harness.lastView().notice, null);
+  assert.equal(harness.lastView().notice, DICTATION_EMPTY_NOTICE);
   assert.equal(harness.lastView().draft, "");
   assert.equal(harness.inserts.length, 0);
-  assert.equal(harness.statusCalls.length, 1);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+  assert.equal(harness.timerCount(DICTATION_NOTICE_MS), 1);
   assert.deepEqual(harness.feedback, ["start", "stop"]);
+  await tick();
+  assert.equal(harness.statusCalls.length, statusBefore + 1);
+});
+
+test("the no-chunk watchdog ends listening with the failure notice and a new press is accepted", async () => {
+  const { harness, controller } = await listeningController();
+  const socket = harness.lastSocket();
+  const audio = harness.lastAudio();
+  audio.handle.flush = [new Uint8Array([9, 9])];
+  socket.emit({ kind: "message", data: '{"partial":"draft"}' });
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 1);
+  assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 1);
+  const statusBefore = harness.statusCalls.length;
+
+  harness.fireTimer(DICTATION_CAPTURE_STALL_MS);
+  assert.equal(audio.handle.stopCalls, 1);
+  assert.equal(socket.sent.length, 0, "capture loss sent the flushed tail or a stop frame");
+  assert.equal(socket.closeCount, 1);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+  assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.equal(harness.lastView().processing, false);
+  assert.equal(harness.lastView().draft, "");
+  assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+  assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 0);
+  await tick();
+  assert.equal(harness.statusCalls.length, statusBefore + 1);
+
+  controller.press();
+  assert.equal(harness.sockets.length, 2);
+  assert.equal(harness.audioCalls.length, 2);
+  assert.equal(harness.lastView().holding, true);
+  assert.equal(harness.lastView().notice, null);
+});
+
+test("silent PCM keeps the hold alive across watchdog checks and the hold ends once chunks stop", async () => {
+  const { harness } = await listeningController();
+  const socket = harness.lastSocket();
+  const audio = harness.lastAudio();
+
+  const silent = new Uint8Array([0, 0]);
+  audio.onChunk(silent);
+  assert.deepEqual(socket.sent[0], silent);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 1);
+
+  harness.fireTimer(DICTATION_CAPTURE_STALL_MS);
+  assert.equal(harness.lastView().listening, true, "a chunk since the last check ended the hold");
+  assert.equal(socket.closeCount, 0);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 1);
+
+  const armed = [...harness.timers.entries()].find(
+    ([, timer]) => timer.ms === DICTATION_CAPTURE_STALL_MS,
+  );
+  assert.notEqual(armed, undefined);
+  const [, armedTimer] = armed!;
+  audio.onChunk(new Uint8Array(0));
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 1);
+  assert.equal(
+    [...harness.timers.entries()].find(
+      ([, timer]) => timer.ms === DICTATION_CAPTURE_STALL_MS,
+    )![1],
+    armedTimer,
+    "an empty chunk did not reset the watchdog",
+  );
+
+  harness.fireTimer(DICTATION_CAPTURE_STALL_MS);
+  assert.equal(harness.lastView().listening, false);
+  assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
+  assert.equal(socket.sent.length, 1, "the hold sent audio after capture loss and no stop frame");
+  assert.equal(socket.closeCount, 1);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+});
+
+test("adapter loss during listening discards the hold, closes without stop and ignores late chunks", async () => {
+  const { harness } = await listeningController();
+  const socket = harness.lastSocket();
+  const audio = harness.lastAudio();
+  socket.emit({ kind: "message", data: '{"partial":"draft"}' });
+  audio.handle.flush = [new Uint8Array([7])];
+  const statusBefore = harness.statusCalls.length;
+
+  audio.onLost?.();
+  assert.equal(audio.handle.stopCalls, 1);
+  assert.equal(socket.sent.length, 0);
+  assert.equal(socket.closeCount, 1);
+  assert.deepEqual(harness.feedback, ["start", "stop"]);
+  assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().listening, false);
+  assert.equal(harness.lastView().draft, "");
+  assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+  assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 0);
+  audio.onChunk(new Uint8Array([1, 2]));
+  assert.equal(socket.sent.length, 0, "a late chunk sent after capture loss");
+  await tick();
+  assert.equal(harness.statusCalls.length, statusBefore + 1);
+  assert.equal(harness.inserts.length, 0);
+
+  audio.onLost?.();
+  assert.equal(audio.handle.stopCalls, 1, "a second loss stopped audio again");
+  assert.equal(socket.closeCount, 1);
+  await tick();
+  assert.equal(harness.statusCalls.length, statusBefore + 1);
+});
+
+test("adapter loss while connecting finishes cleanly and a late start result is ignored", async () => {
+  for (const late of ["resolve", "reject"] as const) {
+    const { harness, controller } = await availableController();
+    controller.press();
+    const socket = harness.lastSocket();
+    socket.emit({ kind: "open" });
+    const audio = harness.lastAudio();
+    assert.equal(audio.startCalls, 1);
+    assert.equal(harness.lastView().listening, false);
+    const statusBefore = harness.statusCalls.length;
+
+    audio.onLost?.();
+    assert.equal(audio.cancelCalls, 1);
+    assert.equal(socket.closeCount, 1);
+    assert.equal(socket.sent.length, 0);
+    assert.equal(harness.lastView().holding, false);
+    assert.equal(harness.lastView().listening, false);
+    assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE);
+    assert.deepEqual(harness.feedback, [], late);
+    assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+    assert.equal(harness.timerCount(DICTATION_MAX_HOLD_MS), 0);
+
+    if (late === "resolve") {
+      audio.resolve();
+    } else {
+      audio.reject(new Error("late failure"));
+    }
+    await tick();
+    assert.equal(audio.handle.stopCalls, late === "resolve" ? 1 : 0, late);
+    assert.equal(harness.lastView().listening, false, late);
+    assert.equal(harness.lastView().holding, false, late);
+    assert.equal(harness.lastView().notice, DICTATION_FAILED_NOTICE, late);
+    assert.deepEqual(harness.feedback, [], late);
+    assert.ok(socket.closeCount >= 1, late);
+    assert.equal(harness.statusCalls.length, statusBefore + 1, `${late} refreshed status again`);
+  }
+});
+
+test("adapter loss while stopping is ignored and the final still inserts", async () => {
+  const { harness, controller } = await listeningController();
+  const socket = harness.lastSocket();
+  const audio = harness.lastAudio();
+  audio.onChunk(new Uint8Array([1, 2]));
+  controller.release();
+  assert.equal(socket.sent.length, 2);
+  assert.equal(harness.lastView().processing, true);
+  assert.equal(harness.lastView().holding, true);
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+
+  audio.onLost?.();
+  assert.equal(audio.handle.stopCalls, 1, "loss while stopping stopped audio again");
+  assert.equal(socket.closeCount, 0, "loss while stopping closed the socket");
+  assert.equal(socket.sent.length, 2, "loss while stopping changed what was sent");
+  assert.equal(harness.lastView().processing, true);
+  assert.equal(harness.lastView().holding, true);
+  assert.equal(harness.lastView().notice, null);
+
+  socket.emit({ kind: "message", data: '{"final":"kept"}' });
+  assert.deepEqual(harness.inserts, ["kept"]);
+  assert.equal(harness.lastView().holding, false);
+  assert.equal(harness.lastView().processing, false);
+  assert.equal(socket.closeCount, 1);
+});
+
+test("dispose clears the stall timer and ignores a late adapter loss", async () => {
+  const { harness, controller } = await listeningController();
+  const socket = harness.lastSocket();
+  const audio = harness.lastAudio();
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 1);
+  const viewsBefore = harness.views.length;
+  const statusBefore = harness.statusCalls.length;
+  controller.dispose();
+  assert.equal(harness.timerCount(DICTATION_CAPTURE_STALL_MS), 0);
+  assert.ok(harness.timers.size === 0, "dispose left timers running");
+  audio.onLost?.();
+  await tick();
+  assert.equal(harness.views.length, viewsBefore);
+  assert.equal(harness.statusCalls.length, statusBefore);
+  assert.equal(socket.closeCount, 1);
+  assert.equal(audio.handle.stopCalls, 1);
 });
 
 test("audio chunks arriving after release entered stopping are ignored", async () => {

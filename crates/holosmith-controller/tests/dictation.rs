@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use holosmith_controller::config::Config;
 use holosmith_controller::dictation::{
-    DICTATION_SERVICE_ADDR, Dictation, DictationLimits, HttpDictation, MAX_AUDIO_FRAME, encode_wav,
+    CLOSE_REASON_IDLE_TIMEOUT, DICTATION_SERVICE_ADDR, Dictation, DictationLimits,
+    ERROR_IDLE_TIMEOUT, HttpDictation, IDLE_TIMEOUT, MAX_AUDIO_FRAME, encode_wav,
 };
 use holosmith_controller::http;
 use holosmith_controller::http::error::{
@@ -33,6 +34,7 @@ use support::{
 const ORIGIN: &str = "http://localhost:8080";
 const FRAME_BYTES: usize = 320;
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+const SHORT_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
 
 fn limits() -> DictationLimits {
     DictationLimits {
@@ -40,19 +42,28 @@ fn limits() -> DictationLimits {
         infer_timeout: Duration::from_secs(5),
         max_hold: Duration::from_secs(300),
         send_timeout: Duration::from_secs(5),
+        idle_timeout: IDLE_TIMEOUT,
     }
 }
 
-fn speech(frames: usize) -> Vec<u8> {
+fn tone(amplitude: i16, frames: usize) -> Vec<u8> {
     let mut frame = [0u8; FRAME_BYTES];
     for sample in frame.as_chunks_mut::<2>().0 {
-        sample.copy_from_slice(&1000i16.to_le_bytes());
+        sample.copy_from_slice(&amplitude.to_le_bytes());
     }
     let mut out = Vec::with_capacity(frames * FRAME_BYTES);
     for _ in 0..frames {
         out.extend_from_slice(&frame);
     }
     out
+}
+
+fn speech(frames: usize) -> Vec<u8> {
+    tone(1000, frames)
+}
+
+fn quiet_speech(frames: usize) -> Vec<u8> {
+    tone(200, frames)
 }
 
 fn silence(frames: usize) -> Vec<u8> {
@@ -471,6 +482,14 @@ impl Ws {
 
     async fn write_text(&mut self, text: &str) {
         self.send(0x1, text.as_bytes()).await;
+    }
+
+    async fn write_ping(&mut self, payload: &[u8]) {
+        self.send(0x9, payload).await;
+    }
+
+    async fn write_pong(&mut self, payload: &[u8]) {
+        self.send(0xa, payload).await;
     }
 
     async fn send(&mut self, opcode: u8, payload: &[u8]) {
@@ -1037,6 +1056,222 @@ async fn only_one_inference_is_in_flight_and_stale_partial_is_discarded() {
     assert_eq!(reason, "dictation stopped");
     assert_eq!(fake.infer_calls(), 2);
     assert_eq!(fake.max_active_infer(), 1);
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn idle_open_socket_times_out_releases_hold_and_refuses_second_stream_until_then() {
+    let mut short = limits();
+    short.idle_timeout = SHORT_IDLE_TIMEOUT;
+    let (_dir, _fake, served) = start("dictation-idle-open", true, DictationGpu::Off, short).await;
+    let started = Instant::now();
+    let mut ws = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .expect("stream opens");
+    let response = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .err()
+        .expect("second stream is busy before the timeout");
+    assert_envelope(&response, 409, DICTATION_BUSY);
+    assert_eq!(
+        ws.next_text(PATIENCE).await,
+        format!(r#"{{"error":"{ERROR_IDLE_TIMEOUT}"}}"#)
+    );
+    let (code, reason) = ws.next_close(PATIENCE).await;
+    assert_eq!(code, Some(1011));
+    assert_eq!(reason, CLOSE_REASON_IDLE_TIMEOUT);
+    assert!(started.elapsed() >= short.idle_timeout);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "idle timeout releases promptly: {:?}",
+        started.elapsed()
+    );
+    let _next = open_when_free(served.addr).await;
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn binary_audio_resets_the_idle_timer_while_sent() {
+    let mut short = limits();
+    short.idle_timeout = SHORT_IDLE_TIMEOUT;
+    let (_dir, _fake, served) = start("dictation-idle-audio", true, DictationGpu::Off, short).await;
+    let mut ws = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .expect("stream opens");
+    let interval = SHORT_IDLE_TIMEOUT / 5;
+    let audio_started = Instant::now();
+    for _ in 0..12 {
+        tokio::time::sleep(interval).await;
+        ws.write_binary(&speech(1)).await;
+    }
+    assert!(
+        audio_started.elapsed() >= SHORT_IDLE_TIMEOUT * 2,
+        "audio keeps the stream alive past the idle timeout: {:?}",
+        audio_started.elapsed()
+    );
+    assert!(
+        !ws.ended(interval).await,
+        "the stream stays open while audio keeps arriving"
+    );
+    // Once audio stops the idle timer fires and releases the hold.
+    assert_eq!(
+        ws.next_text(PATIENCE).await,
+        format!(r#"{{"error":"{ERROR_IDLE_TIMEOUT}"}}"#)
+    );
+    let (code, reason) = ws.next_close(PATIENCE).await;
+    assert_eq!(code, Some(1011));
+    assert_eq!(reason, CLOSE_REASON_IDLE_TIMEOUT);
+    let _next = open_when_free(served.addr).await;
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn ping_and_pong_reset_the_idle_timer_while_sent() {
+    let mut short = limits();
+    short.idle_timeout = SHORT_IDLE_TIMEOUT;
+    let (_dir, _fake, served) = start("dictation-idle-ping", true, DictationGpu::Off, short).await;
+    let mut ws = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .expect("stream opens");
+    let interval = SHORT_IDLE_TIMEOUT / 5;
+    let pings_started = Instant::now();
+    for _ in 0..12 {
+        tokio::time::sleep(interval).await;
+        ws.write_ping(b"p").await;
+        match ws.next(PATIENCE).await.expect("the server answers a ping") {
+            PaneFrame::Pong(payload) => assert_eq!(payload.as_slice(), b"p"),
+            other => panic!("expected a pong, got {other:?}"),
+        }
+    }
+    assert!(
+        pings_started.elapsed() >= SHORT_IDLE_TIMEOUT * 2,
+        "pings keep the stream alive past the idle timeout: {:?}",
+        pings_started.elapsed()
+    );
+    let pongs_started = Instant::now();
+    for _ in 0..12 {
+        tokio::time::sleep(interval).await;
+        ws.write_pong(b"p").await;
+    }
+    assert!(
+        pongs_started.elapsed() >= SHORT_IDLE_TIMEOUT * 2,
+        "pongs keep the stream alive past the idle timeout: {:?}",
+        pongs_started.elapsed()
+    );
+    // The connection is still live after the pong phase.
+    ws.write_ping(b"alive").await;
+    match ws.next(PATIENCE).await.expect("the server answers a ping") {
+        PaneFrame::Pong(payload) => assert_eq!(payload.as_slice(), b"alive"),
+        other => panic!("expected a pong, got {other:?}"),
+    }
+    // Once traffic stops the idle timer fires and releases the hold.
+    assert_eq!(
+        ws.next_text(PATIENCE).await,
+        format!(r#"{{"error":"{ERROR_IDLE_TIMEOUT}"}}"#)
+    );
+    let (code, reason) = ws.next_close(PATIENCE).await;
+    assert_eq!(code, Some(1011));
+    assert_eq!(reason, CLOSE_REASON_IDLE_TIMEOUT);
+    let _next = open_when_free(served.addr).await;
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn idle_timeout_does_not_abort_a_stopping_final_inference() {
+    let mut short = limits();
+    short.idle_timeout = SHORT_IDLE_TIMEOUT;
+    short.infer_timeout = Duration::from_secs(5);
+    let (_dir, fake, served) =
+        start("dictation-idle-stopping", true, DictationGpu::Off, short).await;
+    let gate = fake.script_gated_text("kept");
+    let mut ws = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .expect("stream opens");
+    ws.write_binary(&speech(10)).await;
+    ws.write_text(r#"{"kind":"stop"}"#).await;
+    wait_until("the final infer reached the fake", || {
+        fake.infer_calls() == 1
+    })
+    .await;
+    wait_until("the gated final infer is in flight", || {
+        fake.active_infer() == 1
+    })
+    .await;
+    tokio::time::sleep(SHORT_IDLE_TIMEOUT * 2).await;
+    let response = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .err()
+        .expect("the hold stays held while stopping");
+    assert_envelope(&response, 409, DICTATION_BUSY);
+    assert_eq!(fake.active_infer(), 1);
+    assert_eq!(fake.aborted_infer(), 0);
+    gate.notify_one();
+    assert_eq!(ws.next_text(PATIENCE).await, r#"{"final":"kept"}"#);
+    let (code, reason) = ws.next_close(PATIENCE).await;
+    assert_eq!(code, Some(1000));
+    assert_eq!(reason, "dictation stopped");
+    let _next = open_when_free(served.addr).await;
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn idle_timeout_aborts_in_flight_partial_and_releases_the_hold() {
+    let mut short = limits();
+    short.idle_timeout = SHORT_IDLE_TIMEOUT;
+    short.infer_timeout = Duration::from_secs(5);
+    let (_dir, fake, served) =
+        start("dictation-idle-inflight", true, DictationGpu::Off, short).await;
+    let gate = fake.script_gated_text("late");
+    let mut ws = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .expect("stream opens");
+    ws.write_binary(&speech(60)).await;
+    wait_until("the partial infer reached the fake", || {
+        fake.infer_calls() == 1
+    })
+    .await;
+    wait_until("the gated partial infer is in flight", || {
+        fake.active_infer() == 1
+    })
+    .await;
+    assert_eq!(
+        ws.next_text(PATIENCE).await,
+        format!(r#"{{"error":"{ERROR_IDLE_TIMEOUT}"}}"#)
+    );
+    let (code, reason) = ws.next_close(PATIENCE).await;
+    assert_eq!(code, Some(1011));
+    assert_eq!(reason, CLOSE_REASON_IDLE_TIMEOUT);
+    wait_until("the aborted partial connection closed", || {
+        fake.aborted_infer() == 1
+    })
+    .await;
+    assert_eq!(fake.active_infer(), 0);
+    gate.notify_one();
+    let _next = open_when_free(served.addr).await;
+    served.finish().await.expect("a clean shutdown");
+}
+
+#[tokio::test]
+async fn quiet_speech_produces_partial_and_final() {
+    let (_dir, fake, served) = start("dictation-quiet", true, DictationGpu::Off, limits()).await;
+    fake.script_text("quiet");
+    fake.script_text("quiet");
+    let mut ws = Ws::connect(served.addr, Some(ORIGIN))
+        .await
+        .expect("stream opens");
+    let pcm = quiet_speech(60);
+    ws.write_binary(&pcm).await;
+    assert_eq!(ws.next_text(PATIENCE).await, r#"{"partial":"quiet"}"#);
+    ws.write_text(r#"{"kind":"stop"}"#).await;
+    assert_eq!(ws.next_text(PATIENCE).await, r#"{"final":"quiet"}"#);
+    let (code, reason) = ws.next_close(PATIENCE).await;
+    assert_eq!(code, Some(1000));
+    assert_eq!(reason, "dictation stopped");
+    let requests = fake.infer_requests();
+    assert_eq!(requests.len(), 2);
+    assert_wav_request(&requests[0], &pcm);
+    assert_wav_request(&requests[1], &pcm);
+    let _next = open_when_free(served.addr).await;
     served.finish().await.expect("a clean shutdown");
 }
 

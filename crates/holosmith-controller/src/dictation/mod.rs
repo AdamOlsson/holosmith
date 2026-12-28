@@ -43,6 +43,9 @@ pub const INFER_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long one WebSocket frame write may take.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a listening stream may go without an inbound client frame.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The static error token sent for an unavailable dictation service.
 pub const ERROR_UNAVAILABLE: &str = "unavailable";
 
@@ -52,11 +55,17 @@ pub const ERROR_FAILED: &str = "failed";
 /// The static error token sent for an invalid client text frame.
 pub const ERROR_INVALID_FRAME: &str = "invalid_frame";
 
+/// The static error token sent when a listening stream idles out.
+pub const ERROR_IDLE_TIMEOUT: &str = "idle_timeout";
+
 /// The close reason after a client stop completes.
 pub const CLOSE_REASON_STOPPED: &str = "dictation stopped";
 
 /// The close reason after the server's maximum hold expires.
 pub const CLOSE_REASON_MAX_HOLD: &str = "dictation maximum hold reached";
+
+/// The close reason after a listening stream idles out.
+pub const CLOSE_REASON_IDLE_TIMEOUT: &str = "dictation idle timeout";
 
 /// The close reason after an unavailable service failure.
 pub const CLOSE_REASON_UNAVAILABLE: &str = "dictation service unavailable";
@@ -97,6 +106,7 @@ pub struct DictationLimits {
     pub infer_timeout: Duration,
     pub max_hold: Duration,
     pub send_timeout: Duration,
+    pub idle_timeout: Duration,
 }
 
 impl DictationLimits {
@@ -106,6 +116,7 @@ impl DictationLimits {
             infer_timeout: INFER_TIMEOUT,
             max_hold: MAX_HOLD,
             send_timeout: SEND_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 }
@@ -326,6 +337,7 @@ mod tests {
             infer_timeout: Duration::from_millis(50),
             max_hold: Duration::from_millis(100),
             send_timeout: Duration::from_millis(50),
+            idle_timeout: Duration::from_millis(100),
         }
     }
 
