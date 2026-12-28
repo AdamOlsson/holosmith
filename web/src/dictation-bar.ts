@@ -1,7 +1,7 @@
-// The dictation terminal bar: the DOM dock under the terminal pane, its microphone button (or processing spinner), the
-// live draft bubble, the notice line, the listening overlay, the feedback cue, pointer capture and the browser adapters
-// for the controller's seam. The rules live in `dictation-client.ts`; this file owns the elements and the one
-// WebSocket/audio adapter they are wired to.
+// The dictation terminal bar: the DOM dock under the terminal pane, its optional leading control, microphone button (or
+// processing spinner), the live draft bubble, the notice line, the listening overlay, the feedback cue, pointer capture
+// and the browser adapters for the controller's seam. The rules live in `dictation-client.ts`; this file owns the
+// elements and the one WebSocket/audio adapter they are wired to.
 
 import { DICTATION_MIC_LABEL, dictationStreamPath } from "./copy.ts";
 import { type DictationStatus } from "./dictation.ts";
@@ -13,6 +13,8 @@ import {
 } from "./dictation-client.ts";
 
 export type DictationBarOptions = {
+  // A caller-owned control placed immediately left of the microphone; the bar does not inspect or remove it itself.
+  leading?: HTMLElement;
   status(): Promise<DictationStatus | null>;
   insert(text: string): boolean;
   onLayout(): void;
@@ -174,6 +176,9 @@ export function mountDictationBar(options: DictationBarOptions): DictationBar {
   spinner.className = "dictation-spinner";
   spinner.setAttribute("aria-hidden", "true");
   mic.append(icon, spinner);
+  if (options.leading !== undefined) {
+    bar.append(options.leading);
+  }
   bar.append(mic);
   dock.append(notice, draft, bar, overlay);
 

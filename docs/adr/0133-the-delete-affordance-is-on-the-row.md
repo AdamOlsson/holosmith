@@ -4,8 +4,10 @@
 retired is every refusal this record's words were built around. There is no snapshot before a delete and no
 `409 unsaved_work`, so `UNSAVED_WORK_NOTICE`, `FORCED_DELETE_LABEL`, the sheet's second request and
 `deletedNotice(kept)` are all gone: the 202 carries no `kept`, and the row's sentence is `DELETED_NOTICE` (ADR-0160's
-rebuilt app draws it, and the second dialog now counts the branch's commits). The decisions below are kept as the
-record of what was built and why the affordance is where it is.
+rebuilt app draws it, and the second dialog now counts the branch's commits). **Amended by ADR-0219:** the row's
+sentence is `deletedNotice(name)`, naming the session (ADR-0219 D3), rather than the un-named `DELETED_NOTICE`, and the
+trash's accessible label is `deleteSessionLabel(name)` rather than one built from the row's id. The decisions below are
+kept as the record of what was built and why the affordance is where it is.
 
 The session screen's last section was a `.danger-zone`: a *Delete session* button, an inline `.confirm`, and a
 *Delete anyway* button for the refused snapshot. So an operator who wanted to delete a session had to open it first,

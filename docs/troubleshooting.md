@@ -203,9 +203,10 @@ session directory, the key, the row and its event log. What it keeps is the sess
 `/var/lib/holosmith/data/archive/<project>/`: `session.log` and pi's transcript, ten per project. **That record is not
 a backup** — nothing in it can restore a worktree or a branch.
 
-Two dialogs in the app are the whole of the warning. The first names the worktree's uncommitted work; the second appears
-only when the session's commits are not on an existing local `main` or `master` — `GET /api/sessions/<id>/commits`
-answers `{"ahead": n, "unmerged": n}`, and `unmerged` is the number that opens it and the number it draws — so a
+Two dialogs in the app are the whole of the warning. The first names the session and its worktree's uncommitted work;
+the second names the session and appears only when the session's commits are not on an existing local `main` or
+`master` — `GET /api/sessions/<id>/commits` answers `{"ahead": n, "unmerged": n}`, and `unmerged` is the number that
+opens it and the number it draws — so a
 branch whose work already landed in a target is deleted after one confirmation. The comparison is strict ancestry and
 its limits are deliberate: a squash merge or a cherry-pick writes new commit ids and still warns, nothing is fetched
 from a remote, and a repository with neither `main` nor `master` falls back to the ahead count and warns. From a machine

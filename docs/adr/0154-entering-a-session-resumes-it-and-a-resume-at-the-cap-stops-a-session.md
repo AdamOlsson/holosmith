@@ -71,7 +71,8 @@ When the ladder is exhausted, `copy.ts`'s `resumeFailure({ attempts, code, messa
 halves: a sentence that says how many attempts were made and whether the machine refused them, and the machine's own
 words under it — `code: message` when there was a refusal, and the row's **whole** `status_reason` when there was not
 (an exit classifier's tail is several lines, so it is drawn in the box's own `pre-wrap` block rather than folded into a
-paragraph; the badge's `headline` clipping is a badge's rule, not a dialog's).
+paragraph; the badge's `headline` clipping is a badge's rule, not a dialog's). **Amended by ADR-0219 D3:** `name` is now a
+required argument and the dialog's sentence names the session.
 
 A `<dialog>`, following the delete confirmation's pattern (ADR-0133): the whole of what this entry produced is that the
 session did not come back, it has to be dismissed before the operator types into a screen with no terminal, and Escape

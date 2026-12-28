@@ -149,6 +149,7 @@ test("the shell's seed is the app bar rather than a placeholder", () => {
   // bytes it is.
   const shell = read(SHELL);
   for (const needle of [
+    '<title>Holosmith</title>',
     '<header class="app-bar">',
     '<a class="brand-link" href="/"',
     'src="/logo.png"',

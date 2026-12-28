@@ -10194,9 +10194,11 @@ case_changes_screen() {
   # nothing cannot pass as one that did.
   # Each needle names the assignment's own quotes (`id="changes-conflict"`), not the bare word: `changes-conflict`
   # is a prefix of `changes-conflict-text` and `changes-publish` one of `changes-publish-start`, so a bare word
-  # would still pass with the container element deleted — the opposite of what this loop is for.
+  # would still pass with the container element deleted — the opposite of what this loop is for. Both triggers — the
+  # terminal-bar icon and the Box button — are needles (ADR-0220).
   for needle in \
-    'id="changes-toggle"' 'id="changes-body"' 'id="changes-counts"' 'id="changes-warning"' 'id="changes-files"' \
+    'id="changes-bar-toggle"' 'id="changes-box-toggle"' 'id="changes-body"' 'id="changes-counts"' \
+    'id="changes-warning"' 'id="changes-files"' \
     'id="changes-diff"' 'id="changes-target"' 'id="changes-strategy"' 'id="changes-merge"' 'id="changes-reason"' \
     'id="changes-conflict"' 'id="changes-publish"' \
     'id="changes-confirm"' 'id="changes-conflict-text"' 'id="changes-conflict-paths"' 'id="changes-remote"' \

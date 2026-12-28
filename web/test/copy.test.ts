@@ -10,14 +10,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  CHANGES_LABEL,
   CI_WARNING,
   CLOSE_LABEL,
+  DEFAULT_DOCUMENT_TITLE,
   DEFAULT_THINKING,
   COMMITS_TITLE,
   DELETE_COMMITS_LABEL,
   DELETE_LABEL,
   DELETE_TITLE,
-  DELETED_NOTICE,
   DICTATION_BUSY_NOTICE,
   DICTATION_EMPTY_NOTICE,
   DICTATION_FAILED_NOTICE,
@@ -92,6 +93,7 @@ import {
   apiPath,
   autoResumeOnEnter,
   canStartSession,
+  changesBoxVisible,
   ciWarning,
   conflictLine,
   countsLine,
@@ -99,13 +101,14 @@ import {
   createFailure,
   deleteQuestion,
   deleteSessionLabel,
+  deletedNotice,
   diffPath,
   dotIndex,
   drainText,
   FETCH_UNANSWERED_NOTICE,
   fileLine,
   keepsScreen,
-  machineLabel,
+  lastActiveTitle,
   mergeBlocked,
   mergedNotice,
   paneText,
@@ -127,6 +130,7 @@ import {
   resumeSessionLabel,
   rowMeta,
   sessionActionPath,
+  sessionDocumentTitle,
   sessionHref,
   sessionIdFromPath,
   sessionPath,
@@ -167,13 +171,13 @@ test("a row offers Resume in exactly the two states the transition table resumes
 });
 
 test("a row's Resume button is named per row, and the trash's rule is its precedent", () => {
-  // One button per row means ten buttons called "Resume" unless the name carries the row: a screen reader hears the id
-  // and knows which session it is about, and the row the button sits on is the only place that id is on screen.
-  assert.equal(resumeSessionLabel("0123456789abcdef"), "Resume session 0123456789abcdef");
-  assert.notEqual(resumeSessionLabel("a"), resumeSessionLabel("b"));
+  // One button per row means ten buttons called "Resume" unless the name carries the row: a screen reader hears the
+  // session's name and knows which row the button is on.
+  assert.equal(resumeSessionLabel("brisk-otter-3f"), "Resume session brisk-otter-3f");
+  assert.notEqual(resumeSessionLabel("brisk-otter-3f"), resumeSessionLabel("warm-pelican-bc"));
   // What the button says is the word a thumb reads, and it is the word the accessible name starts with.
   assert.equal(RESUME_LABEL, "Resume");
-  assert.ok(resumeSessionLabel("ab").startsWith(RESUME_LABEL));
+  assert.ok(resumeSessionLabel("brisk-otter-3f").startsWith(RESUME_LABEL));
 });
 
 test("the stream is the ADR-0014 path and no resume parameter is invented", () => {
@@ -483,41 +487,44 @@ test("after the wait, the row says whether the attempt is over, watching, or ano
 test("the failure dialog says how many tries it made and what the machine said", () => {
   // A refusal: one sentence with the count, and the API's own pair under it.
   const refused = resumeFailure({
+    name: "brisk-otter-3f",
     attempts: 1,
     code: "cap_reached",
     message: "this machine already runs the maximum number of live sessions and none of them is idle",
     reason: null,
   });
-  assert.match(refused.sentence, /refused/);
-  assert.match(refused.sentence, /one attempt/);
+  assert.equal(refused.sentence, "the machine refused the resume of brisk-otter-3f after one attempt");
   assert.equal(
     refused.detail,
     "cap_reached: this machine already runs the maximum number of live sessions and none of them is idle",
   );
   // Every attempt the ladder allowed failed the same way, and the sentence says how many that was.
   const thrice = resumeFailure({
+    name: "warm-pelican-bc",
     attempts: 3,
     code: "internal",
     message: "the server could not complete the request",
     reason: null,
   });
-  assert.match(thrice.sentence, /3 attempts/);
+  assert.equal(thrice.sentence, "the machine refused the resume of warm-pelican-bc after 3 attempts");
   assert.match(thrice.detail as string, /^internal: /);
   // The failure the dialog exists for: every POST was accepted and the row went `error` anyway, so there is no code at all
   // and the machine's words are the row's whole reason — several lines of them, which the dialog does not clip.
   const tail = "error: no turn will run\nstack: frame 3\nstack: frame 0";
-  const failed = resumeFailure({ attempts: 1, code: null, message: null, reason: tail });
-  assert.match(failed.sentence, /did not come back/);
-  assert.match(failed.sentence, /one attempt/);
-  assert.match(failed.sentence, /reason is below/);
+  const failed = resumeFailure({ name: "brisk-otter-3f", attempts: 1, code: null, message: null, reason: tail });
+  assert.equal(
+    failed.sentence,
+    "brisk-otter-3f did not come back after one attempt, and the machine's own reason is below",
+  );
   assert.equal(failed.detail, tail);
   // Nothing to quote: no code and no reason is one sentence and no second half, and the sentence does not promise one.
-  const silent = resumeFailure({ attempts: 2, code: null, message: null, reason: null });
+  const silent = resumeFailure({ name: "quiet-puma-1e", attempts: 2, code: null, message: null, reason: null });
+  assert.equal(silent.sentence, "quiet-puma-1e did not come back after 2 attempts");
   assert.equal(silent.detail, null);
   assert.doesNotMatch(silent.sentence, /below/);
   // A refusal with no sentence, and a blank reason, are the same rule: neither becomes an empty line.
   assert.equal(
-    resumeFailure({ attempts: 1, code: "draining", message: null, reason: "  \n " }).detail,
+    resumeFailure({ name: "brisk-otter-3f", attempts: 1, code: "draining", message: null, reason: "  \n " }).detail,
     "draining: the machine gave no sentence",
   );
   assert.equal(CLOSE_LABEL, "Close");
@@ -591,39 +598,46 @@ test("the project refusals are five codes, not one code and five sentences", () 
 
 // ---- the delete's two dialogs ---------------------------------------------------------
 
-test("a delete's first sentence says the worktree goes, and the uncommitted work with it", () => {
+test("a delete's first sentence names the session and says the worktree goes with the uncommitted work", () => {
   // The order is the request's own — the stop, the container, the worktree — and the worktree clause carries the
-  // uncommitted work, because there is no second confirmation for a dirty worktree: the operator is told once.
-  const question = deleteQuestion("auth-refresh");
-  assert.match(question, /^auth-refresh will be stopped/, question);
+  // uncommitted work, because there is no second confirmation for a dirty worktree: the operator is told once. The
+  // sentence names the session rather than its project, because a sheet over the list has no row to point at.
+  const question = deleteQuestion("brisk-otter-3f");
+  assert.equal(
+    question,
+    "brisk-otter-3f will be stopped, its container removed and its worktree deleted, along with any uncommitted work in it. This can't be undone.",
+  );
+  assert.match(question, /^brisk-otter-3f will be stopped/, question);
   assert.match(question, /uncommitted work/, question);
   assert.match(question, /can't be undone\.$/, question);
   // No word about forcing and no query: there is nothing a delete can refuse, so there is nothing to force.
   assert.doesNotMatch(question, /force|\?/, question);
-  assert.notEqual(deleteQuestion("hs-loki"), question);
+  assert.notEqual(deleteQuestion("warm-pelican-bc"), question);
 });
 
 test("the second dialog counts commits no main or master holds, and one commit is a singular sentence", () => {
   // The count is the whole of what the second dialog adds, so the sentence has to be true for one and for many: one
   // commit takes a singular verb and a singular pronoun, and a zero (the count that draws no dialog at all) is
   // still a sentence rather than "0 commits that is". The claim is about where the commits are, not how far the
-  // branch is from its base: a landed branch is still ahead, and it draws no dialog.
+  // branch is from its base: a landed branch is still ahead, and it draws no dialog. The session's name leads, as in
+  // the first sheet's sentence.
   assert.equal(
-    commitsQuestion(0),
-    "This session has 0 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
+    commitsQuestion("brisk-otter-3f", 0),
+    "brisk-otter-3f has 0 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
   );
   assert.equal(
-    commitsQuestion(1),
-    "This session has 1 commit that is not on main or master. Deleting the session deletes it too. This can't be undone.",
+    commitsQuestion("brisk-otter-3f", 1),
+    "brisk-otter-3f has 1 commit that is not on main or master. Deleting the session deletes it too. This can't be undone.",
   );
   assert.equal(
-    commitsQuestion(2),
-    "This session has 2 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
+    commitsQuestion("brisk-otter-3f", 2),
+    "brisk-otter-3f has 2 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
   );
   assert.equal(
-    commitsQuestion(3),
-    "This session has 3 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
+    commitsQuestion("brisk-otter-3f", 3),
+    "brisk-otter-3f has 3 commits that are not on main or master. Deleting the session deletes them too. This can't be undone.",
   );
+  assert.notEqual(commitsQuestion("warm-pelican-bc", 2), commitsQuestion("brisk-otter-3f", 2));
   // A second dialog is a different question from the first, and its title says which one.
   assert.notEqual(COMMITS_TITLE, DELETE_TITLE);
   assert.match(COMMITS_TITLE, /commits/, COMMITS_TITLE);
@@ -634,13 +648,16 @@ test("the second dialog counts commits no main or master holds, and one commit i
   assert.match(DELETE_COMMITS_LABEL, /commits/, DELETE_COMMITS_LABEL);
 });
 
-test("what the row says after a delete promises the record and nothing a backup would", () => {
+test("what the row says after a delete names the session and promises the record and nothing a backup would", () => {
   // A delete keeps the session's record — the log and pi's transcript — and nothing that can restore a worktree. A
   // sentence promising recovery would be the keep-rule rebuilt under a new name.
-  assert.match(DELETED_NOTICE, /^deleted/, DELETED_NOTICE);
-  assert.match(DELETED_NOTICE, /record/, DELETED_NOTICE);
-  assert.doesNotMatch(DELETED_NOTICE, /recover|rescue|restore/, DELETED_NOTICE);
-  assert.doesNotMatch(DELETED_NOTICE, /nothing was kept/, DELETED_NOTICE);
+  const notice = deletedNotice("brisk-otter-3f");
+  assert.equal(notice, "brisk-otter-3f deleted — only the session's record was kept");
+  assert.match(notice, /^brisk-otter-3f deleted/, notice);
+  assert.match(notice, /record/, notice);
+  assert.doesNotMatch(notice, /recover|rescue|restore/, notice);
+  assert.doesNotMatch(notice, /nothing was kept/, notice);
+  assert.notEqual(deletedNotice("warm-pelican-bc"), notice);
 });
 
 // The two sheets' own words: the titles, the hint under the form's checkbox, and what the list says when it is empty.
@@ -661,11 +678,12 @@ test("the buttons are words, and the trash names the row it would delete", () =>
   assert.equal(DELETE_LABEL, "Delete session");
   assert.equal(KEEP_LABEL, "Keep session");
   assert.notEqual(KEEP_LABEL, DELETE_LABEL);
-  // A screen reader hears one button per row: the id is part of the accessible name, and "Delete session" is
-  // what the shipped bundle is grepped for.
-  const label = deleteSessionLabel("0123456789abcdef");
-  assert.equal(label, "Delete session 0123456789abcdef");
-  assert.match(label, /\b0123456789abcdef\b/, label);
+  // A screen reader hears one button per row: the session's name is part of the accessible name, and "Delete
+  // session" is what the shipped bundle is grepped for.
+  const label = deleteSessionLabel("brisk-otter-3f");
+  assert.equal(label, "Delete session brisk-otter-3f");
+  assert.match(label, /\bbrisk-otter-3f\b/, label);
+  assert.notEqual(deleteSessionLabel("warm-pelican-bc"), label);
 });
 
 // ---- the row's one line ----------------------------------------------------------------------
@@ -704,13 +722,36 @@ test("a row's state word is the wire's, except the one the design spells differe
   assert.equal(stateWord("error"), "failed");
 });
 
-test("a row's line is the machine, the state and the age, and an unnamed machine is local", () => {
+test("a row's line is the project tag, the state and the age", () => {
   const now = 1_700_000_000;
-  assert.equal(rowMeta("hs-thor", "running", now - 12 * 60, now), "hs-thor · running · 12m");
-  assert.equal(rowMeta("local", "error", now - 30 * 3_600, now), "local · failed · yesterday");
-  // A machine with a name of its own prints it; one with none is `local`.
-  assert.equal(machineLabel("workshop"), "workshop");
-  assert.equal(machineLabel(""), "local");
+  assert.equal(rowMeta("holosmith", "running", now - 12 * 60, now), "holosmith · running · 12m");
+  assert.equal(rowMeta("atlas-web", "error", now - 30 * 3_600, now), "atlas-web · failed · yesterday");
+  assert.notEqual(
+    rowMeta("holosmith", "idle", now, now),
+    rowMeta("atlas-web", "idle", now, now),
+  );
+});
+
+test("a row's exact last-active title is a fixed local timestamp with no locale dependence", () => {
+  // Constructed and read through the local Date getters, so the assertion holds in every timezone; the format is
+  // fixed rather than `toLocaleString`, which a phone's locale would change.
+  const afternoon = new Date(2026, 5, 7, 8, 15, 9).getTime() / 1000;
+  assert.equal(lastActiveTitle(afternoon), "last active 2026-06-07 08:15:09");
+  const padded = new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000;
+  assert.equal(lastActiveTitle(padded), "last active 2026-01-02 03:04:05");
+});
+
+test("a session's document title is its name and project, and the default is the app's name", () => {
+  assert.equal(DEFAULT_DOCUMENT_TITLE, "Holosmith");
+  assert.equal(sessionDocumentTitle("brisk-otter-3f", "holosmith"), "brisk-otter-3f · holosmith");
+  assert.notEqual(
+    sessionDocumentTitle("brisk-otter-3f", "atlas-web"),
+    sessionDocumentTitle("brisk-otter-3f", "holosmith"),
+  );
+  assert.notEqual(
+    sessionDocumentTitle("warm-pelican-bc", "holosmith"),
+    sessionDocumentTitle("brisk-otter-3f", "holosmith"),
+  );
 });
 
 // The new-project sheet's words: its title, the two placeholders the design draws, the sentence under the address and
@@ -826,6 +867,19 @@ test("the sheet offers three thinking levels and the one model this build knows"
 //
 // The sheet is the first screen since phase 1 with rules of its own, and `npm test` is the only gate that can see
 // them: no `case_*` may need a browser. Every assertion below is a sentence or a branch the screen shows.
+
+test("the Changes sheet's trigger label is copy's one word", () => {
+  assert.equal(CHANGES_LABEL, "Changes");
+});
+
+test("the Box carries Changes in the four states with no live terminal", () => {
+  for (const state of ["starting", "stopped", "error", "deleting"] as SessionState[]) {
+    assert.equal(changesBoxVisible(state), true, state);
+  }
+  for (const state of ["idle", "running"] as SessionState[]) {
+    assert.equal(changesBoxVisible(state), false, state);
+  }
+});
 
 // One changes answer, with the two shapes the tests below vary. Written as a function rather than a constant so a
 // test that changes one field cannot be read by the next test.

@@ -46,6 +46,11 @@ The manual path asks twice, in two dialogs rather than one two-step sheet:
    too. This can't be undone." — and one commit takes the singular throughout, "1 commit that is ahead of its base …
    deletes it too". It is absent for a branch at its base and absent when there is no branch.
 
+**Amended by ADR-0219 D3:** the second dialog's sentence leads with the session name instead of "This session":
+`commitsQuestion(name, commits)` reads "`<name>` has N commits that are not on main or master. Deleting the session
+deletes them too. This can't be undone." — with the singular throughout for one commit; the count and the condition are
+unchanged.
+
 **Anything ahead of base counts, including a branch whose work was landed elsewhere** (publish plus a pull request). That
 is a true statement about the branch, and the dialog is look-before-you-leap rather than proof that work would be lost.
 No target-branch comparison is made, so there is no "no target" case and no second way for the two screens to disagree.

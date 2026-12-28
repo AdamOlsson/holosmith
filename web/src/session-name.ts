@@ -1,0 +1,160 @@
+// A session's name, derived from its id (ADR-0219).
+//
+// The machine stores only the session's id, and the id is what every path, branch and container is built from. The
+// app's human-readable label is therefore computed here from that id, deterministically and with no stored column,
+// route or migration: the same id names the same session on every phone and in every release. The one export is
+// `sessionName`; the curated word lists and the hash stay private so a caller cannot build a different name from the
+// same id.
+
+const ADJECTIVES: readonly string[] = [
+  "amber",
+  "azure",
+  "bold",
+  "brave",
+  "brisk",
+  "calm",
+  "candid",
+  "cheerful",
+  "clever",
+  "cosmic",
+  "crisp",
+  "dapper",
+  "eager",
+  "earthy",
+  "elegant",
+  "fabled",
+  "faithful",
+  "fleet",
+  "fluent",
+  "fuzzy",
+  "gentle",
+  "gilded",
+  "glad",
+  "golden",
+  "graceful",
+  "happy",
+  "hardy",
+  "humble",
+  "icy",
+  "jolly",
+  "keen",
+  "kind",
+  "lively",
+  "lucky",
+  "mellow",
+  "merry",
+  "misty",
+  "nimble",
+  "noble",
+  "olive",
+  "patient",
+  "peppy",
+  "placid",
+  "plucky",
+  "polished",
+  "quiet",
+  "rapid",
+  "rustic",
+  "sandy",
+  "serene",
+  "sharp",
+  "silky",
+  "silver",
+  "sleek",
+  "snappy",
+  "solar",
+  "steady",
+  "sturdy",
+  "sunny",
+  "swift",
+  "tidy",
+  "warm",
+  "wise",
+  "witty",
+];
+
+const NOUNS: readonly string[] = [
+  "acorn",
+  "badger",
+  "beaver",
+  "beetle",
+  "bison",
+  "bobcat",
+  "cabin",
+  "camel",
+  "canary",
+  "cedar",
+  "clover",
+  "comet",
+  "condor",
+  "cougar",
+  "coyote",
+  "crane",
+  "cricket",
+  "dolphin",
+  "donkey",
+  "dragon",
+  "eagle",
+  "falcon",
+  "ferret",
+  "finch",
+  "fox",
+  "gecko",
+  "gopher",
+  "heron",
+  "horse",
+  "ibex",
+  "iguana",
+  "jaguar",
+  "jay",
+  "koala",
+  "lemur",
+  "linden",
+  "llama",
+  "lynx",
+  "magpie",
+  "maple",
+  "marmot",
+  "meadow",
+  "moose",
+  "narwhal",
+  "oasis",
+  "orchid",
+  "otter",
+  "owl",
+  "panda",
+  "parrot",
+  "pebble",
+  "pelican",
+  "penguin",
+  "pigeon",
+  "puma",
+  "quail",
+  "rabbit",
+  "raven",
+  "robin",
+  "salmon",
+  "sparrow",
+  "tiger",
+  "turtle",
+  "walrus",
+];
+
+// FNV-1a over the id's code units: a small, deterministic 32-bit hash whose three disjoint byte ranges pick the
+// adjective, the noun and the two-hex suffix. The suffix separates ids that happen to land on the same word pair.
+function idHash(id: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < id.length; index += 1) {
+    hash ^= id.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+export function sessionName(id: string): string {
+  const hash = idHash(id);
+  const adjective = ADJECTIVES[hash % ADJECTIVES.length];
+  const noun = NOUNS[(hash >>> 8) % NOUNS.length];
+  const suffix = ((hash >>> 16) & 0xff).toString(16).padStart(2, "0");
+  return `${adjective}-${noun}-${suffix}`;
+}

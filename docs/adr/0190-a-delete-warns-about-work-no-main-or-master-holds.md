@@ -37,7 +37,9 @@ caller that wants "what does this branch hold" should not have to add a second r
 
 **The dialog's sentence changes with the question.** It read "This session has N commits that are ahead of its base";
 it now reads "This session has N commits that are not on main or master", with the singular throughout for one commit.
-The count is what the operator is about to destroy, not a distance from a commit.
+The count is what the operator is about to destroy, not a distance from a commit. **Amended by ADR-0219 D3:**
+`commitsQuestion(name, commits)` leads with the session name — "`<name>` has N commits that are not on main or
+master" — rather than "This session has N commits…"; the count and the condition are unchanged.
 
 ## D2 — The check is `main` and `master`, and it is not `[merge] targets`
 

@@ -458,7 +458,7 @@ body {
   white-space: nowrap;
 }
 
-/* The machine, the state and how long ago: one mono line, because each part is a fact rather than a sentence. */
+/* The project tag, the state and how long ago: one mono line, because each part is a fact rather than a sentence. */
 .session-meta {
   font-family: var(--mono);
   font-size: 11px;
@@ -498,7 +498,7 @@ body {
   color: var(--ink);
 }
 
-/* A row's own sentence, under its facts: a delete's `DELETED_NOTICE`, and a resume's refusal.
+/* A row's own sentence, under its facts: a delete's `deletedNotice`, and a resume's refusal.
    The row is the sentence's home because the row is what stays until the next read (ADR-0133 D4). */
 .row-notice {
   flex-basis: 100%;
@@ -1223,7 +1223,8 @@ select:disabled {
   margin: 0.5rem 0.75rem;
 }
 
-.box-resume {
+.box-resume,
+.box-changes {
   height: 40px;
   padding: 0 14px;
   border: 1px solid var(--line-bright);
@@ -1233,6 +1234,11 @@ select:disabled {
   font-family: var(--ui);
   font-size: 14px;
   font-weight: 600;
+}
+
+.box-changes[aria-expanded="true"] {
+  border-color: var(--action);
+  color: var(--action);
 }
 
 .box-notice {
@@ -1255,12 +1261,13 @@ select:disabled {
   overflow-y: auto;
 }
 
-/* ---- the dictation terminal bar ----------------------------------------------------------------
+/* ---- the terminal bar --------------------------------------------------------------------------
    The bottom dock deliberately returns chrome under the terminal (reversing ADR-0152's empty bottom): the terminal
-   bar is the one persistent control on a live session screen, holding the rightmost microphone and the live draft
-   bubble above it. It is a flex child after the terminal pane, not an overlay, so the pane shrinks and refits its grid
-   rather than having text covered. `#app` already follows the visual viewport, so the dock sits above the software
-   keyboard; when the keyboard is closed the padding clears the home indicator. */
+   bar is the one persistent control row on a live session screen, holding the Changes icon immediately left of the
+   rightmost microphone and the live draft bubble above it (ADR-0214, ADR-0220). It is a flex child after the terminal
+   pane, not an overlay, so the pane shrinks and refits its grid rather than having text covered. `#app` already
+   follows the visual viewport, so the dock sits above the software keyboard; when the keyboard is closed the padding
+   clears the home indicator. */
 
 .terminal-dock {
   flex: none;
@@ -1289,9 +1296,27 @@ select:disabled {
   justify-content: flex-end;
 }
 
+.changes-bar-toggle {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.changes-bar-toggle[aria-expanded="true"] {
+  border-color: var(--action);
+  color: var(--action);
+}
+
 .dictation-mic {
   flex: none;
-  margin-left: auto;
   width: 48px;
   height: 48px;
   display: grid;
@@ -1453,20 +1478,10 @@ select:disabled {
 
 /* ---- the Changes sheet (ADR-0067) -------------------------------------------------------------- */
 
+/* Closed, the section is hidden (`[hidden]`) and takes no height or margin; open, it is the flexible row above the
+   pane that grows its own scrollbar. Its triggers live in the terminal bar and the Box (ADR-0220). */
 .changes {
   margin-bottom: 1rem;
-}
-
-.changes-toggle {
-  width: 100%;
-  height: 40px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--card);
-  color: var(--ink);
-  font-family: var(--ui);
-  font-size: 14px;
-  font-weight: 600;
 }
 
 .changes-body {

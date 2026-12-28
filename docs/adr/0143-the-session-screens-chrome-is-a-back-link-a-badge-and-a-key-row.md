@@ -157,7 +157,8 @@ whose container is gone, not a keystroke — so `transcript.ts` exports `resumeO
 as the row link's **sibling** (a button inside an `<a>` is invalid nesting and the tap would navigate), and
 `patchRowState` patches it with the same write that patches the badge, the retention line and the trash. Its request is
 the plain empty-body `POST /api/sessions/{id}/resume`, its accessible name carries the row's id (`resumeSessionLabel`),
-and a refusal is its own sentence under the row's facts. The 202 carries the row, now `starting`, so the row is patched
+and a refusal is its own sentence under the row's facts. **Amended by ADR-0219 D3:** the accessible name carries the
+session's name (`resumeSessionLabel(name)`), not the row's id. The 202 carries the row, now `starting`, so the row is patched
 from it and its stream opened: a stopped row has no stream (only a live state does), so the answer is what puts the
 provisioner's steps on screen.
 

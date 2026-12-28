@@ -122,6 +122,9 @@ function element(tag: string) {
     },
     remove(): void {
       removed = true;
+      for (const child of children) {
+        child.remove();
+      }
     },
   };
 }
@@ -227,6 +230,7 @@ function browserEnv(
     captureFallback?: boolean;
     audioContext?: boolean;
     vibrate?: "normal" | "absent" | "throws";
+    leading?: boolean;
   } = {},
 ) {
   const events: string[] = [];
@@ -466,7 +470,9 @@ function browserEnv(
     navigator: navigatorStub,
   });
 
+  const leading = options.leading === true ? document.createElement("button") : undefined;
   const bar = mountDictationBar({
+    leading,
     status: async () => {
       statusCalls.push(1);
       return statusResult;
@@ -486,6 +492,7 @@ function browserEnv(
   return {
     bar,
     dock,
+    leading,
     mic,
     notice,
     draft,
@@ -599,6 +606,28 @@ async function mountedReady(options: Parameters<typeof browserEnv>[0] = {}) {
   assert.equal(env.mic.disabled, false);
   return env;
 }
+
+test("an optional leading control sits immediately before the microphone and leaves with the dock", () => {
+  const plain = browserEnv();
+  try {
+    const bar = findByClass(plain.dock, "terminal-bar");
+    assert.deepEqual(bar.children, [plain.mic]);
+  } finally {
+    plain.cleanup();
+  }
+
+  const env = browserEnv({ leading: true });
+  try {
+    const bar = findByClass(env.dock, "terminal-bar");
+    assert.equal(env.leading !== undefined, true);
+    assert.deepEqual(bar.children, [env.leading, env.mic]);
+    env.bar.dispose();
+    assert.equal(env.dock.removed, true);
+    assert.equal(env.leading!.removed, true);
+  } finally {
+    env.cleanup();
+  }
+});
 
 test("a disabled bar ignores pointerdown and still suppresses its context menu", async () => {
   const env = browserEnv({ status: { available: false, backend: "cpu" } });

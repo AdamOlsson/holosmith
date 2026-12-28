@@ -435,8 +435,9 @@ pub struct Config {
     pub owner: Option<String>,
     /// What this machine calls itself (spec item 4).
     ///
-    /// One consumer, one value: `/api/health`'s `machine_name`, so a page can label its own row. The default is
-    /// [`LOCAL`], the reserved word that means *the machine whose page this is* (see `set_machine_name`).
+    /// One consumer, one value: `/api/health`'s `machine_name`, the remaining consumer now that no row draws the
+    /// machine's name (ADR-0219). The default is [`LOCAL`], the reserved word that means *the machine whose page this
+    /// is* (see `set_machine_name`).
     pub machine_name: String,
     pub data_root: PathBuf,
     pub projects_root: PathBuf,

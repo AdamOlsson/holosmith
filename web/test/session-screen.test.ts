@@ -14,12 +14,15 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const SHEET = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+const PAGE = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
 
 // One flat rule's declarations from `text`, anchored at line start so `#app` is not answered by `#app:has(...)` and
 // `:has(...)`/`>` are matched literally (their brackets are regex-escaped). Indentation is allowed for a rule inside a
 // media block.
 function block(text: string, selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = selector
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\s*,\s*/g, ",\\s*");
   const found = new RegExp(`(?:^|\\n)[ \\t]*${escaped} \\{([\\s\\S]*?)\\n[ \\t]*\\}`).exec(text);
   assert.notEqual(found, null, `the sheet has no \`${selector}\` rule`);
   return found[1];
@@ -100,10 +103,61 @@ test("the terminal bar keeps the microphone rightmost and the bar is not an over
   assert.equal(declaration(bar, "justify-content"), "flex-end");
   assert.equal(declaration(bar, "align-items"), "center");
   assert.equal(declaration(bar, "position"), null);
+  // The Changes icon is a flex sibling before the microphone, so the microphone no longer pushes itself right alone.
+  assert.equal(declaration(block(SHEET, ".dictation-mic"), "margin-left"), null);
   const dock = block(SHEET, ".terminal-dock");
   assert.equal(declaration(dock, "position"), null);
   const pane = block(SHEET, ".session-screen > .terminal-pane");
   assert.equal(declaration(pane, "flex"), "1");
+});
+
+test("the Changes trigger is a round terminal-bar icon and a compact Box button, not a top toggle", () => {
+  assert.equal(SHEET.includes(".changes-toggle"), false, "the full-width top toggle rule is still in the sheet");
+  const barToggle = block(SHEET, ".changes-bar-toggle");
+  assert.equal(declaration(barToggle, "width"), "48px");
+  assert.equal(declaration(barToggle, "height"), "48px");
+  assert.equal(declaration(barToggle, "border-radius"), "50%");
+  assert.equal(declaration(barToggle, "display"), "grid");
+  assert.equal(declaration(barToggle, "place-items"), "center");
+  const barOpen = block(SHEET, '.changes-bar-toggle[aria-expanded="true"]');
+  assert.equal(declaration(barOpen, "border-color"), "var(--action)");
+  assert.equal(declaration(barOpen, "color"), "var(--action)");
+
+  const boxChanges = block(SHEET, ".box-resume, .box-changes");
+  assert.equal(declaration(boxChanges, "height"), "40px");
+  assert.equal(declaration(boxChanges, "padding"), "0 14px");
+  assert.equal(declaration(boxChanges, "border-radius"), "10px");
+  const boxOpen = block(SHEET, '.box-changes[aria-expanded="true"]');
+  assert.equal(declaration(boxOpen, "border-color"), "var(--action)");
+  assert.equal(declaration(boxOpen, "color"), "var(--action)");
+
+  const scroll = block(SHEET, ".session-screen > .changes");
+  assert.equal(declaration(scroll, "flex"), "0 1 auto");
+  assert.equal(declaration(scroll, "min-height"), "0");
+  assert.equal(declaration(scroll, "overflow-y"), "auto");
+  // Closed consumes no height or margin: the section is hidden with the one [hidden] rule.
+  assert.equal(declaration(block(SHEET, "[hidden]"), "display"), "none");
+});
+
+test("the Changes body puts merge controls before the files, diff and publish block", () => {
+  // `main.ts` touches `document` at module scope, so tests read its bytes as they do the sheet's (ADR-0018).
+  const start = PAGE.indexOf('const body = make("div", "changes-body");');
+  assert.notEqual(start, -1, "main.ts has no Changes body node");
+  const end = PAGE.indexOf("section.append(body);", start);
+  assert.notEqual(end, -1, "the Changes body is never appended to its section");
+  const source = PAGE.slice(start, end);
+  const append = /body\.append\(([^)]*)\);/.exec(source);
+  assert.notEqual(append, null, "the Changes body is not built by one body.append call");
+  assert.deepEqual(
+    append[1].split(",").map((child) => child.trim()),
+    ["notice", "counts", "warning", "actions", "conflict", "files", "diff", "publish"],
+  );
+  const actions = /actions\.append\(([^)]*)\);/.exec(source);
+  assert.notEqual(actions, null, "the Changes actions row is not built by one actions.append call");
+  assert.deepEqual(
+    actions[1].split(",").map((child) => child.trim()),
+    ["targetField", "strategyField", "merge", "reason"],
+  );
 });
 
 test("the microphone is a 48 px touch target with no touch delay and a plain disabled state", () => {

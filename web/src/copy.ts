@@ -336,7 +336,7 @@ export function resumeAfterWait(status: SessionState): "done" | "watch" | "post"
 }
 
 /**
- * What the failure dialog says, as the sentence it leads with and the machine's own words under it.
+ * What the failure dialog says, as the sentence it leads with (naming the session) and the machine's own words under it.
  *
  * Three facts, and the third is the one this dialog exists for: a POST can be **accepted** and the row go `error` or
  * `stopped` anyway — the `202` promises `starting`, and the provisioning's failure is a `session.status` frame, not a
@@ -348,6 +348,7 @@ export function resumeAfterWait(status: SessionState): "done" | "watch" | "post"
 export type ResumeFailure = { sentence: string; detail: string | null };
 
 export function resumeFailure(facts: {
+  name: string;
   attempts: number;
   code: string | null;
   message: string | null;
@@ -357,10 +358,10 @@ export function resumeFailure(facts: {
   const reason = facts.reason === null || facts.reason.trim() === "" ? null : facts.reason;
   const sentence =
     facts.code !== null
-      ? `the machine refused the resume after ${tries}`
+      ? `the machine refused the resume of ${facts.name} after ${tries}`
       : reason === null
-        ? `the session did not come back after ${tries}`
-        : `the session did not come back after ${tries}, and the machine's own reason is below`;
+        ? `${facts.name} did not come back after ${tries}`
+        : `${facts.name} did not come back after ${tries}, and the machine's own reason is below`;
   const parts: string[] = [];
   if (facts.code !== null) {
     parts.push(sheetFailure(facts.code, facts.message ?? "the machine gave no sentence"));
@@ -414,12 +415,14 @@ export function sheetFailure(code: string | null, message: string): string {
   return code === null ? message : `${code}: ${message}`;
 }
 
-// What the session screen says after a delete was accepted.
+// What the row says after a delete was accepted.
 //
-// One sentence and no names: a delete keeps the session's record — pi's transcript and the launch/exit log, under the
-// data root — and nothing else. The record is not a backup and cannot restore a worktree, so a sentence promising
-// recovery would be the promise this build retired.
-export const DELETED_NOTICE = "deleted — only the session's record was kept";
+// The sentence names the session and promises only its record: a delete keeps pi's transcript and the launch/exit log,
+// under the data root, and nothing else. The record is not a backup and cannot restore a worktree, so a sentence
+// promising recovery would be the promise this build retired.
+export function deletedNotice(name: string): string {
+  return `${name} deleted — only the session's record was kept`;
+}
 
 // What a delete's confirmation asks, and the words on its buttons.
 //
@@ -427,8 +430,8 @@ export const DELETED_NOTICE = "deleted — only the session's record was kept";
 // the request's own — the stop, the container, the worktree — and the worktree clause says the *uncommitted* work goes
 // with it, because that is where an operator is told once: there is no second confirmation for a dirty worktree, so
 // the one sentence has to carry it.
-export function deleteQuestion(project: string): string {
-  return `${project} will be stopped, its container removed and its worktree deleted, along with any uncommitted work in it. This can't be undone.`;
+export function deleteQuestion(name: string): string {
+  return `${name} will be stopped, its container removed and its worktree deleted, along with any uncommitted work in it. This can't be undone.`;
 }
 
 export const DELETE_LABEL = "Delete session";
@@ -452,33 +455,33 @@ export const COMMITS_TITLE = "Delete this session's commits?";
 /// pronoun follow the count for the same reason, because a sentence in front of a destructive press that says "1
 /// commit that are not" is a sentence the operator has to read twice. A repository with neither `main` nor `master`
 /// falls back to the ahead count, and the sentence still holds: no such branch holds them.
-export function commitsQuestion(commits: number): string {
+export function commitsQuestion(name: string, commits: number): string {
   const one = commits === 1;
   const many = one ? "1 commit" : `${commits} commits`;
   const verb = one ? "is" : "are";
   const pronoun = one ? "it" : "them";
-  return `This session has ${many} that ${verb} not on main or master. Deleting the session deletes ${pronoun} too. This can't be undone.`;
+  return `${name} has ${many} that ${verb} not on main or master. Deleting the session deletes ${pronoun} too. This can't be undone.`;
 }
 
 export const DELETE_COMMITS_LABEL = "Delete commits too";
 
-// The trash button's accessible name, with its row's id in it.
+// The trash button's accessible name, with its row's session name in it.
 //
 // A screen reader hears one button per row and would otherwise hear ten called "Delete session", with no way to
-// tell which row it is on. The id is the row's, and it is also what keeps the words "Delete session" in the
-// shipped bundle, where a case greps for them.
-export function deleteSessionLabel(id: string): string {
-  return `Delete session ${id}`;
+// tell which row it is on. The name is what the row shows, and it is also what keeps the words "Delete session" in
+// the shipped bundle, where a case greps for them.
+export function deleteSessionLabel(name: string): string {
+  return `Delete session ${name}`;
 }
 
-// What a row's Resume button says, and its accessible name with the row's id in it.
+// What a row's Resume button says, and its accessible name with the row's session name in it.
 //
 // The same split the trash button's has, for the same reason: "Resume" is what a thumb reads, and a screen reader
-// hearing ten buttons called "Resume" with no way to tell which row is the thing an id in the name fixes.
+// hearing ten buttons called "Resume" with no way to tell which row is the thing a name in the label fixes.
 export const RESUME_LABEL = "Resume";
 
-export function resumeSessionLabel(id: string): string {
-  return `Resume session ${id}`;
+export function resumeSessionLabel(name: string): string {
+  return `Resume session ${name}`;
 }
 
 // --- the single-machine paths --------------------------------------------------------------
@@ -537,6 +540,9 @@ export function sessionIdFromPath(pathname: string): string | null {
 // Item 12's screen, and the reason every string below is a function: `npm test` is the only gate that can see a
 // sentence, so the sheet's rules live here rather than in `main.ts`'s event handlers (ADR-0018's rule, applied to
 // the first story since phase 1 that adds a screen's worth of copy).
+
+// The sheet's trigger word: the Box button's visible text and the terminal-bar icon's accessible name (ADR-0220).
+export const CHANGES_LABEL = "Changes";
 
 // One entry of the changes answer's `files[]`: git's own status letter and the two counts, which are `null` for a
 // file git could not count (a binary). `0` here would be a claim about a file nothing measured.
@@ -732,10 +738,11 @@ export function diffPath(id: string, path: string): string {
 
 // ---- the sessions screen's rows -------------------------------------------------------------
 //
-// The list is one flat card per session: a mark, the project's name, one mono line under it, and the trash. The
-// mark's colour says nothing about the state — five colours are handed out by the session's own id, so two sessions
-// are told apart at a glance and a colour that *meant* something would have to mean the same thing on every phone
-// (`DOT_COUNT`). The state is a word in the meta line, which is where a reader gets it.
+// The list is one flat card per session: a mark, the derived session name over a mono line carrying the project tag,
+// the state and the last-active age, and the trash. The mark's colour says nothing about the state — five colours are
+// handed out by the session's own id, so two sessions are told apart at a glance and a colour that *meant* something
+// would have to mean the same thing on every phone (`DOT_COUNT`). The state is a word in the meta line, which is
+// where a reader gets it.
 
 // How many marks there are, and therefore the range of `dotIndex`.
 export const DOT_COUNT = 5;
@@ -782,16 +789,22 @@ export function shortAge(at: number, now: number): string {
   return `${Math.floor(elapsed / DAY_S)}d`;
 }
 
-// What the one machine is called: its `machine_name` config value, and `local` (the config key's default) when it has
-// none. One pure rule, so every row names the machine the same way.
-export function machineLabel(name: string): string {
-  return name === "" ? "local" : name;
+// The row's one line: the project tag, the state, and how long ago it last did anything.
+export function rowMeta(project: string, state: SessionState, at: number, now: number): string {
+  return `${project} · ${stateWord(state)} · ${shortAge(at, now)}`;
 }
 
-// The row's one line: the machine, the state, and how long ago it last did anything. `machine` is `machineLabel`'s
-// answer.
-export function rowMeta(machine: string, state: SessionState, at: number, now: number): string {
-  return `${machine} · ${stateWord(state)} · ${shortAge(at, now)}`;
+// The row's `title`: the exact local timestamp of its last activity, which a pointer or a long press can read. The
+// format is fixed rather than `toLocaleString`, so the same instant reads the same on every phone's locale.
+export function lastActiveTitle(at: number): string {
+  return `last active ${localStamp(new Date(at * 1000), true)}`;
+}
+
+// The browser tab's title: the app's name on the list, and the session's name and project on its screen.
+export const DEFAULT_DOCUMENT_TITLE = "Holosmith";
+
+export function sessionDocumentTitle(name: string, project: string): string {
+  return `${name} · ${project}`;
 }
 
 // What the list says when it holds no sessions at all: a machine nothing has been created on yet, which is a state and
@@ -1022,7 +1035,7 @@ export function retroHistoryTime(stamp: string): string {
   ) {
     return stamp;
   }
-  return `${pad4(at.getFullYear())}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())} ${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+  return localStamp(at, false);
 }
 
 function pad2(value: number): string {
@@ -1031,6 +1044,14 @@ function pad2(value: number): string {
 
 function pad4(value: number): string {
   return String(value).padStart(4, "0");
+}
+
+// One local-time stamp: `YYYY-MM-DD HH:mm` with the seconds when asked, built from the local `Date` getters rather
+// than a locale-dependent `toLocaleString` so the same instant reads the same on every phone.
+function localStamp(when: Date, withSeconds: boolean): string {
+  const date = `${pad4(when.getFullYear())}-${pad2(when.getMonth() + 1)}-${pad2(when.getDate())}`;
+  const clock = `${pad2(when.getHours())}:${pad2(when.getMinutes())}`;
+  return withSeconds ? `${date} ${clock}:${pad2(when.getSeconds())}` : `${date} ${clock}`;
 }
 
 // The copy button's accessible name: the visible word is the same on every finding, and the heading says which one.
@@ -1223,6 +1244,11 @@ export const DICTATION_TERMINAL_GONE_NOTICE =
 /** The bar is drawn only while the session has a live terminal; `starting`, `stopped`, `error` and `deleting` hide it. */
 export function dictationBarVisible(state: SessionState): boolean {
   return state === "idle" || state === "running";
+}
+
+/** The Box carries Changes whenever no live terminal exists to carry the terminal-bar icon (ADR-0220). */
+export function changesBoxVisible(state: SessionState): boolean {
+  return !dictationBarVisible(state);
 }
 
 export function dictationPath(): string {

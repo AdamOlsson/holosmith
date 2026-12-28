@@ -69,6 +69,12 @@ told apart at a glance and the state reaches the reader as the word in the line.
 because a row's place moves when another session is created and a colour that moved under the operator would be a
 second signal pretending to be the first.
 
+**Amended by ADR-0219 D2.** A row is the derived **session name** over `<project> · <state> · <age>` in the mono face:
+the machine's name is gone from the row (`machineLabel` is removed, rows carry no `dataset.machine`, and `rowMeta`
+takes the project rather than a machine), so the flat list below no longer names a machine per row, and the row's
+`title` is the exact local last-active timestamp (`lastActiveTitle`). The mark's colour rule and the trash are
+unchanged.
+
 **What the four-line row carried and this one does not:** the session's id, its model, the provisioning step, the
 retention countdown, the stopped-reason sentence, and the Resume button. Resume is the session screen's box (ADR-0145),
 which is where a session without a terminal is a screenful of one sentence and its action; a delete is still the row's
@@ -134,6 +140,11 @@ commits its base does not": `GET …/commits` answers `{"ahead": n, "unmerged": 
 are not on main or master"). A branch whose work already landed in a target is deleted after one confirmation. What this
 point got right and keeps: the sheet asks twice, the second question is a different one, and the operator is told before
 the press.
+
+**Amended by ADR-0219 D3.** Both dialogs' sentences lead with the session's name: `deleteQuestion(name)` and
+`commitsQuestion(name, commits)`, the latter reading "<name> has N commits that are not on main or master. Deleting the
+session deletes them too. This can't be undone." — with the singular throughout for one commit. The count and the
+condition are unchanged.
 
 ## D5 — Two scaffolds that do nothing, and what the gate measures instead
 

@@ -19,14 +19,15 @@
 // bytes in the pane.
 
 import {
+  CHANGES_LABEL,
   CLONE_NOT_AVAILABLE,
   CLOSE_LABEL,
+  DEFAULT_DOCUMENT_TITLE,
   DEFAULT_THINKING,
   COMMITS_TITLE,
   DELETE_COMMITS_LABEL,
   DELETE_LABEL,
   DELETE_TITLE,
-  DELETED_NOTICE,
   dictationBarVisible,
   dictationPath,
   HOME_PATH,
@@ -59,6 +60,7 @@ import {
   autoResumeOnEnter,
   apiPath,
   canStartSession,
+  changesBoxVisible,
   ciWarning,
   cloneHint,
   conflictLine,
@@ -67,12 +69,13 @@ import {
   commitsQuestion,
   deleteQuestion,
   deleteSessionLabel,
+  deletedNotice,
   diffPath,
   dotIndex,
   fileLine,
   GIT_URL_PLACEHOLDER,
   keepsScreen,
-  machineLabel,
+  lastActiveTitle,
   mergeBlocked,
   mergedNotice,
   paneText,
@@ -97,6 +100,7 @@ import {
   retrospectReportPath,
   rowMeta,
   sessionActionPath,
+  sessionDocumentTitle,
   sessionHref,
   sessionPath,
   preselectedTarget,
@@ -125,6 +129,8 @@ import {
   type SessionState,
   type UpdateReport,
 } from "./copy";
+// A session's human-readable name derived from its id, never stored (ADR-0219).
+import { sessionName } from "./session-name";
 // The Retrospective report's local renderer and finding splitter (ADR-0211): no dependency, and all report text is
 // untrusted.
 import { renderMarkdown } from "./markdown";
@@ -156,7 +162,7 @@ type Health = {
   version: string;
   uptime_s: number;
   // What this machine calls itself: the `machine_name` config key, `local` for a machine that has no name of its
-  // own. A row's meta line names its machine with it.
+  // own. The sessions list does not draw it (ADR-0219); health still answers it for callers that name the machine.
   machine_name: string;
   // Whether this machine is refusing new work while it waits for its turns and a restart. A session's screen draws
   // it above the box.
@@ -409,6 +415,15 @@ const PUZZLE: Glyph = {
 };
 
 const PLAY: Glyph = { box: "0 0 24 24", stroke: 1.8, d: "M6 3.8 20 12 6 20.2Z" };
+
+// The Changes trigger's glyph: a branch being compared with its target, drawn inline as the app's other icons are.
+const CHANGES: Glyph = {
+  box: "0 0 24 24",
+  stroke: 1.8,
+  d:
+    "M18 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z" +
+    "M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9",
+};
 
 // The new-project sheet's press: the design's plus, drawn at 16.
 const PLUS: Glyph = { box: "0 0 24 24", stroke: 1.8, d: "M12 4.5v15M4.5 12h15" };
@@ -699,19 +714,25 @@ function secondsNow(): number {
 
 // ---- one row -----------------------------------------------------------------------------------
 
-// One session's card: the mark that tells it apart, the project's name, the one mono line under it, and the trash.
+// One session's card: the mark that tells it apart, the derived session name over the one mono line (project tag,
+// state, last-active age), and the trash. The meta line's `title` carries the exact last-active timestamp.
 //
 // The button is the link's **sibling** and never its child — a button inside an `<a>` is invalid nesting and the tap
 // would navigate — which is what keeps a mis-tap on the row a read rather than a delete.
-//
-// `machineName` is what the one machine calls itself, which is what a row's own line prints.
-function sessionRow(session: Session, machineName: string): HTMLLIElement {
+function sessionRow(session: Session): HTMLLIElement {
   const row = make("li", "session");
   row.dataset.session = session.id;
   row.dataset.project = session.project;
-  row.dataset.machine = machineLabel(machineName);
   row.dataset.active = String(session.last_active_at);
   row.dataset.dot = String(dotIndex(session.id));
+
+  const name = sessionName(session.id);
+  const meta = make(
+    "span",
+    "session-meta",
+    rowMeta(session.project, session.status, session.last_active_at, secondsNow()),
+  );
+  meta.title = lastActiveTitle(session.last_active_at);
 
   const head = document.createElement("a");
   head.className = "session-link";
@@ -720,16 +741,13 @@ function sessionRow(session: Session, machineName: string): HTMLLIElement {
   onPress(head, address);
 
   const text = make("span", "session-text");
-  text.append(
-    make("span", "session-name", session.project),
-    make("span", "session-meta", rowMeta(row.dataset.machine, session.status, session.last_active_at, secondsNow())),
-  );
+  text.append(make("span", "session-name", name), meta);
   head.append(make("span", "dot"), text);
 
   const remove = make("button", "session-delete");
   remove.type = "button";
   remove.title = DELETE_LABEL;
-  remove.setAttribute("aria-label", deleteSessionLabel(session.id));
+  remove.setAttribute("aria-label", deleteSessionLabel(name));
   remove.append(withRing(glyphOf(TRASH, 14, 15)));
   remove.hidden = session.status === "deleting";
   remove.addEventListener("click", () => {
@@ -801,9 +819,9 @@ function applyStatus(row: HTMLLIElement, frame: StatusFrame): void {
   patchRowState(row, frame.to);
 }
 
-// What one row's state means, written into the nodes that carry it: the meta line, and the trash a `deleting` row
-// does not offer. One function because a frame, a delete's 202 and a resume's 202 are answers about one row, and a
-// second writer of the same nodes is the pair that drifts.
+// What one row's state means, written into the nodes that carry it: the meta line and its exact timestamp, and the
+// trash a `deleting` row does not offer. One function because a frame, a delete's 202 and a resume's 202 are answers
+// about one row, and a second writer of the same nodes is the pair that drifts.
 function patchRowState(row: HTMLLIElement, status: SessionState): void {
   row.dataset.active = row.dataset.active ?? String(secondsNow());
   const active = Number(row.dataset.active);
@@ -813,7 +831,8 @@ function patchRowState(row: HTMLLIElement, status: SessionState): void {
     // parked state (a stop, an eviction, a failure) *is* the last activity, and the row says `now` for it.
     const at = status === "stopped" || status === "error" ? secondsNow() : active;
     row.dataset.active = String(at);
-    meta.textContent = rowMeta(row.dataset.machine ?? machineLabel(""), status, at, secondsNow());
+    meta.textContent = rowMeta(row.dataset.project ?? "", status, at, secondsNow());
+    meta.title = lastActiveTitle(at);
   }
   // `deleting` has no way out of the transition table, so its row offers nothing to delete (ADR-0023): the same
   // write that says the row is being removed is what takes the button away.
@@ -929,7 +948,7 @@ function sessionsScreen(
     }
     list.querySelector<HTMLElement>(".empty")?.remove();
     // Prepended because the machine lists newest activity first and a create is the newest.
-    list.prepend(sessionRow(session, health.machine_name));
+    list.prepend(sessionRow(session));
   };
 
   return {
@@ -1705,7 +1724,7 @@ function openDeleteSheet(row: HTMLLIElement): void {
   if (id === undefined) {
     return;
   }
-  const project = row.dataset.project ?? id;
+  const name = sessionName(id);
 
   const dialog = document.createElement("dialog");
   dialog.className = "sheet-dialog";
@@ -1725,7 +1744,7 @@ function openDeleteSheet(row: HTMLLIElement): void {
   dialog.append(
     make("div", "sheet-handle"),
     make("h2", "sheet-title", DELETE_TITLE),
-    make("p", "sheet-sentence", deleteQuestion(project)),
+    make("p", "sheet-sentence", deleteQuestion(name)),
     actions,
     notice,
   );
@@ -1807,7 +1826,7 @@ function openCommitsSheet(row: HTMLLIElement, id: string, unmerged: number): voi
   dialog.append(
     make("div", "sheet-handle"),
     make("h2", "sheet-title", COMMITS_TITLE),
-    make("p", "sheet-sentence", commitsQuestion(unmerged)),
+    make("p", "sheet-sentence", commitsQuestion(sessionName(id), unmerged)),
     actions,
     notice,
   );
@@ -1861,7 +1880,7 @@ async function sendDelete(
     // row gone.
     patchRowState(row, "deleting");
     syncStream(row, "deleting");
-    showRowNotice(row, DELETED_NOTICE);
+    showRowNotice(row, deletedNotice(sessionName(id)));
     dialog.close();
   } catch (failure) {
     notice.textContent = `unreachable: ${String(failure)}`;
@@ -1873,7 +1892,7 @@ async function sendDelete(
   }
 }
 
-// A row's own sentence, under its facts: a delete's `DELETED_NOTICE`, and a resume's refusal.
+// A row's own sentence, under its facts: a delete's `deletedNotice`, and a resume's refusal.
 // The row is the sentence's home because the row is what stays until the next read (ADR-0133 D4).
 function showRowNotice(row: HTMLLIElement, text: string): void {
   const existing = row.querySelector<HTMLElement>(".row-notice");
@@ -2243,9 +2262,12 @@ function openTerminal(id: string, kept: KeptScreen, news: PaneNews): TerminalVie
 
 // A section that draws itself from an answer and is patched by the one state callback the screen already has: it
 // re-reads when the row's state changes (a turn ending is what moves a branch), it has three actions rather than one,
-// and every sentence it shows is a rule in `copy.ts`, because `npm test` is the only gate that can see one.
+// and every sentence it shows is a rule in `copy.ts`, because `npm test` is the only gate that can see one. It owns
+// the folded section and both triggers — the terminal-bar icon while a live terminal exists and the Box button
+// otherwise — so `opened` has one writer (ADR-0220).
 type ChangesSheet = {
   element: HTMLElement;
+  triggers: { bar: HTMLButtonElement; box: HTMLButtonElement };
   update: (state: SessionState) => void;
   // A `session.status` transition happened, so the branch may have moved: re-read if the sheet is open.
   refresh: () => void;
@@ -2304,9 +2326,21 @@ function refusalLine(status: number, text: string): string {
 function changesSection(id: string, initial: SessionState): ChangesSheet {
   const section = make("section", "changes");
   section.id = "changes";
-  const toggle = make("button", "changes-toggle", "Changes");
-  toggle.type = "button";
-  toggle.id = "changes-toggle";
+  section.hidden = true;
+
+  const barToggle = make("button", "changes-bar-toggle");
+  barToggle.type = "button";
+  barToggle.id = "changes-bar-toggle";
+  barToggle.setAttribute("aria-label", CHANGES_LABEL);
+  barToggle.setAttribute("aria-expanded", "false");
+  barToggle.setAttribute("aria-controls", "changes-body");
+  barToggle.append(glyphOf(CHANGES, 22, 22));
+
+  const boxToggle = make("button", "box-changes", CHANGES_LABEL);
+  boxToggle.type = "button";
+  boxToggle.id = "changes-box-toggle";
+  boxToggle.setAttribute("aria-expanded", "false");
+  boxToggle.setAttribute("aria-controls", "changes-body");
 
   const body = make("div", "changes-body");
   body.id = "changes-body";
@@ -2393,8 +2427,9 @@ function changesSection(id: string, initial: SessionState): ChangesSheet {
   const actions = make("div", "changes-actions");
   actions.append(targetField, strategyField, merge, reason);
 
-  body.append(notice, counts, warning, files, diff, actions, conflict, publish);
-  section.append(toggle, body);
+  // Merge controls sit above the file list and diff so landing a branch needs no scrolling to the bottom (ADR-0220).
+  body.append(notice, counts, warning, actions, conflict, files, diff, publish);
+  section.append(body);
 
   // The last answer, the last row state, and the three transient facts the body's own actions set. All of them
   // are "what the server said last", never a cache of the repository.
@@ -2640,14 +2675,23 @@ function changesSection(id: string, initial: SessionState): ChangesSheet {
     }
   };
 
-  toggle.addEventListener("click", () => {
-    opened = !opened;
+  const setOpened = (next: boolean): void => {
+    opened = next;
+    section.hidden = !opened;
     body.hidden = !opened;
+    const expanded = opened ? "true" : "false";
+    barToggle.setAttribute("aria-expanded", expanded);
+    boxToggle.setAttribute("aria-expanded", expanded);
     if (opened) {
       clearNotice();
       void load();
     }
-  });
+  };
+  const flip = (): void => {
+    setOpened(!opened);
+  };
+  barToggle.addEventListener("click", flip);
+  boxToggle.addEventListener("click", flip);
   merge.addEventListener("click", () => {
     void sendMerge();
   });
@@ -2671,9 +2715,11 @@ function changesSection(id: string, initial: SessionState): ChangesSheet {
     void sendPublish();
   });
 
+  setOpened(false);
   render();
   return {
     element: section,
+    triggers: { bar: barToggle, box: boxToggle },
     update: (next: SessionState) => {
       state = next;
       render();
@@ -2816,6 +2862,8 @@ function sessionScreen(
   if (app === null) {
     return null;
   }
+  const name = sessionName(session.id);
+  document.title = sessionDocumentTitle(name, session.project);
   // The connection's handle, filled in once the box is in the document (see `drawBox`), and the screen the page keeps
   // under it: an emulator that outlives this screen's connection, or this screen (ADR-0180).
   let view: TerminalView | null = null;
@@ -2825,6 +2873,8 @@ function sessionScreen(
   lost.id = "stream-lost";
   lost.textContent = STREAM_LOST;
   lost.hidden = true;
+
+  const changes = changesSection(session.id, session.status);
 
   // The box, and it is one box (ADR-0145): the sentence a state earns at the top of it, and the screen the pane draws
   // in under that sentence.
@@ -2837,9 +2887,9 @@ function sessionScreen(
   const boxActions = make("div", "box-actions");
   const boxResume = make("button", "box-resume", RESUME_LABEL);
   boxResume.type = "button";
-  boxResume.setAttribute("aria-label", resumeSessionLabel(session.id));
+  boxResume.setAttribute("aria-label", resumeSessionLabel(name));
   boxResume.addEventListener("click", () => void resumeFromBox(boxResume));
-  boxActions.append(boxResume);
+  boxActions.append(boxResume, changes.triggers.box);
   // A refusal is the API's own sentence, where the operator pressed.
   const boxNotice = make("p", "error box-notice");
   boxNotice.hidden = true;
@@ -2859,8 +2909,6 @@ function sessionScreen(
   const drain = make("p", "notice");
   drain.id = "drain";
   drain.hidden = true;
-
-  const changes = changesSection(session.id, session.status);
 
   // The state the screen is showing, so the box and the pane's notice can ask what the current state says without the
   // frame's own copy of it. One value, written by `showState`. `fetch` is the row's failed-build class, which a frame
@@ -2894,6 +2942,7 @@ function sessionScreen(
   }
 
   const dictation = mountDictationBar({
+    leading: changes.triggers.bar,
     status: async () => {
       const answer = await getJson<unknown>(dictationPath());
       return answer.ok ? parseDictationStatus(answer.value) : null;
@@ -2942,7 +2991,6 @@ function sessionScreen(
     // The failed state's reason is the machine's own tail, whole.
     boxDetail.textContent = text.detail ?? "";
     boxDetail.hidden = text.detail === null;
-    boxActions.hidden = !text.resume;
     // A refusal was the answer to *this* state's question, so a state that has moved on has nothing left to refuse.
     boxNotice.hidden = true;
     drain.textContent = text.drain ?? "";
@@ -2951,7 +2999,12 @@ function sessionScreen(
     // What the box can hold. `idle` and `running` are the two states whose container is up and drawing in, so the box
     // is the terminal; `stopped` and `error` are the two whose container is gone but whose *record* the route may still
     // serve (ADR-0140, ADR-0145). `starting` and `deleting` have nothing to draw.
-    const drawing = state === "idle" || state === "running";
+    const drawing = dictationBarVisible(state);
+    // Resume stays the row's rule, while Changes is offered by the Box whenever no live terminal exists to carry its
+    // terminal-bar icon (ADR-0220).
+    boxResume.hidden = !text.resume;
+    changes.triggers.box.hidden = !changesBoxVisible(state);
+    boxActions.hidden = boxResume.hidden && changes.triggers.box.hidden;
     const drawsRecord = drawing || state === "stopped" || state === "error";
     if (!drawsRecord) {
       // A state that draws nothing closes the connection and keeps the emulator, unless the rule says no screen can
@@ -3203,6 +3256,7 @@ function sessionScreen(
         if (wait === null) {
           showResumeFailure(
             resumeFailure({
+              name,
               attempts: posted,
               code: trouble.code,
               message: trouble.message,
@@ -3268,6 +3322,7 @@ function sessionScreen(
   // machine refused take one away (ADR-0180 D1).
   return () => {
     gone = true;
+    document.title = DEFAULT_DOCUMENT_TITLE;
     // A loop waiting on the stream's next frame is waiting for a screen that has gone: one `null` ends it without a
     // sentence about a failure nobody saw.
     const settle = settleResume;
@@ -3747,7 +3802,7 @@ async function home(
     screen.list.append(make("li", "empty", NO_SESSIONS_YET));
   }
   for (const session of own.value.sessions) {
-    screen.list.append(sessionRow(session, health.machine_name));
+    screen.list.append(sessionRow(session));
   }
   screen.refresh();
 
