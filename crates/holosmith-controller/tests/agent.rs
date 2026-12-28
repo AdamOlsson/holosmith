@@ -460,6 +460,8 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
         "pinned-proxy",
         "The image build has Internet",
         "no general Internet",
+        "Logical runtime and device names must start with a lowercase letter",
+        "an uppercase name such as `ESP32_0` makes",
     ] {
         assert!(
             instructions.contains(needle),

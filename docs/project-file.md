@@ -97,7 +97,8 @@ tool edits the right file rather than guessing at the default path.
 ## Symptoms worth recognising
 
 - **`422 project_file` on a create.** The sentence names the file and the position, usually an unknown key left over
-  from a hand-written file, a `[devices]` entry with a bad path/group, or a `dockerfile` with a `..` in it.
+  from a hand-written file, a `[devices]` entry with a bad path/group or an uppercase logical name such as `ESP32_0`,
+  or a `dockerfile` with a `..` in it.
 - **Sessions still run the base image after a recipe was added.** The file names a different path than the recipe that
   was written, or the recipe was written in a session's worktree and not yet merged — the file is read from the
   project's checkout, so a branch's edit takes effect after the merge and in a new session.

@@ -25,8 +25,10 @@ there. Which file that is, the project states itself: `/work/holosmith.toml` car
 the project root, so **moving the recipe means editing that line in the same commit** — a recipe at a path the file does
 not name is a file nothing builds. The same file is also where this project's `[devices]` bindings live (`path`, optional
 `gid` and `projects`); `[session] devices` and companion `devices` select logical names from it, and a binding change
-takes effect only after merge and in a new session. The base image's tag is not yours to know, so the recipe starts with
-both lines:
+takes effect only after merge and in a new session. Logical runtime and device names must start with a lowercase letter
+and use only lowercase letters, digits, `-` and `_` (at most 64 characters); an uppercase name such as `ESP32_0` makes
+the file invalid and refuses session create or resume. The base image's tag is not yours to know, so the recipe starts
+with both lines:
 
     ARG HOLOSMITH_BASE_IMAGE
     FROM ${HOLOSMITH_BASE_IMAGE}
