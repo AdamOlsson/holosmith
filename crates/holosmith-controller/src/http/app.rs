@@ -39,6 +39,7 @@ use crate::http::sessions;
 use crate::http::streams;
 use crate::http::terminal;
 use crate::http::update;
+use crate::http::update_repair;
 use crate::runtime::Runtime;
 use crate::session_host::provisioner::Provisioner;
 use crate::session_host::reconcile::Reconciler;
@@ -518,6 +519,7 @@ pub fn router(state: AppState) -> Routes {
     let retrospect_report_state = Arc::clone(&state);
     let update_report_state = Arc::clone(&state);
     let update_trigger_state = Arc::clone(&state);
+    let update_repair_state = Arc::clone(&state);
     let update_log_state = Arc::clone(&state);
     let routes = Routes::new()
         .get("/api/health", move || {
@@ -730,8 +732,8 @@ pub fn router(state: AppState) -> Routes {
                 async move { retrospect::report_route(&state, &stamp) }
             },
         )
-        // The Update sheet's three routes: the report is a read, the trigger mutates (so every guard applies),
-        // and the log is a read of the bounded tail. There is no `/api/update/candidate` route.
+        // The Update sheet's four routes: the report is a read, the trigger and the repair mutate (so every
+        // guard applies), and the log is a read of the bounded tail. There is no `/api/update/candidate` route.
         .get("/api/update", move || {
             let state = Arc::clone(&update_report_state);
             async move { update::report_route(&state).await }
@@ -740,6 +742,13 @@ pub fn router(state: AppState) -> Routes {
             let state = Arc::clone(&update_trigger_state);
             async move { update::trigger_route(&state).await }
         })
+        .post(
+            "/api/update/repair",
+            move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+                let state = Arc::clone(&update_repair_state);
+                async move { update_repair::repair(&state, headers, body).await }
+            },
+        )
         .get("/api/update/log", move || {
             let state = Arc::clone(&update_log_state);
             async move { update::log_route(&state) }

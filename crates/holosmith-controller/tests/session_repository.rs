@@ -295,6 +295,42 @@ fn the_id_is_sixteen_lowercase_hex_characters() {
 }
 
 #[test]
+fn next_id_and_create_with_id_preserve_the_id_shape_and_round_trip() {
+    let dir = TempDir::new("next-id");
+    let database = open(&dir);
+    let repository = database.sessions();
+    let id = repository.next_id().expect("an id is generated");
+    assert_eq!(id.len(), 16, "id {id} is not 16 characters");
+    assert!(
+        id.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "id {id} is not lowercase hex"
+    );
+    assert_ne!(
+        id,
+        repository.next_id().expect("a second id is generated"),
+        "two generated ids collided"
+    );
+
+    let created = repository
+        .create_with_id(&id, &new_session(Some("prepared")), NOW)
+        .expect("a session is creatable with a reserved id");
+    assert_eq!(created.id, id);
+    assert_eq!(created.client_key.as_deref(), Some("prepared"));
+    assert_eq!(
+        repository.get(&id).expect("the read succeeds"),
+        Some(created),
+        "the reserved id did not survive the round trip"
+    );
+
+    let other = repository.next_id().expect("another id is generated");
+    let error = repository
+        .create_with_id(&other, &new_session(Some("prepared")), NOW)
+        .expect_err("a duplicate client key is still refused");
+    assert!(matches!(error, RepoError::DuplicateClientKey), "{error}");
+}
+
+#[test]
 fn network_round_trips_as_a_bool() {
     let dir = TempDir::new("network");
     let database = open(&dir);
@@ -398,6 +434,42 @@ fn the_same_client_key_twice_is_refused() {
             .by_client_key("taken")
             .expect("the read succeeds"),
         Some(created),
+        "the refused insert changed the row it collided with"
+    );
+}
+
+#[test]
+fn a_duplicate_id_is_not_reported_as_a_duplicate_client_key() {
+    let dir = TempDir::new("duplicate-id");
+    let database = open(&dir);
+    let repository = database.sessions();
+    let id = repository.next_id().expect("an id is generated");
+    repository
+        .create_with_id(&id, &new_session(Some("first")), NOW)
+        .expect("a session is creatable under a reserved id");
+    let error = repository
+        .create_with_id(&id, &new_session(Some("second")), NOW)
+        .expect_err("a duplicate id is refused");
+    // Both `id` and `client_key` are UNIQUE and share SQLite's extended code; only a key a row
+    // actually holds is `DuplicateClientKey`, while an id collision stays a SQLite error.
+    assert!(
+        matches!(
+            error,
+            RepoError::Sqlite {
+                operation: "create_with_id",
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        repository
+            .get(&id)
+            .expect("the read succeeds")
+            .expect("the first row exists")
+            .client_key
+            .as_deref(),
+        Some("first"),
         "the refused insert changed the row it collided with"
     );
 }

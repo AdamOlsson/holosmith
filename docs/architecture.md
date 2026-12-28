@@ -167,7 +167,9 @@ container id and healthy controller/broker healthchecks, records the deployed co
 Running sessions are dropped and no drain is performed. Data stays under `/var/lib/holosmith` until the operator
 deletes it; a schema mismatch is refused and requires the operator to delete and recreate the data directory
 explicitly. There is no release tree, `current` symlink, promotion, signed manifest, synthetic rollback image tag or
-remote deploy path (ADR-0212).
+remote deploy path (ADR-0212). When the last update failed or rolled back, `POST /api/update/repair` creates an Update
+repair session in the `holosmith` project at the report's commit with the report and log snapshotted under its agent
+directory, and the Update sheet opens that session and types the repair message (ADR-0216).
 
 **A project is a repository directly inside `projects_root`** with a real `.git` directory; submodules and
 `extensions.worktreeConfig` are refused with `422 git_not_directory`, because those are the shapes that cannot be

@@ -371,6 +371,36 @@ pub fn repository_of(projects_root: &Path, project: &str) -> PathBuf {
     projects_root.join(project)
 }
 
+/// Whether `repository` holds a commit object `commit` names.
+///
+/// `commit` must be a full hexadecimal object id: 40 characters for SHA-1 or 64 for SHA-256.
+/// Anything else — including an abbreviated hash or a string beginning with `-` — is not a commit
+/// this repository has, and git is not run for it. That validation before argv is what keeps an
+/// update report's commit from becoming a git option or an argument injection.
+///
+/// No fetch: the answer is about the repository's own object store, which is what a session branch
+/// can start from.
+pub fn has_commit(repository: &Path, commit: &str) -> Result<bool, GitError> {
+    if !is_full_commit(commit) {
+        return Ok(false);
+    }
+    let revision = format!("{commit}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", revision.as_str()];
+    let output = git_output(repository, &args)?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(git_error(repository, &args, &output)),
+    }
+}
+
+/// A full 40- or 64-character hexadecimal commit id: the report's shape and the validation that
+/// must pass before `git rev-parse` sees the string as an argument.
+fn is_full_commit(commit: &str) -> bool {
+    (commit.len() == 40 || commit.len() == 64)
+        && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Why a project's session must not start: its repository may not be mounted into a container (spec item 1), or
 /// the recipe its sessions' image is built from cannot become one.
 ///
@@ -763,6 +793,34 @@ mod tests {
             CONFIG_READ[CONFIG_READ.len() - 1],
             "extensions.worktreeConfig"
         );
+    }
+
+    #[test]
+    fn an_invalid_commit_shape_is_refused_before_git_runs() {
+        // A repository path that is not there makes any git invocation fail; the invalid shapes
+        // answer Ok(false) instead, which is what proves the validation runs before argv.
+        let missing = Path::new("/nonexistent-holosmith-repository");
+        let valid = "0123456789abcdef0123456789abcdef01234567";
+        let short = &valid[..39];
+        let long = format!("{valid}0");
+        for commit in [
+            "",
+            "abc",
+            "abc1234",
+            "not-a-commit",
+            "--upload-pack=evil",
+            short,
+            long.as_str(),
+        ] {
+            assert_eq!(
+                has_commit(missing, commit),
+                Ok(false),
+                "{commit:?} reached git"
+            );
+        }
+        let sha256 = "0123456789abcdef".repeat(4);
+        assert!(is_full_commit(&sha256));
+        assert!(is_full_commit(valid));
     }
 
     #[test]

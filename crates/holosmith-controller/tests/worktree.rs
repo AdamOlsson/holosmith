@@ -19,7 +19,7 @@ use holosmith_controller::backend::{Backends, BrokerBackend, Provisioned, Sessio
 use holosmith_controller::broker_client::FakeBroker;
 use holosmith_controller::config::Config;
 use holosmith_controller::container::ContainerSettings;
-use holosmith_controller::git::worktree::{Refusal, Worktree, repository_of};
+use holosmith_controller::git::worktree::{Refusal, Worktree, has_commit, repository_of};
 use holosmith_controller::http::{self, AppState};
 use holosmith_controller::runtime::Backend;
 use holosmith_controller::state::sessions::state::Trigger;
@@ -87,6 +87,36 @@ fn made(provisioned: Provisioned) -> (String, String, bool) {
         } => (path, base_commit, created),
         Provisioned::Nothing => panic!("the worktree step recorded nothing"),
     }
+}
+
+#[test]
+fn has_commit_answers_for_commits_in_the_repository_only() {
+    let dir = TempDir::new("worktree-has-commit");
+    let (_root, repo) = projects(&dir);
+    let commit = head(&repo);
+    assert_eq!(has_commit(&repo, &commit), Ok(true));
+    assert_eq!(
+        has_commit(&repo, "0123456789abcdef0123456789abcdef01234567"),
+        Ok(false),
+        "a missing full commit answered true"
+    );
+    assert_eq!(
+        has_commit(&repo, &commit[..7]),
+        Ok(false),
+        "an abbreviated commit is not a full commit id"
+    );
+    assert_eq!(
+        has_commit(&repo, "--upload-pack=evil"),
+        Ok(false),
+        "a flag-like string reached git"
+    );
+    let tree = support::git(&repo, &["write-tree"]);
+    assert_eq!(tree.len(), 40);
+    assert_eq!(
+        has_commit(&repo, &tree),
+        Ok(false),
+        "a tree object is not a commit"
+    );
 }
 
 #[tokio::test]

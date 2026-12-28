@@ -271,6 +271,15 @@ pub const UPDATE_RUNNING: &str = "update_running";
 /// An update trigger could not launch the updater (no broker backend or a broker refusal).
 pub const UPDATE_UNAVAILABLE: &str = "update_unavailable";
 
+/// An update repair was refused because the current update is not `failed` or `rolled_back`.
+pub const UPDATE_NOT_FAILED: &str = "update_not_failed";
+
+/// An update repair was refused because the fixed `holosmith` project is missing under `projects_root`.
+pub const PROJECT_MISSING: &str = "project_missing";
+
+/// An update repair was refused because the report names a commit the project repository does not have.
+pub const UNKNOWN_COMMIT: &str = "unknown_commit";
+
 /// The body of every error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorBody {
@@ -833,6 +842,58 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, UPDATE_UNAVAILABLE, message)
     }
 
+    /// What an update repair answers when the report is idle, running, succeeded or corrupt.
+    ///
+    /// The sentence carries the status the report gave, because the operator's next step is to wait for
+    /// the running update or accept that there is nothing to repair.
+    pub fn update_not_failed(status: &str) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            UPDATE_NOT_FAILED,
+            format!(
+                "the last update is `{status}`, not `failed` or `rolled_back`, so there is nothing to repair"
+            ),
+        )
+    }
+
+    /// What an update repair answers when the fixed `holosmith` project is absent.
+    pub fn project_missing(project: &str, path: &std::path::Path) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            PROJECT_MISSING,
+            format!(
+                "the project `{project}` is missing at {}: an update repair session starts in that project, so \
+                 restore or create it first",
+                path.display()
+            ),
+        )
+    }
+
+    /// What an update repair answers when the report's commit is not an object in the project repository.
+    pub fn unknown_commit(commit: &str, repository: &std::path::Path) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            UNKNOWN_COMMIT,
+            format!(
+                "the update report names commit `{commit}`, which is not a commit in {}: the repair session \
+                 cannot start from a commit this repository does not have",
+                repository.display()
+            ),
+        )
+    }
+
+    /// What an update repair whose body is not exactly `{}` answers.
+    ///
+    /// The same code as [`Self::bad_body`] with this request's own shape: the code is the API and the
+    /// sentence is prose (ADR-0008).
+    pub fn bad_repair_body() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            BAD_BODY,
+            "the body of an update repair request must be the empty JSON object `{}`",
+        )
+    }
+
     /// What a request for a report that is not a current report answers.
     pub fn unknown_report() -> Self {
         Self::new(
@@ -1205,6 +1266,54 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             INTERNAL,
         );
+    }
+
+    #[test]
+    fn update_repair_refusals_are_409_with_their_own_codes_and_sentences() {
+        let not_failed = ApiError::update_not_failed("succeeded");
+        assert!(
+            not_failed.body.message.contains("succeeded"),
+            "the sentence does not name the status: {}",
+            not_failed.body.message
+        );
+        assert_answer(not_failed, StatusCode::CONFLICT, UPDATE_NOT_FAILED);
+        assert_ne!(
+            ApiError::update_not_failed("idle").body.message,
+            ApiError::update_not_failed("succeeded").body.message,
+            "two statuses share one sentence"
+        );
+
+        let path = std::path::Path::new("/srv/projects/holosmith");
+        let missing = ApiError::project_missing("holosmith", path);
+        assert!(
+            missing.body.message.contains("holosmith")
+                && missing.body.message.contains("/srv/projects/holosmith"),
+            "the sentence does not name the project and path: {}",
+            missing.body.message
+        );
+        assert_answer(missing, StatusCode::CONFLICT, PROJECT_MISSING);
+
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let unknown = ApiError::unknown_commit(commit, path);
+        assert!(
+            unknown.body.message.contains(commit)
+                && unknown.body.message.contains("/srv/projects/holosmith"),
+            "the sentence does not name the commit and repository: {}",
+            unknown.body.message
+        );
+        assert_answer(unknown, StatusCode::CONFLICT, UNKNOWN_COMMIT);
+    }
+
+    #[test]
+    fn bad_repair_body_is_422_bad_body_with_a_repair_specific_sentence() {
+        let error = ApiError::bad_repair_body();
+        assert_ne!(error.body.message, ApiError::bad_body().body.message);
+        assert!(
+            error.body.message.contains("{}"),
+            "the sentence does not name the body's shape: {}",
+            error.body.message
+        );
+        assert_answer(error, StatusCode::UNPROCESSABLE_ENTITY, BAD_BODY);
     }
 
     #[test]

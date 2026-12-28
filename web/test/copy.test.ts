@@ -84,6 +84,7 @@ import {
   UPDATE_LOG_LINES,
   UPDATE_MENU_LABEL,
   UPDATE_POLL_MS,
+  UPDATE_REPAIR_BUTTON_LABEL,
   UPDATE_ROLLED_BACK_TEXT,
   UPDATE_RUNNING_TEXT,
   UPDATE_SUCCEEDED_TEXT,
@@ -144,6 +145,9 @@ import {
   updatePath,
   updatePolling,
   updatePreviousLine,
+  updateRepairMessage,
+  updateRepairPath,
+  updateRepairVisible,
   updateStatusText,
   shortCommit,
   type Changes,
@@ -1154,7 +1158,7 @@ test("a copy button's accessible name carries the finding heading", () => {
   assert.notEqual(retroCopyLabel("R1"), retroCopyLabel("R2"));
 });
 
-// ---- the Update sheet's copy, paths and rules (ADR-0212) --------------------------------------
+// ---- the Update sheet's copy, paths and rules (ADR-0212, ADR-0216) ----------------------------
 
 function updateReport(overrides: Partial<UpdateReport> = {}): UpdateReport {
   return {
@@ -1254,6 +1258,73 @@ test("the report message is trimmed and hidden when empty", () => {
   assert.equal(updateMessage(updateReport()), null);
   assert.equal(updateMessage(updateReport({ message: "   " })), null);
   assert.equal(updateMessage(updateReport({ message: "  deployed abc  " })), "deployed abc");
+});
+
+test("the repair path and label are the API's and the button's words", () => {
+  assert.equal(updateRepairPath(), "/api/update/repair");
+  assert.equal(UPDATE_REPAIR_BUTTON_LABEL, "Fix update");
+});
+
+test("repair is offered only for a failed or rolled-back update and not while waiting", () => {
+  for (const status of ["failed", "rolled_back"]) {
+    assert.equal(updateRepairVisible(updateReport({ status }), false), true, status);
+    assert.equal(updateRepairVisible(updateReport({ status }), true), false, `${status} waiting`);
+  }
+  assert.equal(updateRepairVisible(null, false), false);
+  assert.equal(updateRepairVisible(null, true), false);
+  for (const status of ["idle", "running", "succeeded", "unknown"]) {
+    assert.equal(updateRepairVisible(updateReport({ status }), false), false, status);
+  }
+});
+
+const REPAIR_FOOTER =
+  "Read $PI_CODING_AGENT_DIR/update/report.json and $PI_CODING_AGENT_DIR/update/update.log, diagnose and fix the update failure in /work, and commit the fix on the current branch.";
+
+test("the repair message names every report field and both copied files", () => {
+  const report = updateReport({
+    status: "rolled_back",
+    commit: "abcdef1234567890",
+    previous_commit: "def5678901234567",
+    message: "compose up failed",
+  });
+  assert.equal(
+    updateRepairMessage(report),
+    `The last update failed (status: rolled_back, commit: abcdef1234567890, previous commit: def5678901234567, message: compose up failed). ${REPAIR_FOOTER}`,
+  );
+});
+
+test("the repair message stays complete with no report fields and omits blank ones", () => {
+  assert.equal(updateRepairMessage(null), `The last update failed. ${REPAIR_FOOTER}`);
+  assert.equal(
+    updateRepairMessage(updateReport({ status: "failed", commit: "", previous_commit: "  ", message: "" })),
+    `The last update failed (status: failed). ${REPAIR_FOOTER}`,
+  );
+  assert.equal(
+    updateRepairMessage(
+      updateReport({ status: "  failed \n ", commit: " abc ", previous_commit: null, message: " boom " }),
+    ),
+    `The last update failed (status: failed, commit: abc, message: boom). ${REPAIR_FOOTER}`,
+  );
+});
+
+test("the repair message is one line with control characters turned into spaces", () => {
+  const message = updateRepairMessage(
+    updateReport({
+      status: "rolled\r_back",
+      commit: "abc\u001bdef",
+      previous_commit: "def\u007fghi",
+      message: "line one\nline two\t\u0007\u009b  three",
+    }),
+  );
+  assert.doesNotMatch(message, /[\u0000-\u001f\u007f-\u009f]/, message);
+  assert.equal(message.includes("\n"), false);
+  assert.equal(message.includes("\r"), false);
+  assert.equal(message.includes("\u001b"), false);
+  assert.equal(message.endsWith("\r"), false, "the message ended with CR");
+  assert.ok(message.includes("rolled _back"), message);
+  assert.ok(message.includes("abc def"), message);
+  assert.ok(message.includes("def ghi"), message);
+  assert.ok(message.includes("line one line two three"), message);
 });
 
 // ---- the dictation terminal bar's copy, paths and rules ---------------------------------------

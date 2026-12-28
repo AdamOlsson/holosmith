@@ -22,6 +22,8 @@ pub const DIR: &str = "update";
 pub const REPORT_FILE: &str = "report.json";
 /// The update run's log file.
 pub const LOG_FILE: &str = "update.log";
+/// The directory inside a session's agent directory where an update repair session's evidence lives.
+pub const EVIDENCE_DIR: &str = "update";
 /// The status `GET /api/update` answers when no report exists.
 pub const STATUS_IDLE: &str = "idle";
 /// The most log bytes `GET /api/update/log` and the sheet read.
@@ -120,6 +122,23 @@ impl Update {
         read_tail(&path, LOG_TAIL_BYTES)
     }
 
+    /// Snapshot the current report and the **full** log into `pi_home/update`.
+    ///
+    /// The report is the validated, already-downgraded value the repair route accepted, serialised
+    /// as the compact JSON `GET /api/update` carries. A missing source log snapshots as an empty
+    /// file, matching `GET /api/update/log`; any other read or write failure is returned so the
+    /// caller can refuse the repair without a row or leftover directory.
+    pub fn snapshot_evidence(&self, pi_home: &Path, report: &UpdateReport) -> std::io::Result<()> {
+        let directory = pi_home.join(EVIDENCE_DIR);
+        std::fs::create_dir_all(&directory)?;
+        let report_json =
+            serde_json::to_vec(report).map_err(|error| std::io::Error::other(error.to_string()))?;
+        std::fs::write(directory.join(REPORT_FILE), report_json)?;
+        let log = read_full_log(&self.log_path())?;
+        std::fs::write(directory.join(LOG_FILE), log)?;
+        Ok(())
+    }
+
     /// `GET /api/update`: the report, or idle, with a stale `running` report downgraded in the answer only.
     pub async fn report(&self) -> UpdateReport {
         let Some(mut report) = self.read_report() else {
@@ -188,6 +207,15 @@ impl Update {
             }
             Err(error) => Err(ApiError::update_unavailable(error.sentence().to_string())),
         }
+    }
+}
+
+/// Read the whole update log, with a missing file answering empty bytes.
+fn read_full_log(path: &Path) -> std::io::Result<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -488,6 +516,83 @@ mod tests {
             "{:?}",
             broker.operations()
         );
+    }
+
+    #[test]
+    fn snapshot_evidence_writes_the_report_and_the_full_log_past_the_tail_bound() {
+        let scratch = Scratch::new("evidence-full");
+        let update = Update::new(scratch.data_root(), None);
+        let report = UpdateReport {
+            status: "failed".to_string(),
+            commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+            previous_commit: Some("fedcba9876543210fedcba9876543210fedcba98".to_string()),
+            started_at: Some(1_700_000_000),
+            finished_at: Some(1_700_000_042),
+            message: Some("boom".to_string()),
+        };
+        let mut log = vec![b'a'; LOG_TAIL_BYTES as usize + 4096];
+        let tail_start = log.len() - 8;
+        log[..9].copy_from_slice(b"THE-START");
+        log[tail_start..].copy_from_slice(b"THE-END\n");
+        scratch.write_log(&log);
+        let pi_home = scratch.data_root().join("sessions/id/pi-home");
+
+        update
+            .snapshot_evidence(&pi_home, &report)
+            .expect("evidence writes");
+        let evidence = pi_home.join(EVIDENCE_DIR);
+        assert_eq!(
+            std::fs::read_to_string(evidence.join(REPORT_FILE)).expect("report reads"),
+            serde_json::to_string(&report).expect("report serialises")
+        );
+        let written = std::fs::read(evidence.join(LOG_FILE)).expect("log reads");
+        assert_eq!(written.len(), log.len(), "the snapshot kept only a tail");
+        assert_eq!(written, log, "the snapshot changed the log bytes");
+        assert!(written.len() > LOG_TAIL_BYTES as usize);
+    }
+
+    #[test]
+    fn snapshot_evidence_writes_an_empty_log_when_the_source_is_missing() {
+        let scratch = Scratch::new("evidence-missing-log");
+        let update = Update::new(scratch.data_root(), None);
+        let report = UpdateReport::idle();
+        let pi_home = scratch.data_root().join("sessions/id/pi-home");
+
+        update
+            .snapshot_evidence(&pi_home, &report)
+            .expect("evidence writes");
+        let evidence = pi_home.join(EVIDENCE_DIR);
+        assert_eq!(
+            std::fs::read_to_string(evidence.join(REPORT_FILE)).expect("report reads"),
+            serde_json::to_string(&report).expect("report serialises")
+        );
+        assert_eq!(
+            std::fs::read(evidence.join(LOG_FILE)).expect("log reads"),
+            Vec::<u8>::new()
+        );
+    }
+
+    #[test]
+    fn snapshot_evidence_returns_a_target_or_source_error() {
+        let scratch = Scratch::new("evidence-error");
+        let update = Update::new(scratch.data_root(), None);
+
+        let blocked = scratch.data_root().join("blocked-home");
+        std::fs::create_dir_all(&blocked).expect("home parent");
+        std::fs::write(blocked.join(EVIDENCE_DIR), "not a directory").expect("blocker file");
+        update
+            .snapshot_evidence(&blocked, &UpdateReport::idle())
+            .expect_err("a file where the evidence directory belongs is an error");
+
+        let unreadable = Scratch::new("evidence-error-source");
+        std::fs::create_dir_all(unreadable.data_root().join("update/update.log"))
+            .expect("a directory named update.log");
+        let update = Update::new(unreadable.data_root(), None);
+        let pi_home = unreadable.data_root().join("sessions/id/pi-home");
+        let source_error = update
+            .snapshot_evidence(&pi_home, &UpdateReport::idle())
+            .expect_err("a directory where the log belongs is an error");
+        assert_ne!(source_error.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[tokio::test]
