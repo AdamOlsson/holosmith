@@ -291,6 +291,8 @@ mod tests {
             "Coverage",
             "Appendix: metrics",
             "one subagent",
+            "retrospective-reviewer",
+            "read_jsonl_record",
             "ticket-ready",
             "only the files selected for this run",
             "Capped partial files appear under the report's `## Coverage` section only (not in the sidecar)",
@@ -306,6 +308,8 @@ mod tests {
                 .subagent_template
                 .contains("Never report a partial read as `complete`")
         );
+        assert!(rendered.subagent_template.contains("read_jsonl_record"));
+        assert!(rendered.subagent_template.contains("50 KB"));
         assert!(rendered.subagent_template.contains(shared::OUT_AT));
     }
 

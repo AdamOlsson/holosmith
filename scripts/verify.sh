@@ -12745,12 +12745,24 @@ case_images() {
       *) assertions=$((assertions + 1)) ;;
     esac
     # Contents, as a non-root uid neither the image's node user nor 0: pi at the pin, git, the extension present,
-    # and no compiler/vendor/cache/binary from this tree.
+    # fd and rg present and working offline, and no compiler/vendor/cache/binary from this tree.
     out="$(docker run --rm --network none --user 1000:1000 --entrypoint sh "$base" -c '
       echo "uid=$(id -u)"
       echo "pi=$(pi --version 2>/dev/null)"
       echo "git=$(git --version >/dev/null 2>&1 && echo yes || echo no)"
       test -d /usr/local/lib/node_modules/pi-subagents && echo subagents=yes || echo subagents=no
+      echo "fd=$(fd --version >/dev/null 2>&1 && echo yes || echo no)"
+      echo "rg=$(rg --version >/dev/null 2>&1 && echo yes || echo no)"
+      test -L /usr/local/bin/fd && echo fd-link=yes || echo fd-link=no
+      scratch="$(mktemp -d)"
+      printf "needle\n" > "$scratch/a.txt"
+      mkdir -p "$scratch/sub"
+      printf "needle\n" > "$scratch/sub/b.txt"
+      printf "other\n" > "$scratch/c.txt"
+      if [ "$(cd "$scratch" && fd -t f a.txt 2>/dev/null)" = "a.txt" ]; then echo fd-works=yes; else echo fd-works=no; fi
+      if [ "$(cd "$scratch" && fd -t f b.txt 2>/dev/null)" = "sub/b.txt" ]; then echo fd-nested=yes; else echo fd-nested=no; fi
+      if [ "$(cd "$scratch" && rg -l needle 2>/dev/null | sort | tr "\n" " ")" = "a.txt sub/b.txt " ]; then echo rg-works=yes; else echo rg-works=no; fi
+      rm -rf "$scratch"
       command -v cargo >/dev/null 2>&1 && echo cargo=yes || echo cargo=no
       command -v rustc >/dev/null 2>&1 && echo rustc=yes || echo rustc=no
       command -v x86_64-linux-musl-gcc >/dev/null 2>&1 && echo musl=yes || echo musl=no
@@ -12759,7 +12771,7 @@ case_images() {
       done
     ' 2>/dev/null)" || fail "$name/base/run" "could not run in $base"
     case "$out" in *'uid=0'*) fail "$name/base/uid" "the image runs its command as root: $out" ;; esac
-    for line in "pi=$pin" 'git=yes' 'subagents=yes' 'cargo=no' 'rustc=no' 'musl=no'; do
+    for line in "pi=$pin" 'git=yes' 'subagents=yes' 'fd=yes' 'rg=yes' 'fd-link=yes' 'fd-works=yes' 'fd-nested=yes' 'rg-works=yes' 'cargo=no' 'rustc=no' 'musl=no'; do
       printf '%s\n' "$out" | grep -qxF "$line" ||
         fail "$name/base/content" "base image content does not answer '$line': $out"
       assertions=$((assertions + 1))
@@ -12804,10 +12816,11 @@ case_images() {
     echo "pi=$(pi --version 2>/dev/null)"
     echo "git=$(git --version >/dev/null 2>&1 && echo yes || echo no)"
     echo "python3=$(python3 --version >/dev/null 2>&1 && echo yes || echo no)"
+    echo "fd=$(fd --version >/dev/null 2>&1 && echo yes || echo no)"
     echo "rg=$(rg --version >/dev/null 2>&1 && echo yes || echo no)"
     echo "uid=$(id -u)"
   ' 2>/dev/null)" || fail "$name/project/run" "could not run in $project"
-  for line in "pi=$pin" 'git=yes' 'python3=yes' 'rg=yes' "uid=$(id -u)"; do
+  for line in "pi=$pin" 'git=yes' 'python3=yes' 'fd=yes' 'rg=yes' "uid=$(id -u)"; do
     printf '%s\n' "$out" | grep -qxF "$line" ||
       fail "$name/project/content" "project image content does not answer '$line': $out"
     assertions=$((assertions + 1))

@@ -153,7 +153,7 @@ entry or the Internet-access toggle changes which hosts a session reaches, never
 ([egress](egress.md)). The image a session's container runs is **its project's**: `hs-<project>:<digest>` when the
 project carries a recipe at the path its own `holosmith.toml` names (`docker/Dockerfile` by default), and `base_image`
 when it does not — the generic `holosmith-base:<version>` by default, which carries pi, the delegation extension
-(`pi-subagents`), git, node and certificates and no compiler. The base image and project images remain lazily built by
+(`pi-subagents`), git, node, certificates, `fd-find` and `ripgrep` and no compiler. The base image and project images remain lazily built by
 the broker: the base first, the project's tag after, one build at a time per machine, with the whole log under
 `<data>/images` and the failure's tail on the row; `holosmith image build` prewarms them from the cli service
 ([project-file](project-file.md), ADR-0123, ADR-0124, ADR-0189).

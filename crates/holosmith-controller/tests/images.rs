@@ -331,14 +331,15 @@ fn the_base_recipe_carries_no_toolchain_and_no_program_of_ours() {
         "npm-cache",
         ".cargo/config.toml",
         "python3",
-        "ripgrep",
     ] {
         assert!(
             !recipe.contains(absent),
             "the base recipe carries `{absent}` in an instruction, which is this project's half of the contract"
         );
     }
-    // What it does carry, each entry a program some code already spawns or probes for.
+    // What it does carry, each entry a program some code already spawns or probes for. `fd-find` and `ripgrep` are
+    // pinned package versions because pi's `find` and `grep` tools run `fd` and `rg` offline, and Debian's `fd-find`
+    // installs `fdfind`, so the recipe links `fd` too.
     let (_, apt) = instruction(&blocks, "apt-get install");
     for package in ["ca-certificates", "git", "openssl", "procps", "util-linux"] {
         assert!(
@@ -346,6 +347,50 @@ fn the_base_recipe_carries_no_toolchain_and_no_program_of_ours() {
             "the base recipe's apt line does not install {package}: {apt}"
         );
     }
+    for (package, argument, pin) in [
+        (
+            "fd-find",
+            images::FD_FIND_ARG,
+            holosmith_controller::pins::fd_find_version(),
+        ),
+        (
+            "ripgrep",
+            images::RIPGREP_ARG,
+            holosmith_controller::pins::ripgrep_version(),
+        ),
+    ] {
+        let wanted = format!("\"{package}=${{{argument}}}\"");
+        assert!(
+            apt.contains(&wanted),
+            "the base recipe's apt line does not pin {package} from {argument}: {apt}"
+        );
+        let (at_argument, declared) = instruction(&blocks, &format!("ARG {argument}"));
+        assert_eq!(
+            declared.trim(),
+            format!("ARG {argument}"),
+            "the argument is declared with something a build cannot read"
+        );
+        let (at_apt, _) = instruction(&blocks, "apt-get install");
+        assert!(
+            at_argument < at_apt,
+            "{argument} is declared below the apt line that spends it"
+        );
+        assert!(
+            !images::BASE_DOCKERFILE.contains(pin),
+            "the base recipe spells the pinned {package} version instead of taking it as an argument"
+        );
+    }
+    let (_, apt) = instruction(&blocks, "apt-get install");
+    assert!(
+        apt.contains("ln -s /usr/bin/fdfind /usr/local/bin/fd"),
+        "the base recipe installs fd-find but does not expose the fd name pi uses: {apt}"
+    );
+    let (at_apt, _) = instruction(&blocks, "apt-get install");
+    let (at_user, _) = instruction(&blocks, "USER node");
+    assert!(
+        at_apt < at_user,
+        "the fd symlink and package install run after USER node, where apt cannot write"
+    );
     // pi at the pinned version, as the build argument `agent::version_of` compares against `compose.yaml's x-build-args`.
     assert!(
         images::BASE_DOCKERFILE.contains("@earendil-works/pi-coding-agent@${HOLOSMITH_PI_VERSION}"),
@@ -656,15 +701,21 @@ fn the_project_recipe_vendors_its_crates_and_points_cargo_at_them() {
     // script: an image without it builds a tree and then fails the build's own last step. `python3` is the program a
     // score of the gate's cases guard on — `command -v python3` answering nothing turns each of those measurements
     // into a `SKIP`, and a `SKIP` measures nothing — which is why this script runs the gate in this image at all.
-    // `ripgrep` is the other package the removed `agent_toolchains` default named, and it moves with `python3` rather
-    // than being separated (ADR-0117 D2). This is the static half; the daemon half is `case_server_images`' project
-    // arm, which asks `dpkg-query` inside the image it just built — so an edit that drops one of these words fails
-    // here, before a half-hour gate can turn the measurements it guards into `SKIP`s.
+    // `ripgrep` and `fd-find` come from the base image and are deliberately not repeated here, so a project recipe
+    // does not hold a second copy of a package the base already pins. This is the static half; the daemon half is
+    // `case_server_images`' project arm, which asks `dpkg-query` inside the image it just built — so an edit that
+    // drops one of these words fails here, before a half-hour gate can turn the measurements it guards into `SKIP`s.
     let (_, apt) = instruction(&blocks, "apt-get install");
-    for package in ["file", "python3", "ripgrep", "util-linux"] {
+    for package in ["file", "python3", "util-linux"] {
         assert!(
             apt.split_whitespace().any(|word| word == package),
             "the project recipe's apt line does not install `{package}`: {apt}"
+        );
+    }
+    for inherited in ["ripgrep", "fd-find"] {
+        assert!(
+            !apt.split_whitespace().any(|word| word == inherited),
+            "the project recipe repeats `{inherited}` even though the base recipe installs and pins it: {apt}"
         );
     }
 
@@ -1170,6 +1221,14 @@ fn a_mismatch_names_the_key_and_both_values() {
                 images::SUBAGENTS_ARG.to_string(),
                 holosmith_controller::pins::subagents_version().to_string()
             ),
+            (
+                images::FD_FIND_ARG.to_string(),
+                holosmith_controller::pins::fd_find_version().to_string()
+            ),
+            (
+                images::RIPGREP_ARG.to_string(),
+                holosmith_controller::pins::ripgrep_version().to_string()
+            ),
             ("HOLOSMITH_BINARY_SHA256".to_string(), agent.binary.clone()),
             (
                 images::NODE_IMAGE_ARG.to_string(),
@@ -1267,8 +1326,8 @@ fn a_product_build_carries_the_labels_argument_and_nothing_a_recipe_does_not_dec
         "the {kind:?} recipe declares no such argument, and its build carries one nothing reads: {declared:?}"
     );
     // What it does carry is `build_args`' pairs, in its order, and then the context on stdin, including the
-    // delegation extension's version its recipe declares.
-    let expected = 6;
+    // delegation extension's version and the pinned search package versions its recipe declares.
+    let expected = 8;
     assert_eq!(
         arguments
             .iter()
@@ -1284,6 +1343,12 @@ fn a_product_build_carries_the_labels_argument_and_nothing_a_recipe_does_not_dec
         subagents,
         "the {kind:?} build's subagents argument is not the one its recipe declares: {arguments:?}"
     );
+    for argument in [images::FD_FIND_ARG, images::RIPGREP_ARG] {
+        assert!(
+            arguments.iter().any(|value| value.starts_with(argument)),
+            "the {kind:?} build's {argument} argument is not the one its recipe declares: {arguments:?}"
+        );
+    }
     let node = arguments
         .iter()
         .any(|argument| argument.starts_with(images::NODE_IMAGE_ARG));

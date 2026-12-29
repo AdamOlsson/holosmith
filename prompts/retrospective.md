@@ -39,12 +39,13 @@ Partial files already attempted twice and capped (surface each under Coverage; d
 
 ## Analysis rules
 
-1. **One subagent per archived session file.** Dispatch exactly one subagent for each selected file using the
-   fixed subagent task template below. Give that subagent the file's raw path and its own metrics row. Do not
-   substitute your own reading of the raw files for a missing subagent; if a subagent does not finish or returns
-   `partial` or `failed`, record that status in Coverage. A partial read must be reported as `partial` and never
-   as `complete`. Each subagent reads its raw file completely, in sequential chunks when the file does not fit in
-   one read.
+1. **One subagent per archived session file.** Dispatch exactly one subagent for each selected file with the
+   `retrospective-reviewer` agent, using the fixed subagent task template below. Give that subagent the file's raw
+   path and its own metrics row. Do not substitute your own reading of the raw files for a missing subagent; if a
+   subagent does not finish or returns `partial` or `failed`, record that status in Coverage. A partial read must be
+   reported as `partial` and never as `complete`. Each subagent reads its raw file completely, in sequential chunks
+   when the file does not fit in one read, and reads every JSONL record that exceeds the `read` tool's 50 KB
+   per-line limit with the `read_jsonl_record` slicing tool until complete.
 2. **No compaction or summary pipeline.** The deterministic pass produces metrics only; the raw archived files
    are the subagents' input.
 3. **Recurrence across the last ten reports.** Before synthesizing, read every current report under
@@ -96,6 +97,10 @@ Analyze exactly one archived session file for a Holosmith Retrospective.
 
 - Use the raw file path and deterministic metrics row supplied with this task. Read the raw file completely; when
   it does not fit in one read, read it in sequential chunks until you reach the end.
+- Each JSONL record is one line. When a line exceeds the `read` tool's 50 KB per-line limit, read that record
+  completely with `read_jsonl_record` (start at `offset: 0` and repeat with the returned next offset until the
+  result says `complete`), or slice it with `bash` (`dd`/`head`/`tail`) if the tool is unavailable. Never mark a
+  file `complete` while any record, including a line over 50 KB, was left unread.
 - Do not edit any file. Do not write `{{report_path}}` or `{{coverage_path}}`. Do not create sessions, branches,
   commits or tickets.
 - Return:

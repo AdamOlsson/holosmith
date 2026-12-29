@@ -108,6 +108,8 @@ pub(crate) fn declared_arguments(recipe: &[u8], base_image: &str) -> Vec<(String
             "HOLOSMITH_MUSL_TOOLCHAIN_SHA256" => {
                 holosmith_core::pins::musl_toolchain_sha256().to_string()
             }
+            crate::images::FD_FIND_ARG => holosmith_core::pins::fd_find_version().to_string(),
+            crate::images::RIPGREP_ARG => holosmith_core::pins::ripgrep_version().to_string(),
             "HOLOSMITH_DOCKER_CE_VERSION" => holosmith_core::pins::docker_ce_version().to_string(),
             "HOLOSMITH_DOCKER_CLI_VERSION" => {
                 holosmith_core::pins::docker_cli_version().to_string()
@@ -698,7 +700,7 @@ mod tests {
     #[test]
     fn a_recipe_declaring_docker_and_musl_arguments_is_handed_the_compose_pins() {
         let root = scratch("extra-arguments");
-        let recipe = b"ARG HOLOSMITH_DOCKER_CE_VERSION\nARG HOLOSMITH_DOCKER_CLI_VERSION\nARG HOLOSMITH_CONTAINERD_VERSION\nARG HOLOSMITH_DOCKER_BUILDX_VERSION\nARG HOLOSMITH_DOCKER_COMPOSE_VERSION\nARG HOLOSMITH_MUSL_TOOLCHAIN_URL\nARG HOLOSMITH_MUSL_TOOLCHAIN_SHA256\nFROM holosmith-base:0.1.0\n";
+        let recipe = b"ARG HOLOSMITH_DOCKER_CE_VERSION\nARG HOLOSMITH_DOCKER_CLI_VERSION\nARG HOLOSMITH_CONTAINERD_VERSION\nARG HOLOSMITH_DOCKER_BUILDX_VERSION\nARG HOLOSMITH_DOCKER_COMPOSE_VERSION\nARG HOLOSMITH_FD_FIND_VERSION\nARG HOLOSMITH_RIPGREP_VERSION\nARG HOLOSMITH_MUSL_TOOLCHAIN_URL\nARG HOLOSMITH_MUSL_TOOLCHAIN_SHA256\nFROM holosmith-base:0.1.0\n";
         let one = project(&root, "one", recipe);
         let arguments = resolve(&one, "one", "holosmith-base:0.1.0")
             .expect("a written recipe resolves")
@@ -727,6 +729,14 @@ mod tests {
                 (
                     "HOLOSMITH_DOCKER_COMPOSE_VERSION".to_string(),
                     holosmith_core::pins::docker_compose_version().to_string()
+                ),
+                (
+                    "HOLOSMITH_FD_FIND_VERSION".to_string(),
+                    holosmith_core::pins::fd_find_version().to_string()
+                ),
+                (
+                    "HOLOSMITH_RIPGREP_VERSION".to_string(),
+                    holosmith_core::pins::ripgrep_version().to_string()
                 ),
                 (
                     "HOLOSMITH_MUSL_TOOLCHAIN_URL".to_string(),

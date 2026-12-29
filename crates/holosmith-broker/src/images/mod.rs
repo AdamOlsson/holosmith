@@ -131,6 +131,12 @@ pub const NODE_IMAGE_ARG: &str = "HOLOSMITH_NODE_IMAGE";
 /// current until its recipe changes, which is what the recipe's bytes going into `HOLOSMITH_BINARY_SHA256` measures.
 pub const SUBAGENTS_ARG: &str = "HOLOSMITH_SUBAGENTS_VERSION";
 
+/// The pinned Debian `fd-find` package version the base recipe's apt step reads.
+pub const FD_FIND_ARG: &str = "HOLOSMITH_FD_FIND_VERSION";
+
+/// The pinned Debian `ripgrep` package version the base recipe's apt step reads.
+pub const RIPGREP_ARG: &str = "HOLOSMITH_RIPGREP_VERSION";
+
 /// The labels an image carries: the four facts this binary knows about itself, all under this build's own namespace.
 ///
 /// Read back by the images phase's skip rule and by `doctor`, so the spelling is a contract: an image built by another
@@ -341,28 +347,32 @@ impl Expectation {
     ///
     /// Four of them are the labels' and nothing else: every one of those values is written by a `LABEL` line and read
     /// back by the skip rule, and one spelling on both sides is what makes the read and the build agree. The others
-    /// are the base recipe's spent inputs: [`SUBAGENTS_ARG`]'s delegation version and [`NODE_IMAGE_ARG`]'s base
-    /// reference, both read from the compose.yaml x-build-args pins rather than carried in an [`Expectation`] field.
+    /// are the base recipe's spent inputs: [`SUBAGENTS_ARG`]'s delegation version, [`FD_FIND_ARG`]'s and
+    /// [`RIPGREP_ARG`]'s package versions, and [`NODE_IMAGE_ARG`]'s base reference, all read from the compose.yaml
+    /// x-build-args pins rather than carried in an [`Expectation`] field.
     pub fn build_args(&self) -> Vec<(String, String)> {
-        let mut arguments: Vec<(String, String)> = vec![
+        vec![
             ("HOLOSMITH_VERSION".to_string(), self.version.clone()),
             ("HOLOSMITH_GIT_TAG".to_string(), self.git_tag.clone()),
             (PI_ARG.to_string(), self.pi_version.clone()),
-            ("HOLOSMITH_BINARY_SHA256".to_string(), self.binary.clone()),
-        ];
-        // Beside pi's, because it is the other version a `RUN` beneath it spends.
-        arguments.insert(
-            3,
             (
                 SUBAGENTS_ARG.to_string(),
                 holosmith_core::pins::subagents_version().to_string(),
             ),
-        );
-        arguments.push((
-            NODE_IMAGE_ARG.to_string(),
-            holosmith_core::pins::node_image().to_string(),
-        ));
-        arguments
+            (
+                FD_FIND_ARG.to_string(),
+                holosmith_core::pins::fd_find_version().to_string(),
+            ),
+            (
+                RIPGREP_ARG.to_string(),
+                holosmith_core::pins::ripgrep_version().to_string(),
+            ),
+            ("HOLOSMITH_BINARY_SHA256".to_string(), self.binary.clone()),
+            (
+                NODE_IMAGE_ARG.to_string(),
+                holosmith_core::pins::node_image().to_string(),
+            ),
+        ]
     }
 }
 

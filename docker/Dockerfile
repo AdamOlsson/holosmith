@@ -56,11 +56,12 @@
 # session cannot finish a release build without it. `build-essential` is the `cc` the `cc` crate needs for bundled
 # SQLite, and `readelf` arrives with it. `curl` is what fetches the pinned musl.cc tarball below, at image-build time.
 #
-# **`python3` and `ripgrep` are here because the workspace and gate ask for them.** The gate asks `command -v python3`
-# before every case that speaks a socket or reads a database by hand — each of those guards turns its measurement into
-# a `SKIP` when the program is missing, and a `SKIP` measures nothing. So the package is part of this recipe, and a
-# gate run in an image without it is a gate that quietly ran fewer cases. `ripgrep` has no reader here and moves with
-# it rather than being separated.
+# **`python3` is here because the workspace and gate ask for it.** The gate asks `command -v python3` before every
+# case that speaks a socket or reads a database by hand — each of those guards turns its measurement into a `SKIP`
+# when the program is missing, and a `SKIP` measures nothing. So the package is part of this recipe, and a gate run in
+# an image without it is a gate that quietly ran fewer cases. `ripgrep` and `fd-find` come from the base image above
+# and are not repeated here: pi's `grep` and `find` tools need `rg` and `fd`, and a session has no network to fetch
+# either.
 #
 # The image's own user is the base's `node` (ADR-0035). A session's container is started with `--user` over it, so this
 # is the spelling a plain `docker run` of this image gets, and the invariant it belongs to is that a session's files
@@ -111,7 +112,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 # The programs the header names, and each one a fact some code already relies on.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates curl file git openssl procps \
-      python3 ripgrep util-linux \
+      python3 util-linux \
  && rm -rf /var/lib/apt/lists/*
 
 # Docker Engine, CLI, containerd, buildx and compose from Docker's own Debian apt repository, pinned to exact

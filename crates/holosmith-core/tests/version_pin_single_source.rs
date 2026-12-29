@@ -64,6 +64,14 @@ fn core_pins_are_compose_build_args() {
             "HOLOSMITH_SUBAGENTS_VERSION",
             holosmith_core::pins::subagents_version(),
         ),
+        (
+            "HOLOSMITH_FD_FIND_VERSION",
+            holosmith_core::pins::fd_find_version(),
+        ),
+        (
+            "HOLOSMITH_RIPGREP_VERSION",
+            holosmith_core::pins::ripgrep_version(),
+        ),
         ("HOLOSMITH_RUST_IMAGE", holosmith_core::pins::rust_image()),
         ("HOLOSMITH_NODE_IMAGE", holosmith_core::pins::node_image()),
         (
