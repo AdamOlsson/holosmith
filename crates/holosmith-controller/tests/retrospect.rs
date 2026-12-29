@@ -549,3 +549,44 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
     settle(&retrospect).await;
     assert_eq!(retrospect.status().error, None);
 }
+
+#[tokio::test]
+async fn flattened_subagent_transcripts_produce_nonzero_metrics_in_the_prompt() {
+    let fixture = Fixture::new("flattened");
+    fixture.add_session(
+        "20260101T000000Z-aaaaaaaaaaaaaaaa",
+        "worker-transcript.jsonl",
+        include_str!("fixtures/retrospect/worker-transcript.jsonl"),
+    );
+    fixture.add_session(
+        "20260101T000001Z-bbbbbbbbbbbbbbbb",
+        "reviewer-transcript.jsonl",
+        include_str!("fixtures/retrospect/reviewer-transcript.jsonl"),
+    );
+    let paths = fixture.plan_complete("# Flattened\n\nbody\n");
+    assert_eq!(paths.len(), 2);
+    let retrospect = fixture.retrospect();
+    assert!(matches!(
+        retrospect.trigger().await,
+        TriggerOutcome::Started
+    ));
+    settle(&retrospect).await;
+    assert_eq!(retrospect.status().error, None);
+    let prompt = fixture
+        .broker
+        .view()
+        .expect("staging view")
+        .prompt
+        .expect("PROMPT.md");
+    assert!(
+        prompt.contains("/worker-transcript.jsonl | 2 | 200 | 70 | 780/20 | 20 | 1070 | 0.0079 |"),
+        "{prompt}"
+    );
+    assert!(
+        prompt
+            .contains("/reviewer-transcript.jsonl | 2 | 250 | 70 | 1070/10 | 19 | 1400 | 0.0105 |"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("1 (read 1)"), "{prompt}");
+    assert!(prompt.contains("2 (bash 1, read 1)"), "{prompt}");
+}

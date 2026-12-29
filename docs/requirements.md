@@ -186,3 +186,133 @@ The base session image (`holosmith-base:<version>`) and a project image (`hs-<pr
 by the broker: `holosmith image build --base` pre-warms the base, `holosmith image build <project>` builds a project's
 image, and `holosmith image run <project> -- <cmd>` checks it in the session shape. Each runs in the cli service
 (`docker compose --profile cli run --rm cli holosmith ...`). [AGENTS.md](../AGENTS.md) has the repository rules.
+
+## The offline workflow
+
+**A session has no general Internet access, so a project's image installs and caches everything at build time: an
+image build has internet and a session does not.** What a session can run is therefore what the image its container was
+started from put there, and that image is the **project's own**: a project with `<project root>/docker/Dockerfile` runs
+`hs-<project>:<digest>` — the digest over the recipe's bytes and the base image's tag — and one without runs
+`base_image`, the generic `holosmith-base:<version>` by default, which carries pi, the delegation extension
+(`pi-subagents`), git, node and certificates and no compiler (ADR-0123). Nothing inside a session adds a toolchain to
+that list: an allow-list entry names a host, which is `docs/egress.md`'s subject, and a Sysbox session's inner daemon
+reaches only the fixed pinned package and toolchain hosts through the fixed `pinned-proxy` service; neither supplies a
+compiler or package manager the image lacks. This repository's own recipe (`docker/Dockerfile`) additionally installs
+Docker Engine, CLI, containerd, buildx and compose from Docker's pinned Debian repository with the `docker` shim — it
+keeps the base's final `USER node` and sets no `ENTRYPOINT` — which is what lets its Sysbox sessions start an inner
+daemon and run the full gate.
+
+**Nothing builds that image ahead of time, so the container step builds what `docker run` needs** — the base first, the
+project's own tag after, one build at a time per machine, under lock files in `<data>/images/locks` (ADR-0124). The
+whole log is `<data>/images/<repository>.log` and the row's `status_reason` carries a bounded tail, so `building
+hs-foo:…` and then the failing `RUN` are both facts an operator reads in the app. `holosmith image build <project>` is
+that build on its own — it needs a daemon and it is idempotent on the tag's existence — and `image build --base`
+pre-warms the base. An image build has the internet and the session it produces has no general Internet (a Sysbox inner
+daemon reaches only the fixed pinned sources through `pinned-proxy`), which is why a project's `apt-get` belongs in its
+recipe.
+
+**A project can check its own image in its own CI, in a session's shape.** `holosmith image run <project> -- <cmd>` runs
+one command in the image the project's sessions would run: no network, `--cap-drop ALL`, `no-new-privileges`, this
+machine's three limits, the data root's owner as `--user`, and the project's checkout writable at `/work` (`--work DIR`
+overrides it). It builds the tag first when it is absent, under the same lock and into the same log a create uses, and
+exits with the command's own status. The flags come from one value, `container::SessionShape`, which
+`SessionContainer::run_args` passes too — a second spelling of `--cap-drop ALL` is a place to forget it. The
+`docker run` line is printed on stderr, so a pipeline that cannot have holosmith can carry the line instead, and
+`--user` is the flag a hand-written copy gets wrong: the invoking uid may have no passwd entry inside the image. It
+writes no row, creates no network and touches no event log — it is one `docker run` (ADR-0130).
+
+This repository is the project that needs a Rust toolchain, so its own image is a **project's** image like any other:
+`hs-holosmith:<digest>` over `docker/Dockerfile` at the repository root, which is `FROM` the base image and installs the
+pinned rustc, this tree's crate set vendored beside it and the web app's packages in its npm cache (ADR-0106,
+ADR-0126). A machine whose projects are this tree needs no `base_image` key at all: the resolver finds the recipe, and a
+session there — no network, nothing mounted, `CARGO_HOME` empty — runs `cargo build --locked`, `cargo fmt`,
+`cargo clippy`, `cargo test` and `npm ci`/`npm test` with no flag, and `scripts/build.sh` too. **The gate does not prove
+that**: a case that compiled this repository inside that image was a project measuring itself inside the product's gate,
+so what the gate measures now is the **shape** a session's build runs in — `case_session_build`, whose subject is a
+fixture project carrying node and no compiler, and whose facts are the invoking uid, `--network none`, a cache that uid
+reads and cannot write, and npm's own sentence for a package the image does not hold (ADR-0128). A project's build
+inside its own image — this one's included — belongs to that project's own CI (ADR-0131), which gets the same shape as
+one command: `holosmith image run <project> -- <cmd>` (ADR-0130). `--locked` is the flag to keep; anything that would
+move the lock is a host's work. A project that is not this one gets exactly what its own image installed, and the
+measurements below are this tree's.
+
+**The workspace image is not an offline session image.** It carries the pinned Rust, Node and musl toolchain and the
+operator tools and runs on the host network with the Docker socket; it does not carry the vendored crate set or npm
+cache that `docker/Dockerfile` builds into a project image. Use `docker compose --profile workspace run --rm workspace
+scripts/verify.sh` for checkout/CI work and the project image for a session.
+
+**A session's build spends disk, and that number has a key.** Measured in a session's shape (`--network none`, the
+invoking uid, a session's `--cpus 2 --memory 4096m`): `cargo build --locked`, `cargo clippy --all-targets` and
+`cargo test --no-run` write **9.2 GB** of `target/`, and the release builds took that to **9.6 GB** when the tree
+built two architectures (ADR-0107). Almost all of it is debug info — a linked test binary here is 111 MB and 18 MB once
+stripped, because each of the integration binaries links the whole crate and carries its own copy of its DWARF.
+`session_disk_soft_gb` measures the **whole worktree** plus a Sysbox session's inner Docker storage
+(`<data>/sessions/<id>/docker`, measured through the broker's trusted helper — ADR-0205), **40 by default**: a
+BuildKit Sysbox full-gate session measured 9.39 GiB of worktree plus 15.90 GiB of inner Docker storage, 25.29 GiB
+together (ADR-0206), so a session that cleans up and builds again deletes `target/` between the two rather than
+meeting the watchdog mid-turn; the built inner Docker storage is kept until the session is deleted, and a tree left
+behind is what a later session pays for. The host-owned machine build cache under `<data>/cache/buildkit` is outside
+this cap and bounded separately by `machine_build_cache_gb` (ADR-0209).
+
+**`bash -c`, never `bash -lc`.** Measured in this repository's image: `bash -c 'command -v cargo'` answers
+`/usr/local/cargo/bin/cargo`, and `bash -lc` answers nothing, as this host's uid and as a uid the image has no passwd
+entry for. `-l` makes bash a login shell, Debian's `/etc/profile` re-sets `PATH` to its own literal list, and the two
+prefixes the recipe's `ENV` adds — cargo and the musl.cc cross linker — are gone with it; an arbitrary uid's `HOME` is
+`/` and holds no profile, so that reset is the whole of what `-l` buys a session.
+
+**A new crate is the project's act, in two: a manifest and lock edit, then a rebuild of the image its sessions run.**
+The vendored crate set is the lock's and nothing else, and measured under `--network none`, `cargo add rand` answers
+``error: the crate `rand` could not be found in registry index.`` — a sentence about the image, not about a broken
+registry. A crate the lock *does* name resolves, which is how the two are told apart. So a dependency the lock has never
+seen is a manifest and lock edit that a host makes with its own `cargo fetch --locked`, then a rebuild of the image that
+project's sessions run — for this repository, that recipe at `docker/Dockerfile`, giving `hs-holosmith:<digest>`.
+`scripts/check-crate-set.sh` is what refuses the old image with its own sentence instead of letting every phase report
+the same symptom (the exit-3 rule is in "Build and gates"). **An npm package is the same act in the same two halves**:
+the lock is what the image's cache was filled from, so a `web/package-lock.json` edit alone does not move the image's
+tag and a session's `npm ci` answers a package it cannot find in the offline cache, which is why the recipe writes that
+lock's digest beside the cache and the same script compares it. That refusal is **this project's**: another project with
+a recipe of its own writes its own check, copying `docker/Dockerfile`'s two `sha256sum` clauses and putting a script
+beside them, because Holosmith reads no project's vendored crate set or npm cache (ADR-0127).
+
+**A `SKIP` measures nothing.** In a daemon-free container `cargo test` prints a `SKIP` for each integration binary that
+wants a Docker daemon, and `scripts/build.sh`'s last step prints one for `git_tag` (the case builds in a `git ls-files`
+copy, so there is no `.git` to `git describe`) and one for the empty-root run (a daemon-free container has no Docker
+daemon to make one with): a green suite there says the tree compiles and its daemon-free half passes, and the proof is
+`scripts/verify.sh` on a host or in a Sysbox session whose inner daemon answers (`docker info`) or in the workspace
+service, see "Build and gates".
+
+## Build settings that bite
+
+- **Never export `RUSTFLAGS`.** `.cargo/config.toml` sets the linker and `relocation-model=static` per target, and
+  cargo silently ignores `target.*.rustflags` when that variable is set — the build would ship a static-PIE binary with
+  no error. `scripts/check-static.sh` asserts `statically linked` and an empty `readelf -d`, so the mistake fails loudly
+  instead.
+- **The version is `VERSION`, and `Cargo.toml` says `0.0.0`.** `crates/holosmith-core/build.rs` is the one reader of
+  the file into `holosmith_core::VERSION` (the version `version`, `/api/health` and every image tag report). The
+  placeholder in `[workspace.package]` keeps a bump out of `Cargo.lock` — whose digest `scripts/check-crate-set.sh`
+  compares against the crate set this project's image vendors. Never read `env!("CARGO_PKG_VERSION")`: it answers the
+  placeholder, and `crates/holosmith-cli/tests/version_single_source.rs` and
+  `crates/holosmith-core/tests/version_pin_single_source.rs` fail on it. The golden config fixture
+  (`crates/holosmith-cli/tests/golden/config-default.toml`) and the tests that read it substitute `<version>`, so a bump
+  edits one file.
+- **The git tag and commit** come from `HOLOSMITH_GIT_TAG` and `HOLOSMITH_GIT_COMMIT`, else `git describe --tags --always
+  --dirty` and `git rev-parse HEAD`, else `unknown`. `scripts/build.sh` sets them; a bare `cargo build` does not, and
+  because `build.rs`'s `rerun-if-changed` lines opt out of cargo's default rerun, only the script guarantees fresh
+  values.
+- **`compose.yaml`'s `x-build-args` is the only copy of every pin.** It also carries the Whisper source crate URL and
+  SHA-256 and the Khronos Vulkan-Headers URL and SHA-256, without adding a pinned host. Do not repeat a pinned value
+  or digest in code,
+  comments, docs or tests — `crates/holosmith-controller/tests/pin_single_source.rs` and
+  `crates/holosmith-core/tests/version_pin_single_source.rs` fail if it appears in a second tracked file. There is no
+  pin file under `pins/` other than `pins/pinned-hosts.txt`, which is the runtime allow-list and not a build pin.
+- The workspace root has seven members, so commands from the root name the package they mean: the CLI is `-p
+  holosmith-cli` (`cargo run -p holosmith-cli -- version`), the controller is `-p holosmith-controller`, the broker is
+  `-p holosmith-broker`, the proxy is `-p holosmith-proxy`, the session helper is `-p holosmith-session`, the updater
+  is `-p holosmith-updater`, and the shared library is `-p holosmith-core`. Dictation adds no crate: the whisper.cpp
+  worker is a C++ binary built by the root Dockerfile from the source tarball pinned in `x-build-args` (from
+  `static.crates.io`, so no new pinned host); do not add it to `Cargo.toml` or `Cargo.lock`.
+- **The fetch-nothing proof** of a project image: `cargo fetch --locked`, then a release build under `docker run
+  --network none` in that project image. `scripts/check-static.sh` also rejects a `source = "git+…"` entry in
+  `Cargo.lock`. It covers cargo only: the binary embeds the web app, so a cargo-only build of a clone without
+  `web/dist` still succeeds and serves a placeholder — build the app first and set `HOLOSMITH_REQUIRE_WEB=1`, which
+  `scripts/build.sh` does and the root Dockerfile's web build produces.

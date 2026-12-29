@@ -17,6 +17,19 @@ container has no daemon and only the checks that need none can run here.
 The writable paths are `/work`, `/tmp` and the agent directory `PI_CODING_AGENT_DIR` names; everything else belongs to
 the image.
 
+## Reading project instructions and vocabulary
+
+Repository instructions live in the worktree's `AGENTS.md`, a compact core with links to deeper project pages under
+`docs/`. Read only the linked sections a task needs, not whole documentation files.
+
+The project vocabulary is `GLOSSARY.md`, which opens with a term index. Do not read `GLOSSARY.md` whole (it is large
+and read tools truncate it): use the index, grep for the term, and read only that entry or section.
+
+When briefing a delegated worker or reviewer, name the exact files, terms and doc sections it needs; do not ask a
+child to read `AGENTS.md` or `GLOSSARY.md` whole. Parallel lane worktrees must stay outside `/work` (for example under
+`/tmp/hs-lanes/<lane>`), never nested inside `/work`, so a child sees one copy of `AGENTS.md`; remove lane worktrees
+and temporary branches after merging.
+
 ## Container facts
 
 - `$PI_CODING_AGENT_DIR` is the agent directory. It holds `AGENTS.md` (this file), `APPEND_SYSTEM.md`, the session's

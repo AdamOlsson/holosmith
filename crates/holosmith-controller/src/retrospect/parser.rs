@@ -1,10 +1,11 @@
-//! Deterministic metrics for one archived pi v3 JSONL session file.
+//! Deterministic metrics for one archived pi v3 or flattened subagent JSONL transcript file.
 //!
 //! This pass is numbers only and never rewrites, shortens or summarizes the transcript. It streams one JSON
 //! object per line, ignores record kinds it does not know, counts malformed/truncated lines, and sums token,
-//! cost and duration counters into one [`MetricsRow`] per file.
+//! cost and duration counters into one [`MetricsRow`] per file. Pi v3 records keep their payload under
+//! `message`; flattened child-transcript records use `recordType` and may carry fields top-level or nested.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -59,6 +60,7 @@ pub fn metrics_for(file: &ArchiveFile, bytes: &[u8]) -> MetricsRow {
     };
     let mut earliest: Option<i64> = None;
     let mut latest: Option<i64> = None;
+    let mut tools = ToolTracker::default();
     for line in bytes.split(|byte| *byte == b'\n') {
         let line = line.trim_ascii();
         if line.is_empty() {
@@ -79,20 +81,25 @@ pub fn metrics_for(file: &ArchiveFile, bytes: &[u8]) -> MetricsRow {
             row.malformed_lines = row.malformed_lines.saturating_add(1);
             continue;
         };
-        if let Some(timestamp) = line_timestamp(object) {
+        let timestamp = line_timestamp(object);
+        if let Some(timestamp) = timestamp {
             earliest = Some(earliest.map_or(timestamp, |held| held.min(timestamp)));
             latest = Some(latest.map_or(timestamp, |held| held.max(timestamp)));
         }
-        if object.get("type").and_then(Value::as_str) != Some("message") {
-            continue;
-        }
-        let Some(message) = object.get("message").and_then(Value::as_object) else {
-            continue;
-        };
-        match message.get("role").and_then(Value::as_str) {
-            Some("assistant") => apply_assistant(&mut row, message),
-            Some("toolResult") => apply_tool_result(&mut row, message),
+        let record_type = object
+            .get("recordType")
+            .and_then(Value::as_str)
+            .or_else(|| object.get("type").and_then(Value::as_str));
+        match record_type {
+            Some("message") => apply_message(&mut row, &mut tools, object),
+            Some("tool_start") => apply_tool_start(&mut row, &mut tools, object, timestamp),
+            Some("tool_end") => apply_tool_end(&mut row, &mut tools, object, timestamp),
             _ => {}
+        }
+    }
+    for (id, duration) in &tools.durations {
+        if !tools.message_durations.contains(id) {
+            row.active_ms = row.active_ms.saturating_add(*duration);
         }
     }
     if let (Some(first), Some(last)) = (earliest, latest) {
@@ -101,88 +108,254 @@ pub fn metrics_for(file: &ArchiveFile, bytes: &[u8]) -> MetricsRow {
     row
 }
 
-fn apply_assistant(row: &mut MetricsRow, message: &Map<String, Value>) {
+#[derive(Default)]
+struct ToolTracker {
+    seen: BTreeSet<String>,
+    starts: BTreeMap<String, i64>,
+    durations: BTreeMap<String, u64>,
+    message_durations: BTreeSet<String>,
+    errored: BTreeSet<String>,
+}
+
+fn message_value<'a>(
+    nested: Option<&'a Map<String, Value>>,
+    record: &'a Map<String, Value>,
+    key: &str,
+) -> Option<&'a Value> {
+    nested
+        .and_then(|message| message.get(key))
+        .filter(|value| !value.is_null())
+        .or_else(|| record.get(key).filter(|value| !value.is_null()))
+}
+
+fn apply_message(row: &mut MetricsRow, tools: &mut ToolTracker, record: &Map<String, Value>) {
+    let nested = record.get("message").and_then(Value::as_object);
+    let role = message_value(nested, record, "role").and_then(Value::as_str);
+    let usage_primary = nested
+        .and_then(|message| message.get("usage"))
+        .and_then(Value::as_object);
+    let usage_fallback = record.get("usage").and_then(Value::as_object);
+    match role {
+        Some("assistant") => {
+            apply_assistant(row, tools, nested, record, usage_primary, usage_fallback)
+        }
+        Some("toolResult") | Some("tool_result") => {
+            apply_tool_result(row, tools, nested, record, usage_primary, usage_fallback)
+        }
+        _ => {}
+    }
+}
+
+fn apply_assistant(
+    row: &mut MetricsRow,
+    tools: &mut ToolTracker,
+    nested: Option<&Map<String, Value>>,
+    record: &Map<String, Value>,
+    usage_primary: Option<&Map<String, Value>>,
+    usage_fallback: Option<&Map<String, Value>>,
+) {
     row.turns = row.turns.saturating_add(1);
-    if let Some(duration) = nonneg_ms(message.get("durationMs")) {
+    if let Some(duration) = nonneg_ms(message_value(nested, record, "durationMs")) {
         row.active_ms = row.active_ms.saturating_add(duration);
     }
-    if let Some(usage) = message.get("usage").and_then(Value::as_object) {
-        let input = field(usage, "input");
-        let output = field(usage, "output");
-        let cache_read = field(usage, "cacheRead");
-        let cache_write = field(usage, "cacheWrite");
-        let reasoning = field(usage, "reasoning");
-        row.input_tokens = row.input_tokens.saturating_add(input);
-        row.output_tokens = row.output_tokens.saturating_add(output);
-        row.cache_read_tokens = row.cache_read_tokens.saturating_add(cache_read);
-        row.cache_write_tokens = row.cache_write_tokens.saturating_add(cache_write);
-        row.reasoning_tokens = row.reasoning_tokens.saturating_add(reasoning);
-        let total = match usage.get("totalTokens").and_then(number_u64) {
-            Some(total) => total,
-            None => input
-                .saturating_add(output)
-                .saturating_add(cache_read)
-                .saturating_add(cache_write),
-        };
-        row.total_tokens = row.total_tokens.saturating_add(total);
-        let cost = usage_cost(usage);
-        if cost.is_finite() {
-            row.cost_usd += cost;
-        }
-    }
-    if let Some(content) = message.get("content").and_then(Value::as_array) {
+    add_usage(row, usage_primary, usage_fallback);
+    if let Some(content) = message_value(nested, record, "content").and_then(Value::as_array) {
         for item in content {
             let Some(item) = item.as_object() else {
                 continue;
             };
-            if item.get("type").and_then(Value::as_str) != Some("toolCall") {
+            if !matches!(
+                item.get("type").and_then(Value::as_str),
+                Some("toolCall" | "tool_call" | "tool-call")
+            ) {
                 continue;
             }
-            row.tool_calls = row.tool_calls.saturating_add(1);
-            if let Some(name) = item.get("name").and_then(Value::as_str) {
-                let count = row.tool_counts.entry(name.to_string()).or_insert(0);
-                *count = count.saturating_add(1);
+            let id = item.get("id").and_then(Value::as_str);
+            let name = item.get("name").and_then(Value::as_str);
+            count_tool_call(row, tools, id, name);
+        }
+    }
+    if message_value(nested, record, "stopReason").and_then(Value::as_str) == Some("error") {
+        row.errors = row.errors.saturating_add(1);
+    }
+}
+
+fn apply_tool_result(
+    row: &mut MetricsRow,
+    tools: &mut ToolTracker,
+    nested: Option<&Map<String, Value>>,
+    record: &Map<String, Value>,
+    usage_primary: Option<&Map<String, Value>>,
+    usage_fallback: Option<&Map<String, Value>>,
+) {
+    let tool_call_id = message_value(nested, record, "toolCallId").and_then(Value::as_str);
+    if let Some(duration) = nonneg_ms(message_value(nested, record, "durationMs")) {
+        row.active_ms = row.active_ms.saturating_add(duration);
+        if let Some(id) = tool_call_id {
+            tools.message_durations.insert(id.to_string());
+        }
+    }
+    add_usage(row, usage_primary, usage_fallback);
+    let failed = nested
+        .and_then(|message| message.get("isError"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        || record.get("isError").and_then(Value::as_bool) == Some(true);
+    if failed {
+        count_tool_error(row, tools, tool_call_id);
+    }
+}
+
+fn apply_tool_start(
+    row: &mut MetricsRow,
+    tools: &mut ToolTracker,
+    record: &Map<String, Value>,
+    timestamp: Option<i64>,
+) {
+    let id = record.get("toolCallId").and_then(Value::as_str);
+    let name = record
+        .get("toolName")
+        .and_then(Value::as_str)
+        .or_else(|| record.get("name").and_then(Value::as_str));
+    count_tool_call(row, tools, id, name);
+    if let (Some(id), Some(timestamp)) = (id, timestamp) {
+        tools.starts.entry(id.to_string()).or_insert(timestamp);
+    }
+}
+
+fn apply_tool_end(
+    row: &mut MetricsRow,
+    tools: &mut ToolTracker,
+    record: &Map<String, Value>,
+    timestamp: Option<i64>,
+) {
+    let id = record.get("toolCallId").and_then(Value::as_str);
+    let name = record
+        .get("toolName")
+        .and_then(Value::as_str)
+        .or_else(|| record.get("name").and_then(Value::as_str));
+    if let Some(id) = id
+        && !tools.seen.contains(id)
+    {
+        count_tool_call(row, tools, Some(id), name);
+    }
+    if record.get("isError").and_then(Value::as_bool) == Some(true) {
+        count_tool_error(row, tools, id);
+    }
+    if let Some(id) = id
+        && let Some(end) = timestamp
+        && let Some(start) = tools.starts.remove(id)
+    {
+        let duration = u64::try_from(end.saturating_sub(start).max(0)).unwrap_or(u64::MAX);
+        tools.durations.entry(id.to_string()).or_insert(duration);
+    }
+}
+
+fn count_tool_call(
+    row: &mut MetricsRow,
+    tools: &mut ToolTracker,
+    id: Option<&str>,
+    name: Option<&str>,
+) {
+    if let Some(id) = id
+        && !tools.seen.insert(id.to_string())
+    {
+        return;
+    }
+    row.tool_calls = row.tool_calls.saturating_add(1);
+    if let Some(name) = name.filter(|name| !name.is_empty()) {
+        let count = row.tool_counts.entry(name.to_string()).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+}
+
+fn count_tool_error(row: &mut MetricsRow, tools: &mut ToolTracker, id: Option<&str>) {
+    if let Some(id) = id
+        && !tools.errored.insert(id.to_string())
+    {
+        return;
+    }
+    row.errors = row.errors.saturating_add(1);
+}
+
+fn add_usage(
+    row: &mut MetricsRow,
+    primary: Option<&Map<String, Value>>,
+    fallback: Option<&Map<String, Value>>,
+) {
+    if primary.is_none() && fallback.is_none() {
+        return;
+    }
+    let input = usage_field(primary, fallback, &["input", "inputTokens"]).unwrap_or(0);
+    let output = usage_field(primary, fallback, &["output", "outputTokens"]).unwrap_or(0);
+    let cache_read = usage_field(primary, fallback, &["cacheRead", "cacheReadTokens"]).unwrap_or(0);
+    let cache_write =
+        usage_field(primary, fallback, &["cacheWrite", "cacheWriteTokens"]).unwrap_or(0);
+    let reasoning = usage_field(primary, fallback, &["reasoning", "reasoningTokens"]).unwrap_or(0);
+    row.input_tokens = row.input_tokens.saturating_add(input);
+    row.output_tokens = row.output_tokens.saturating_add(output);
+    row.cache_read_tokens = row.cache_read_tokens.saturating_add(cache_read);
+    row.cache_write_tokens = row.cache_write_tokens.saturating_add(cache_write);
+    row.reasoning_tokens = row.reasoning_tokens.saturating_add(reasoning);
+    let total = usage_field(primary, fallback, &["totalTokens", "total"]).unwrap_or_else(|| {
+        input
+            .saturating_add(output)
+            .saturating_add(cache_read)
+            .saturating_add(cache_write)
+    });
+    row.total_tokens = row.total_tokens.saturating_add(total);
+    let cost = cost_field(primary, fallback).unwrap_or(0.0);
+    if cost.is_finite() {
+        row.cost_usd += cost;
+    }
+}
+
+fn usage_field(
+    primary: Option<&Map<String, Value>>,
+    fallback: Option<&Map<String, Value>>,
+    keys: &[&str],
+) -> Option<u64> {
+    for source in [primary, fallback].into_iter().flatten() {
+        for key in keys {
+            if let Some(value) = source.get(*key).and_then(number_u64) {
+                return Some(value);
             }
         }
     }
-    if message.get("stopReason").and_then(Value::as_str) == Some("error") {
-        row.errors = row.errors.saturating_add(1);
-    }
+    None
 }
 
-fn apply_tool_result(row: &mut MetricsRow, message: &Map<String, Value>) {
-    if let Some(duration) = nonneg_ms(message.get("durationMs")) {
-        row.active_ms = row.active_ms.saturating_add(duration);
+fn cost_field(
+    primary: Option<&Map<String, Value>>,
+    fallback: Option<&Map<String, Value>>,
+) -> Option<f64> {
+    for source in [primary, fallback].into_iter().flatten() {
+        if source.get("cost").is_some_and(|cost| !cost.is_null())
+            && let Some(cost) = usage_cost(source)
+        {
+            return Some(cost);
+        }
     }
-    if message.get("isError").and_then(Value::as_bool) == Some(true) {
-        row.errors = row.errors.saturating_add(1);
-    }
+    None
 }
 
-fn usage_cost(usage: &Map<String, Value>) -> f64 {
-    let Some(cost) = usage.get("cost") else {
-        return 0.0;
-    };
-    if let Some(number) = cost.as_f64().filter(|value| value.is_finite()) {
-        return number;
+fn usage_cost(usage: &Map<String, Value>) -> Option<f64> {
+    let cost = usage.get("cost")?;
+    if let Some(number) = cost.as_f64() {
+        return number.is_finite().then_some(number);
     }
-    let Some(cost) = cost.as_object() else {
-        return 0.0;
-    };
+    let cost = cost.as_object()?;
     if let Some(total) = cost.get("total").and_then(Value::as_f64)
         && total.is_finite()
     {
-        return total;
+        return Some(total);
     }
-    ["input", "output", "cacheRead", "cacheWrite"]
+    let sum = ["input", "output", "cacheRead", "cacheWrite"]
         .into_iter()
         .filter_map(|key| cost.get(key).and_then(Value::as_f64))
         .filter(|value| value.is_finite())
-        .sum()
-}
-
-fn field(object: &Map<String, Value>, key: &str) -> u64 {
-    object.get(key).and_then(number_u64).unwrap_or(0)
+        .sum();
+    Some(sum)
 }
 
 fn number_u64(value: &Value) -> Option<u64> {
@@ -217,6 +390,9 @@ fn nonneg_ms(value: Option<&Value>) -> Option<u64> {
 
 fn line_timestamp(object: &Map<String, Value>) -> Option<i64> {
     if let Some(timestamp) = object.get("timestamp").and_then(timestamp_ms) {
+        return Some(timestamp);
+    }
+    if let Some(timestamp) = object.get("ts").and_then(timestamp_ms) {
         return Some(timestamp);
     }
     object
@@ -548,6 +724,101 @@ mod tests {
         assert_eq!(row.active_ms, 0);
         assert_eq!(row.elapsed_ms, 1000);
         assert_eq!(row.errors, 0);
+    }
+
+    #[test]
+    fn flattened_worker_transcript_metrics_match_its_records() {
+        let body = include_str!("../../tests/fixtures/retrospect/worker-transcript.jsonl");
+        let row = metrics_for(&file(), body.as_bytes());
+        assert_eq!(row.turns, 2);
+        assert_eq!(row.input_tokens, 200);
+        assert_eq!(row.output_tokens, 70);
+        assert_eq!(row.cache_read_tokens, 780);
+        assert_eq!(row.cache_write_tokens, 20);
+        assert_eq!(row.reasoning_tokens, 20);
+        assert_eq!(row.total_tokens, 1070);
+        assert!(
+            (row.cost_usd - 0.0079).abs() < 1e-9,
+            "cost {}",
+            row.cost_usd
+        );
+        assert_eq!(row.active_ms, 1750);
+        assert_eq!(row.elapsed_ms, 1500);
+        assert_eq!(row.tool_calls, 1);
+        assert_eq!(row.tool_counts, BTreeMap::from([("read".to_string(), 1)]));
+        assert_eq!(row.errors, 0);
+        assert_eq!(row.malformed_lines, 0);
+    }
+
+    #[test]
+    fn flattened_reviewer_transcript_metrics_match_its_records() {
+        let body = include_str!("../../tests/fixtures/retrospect/reviewer-transcript.jsonl");
+        let row = metrics_for(&file(), body.as_bytes());
+        assert_eq!(row.turns, 2);
+        assert_eq!(row.input_tokens, 250);
+        assert_eq!(row.output_tokens, 70);
+        assert_eq!(row.cache_read_tokens, 1070);
+        assert_eq!(row.cache_write_tokens, 10);
+        assert_eq!(row.reasoning_tokens, 19);
+        assert_eq!(row.total_tokens, 1400);
+        assert!(
+            (row.cost_usd - 0.0105).abs() < 1e-9,
+            "cost {}",
+            row.cost_usd
+        );
+        assert_eq!(row.active_ms, 2250);
+        assert_eq!(row.elapsed_ms, 2000);
+        assert_eq!(row.tool_calls, 2);
+        assert_eq!(
+            row.tool_counts,
+            BTreeMap::from([("bash".to_string(), 1), ("read".to_string(), 1)])
+        );
+        assert_eq!(row.errors, 2);
+        assert_eq!(row.malformed_lines, 0);
+    }
+
+    #[test]
+    fn a_pi_v3_tool_result_usage_counts_toward_the_parent_row() {
+        let body = include_str!("../../tests/fixtures/retrospect/parent-with-subagent.jsonl");
+        let row = metrics_for(&file(), body.as_bytes());
+        assert_eq!(row.turns, 1);
+        assert_eq!(row.input_tokens, 600);
+        assert_eq!(row.output_tokens, 140);
+        assert_eq!(row.cache_read_tokens, 1050);
+        assert_eq!(row.cache_write_tokens, 30);
+        assert_eq!(row.reasoning_tokens, 5);
+        assert_eq!(row.total_tokens, 1820);
+        assert!((row.cost_usd - 0.013).abs() < 1e-9, "cost {}", row.cost_usd);
+        assert_eq!(row.active_ms, 600);
+        assert_eq!(row.elapsed_ms, 2000);
+        assert_eq!(row.tool_calls, 1);
+        assert_eq!(
+            row.tool_counts,
+            BTreeMap::from([("subagent".to_string(), 1)])
+        );
+        assert_eq!(row.errors, 0);
+    }
+
+    #[test]
+    fn a_flattened_envelope_accepts_top_level_fields_and_counts_tools_and_errors_once() {
+        let text = concat!(
+            "{\"recordType\":\"message\",\"timestamp\":\"2026-01-02T03:04:07Z\",\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"t1\",\"name\":\"bash\"}],\"usage\":{\"input\":10,\"output\":5,\"reasoning\":2,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.3,\"cacheWrite\":0.4}},\"stopReason\":\"error\",\"durationMs\":75}\n",
+            "{\"recordType\":\"tool_start\",\"timestamp\":\"2026-01-02T03:04:07.100Z\",\"toolCallId\":\"t1\",\"toolName\":\"bash\"}\n",
+            "{\"recordType\":\"tool_end\",\"timestamp\":\"2026-01-02T03:04:07.350Z\",\"toolCallId\":\"t1\",\"toolName\":\"bash\",\"isError\":true}\n",
+            "{\"recordType\":\"message\",\"timestamp\":\"2026-01-02T03:04:07.400Z\",\"role\":\"toolResult\",\"toolCallId\":\"t1\",\"toolName\":\"bash\",\"isError\":true}\n"
+        );
+        let row = metrics_for(&file(), text.as_bytes());
+        assert_eq!(row.turns, 1);
+        assert_eq!(row.input_tokens, 10);
+        assert_eq!(row.output_tokens, 5);
+        assert_eq!(row.reasoning_tokens, 2);
+        assert_eq!(row.total_tokens, 15);
+        assert!((row.cost_usd - 1.0).abs() < 1e-9, "cost {}", row.cost_usd);
+        assert_eq!(row.active_ms, 325);
+        assert_eq!(row.elapsed_ms, 400);
+        assert_eq!(row.tool_calls, 1);
+        assert_eq!(row.tool_counts, BTreeMap::from([("bash".to_string(), 1)]));
+        assert_eq!(row.errors, 2);
     }
 
     #[test]
