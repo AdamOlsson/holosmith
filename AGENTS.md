@@ -712,6 +712,23 @@ the log: a seq is **strictly increasing with gaps** and the next one is `last_se
   browser dictation UX (microphone capture, pointer hold, layout, live draft rendering, insertion) is node tests plus
   manual facts (ADR-0214).
 
+## Delegated work and artifacts
+
+- Host resources are mounted under `$PI_CODING_AGENT_DIR/resources/`: skills at `skills/<index>/<name>/SKILL.md` and
+  prompt templates at `prompts/<index>`. Brief children with those exact absolute paths, never `~/.config/pi` paths;
+  read only the named `SKILL.md` and its references. A worker's gate is `scripts/gate-quick.sh <test-binary>...`
+  (`--list`, `--lib-only`) once at the end of its turn.
+- A review brief names every required artifact by exact path, including prior artifact paths — diff, issue/spec,
+  standards files, prior review or report, and output path — plus the target and worktree. Give the
+  leaf-reviewer skill variant inline; do not ask a leaf reviewer to load an interactive parent skill, ask the user or
+  spawn children.
+- Delegated results default to the compact envelope (`status`, `final`, `artifact`, `runId`, `usage`); large content
+  goes to an artifact file and only its path is returned. Verbose/raw output is opt-in. Never re-inject artifact or
+  JSONL transcript content into the parent context; keep `outputs/` separate from `transcripts/` and index shared
+  directories with `manifest.json`.
+- Keep lane worktrees outside `/work` (for example `/tmp/hs-lanes/<lane>`), one writer per worktree, and remove
+  worktrees, temporary branches and scratch before handoff.
+
 ## Working style
 
 - Read the neighbouring module's doc comment before changing it; the comments carry the reasons, not just the types.

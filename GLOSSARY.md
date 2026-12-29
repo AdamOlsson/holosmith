@@ -684,8 +684,9 @@ once whether it holds that directory (`(pi <version>, subagents present|absent)`
 adds the two words to it — because pi given `-e` for a path that is not there prints one error and exits instead of
 starting. Nothing is read from the pi directory of the host account, and there is no per-session choice about it. Its
 own configuration is the one file in the **Agent directory** that is not pi's: `extensions/subagent/config.json`,
-`[agent]`'s two deadlines rendered on every start and inert on an image that carries no extension. Its machine names are
-`agent::SUBAGENTS`, `agent::SUBAGENT_CONFIG` and `images::SUBAGENTS_ARG`.
+`[agent]`'s two deadlines plus the compact-result keys (`artifactDir: session`, `inlineToolDisplay: summary`,
+`activeRunsPrompt: true`) rendered on every start and inert on an image that carries no extension. Its machine names
+are `agent::SUBAGENTS`, `agent::SUBAGENT_CONFIG` and `images::SUBAGENTS_ARG`.
 _Avoid_: Subagent extension, plugin, delegation package
 
 **Box**:

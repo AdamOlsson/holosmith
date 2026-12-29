@@ -225,16 +225,21 @@ only to an image that answers yes. The launch line records the answer — `(pi <
 and a probe that cannot run counts as absent, because a session without the tool beats a session that will not start.
 What the agent directory holds instead is a rendering: these two values are written to
 `<data>/sessions/<id>/pi-home/extensions/subagent/config.json` on **every** start, beside `models.json`, `mcp.json` and
-`gitconfig`, in pi-subagents' own shape — `timeoutMs` and `checkpointBeforeDeadlineMs`, bare integers. The file is
-written even on an image that carries no extension, where it is inert: it is this machine's two values and not a
-statement about the image, and the file's presence is what keeps the rendering out of a per-session question.
+`gitconfig`, in pi-subagents' own shape — `timeoutMs` and `checkpointBeforeDeadlineMs`, bare integers, plus the fixed
+compact-result keys `artifactDir: "session"`, `inlineToolDisplay: "summary"` and `activeRunsPrompt: true`. The file is
+written even on an image that carries no extension, where it is inert: it is this machine's values and not a
+statement about the image, and the file's presence is what keeps the rendering out of a per-session question. A
+Retrospective run gets the same rendering in its `/out/pi-home/extensions/subagent/config.json`.
 
 The same start writes the product's pi instructions into the agent directory: `AGENTS.md` from `prompts/session.md`
-and `APPEND_SYSTEM.md` from `prompts/APPEND_SYSTEM.md` (ADR-0204). Skills and prompt templates are not built in: they
-come from the machine's `agent.skill_dirs` and `agent.prompt_dirs` host directories, mounted under
-`<pi-home>/resources/` and passed to Pi with the repeatable `--skill` and `--prompt-template` flags (ADR-0215). The
-flags leave repository-local `.pi/skills` and `.pi/prompts` ahead on name collisions. A Retrospective run gets the same
-directories read-only and the global append, and keeps its built-in `prompts/retrospective.md` template.
+and `APPEND_SYSTEM.md` from `prompts/APPEND_SYSTEM.md` (ADR-0204). `session.md` carries the container facts — host
+resource paths and skill layout, the worker gate, scratch cleanup, lane worktrees and artifact separation — while the
+global append carries the compact delegated-result envelope and review-handoff rules (ADR-0223). Skills and prompt
+templates are not built in: they come from the machine's `agent.skill_dirs` and `agent.prompt_dirs` host directories,
+mounted under `<pi-home>/resources/` and passed to Pi with the repeatable `--skill` and `--prompt-template` flags
+(ADR-0215). The flags leave repository-local `.pi/skills` and `.pi/prompts` ahead on name collisions. A Retrospective
+run gets the same directories read-only, the global append and the delegation config, and keeps its built-in
+`prompts/retrospective.md` template.
 
 The extension validates the file when it loads, and neither value is a switch: `checkpointBeforeDeadlineMs` must be a
 positive integer no larger than 2147483647, and one that breaks a key it refuses fails the **extension's** load rather
