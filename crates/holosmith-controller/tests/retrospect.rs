@@ -511,13 +511,12 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
     );
     let _ = fixture.plan_complete("# Title\n\n## Findings\nbody\n");
     let gate = fixture.broker.pause_run();
-    let retrospect = fixture
-        .retrospect()
-        .with_agent(holosmith_core::config::Agent {
-            skill_dirs: vec![std::path::PathBuf::from("/host/skills")],
-            prompt_dirs: vec![std::path::PathBuf::from("/host/prompts")],
-            ..holosmith_core::config::Agent::default()
-        });
+    let agent = holosmith_core::config::Agent {
+        skill_dirs: vec![std::path::PathBuf::from("/host/skills")],
+        prompt_dirs: vec![std::path::PathBuf::from("/host/prompts")],
+        ..holosmith_core::config::Agent::default()
+    };
+    let retrospect = fixture.retrospect().with_agent(agent.clone());
     assert!(matches!(
         retrospect.trigger().await,
         TriggerOutcome::Started
@@ -536,6 +535,11 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
     assert_eq!(
         std::fs::read_to_string(pi_home.join("APPEND_SYSTEM.md")).expect("APPEND_SYSTEM.md"),
         holosmith_controller::agent::APPEND_SYSTEM
+    );
+    assert_eq!(
+        std::fs::read_to_string(pi_home.join("extensions/subagent/config.json"))
+            .expect("delegation config"),
+        holosmith_controller::agent::subagent_config(&agent)
     );
     assert!(
         !pi_home.join("AGENTS.md").exists(),
