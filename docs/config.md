@@ -478,3 +478,150 @@ logical capability resolution), ADR-0216 (project-owned `[devices]` bindings mov
 layout), ADR-0202 (the single embedded schema and mismatch refusal), ADR-0213 (the TLS proxy as the one external
 listener) and ADR-0214 (dictation as a fixed local service with a terminal bar, AMD-only GPU overlays, server-side
 sanitization and no transcript persistence).
+
+## Running the stack by hand, and the traps in it
+
+The stack is `docker compose up -d --build` from a checkout, and the operator commands run through `docker compose
+--profile cli run --rm cli holosmith ...` against `/var/lib/holosmith/config.toml`. The controller refuses a machine
+its preflight cannot pass — daemon, git, disk — prints one sentence per failure naming the fix, and Compose restart-loops
+the service; `--backend stub` skips the provisioning checks. Facts that cost an hour when you learn them the hard way:
+
+- **A mount source must be a path the daemon can see, and `-v` does not say when it is not.** Docker resolves a bind
+  source in the *host's* namespace, so a `mktemp -d` under a tmpfs `/tmp` becomes an empty root-owned directory with no
+  error anywhere: the agent gets an empty `/work` and a `.git` that is not the repository. Keep scratch repositories
+  under `target/` and create every Compose bind source before `docker compose up`.
+- **`docker_host`**: unset means `unix:///var/run/docker.sock`; a rootless daemon lives at
+  `unix:///run/user/<uid>/docker.sock`; `tcp://` and `ssh://` are the other accepted spellings, and `ssh://` is
+  reported *not checked* rather than passed. `permission denied` on the socket means the host account needs the `docker`
+  group, and the container's `HOLOSMITH_GID` must be able to read the mounted socket.
+- **Docker Desktop's published ports are the VM's**: a `-p` port is reachable from that machine and not from a phone,
+  which is why the listener is the controller's own process.
+- **The container appears seconds after the step returns**, and a killed `docker` CLI does not stop its container:
+  anything that inspects a session waits for the row to say `idle`, and the next boot's reconcile is what makes a leftover
+  boring.
+- **A session's files**: the worktree is `<projects_root>/.worktrees/<id>` on branch `agent/<id>`, made with
+  `git worktree add` from a commit the repository already has — no fetch, no remote — so a repository with no commit
+  cannot be provisioned from. The mounts are the worktree at `/work`, the repository's `.git` at its own host path, and
+  `.git/hooks` + `.git/config` read-only over it (ADR-0035). The agent's `pi-home` and its logs live under the **data
+  root**, so a Docker session's data root has to be a path the daemon can see too. Every start writes
+  `<data>/sessions/<id>/pi-home/gitconfig` and names it with `GIT_CONFIG_GLOBAL`, which is what lets a plain `git commit`
+  in the container work: without it the image has no author to stamp and git refuses (ADR-0103).
+- **The container is the agent**, and its shape is one value (ADR-0039, `container.rs`): attached (`-i`, never
+  `--detach`), `--rm --init --cap-drop ALL --security-opt no-new-privileges`, one `--internal` network per session
+  (`agents_<id>`), the six standard mounts (the four git paths, pi's directory, and this binary read-only at its own path
+  for the pty helper, ADR-0136) plus, for a Sysbox session when `machine_build_cache_gb` is non-zero, the host-owned
+  machine build cache scopes mounted read-only at `/var/cache/holosmith/buildkit/{base,project}` with a per-session
+  writable `index.json.lock` overlaid, the four switches that keep pi off the network (`NO_PROXY=key-proxy,mcp-proxy`,
+  `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`) and `TERM=xterm-256color`, without which a container
+  started without a local terminal has no terminal type for pi's screen. Its main process is `holosmith pty --protocol 1
+  -- pi …` — the helper, with pi on the pty it owns (ADR-0137) — so the container lives as long as the helper and the
+  helper exits with pi's code. A **Sysbox** session's launch is `--runtime sysbox-runc --user 0:0` so `session-init`
+  starts the inner `dockerd`, mounts `<data>/sessions/<id>/docker` at `/var/lib/docker`, waits for the socket, then
+  drops to the worktree uid for the helper and `pi`; it still has no host Docker socket, no `ssh` and no `--privileged`.
+  **Two questions are asked of the image before that launch, once per image per process**: the pi version, asserted
+  against the one `compose.yaml`'s `x-build-args` pins, and whether it carries the delegation extension, which decides
+  whether the launch carries `-e /usr/local/lib/node_modules/pi-subagents`. The second is a fact about the image and not
+  about a session — a host cannot read a container's filesystem — and the launch line names the answer (`(pi <version>,
+  subagents present|absent)`), because pi fed an `-e` for a path that is not there prints one error and exits instead of
+  starting (ADR-0155). "Ready" is the **first bytes** off the helper, under a 30 s bound. Every start is `docker rm -f`
+  then `docker run`, serialised per session (ADR-0037). **Typing reaches the terminal through one WebSocket per pane**
+  (`GET /api/sessions/{id}/terminal`, ADR-0138), which attaches to the pty the launch made and never spawns one. There
+  is no prompt route: typing is the pane's, and the turn the server used to run retired with the transcript (ADR-0147).
+- **The isolation is measured at every boot** (ADR-0044): a probe from `base_image` on a temporary internal network.
+  `Passed` is a debug line, `Unknown` (no image, no daemon, a probe that did not finish) one warn, and `Failed` refuses
+  the boot with the sentence naming what was reached. `stub` runs neither, and the broker's selftest cases print one
+  `SKIP` without a daemon.
+- **The fixed Compose session proxies are long-lived.** `egress-proxy`, `key-proxy`, `mcp-proxy` and `pinned-proxy` run
+  on the `egress` network; the broker only creates each session's internal network and attaches those existing
+  containers under their aliases. It never starts or replaces a proxy, and a session's delete leaves the proxies alone.
+- **The TLS proxy is a separate fixed service.** `tls-proxy` (`holosmith-tls:local`, root Dockerfile target `tls`,
+  `holosmith proxy tls`) is host-network, unprivileged (`cap_drop: [ALL]`, no capabilities added or file capability,
+  `no-new-privileges:true`), and is not a session proxy or on `egress`. It derives its one site host and port from
+  `https://` `control_origin` (a valid non-zero port; use an unprivileged port such as 8080 because it holds no
+  capabilities; the default `http://localhost:8080` stays valid for local controller use), discovers `tailscale0`'s
+  single IPv4 address, binds that address on the origin's port, fails
+  closed without it (never `0.0.0.0`, loopback or another interface), renders Caddy's internal-CA Caddyfile under
+  `<data_root>/tls`, exposes the relative `<data_root>/tls/root.crt` symlink and forwards WebSocket/SSE to the
+  configured loopback `control_listen` (default `127.0.0.1:8080`), refusing a non-loopback or port-0 `control_listen`. Operators set the same tailnet name in `allowed_hosts`, install the **TLS root** (`root.crt`) on devices, and
+  `docker compose restart controller tls-proxy` after an origin/data_root edit. It injects no `Tailscale-User-Login`
+  header, so `owner` is not enforced through it; Tailscale/Headscale and tailnet ACLs are the prerequisite. No doctor
+  check is added for it (ADR-0213).
+
+## The Compose stack and updates
+
+`compose.yaml` is the single-machine stack and its names are fixed:
+
+- Services and container names: `controller`, `broker`, `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`,
+  `tls-proxy` and `dictation`; profile-gated `cli`, `workspace` and `updater` (the updater service is built, not started,
+  by the stack). Images: `holosmith-controller:local`, `holosmith-broker:local`, `holosmith-proxy:local`,
+  `holosmith:local`, `holosmith-workspace:local`, `holosmith-updater:local`, `holosmith-tls:local` and
+  `holosmith-dictation:local`. Networks: `egress` (fixed, non-internal) and the project-scoped `dictation` bridge network
+  for `dictation`, which publishes `127.0.0.1:8091` loopback-only and is never attached to `egress` or a session network.
+- Session names: container `s_<id>`, network `agents_<id>` (internal), companion `c_<session>_<name>`, self-test probe
+  network `holosmith-selftest`, proxy aliases `egress-proxy`, `key-proxy`, `mcp-proxy`, `pinned-proxy`.
+- `x-build-args` at the top of `compose.yaml` is the one tracked source for pinned builder images and build inputs
+  (rust, node, alpine/debian/ROCm bases, the Caddy pin, pi and subagents versions, Docker packages, musl toolchain URL
+  and SHA-256, whisper-rs-sys crate URL and SHA-256, Khronos Vulkan-Headers URL and SHA-256). The Dockerfiles declare
+  `ARG` names and repeat no value; the
+  workspace target exports the values as `ENV`; the binary's embedded pins read the same compose values when built
+  (ADR-0201).
+- The root `Dockerfile` has ten targets: the eight default service images `controller`, `broker`, `proxy`, `tls`, `cli`,
+  `workspace`, `updater` and `dictation`, plus the AMD GPU overlay targets `dictation-vulkan` and `dictation-rocm`. Each
+  service image contains only the binary and runtime tools it needs. The `controller` image has git, openssl and
+  certificates and no Docker socket; the `broker` image holds the main `holosmith` helper/product binary,
+  `holosmith-broker` and Docker CLI and has the healthcheck, staging the helper at `<data_root>/bin/holosmith` for
+  sessions to mount; the `proxy` image holds `holosmith-proxy` on Alpine with openssl and certificates; the `tls`
+  image holds `holosmith-proxy` and the pinned Caddy binary with ca-certificates and iproute2 and no file capability;
+  the `dictation`/`dictation-vulkan`/`dictation-rocm` images hold `holosmith-proxy` and the whisper.cpp-backed C++
+  worker with only its runtime libraries (the ROCm builder and runtime use the pinned ROCm base image, for which
+  whisper.cpp requires HIP >= 6.1);
+  the `cli` image holds the main CLI, git, openssl and Docker CLI/Compose; the `workspace` image holds the pinned Rust, Node and
+  musl toolchain plus the operator tools; the `updater` image holds `holosmith-updater`, git, Docker CLI, buildx and
+  Compose and no source-fetching client. No service build calls `scripts/build.sh`.
+- `controller` and `broker` expose `--healthcheck`: the controller probes `/api/health` through its loaded config and
+  validates the five-key payload (`name`, `version`, `uptime_s`, `machine_name`, `draining`); the broker connects to its
+  configured Unix socket (`<data_root>/run/broker.sock`) with a bounded timeout and expects a Ping/Pong answer. The
+  four session proxies, `tls-proxy` and `dictation` have no healthcheck and use `restart: unless-stopped`.
+- Fixed layout `/var/lib/holosmith`: `config.toml`, `data/`, `data/secrets/` (0700), `data/tls/` (0700),
+  `data/dictation/` (0700, operator-provided `model.bin` 0600), `projects/`; update state lives
+  under `data/update/`. `.env` carries `HOLOSMITH_UID` and `HOLOSMITH_GID`, plus the optional `HOLOSMITH_VIDEO_GID`
+  and `HOLOSMITH_RENDER_GID` used only by the GPU overlays (`compose.vulkan.yaml`/`compose.rocm.yaml`). Every deployment command runs from the
+  deployment checkout's project root; Compose passes `${PWD}` as `HOLOSMITH_DEPLOYMENT_ROOT` and `${HOME}` to the
+  broker, and mounts the deployment checkout read-only at `/deployment` for validation. Compose mounts the same
+  absolute `/var/lib/holosmith` path into `controller`, `broker`, `cli` and `tls-proxy`; the four session proxies mount `config.toml`
+  read-only (plus `data/secrets` for `key-proxy` and `mcp-proxy`); `tls-proxy` also mounts `config.toml` read-only and
+  writes `<data_root>/tls`; `dictation` mounts `config.toml` and `data/dictation` read-only with `create_host_path:
+  false` on its own bridge network and loopback publish `127.0.0.1:8091`; `workspace` mounts the checkout and the
+  Docker socket; `broker` and `cli` also mount host `/dev` read-only (ADR-0218). Config and git credentials bind
+  read-only with `create_host_path: false`, so the operator creates them first.
+- `key-proxy` and `mcp-proxy` mount `/var/lib/holosmith/data/secrets` read-only as the owner. The broker attaches
+  existing proxy containers to a session network under their aliases; it never starts or replaces proxies.
+- **Dictation is a fixed local service.** `[dictation]` has only `enabled` (default `false`), `language` (default
+  `"en"`) and `gpu` (default `"off"`); the operator-provided model lives at `<data_root>/dictation/model.bin` and is
+  never built into an image or downloaded. The service reads config once at startup and the controller snapshots
+  `enabled` and `gpu`, so an `enabled` or `gpu` change needs `docker compose restart controller dictation` (a
+  `language`-only change needs `docker compose restart dictation`); `gpu` selects the AMD-only
+  `compose.vulkan.yaml`/`compose.rocm.yaml` overlay (no NVIDIA/CUDA, no CPU fallback; the updater selects the overlay
+  from the key and a malformed `gpu` fails closed before any Docker call). The controller owns status, PCM framing,
+  energy VAD, partial scheduling, final assembly and the one machine-wide hold; the server sanitizer is authoritative
+  and partials never touch the pty, while the browser inserts the final text once through the terminal WebSocket as
+  keyboard bytes with no Enter. Audio and transcript text are never
+  logged, persisted, put in the database, events or session record. `doctor` reports a missing/unreadable model
+  (`info` under `--quick`, `fail` under `--full` when enabled, silent when disabled) and a `--full` backend mismatch.
+  The terminal bar is a deliberate ADR-0152 exception (ADR-0214) and the retired key row does not return.
+- Updates are replacing the stack by hand with `docker compose up -d --build` from the deployment checkout, or from
+  the app through the ephemeral `holosmith-updater` container. The updater archives the local `master` (ignoring
+  uncommitted changes), reads `[dictation] gpu` from the fixed read-only `config.toml` to select
+  `compose.vulkan.yaml`/`compose.rocm.yaml`, rebuilds its own image then the core stack, polls health, records the
+  deployed commit under `data/update/deployment.json`, and rebuilds the recorded previous commit when the new stack
+  fails. Running sessions
+  are dropped and no drain is performed. A browser press is `POST /api/update`, status is `GET /api/update` and its
+  log `GET /api/update/log`; when the last update failed or rolled back, `POST /api/update/repair` creates an Update
+  repair session; the app's app bar menu opens the Update sheet. There is no release tree, `current`
+  symlink, promotion, remote deploy, signed manifest, systemd unit, or synthetic rollback image tag. The updater
+  container is the one container request allowed to mount the host Docker socket; it is broker-composed and fixed,
+  and its name is the single-flight lock. The database's single-schema refusal is a manual delete-and-recreate
+  operation by the operator, never automatic; a schema bump makes the update fail health and roll back.
+- Image subcommand: `holosmith image build <project>`, `holosmith image build --base`, `holosmith image build --force`,
+  `holosmith image run <project> -- <cmd>`. Base and project images are lazily built by the broker, not Compose services;
+  there is no product image build verb.
