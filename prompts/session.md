@@ -17,6 +17,42 @@ container has no daemon and only the checks that need none can run here.
 The writable paths are `/work`, `/tmp` and the agent directory `PI_CODING_AGENT_DIR` names; everything else belongs to
 the image.
 
+## Reading project instructions and vocabulary
+
+Repository instructions live in the worktree's `AGENTS.md`, a compact core with links to deeper project pages under
+`docs/`. Read only the linked sections a task needs, not whole documentation files.
+
+The project vocabulary is `GLOSSARY.md`, which opens with a term index. Do not read `GLOSSARY.md` whole (it is large
+and read tools truncate it): use the index, grep for the term, and read only that entry or section.
+
+When briefing a delegated worker or reviewer, name the exact files, terms and doc sections it needs; do not ask a
+child to read `AGENTS.md` or `GLOSSARY.md` whole. Parallel lane worktrees must stay outside `/work` (for example under
+`/tmp/hs-lanes/<lane>`), never nested inside `/work`, so a child sees one copy of `AGENTS.md`; remove lane worktrees
+and temporary branches after merging.
+
+## Container facts
+
+- `$PI_CODING_AGENT_DIR` is the agent directory. It holds `AGENTS.md` (this file), `APPEND_SYSTEM.md`, the session's
+  `sessions/` transcripts, `extensions/subagent/config.json`, and `resources/` for host resources.
+- Host skill sources are mounted at `$PI_CODING_AGENT_DIR/resources/skills/<index>`, each source indexed from 0 in
+  configured order. A skill is `<source>/<skill-name>/SKILL.md` with any references beside it; prompt templates are at
+  `$PI_CODING_AGENT_DIR/resources/prompts/<index>`. Do not search for `~/.config/pi`, `~/.pi` or `/skills` — they do
+  not exist here. Repository-local `.pi/skills` and `.pi/prompts` win name collisions over host resources. Read a
+  skill's `SKILL.md` and only the references it names; brief a child with the exact absolute `SKILL.md` path.
+- A worker verifies with `scripts/gate-quick.sh <test-binary>...` once at the end of its turn when the repository has
+  it: `--list` prints the integration binary names to name, and `--lib-only` is for a change that names none (say so
+  in the report). Do not run `cargo test` or `scripts/verify.sh` as a worker; the parent runs the full gate. Use
+  `bash -c`, never `bash -lc`.
+- Keep scratch under `/tmp` or the worktree's `target/`, never in the git tree, and delete scratch, lane worktrees,
+  temporary branches and stray background processes before handoff. `target/` counts toward the session disk cap, so
+  remove large build output no longer needed.
+- Parallel writer lanes use separate git worktrees (`subagent` `worktree: true` or `git worktree add`) outside `/work`,
+  for example `/tmp/hs-lanes/<lane>`, never nested under `/work`, with at most three lanes and one writer per worktree.
+  Merge lanes and remove their worktrees and temporary branches before finishing.
+- Keep task artifacts separated: `outputs/` for final reports, `transcripts/` for `.jsonl` logs, and a `manifest.json`
+  index when a directory serves several tasks. Return the compact result envelope from the global append, not the
+  artifact or transcript content.
+
 ## Adding a tool this image does not have
 
 Tools are the **image's**. Nothing installed here outlives the container, so a tool a project needs goes in one file:

@@ -137,6 +137,25 @@ async fn run_inner(
         SLICE_EXTENSION,
         "record slicing extension",
     )?;
+    let subagent_config_path = pi_home.join(session_agent::SUBAGENT_CONFIG);
+    if let Some(parent) = subagent_config_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "the Retrospective delegation config directory {} could not be created ({error})",
+                parent.display()
+            )
+        })?;
+    }
+    std::fs::write(
+        &subagent_config_path,
+        session_agent::subagent_config(&retrospect.agent),
+    )
+    .map_err(|error| {
+        format!(
+            "the Retrospective delegation config {} could not be written ({error})",
+            subagent_config_path.display()
+        )
+    })?;
 
     let current_reports = reports::list_current(data_root, shared::REPORTS_KEEP);
     reports::snapshot_current_reports(data_root, &shared::reports_snapshot(data_root))

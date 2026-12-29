@@ -2,6 +2,25 @@
 
 A single-operator system that runs coding agents in containers on machines you own, and lets you drive them from a phone.
 
+## How to read this file
+
+This file is large and read tools truncate it at 50 KB. **Do not read it whole.** Find the term in the
+index below, then grep for its `**Term**:` line or read only that term's section. Use targeted reads.
+
+## Term index
+
+- [Compose deployment](#compose-deployment): Compose service; Image target; Proxy service; TLS proxy; TLS root; CLI service; Workspace service; Deployment checkout; Updater; Deployment state
+- [Machines and roles](#machines-and-roles): Machine; Machine name; Preflight; Role; Server; Deploy; Service user; Root; Hub; Hub deploy; Deploy half; Deploy report; Tier; Phase line (retired); Progress line (retired); Host registry (retired); Hosts seed (retired); Host probe (retired); Machine trust (retired); Reach (retired); Local (retired); Forwarded request (retired)
+- [Configuration](#configuration): Config; Config source; Project file; Data root; Projects root; Secrets file
+- [Sessions and turns](#sessions-and-turns): Project; Session; Session name; Create; Idempotency key; Sessions screen; New-project sheet; Session screen; Computers screen (retired); Update screen; Update sheet; Update report; Update log; Update repair session; Update repair message; Terminal keys (retired); Sticky Ctrl (retired); Turn (retired); Abort; Turn generation (retired); Turn timeout (retired); State; Trigger; Transition; Stopped; Expected stop; Fetch class; Exit classification; Resume; Live session; Cap; Disk floor; Session disk cap; Evict; Idle stop; Sweeper; Startup reconcile; Stopped-session expiry; Delete flow; Session record; Delete sheet; Kept work; Unsaved work; Drain; Provisioner; Companion; Step; Backend; Container runtime; Device catalogue; Stub backend; Fake pi; Agent process; Agent directory; Host resource; Skill source; Prompt-template source; Delegation extension; Box; Pane; Terminal channel; Mark; Grid; Recording; Chunk; Replay; First bytes; Launch generation; Launch line
+- [Dictation](#dictation): Dictation; Dictation service; Terminal bar; Live draft
+- [Events and history](#events-and-history): Event; Seq; Message snapshot (retired); Session log; Event writer; Stream; Last-Event-ID; Stream registry; Keep-alive comment; Coalescing (retired); Usage; Token budget (retired); Record (retired); Transcript (retired)
+- [Work and results](#work-and-results): Worktree; Start lock; Session container; Session shape; Mounts; Refused project; Session branch; Base commit; Ahead; Unmerged; Behind; Target branch; WIP snapshot; WIP ref; Commit author; Project backup; DB backup; Changes view; Changes sheet; Unified diff; Mergeability; Merge; Merge strategy; Temporary merge worktree; Conflict; Publish; Protected name; `touches_ci`
+- [Retrospective](#retrospective): Retrospective; Archived session file; Retrospective report; Retrospective screen
+- [Network and credentials](#network-and-credentials): Egress network; Self-test; Key proxy; API shape; Dummy key; Tool key; MCP proxy; MCP server (the session's); Egress proxy; Allow-list; Proxy username; Session network; Internet access; Control listener; Control origin; App shell; Health endpoint; Guard
+- [Operations](#operations): Status command (retired); Uptime; Uninstall; Session toolchain; Vendored crate set; Npm cache; Release build; Version; Git tag; Pinned pi version; Migration (retired); Contract migration (retired); Schema version; Previous schema (retired); Release; Release tree; `current`; Candidate; Promotion; Update; Could not verify (retired); Prune; Rollback; Smoke run (retired); Smoke config (retired); Smoke image (retired); Remote deploy; Deploy phase; Image build; Machine build cache; Project image; Image label; Run record; Gate marker; Doctor; Finding; Admin socket
+- [The installed app](#the-installed-app): Navigation; Shell seed; Installed app; Service worker; App manifest; App icons
+
 ## Language
 
 ### Compose deployment
@@ -684,8 +703,9 @@ once whether it holds that directory (`(pi <version>, subagents present|absent)`
 adds the two words to it — because pi given `-e` for a path that is not there prints one error and exits instead of
 starting. Nothing is read from the pi directory of the host account, and there is no per-session choice about it. Its
 own configuration is the one file in the **Agent directory** that is not pi's: `extensions/subagent/config.json`,
-`[agent]`'s two deadlines rendered on every start and inert on an image that carries no extension. Its machine names are
-`agent::SUBAGENTS`, `agent::SUBAGENT_CONFIG` and `images::SUBAGENTS_ARG`.
+`[agent]`'s two deadlines plus the compact-result keys (`artifactDir: session`, `inlineToolDisplay: summary`,
+`activeRunsPrompt: true`) rendered on every start and inert on an image that carries no extension. Its machine names
+are `agent::SUBAGENTS`, `agent::SUBAGENT_CONFIG` and `images::SUBAGENTS_ARG`.
 _Avoid_: Subagent extension, plugin, delegation package
 
 **Box**:

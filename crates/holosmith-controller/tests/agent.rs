@@ -462,6 +462,15 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
         "no general Internet",
         "Logical runtime and device names must start with a lowercase letter",
         "an uppercase name such as `ESP32_0` makes",
+        "$PI_CODING_AGENT_DIR/resources/skills/<index>",
+        "$PI_CODING_AGENT_DIR/resources/prompts/<index>",
+        "<source>/<skill-name>/SKILL.md",
+        "scripts/gate-quick.sh <test-binary>...",
+        "`--list`",
+        "`--lib-only`",
+        "scratch",
+        "`/tmp/hs-lanes/<lane>`",
+        "manifest.json",
     ] {
         assert!(
             instructions.contains(needle),
@@ -488,6 +497,42 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
         append.contains("User Guidelines"),
         "prompts/APPEND_SYSTEM.md does not carry the global guidelines: {append}"
     );
+    for needle in [
+        "compact result envelope",
+        "`status`",
+        "`final`",
+        "`artifact`",
+        "`runId`",
+        "`usage`",
+        "`verbose`",
+        "`outputs/`",
+        "`transcripts/`",
+        "`manifest.json`",
+        "leaf-reviewer skill variants",
+        "re-inject",
+    ] {
+        assert!(
+            append.contains(needle),
+            "prompts/APPEND_SYSTEM.md does not carry {needle}: {append}"
+        );
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let agents = std::fs::read_to_string(root.join("AGENTS.md")).expect("AGENTS.md");
+    for needle in [
+        "$PI_CODING_AGENT_DIR/resources/",
+        "scripts/gate-quick.sh <test-binary>...",
+        "compact envelope",
+        "`runId`",
+        "leaf-reviewer skill variant",
+        "`outputs/` separate from `transcripts/`",
+        "`manifest.json`",
+        "`/tmp/hs-lanes/<lane>`",
+    ] {
+        assert!(
+            agents.contains(needle),
+            "AGENTS.md does not carry {needle}: {agents}"
+        );
+    }
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [

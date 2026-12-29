@@ -136,3 +136,65 @@ stored key, and the agent's own tool call is what says whether that key may read
 `doctor --full` reads the store on the machine it is run on. Run it through the cli service on this one machine, where
 the mounted `/var/lib/holosmith/data/secrets` directory is the store the proxies read. `docker compose ps` shows the
 `mcp-proxy` service, and `docker compose logs mcp-proxy` is where a forwarded call is attributed to a session.
+
+## Measuring the credential path
+
+Three checks no gate may run, because they need **a real provider key**. Columns and verdicts are covered by the proxies'
+unit tests and the gate's proxy cases with no key; the by-hand procedure is below. It needs a daemon and `base_image`, a
+git repository under `projects_root`, a data root under `target/`, and `min_free_gb` low enough for the machine.
+
+**Two of the three are not runnable in this build, and saying so is the point.** A session's terminal has an input
+channel — one WebSocket per pane — and there is no prompt route behind it: the agent's calls are what spend a provider
+key, and they happen on the terminal Holosmith hands it. V3's end-to-end and V5's "real turn" both needed a prompt and a
+transcript, and neither exists (ADR-0147).
+
+- **Never put the key on argv**: `… holosmith key set <provider>` reads it from **stdin**; through the cli service pipe
+  it as `printf '%s' '<key>' | docker compose --profile cli run --rm -T cli holosmith key set <provider>`.
+- **V3** — **the half that runs today reads the container, not the agent.** `docker inspect s_<id>` must show no
+  provider key in the environment, and the `pi-home` must carry the dummy. That is a fact about the credential path and
+  needs no turn. The end-to-end half — a prompt, a transcript read back — no longer exists: there is no prompt route and
+  no transcript (ADR-0147), and the agent's own calls are what spend the key, on the terminal Holosmith hands it.
+- **V4** — the bundled catalog, asked of the image's pi in a container of its own:
+  `docker run --rm --network none --entrypoint pi <base_image> --version` answers the pi version
+  `compose.yaml`'s `x-build-args` pins, which is what the launch's version assertion reads. (What this used to be —
+  `printf '{"type":"get_available_models","id":"m1"}\n' | docker exec -i s_<id> pi --mode rpc --no-session` — described a
+  session's process, and a session's process is now pi on a terminal: there is no RPC mode to ask. The session's own
+  screen is the terminal, and the record mapping's fixtures went with the mapping (ADR-0147).)
+- **V5** — `docker compose logs key-proxy` (or `docker logs key-proxy`) names the session for a real turn
+  (`session=<id> … status=forwarded`). Put a competing value where precedence says it wins
+  (`<data>/sessions/<id>/pi-home/auth.json`) and the proxy logs `status=bad-key` with `session=-`; remove it and the
+  turn works again. The provider's environment variable is the **weakest** source and does not displace the `models.json`
+  key — which is why the seeded `pi-home` carries no `auth.json` and the container environment no provider key. **The
+  "real turn" half is gone with the prompt route**, so what runs today is the precedence one — the competing `auth.json`
+  and the proxy's `bad-key` line, which a `docker exec`'d or restarted container's own first request produces.
+
+Two failure signatures worth recognising first: a `502 the provider closed the connection before answering` means the
+forwarded request declared a `Content-Length` it did not carry, and `401 … session=- … status=bad-key` for a session
+that exists means the proxy is reading a `keys.toml` from before the create — a file mount rather than the directory.
+
+## The stored tool key: the by-hand procedure
+
+The tool table is a second credential (ADR-0098), spent by `mcp-proxy` (ADR-0099), and **measured** by `doctor --full`'s
+`tool-key` finding (ADR-0101). A rotation is `printf '%s' '<new key>' | docker compose --profile cli run --rm -T cli
+holosmith key set linear` and needs no restart — the proxy loads the store per request and mounts the directory — and
+this is the end-to-end that proves the new key is one Linear accepts. It needs a real key from the workspace's security
+settings, the internet, a daemon and a session whose `[linear] mcp` is not `off`:
+
+- inside the session's container, `pi mcp list` shows the **`holosmith-linear`** server, and one `list_projects` tool
+  call answers;
+- `docker compose logs --tail 100 mcp-proxy` shows the call attributed to it — `session=<id> tool=linear
+  host=mcp.linear.app status=forwarded` (the fixed container name is `mcp-proxy`);
+- `docker compose --profile cli run --rm cli holosmith doctor --full` shows `tool-key: pass` for the key, and the same
+  line turns `fail` on a key revoked in the workspace's settings.
+
+The machine's own configuration is the other half of the same credential, and `doctor --full` prints it as one
+`linear` line (ADR-0157): `fail` when `[linear] mcp` is `readonly` or `write` with no key stored — the session's tool
+call answers `503` and goes on — and `pass` or `unknown` otherwise, with the key's validity left to `tool-key`.
+
+What the gate measures instead, with **no key and no internet**: `scripts/verify.sh`'s `case_doctor_tool_key` runs the
+artifact against a stand-in `openssl` on `PATH` and asserts the findings — `unknown` with no key stored, `fail` for a
+`401`, `pass` for a `200`, `linear: fail` for a configured mode with no key, `linear: pass` with one — plus that
+`--quick` says nothing about either, and that the `linear` line starts no TLS client at all (the stand-in counts its
+`s_client` calls). The layers under that are split by what each can see: `doctor`'s own unit tests pin the sentences,
+`tests/doctor.rs` drives the report's shape over a store it wrote with no socket, and `mcpproxy`'s and `relay`'s unit
+tests pin the probe's bytes and the one `openssl s_client` argument list.

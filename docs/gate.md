@@ -322,3 +322,113 @@ bound, or the gate printing to the session's terminal.
 
 Remaining unmeasured items are those deliberately outside this verification: physical device pass-through/hotplug (the
 logical-device catalogue and refusal paths are covered), and live external publishing.
+
+## Child hygiene: a killed run's children are the next run's problem
+
+`cleanup` is an `EXIT` trap, and SIGKILL runs no trap. A run that is killed — a worker's turn ending, a tool timeout,
+`kill -9` — leaves its children reparented to `systemd --user`: a controller that holds a port, node stand-ins, python
+servers. They do not exit on their own, and the gate never notices, so they accumulate across runs.
+
+`verify.sh` therefore sweeps *before* its first phase and claims a record for itself (ADR-0089):
+
+- `--claim` writes `target/verify-run-<pid>/owner` (`<pid> <starttime>`) and the run exports the directory as
+  `HOLOSMITH_GATE_RUN`, so **every child a case spawns carries the marker with no spawn site opting in** — which is what
+  makes the next case someone adds leak-proof too.
+- The record is **not** removed when the run ends, not even a green one: the trap cannot know it left no survivor (one
+  `extra_pid` slot is shared by several cases, and a case can forget its own child). The next run reports it, kills
+  what still carries it, and removes it. That is one directory and one line of log per run, and it is what turns "every
+  case behaves" into "the gate converges anyway".
+- The sweep kills only processes carrying a **dead** run's marker (element equality on the NUL-separated `environ`, so
+  `verify-run-12` never matches `verify-run-123`), and removes `target/verify-*-<pid>` whose trailing pid is gone. It
+  never touches a container, a network, a session row, or anything outside a worktree's `target/`. **The run's own
+  Compose/fixture containers and networks are the gate's to sweep and not this script's**, because a name this run
+  created is the one handle a killed run leaves behind.
+- **A registered worktree this host cannot see is skipped, not refused**, with one line naming it. `git worktree list`
+  is the repository's answer and the repository is shared, so a session's container path (`/work`, `/home/node/…`) stays
+  registered after its container is gone, and a gate that stopped over one would measure nothing on a machine that runs
+  several sessions. A `--worktree` the caller names still refuses a missing path, because that one is a typo.
+- A pid is evidence in one direction only: a live pid spares both a stale record and a stale directory, even when that
+  pid belongs to something else. That is deliberate; the header of `scripts/gate-cleanup.sh` says why, and says not to
+  "fix" it.
+- A leak from before the marker is cleared once with `scripts/gate-cleanup.sh --legacy --dry-run` (read the listing),
+  then `--legacy --yes`. It prints what it will kill first, refuses without a terminal or `--yes`, and only touches argv
+  shapes this gate makes.
+
+A cleanup problem warns and never fails the gate: a leftover listener on a pinned port already fails in the case that
+wanted it.
+
+A worker's full gate is **one run, at the end of its turn**. A second run answers a question the first is still
+answering, and holding one `bash` call open for the whole run is the mistake this rule exists to prevent: the call
+outlives the worker, and the run ends with nothing said. If the work is cut short, report the changed files, the gate
+state you last saw and what remains, rather than begin again.
+
+Run deadlines are not repository config **for the machine's own agents**: `timeoutMs` and `checkpointBeforeDeadlineMs`
+live only in `~/.pi/agent/extensions/subagent/config.json` — the tracked copy is `.pi/subagents-config.json`, copied
+there by hand — and they are **user-scoped**, so they apply to every project on the machine and to the end-of-turn
+drain of a `pi -p` run. A new value takes effect in a new Pi session. A **session's** deadlines are repository config
+and a different file: `[agent]`'s `subagent_timeout_ms` and `subagent_checkpoint_ms`, rendered into that session's
+agent directory on every start.
+
+The web app has its own gate:
+
+```bash
+cd web && npm ci && npm test && npm run build
+```
+
+The app is one dark surface with four screens: the sessions list, one session's terminal, the Retrospective screen
+the app bar menu opens, and a report at `/retrospective/<stamp>` — with the two bottom sheets and no navigation but
+the app bar's mark, wordmark, version and menu (ADR-0160, ADR-0211). A screen's words are `copy.ts`'s, and `npm test` —
+the only gate with no browser in it — is what can see a sentence; the faces and the mark are files under `web/public`,
+vendored rather than depended on, because a new npm package is a rebuild of the image this project's sessions run in.
+
+`scripts/build-web.sh` runs `npm ci` unless `web/node_modules/.holosmith-install` is there and no older than
+`web/package-lock.json`, so a half-finished install is a reinstall rather than a `tsc: Permission denied` two steps
+later (ADR-0122). A `node_modules` that only exists is not an install: delete it, or let the guard do it.
+
+## Fixtures
+
+`tests/fixtures/node-project/` is the one fixture left: a project carrying node and no compiler, which
+`case_session_build` and the gate's build case run in a session's shape. It is a fixture of an **image**, not of a
+recording.
+
+The five recorded pi turns and the replay that folded them through the production mapping are gone (ADR-0147). They
+were the only automated driver the record mapping ever had, and a recording replayed through a mapping has nothing to
+replay through once the mapping is deleted; what a session's output is now is bytes, and `case_terminal_pane` measures
+those. **Do not re-record them**: a fixture whose subject does not exist is a file that can only drift.
+
+## Prerequisites, and what a `SKIP` means
+
+The Compose stack needs Docker Engine and the Docker Compose plugin (`docker compose`). Sysbox CE
+(`sysbox-runc`, `sysbox-fs`, `sysbox-mgr`, registered as the Docker runtime `sysbox-runc`) is optional and
+operator-installed; it is needed only by projects requesting `runtime = "sysbox"` (this repository's own project does),
+and Holosmith never installs or escalates it. The workspace Compose service carries the pinned Rust, Node and musl
+toolchain; no host Rust, Node, musl, openssl or systemd is required for deployment, tests or the gate. A host checkout
+needs git for cloning and its own git credentials, and `~/.gitconfig` must exist because Compose mounts it read-only.
+
+For a host that runs the gate outside the workspace service, `scripts/build.sh` refuses a cargo/rustc that is not the
+version `compose.yaml`'s `x-build-args` pins; a session's compiler comes from its image, not the host. The musl
+cross toolchain is in the workspace image and is fetched by the root Dockerfile build from its pinned URL and SHA-256;
+the workspace image also carries Node and npm for `web/`.
+
+Optional, and each one is a `SKIP` with a reason rather than a failure — a machine without it is supported:
+
+- **python3**: the gate cases that read a database or speak a socket by hand and `case_terminal_pane`, which speaks
+  the pane's WebSocket, print a `SKIP` where python3 is absent. `cargo test` covers the behaviour either way: **treat a
+  `SKIP` line as "not measured here", never as a defect in your change.**
+- **`$HOLOSMITH_TEST_IMAGE`** (default `pi-agent:local`): a Docker image with `sh`, `git` **and `node`** (the network
+  self-test's probe is a node script, ADR-0044) whose default user is not root, for the daemon cases that use a
+  stand-in session image (broker, container, terminal, self-test and internet-toggle). It is run
+  as the config's `base_image`, so a development machine may point that key at an image it tagged by hand. A full gate
+  run in a fresh Sysbox inner daemon, where neither the caller's image nor `pi-agent:local` exists, seeds an unlabeled
+  stand-in over `holosmith-base:<version>` after `case_images` builds it (ADR-0214). The lazily
+  built session base image is `holosmith-base:<version>`, which `base_image` defaults to (ADR-0057, ADR-0114,
+  ADR-0117); this repository's own toolchain is its project image `hs-holosmith:<digest>` (ADR-0126).
+- **`dist/x86_64-unknown-linux-musl/holosmith`, or `$HOLOSMITH_TEST_HELPER` naming another** — for the cases that
+  launch a real session or check the static artifact. A session's container runs the **helper** as its main process,
+  and a container cannot run the dynamically linked debug build `cargo test` links, so those cases need the static
+  artifact `scripts/build.sh` writes and print one `SKIP` naming it when it is not there. `scripts/verify.sh` builds the
+  artifact in its `build` phase before the controller cases; `cargo test` on a cold tree prints those `SKIP`s.
+- **A Docker daemon.** A plain `runc` session's container has none; a Sysbox session's inner daemon is local to that
+  container and answers `docker info` there, which is what puts a session's `scripts/verify.sh` in the full-gate shape.
+  `scripts/check-static.sh` makes an empty-root `FROM scratch` container on the host daemon (ADR-0108), so a machine
+  without one prints a `SKIP` where it used to measure.

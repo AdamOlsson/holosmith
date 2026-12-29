@@ -511,13 +511,12 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
     );
     let _ = fixture.plan_complete("# Title\n\n## Findings\nbody\n");
     let gate = fixture.broker.pause_run();
-    let retrospect = fixture
-        .retrospect()
-        .with_agent(holosmith_core::config::Agent {
-            skill_dirs: vec![std::path::PathBuf::from("/host/skills")],
-            prompt_dirs: vec![std::path::PathBuf::from("/host/prompts")],
-            ..holosmith_core::config::Agent::default()
-        });
+    let agent = holosmith_core::config::Agent {
+        skill_dirs: vec![std::path::PathBuf::from("/host/skills")],
+        prompt_dirs: vec![std::path::PathBuf::from("/host/prompts")],
+        ..holosmith_core::config::Agent::default()
+    };
+    let retrospect = fixture.retrospect().with_agent(agent.clone());
     assert!(matches!(
         retrospect.trigger().await,
         TriggerOutcome::Started
@@ -550,6 +549,11 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
         )
         .expect("slice extension"),
         holosmith_controller::retrospect::run::SLICE_EXTENSION
+    );
+    assert_eq!(
+        std::fs::read_to_string(pi_home.join("extensions/subagent/config.json"))
+            .expect("delegation config"),
+        holosmith_controller::agent::subagent_config(&agent)
     );
     assert!(
         !pi_home.join("AGENTS.md").exists(),
@@ -638,4 +642,45 @@ process.stdout.write(JSON.stringify({ assembled, calls }));
         serde_json::from_slice(&output.stdout).expect("tool check output");
     assert!(parsed["calls"].as_u64().unwrap_or(0) > 1, "{parsed}");
     assert_eq!(parsed["assembled"].as_str(), Some(record.as_str()));
+}
+
+#[tokio::test]
+async fn flattened_subagent_transcripts_produce_nonzero_metrics_in_the_prompt() {
+    let fixture = Fixture::new("flattened");
+    fixture.add_session(
+        "20260101T000000Z-aaaaaaaaaaaaaaaa",
+        "worker-transcript.jsonl",
+        include_str!("fixtures/retrospect/worker-transcript.jsonl"),
+    );
+    fixture.add_session(
+        "20260101T000001Z-bbbbbbbbbbbbbbbb",
+        "reviewer-transcript.jsonl",
+        include_str!("fixtures/retrospect/reviewer-transcript.jsonl"),
+    );
+    let paths = fixture.plan_complete("# Flattened\n\nbody\n");
+    assert_eq!(paths.len(), 2);
+    let retrospect = fixture.retrospect();
+    assert!(matches!(
+        retrospect.trigger().await,
+        TriggerOutcome::Started
+    ));
+    settle(&retrospect).await;
+    assert_eq!(retrospect.status().error, None);
+    let prompt = fixture
+        .broker
+        .view()
+        .expect("staging view")
+        .prompt
+        .expect("PROMPT.md");
+    assert!(
+        prompt.contains("/worker-transcript.jsonl | 2 | 200 | 70 | 780/20 | 20 | 1070 | 0.0079 |"),
+        "{prompt}"
+    );
+    assert!(
+        prompt
+            .contains("/reviewer-transcript.jsonl | 2 | 250 | 70 | 1070/10 | 19 | 1400 | 0.0105 |"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("1 (read 1)"), "{prompt}");
+    assert!(prompt.contains("2 (bash 1, read 1)"), "{prompt}");
 }

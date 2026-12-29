@@ -218,18 +218,21 @@ pub enum Created {
     Seeded,
 }
 
-/// The text a start writes to [`SUBAGENT_CONFIG`]: pi-subagents' own two keys, from the machine's `[agent]` section.
+/// The text a start writes to [`SUBAGENT_CONFIG`]: pi-subagents' deadlines and compact result defaults.
 ///
-/// The shape is pi-subagents' rather than this build's, and it is an object of two numbers and nothing else:
-/// `timeoutMs` is the run-level deadline a subagent launch defaults to, and `checkpointBeforeDeadlineMs` is how long
-/// before that deadline the child is asked to checkpoint and stop. Both are millisecond integers with a unit in the
-/// config key's **name** and a bare number here, which is the house rule for a value with a unit (`idle_stop_min`).
+/// The two numeric keys come from the machine's `[agent]` section: `timeoutMs` is the run-level deadline a subagent
+/// launch defaults to, and `checkpointBeforeDeadlineMs` is how long before that deadline the child is asked to
+/// checkpoint and stop. Both are millisecond integers with a unit in the config key's **name** and a bare number here,
+/// which is the house rule for a value with a unit (`idle_stop_min`). The three fixed keys keep result noise out of
+/// the parent: `artifactDir` keeps artifacts under the agent directory, `inlineToolDisplay` renders one compact result
+/// row, and `activeRunsPrompt` keeps active `runId`s visible. Verbose result envelopes remain an explicit opt-in in
+/// the global append, because pi-subagents has no config key for envelope content.
 ///
 /// The file names no path the package loads from, so `-e` does not move it: pi-subagents resolves this path under
 /// `PI_CODING_AGENT_DIR` itself.
 pub fn subagent_config(agent: &crate::config::Agent) -> String {
     format!(
-        "{{\n  \"timeoutMs\": {},\n  \"checkpointBeforeDeadlineMs\": {}\n}}\n",
+        "{{\n  \"timeoutMs\": {},\n  \"checkpointBeforeDeadlineMs\": {},\n  \"artifactDir\": \"session\",\n  \"inlineToolDisplay\": \"summary\",\n  \"activeRunsPrompt\": true\n}}\n",
         agent.subagent_timeout_ms, agent.subagent_checkpoint_ms
     )
 }
@@ -1680,17 +1683,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The rendered delegation config is pi-subagents' own object: its two keys, bare integers, and nothing else.
+    /// The rendered delegation config is pi-subagents' own object: the two deadlines and the compact result keys.
     ///
-    /// The keys are the extension's spelling (`timeoutMs`, `checkpointBeforeDeadlineMs`) rather than this build's, so
-    /// the assertion is over the parsed document and the exact text both — a renamed key is a file the extension
-    /// reads as empty, and the text is what an operator finds when they look in the agent directory.
+    /// The keys are the extension's spelling (`timeoutMs`, `checkpointBeforeDeadlineMs`, `artifactDir`,
+    /// `inlineToolDisplay`, `activeRunsPrompt`) rather than this build's, so the assertion is over the parsed document
+    /// and the exact text both — a renamed key is a file the extension reads as empty, and the text is what an
+    /// operator finds when they look in the agent directory.
     #[test]
-    fn the_subagent_config_is_the_extensions_two_keys_from_the_machines_values() {
+    fn the_subagent_config_is_the_extensions_deadlines_and_compact_result_keys() {
         assert_eq!(
             subagent_config(&crate::config::Agent::default()),
-            "{\n  \"timeoutMs\": 3600000,\n  \"checkpointBeforeDeadlineMs\": 600000\n}\n",
-            "the defaults are the hour and the ten-minute warning"
+            "{\n  \"timeoutMs\": 3600000,\n  \"checkpointBeforeDeadlineMs\": 600000,\n  \"artifactDir\": \"session\",\n  \"inlineToolDisplay\": \"summary\",\n  \"activeRunsPrompt\": true\n}\n",
+            "the defaults are the hour, the ten-minute warning and compact result rendering"
         );
         let written = crate::config::Agent {
             subagent_timeout_ms: 90_000,
@@ -1701,8 +1705,14 @@ mod tests {
         let document: Value = serde_json::from_str(&text).expect("the rendered file is JSON");
         assert_eq!(
             document,
-            json!({"timeoutMs": 90_000, "checkpointBeforeDeadlineMs": 5_000}),
-            "the file a start writes is the two deadlines and nothing else: {text}"
+            json!({
+                "timeoutMs": 90_000,
+                "checkpointBeforeDeadlineMs": 5_000,
+                "artifactDir": "session",
+                "inlineToolDisplay": "summary",
+                "activeRunsPrompt": true
+            }),
+            "the file a start writes is the two deadlines plus the three fixed result keys: {text}"
         );
         // The path is pi-subagents' own, resolved under the agent directory: loading the package from `SUBAGENTS`
         // does not move it, which is why a config key can reach it.
