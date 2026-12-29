@@ -241,3 +241,28 @@ with a recipe runs `hs-<project>:<digest>`, built from its own `docker/Dockerfil
 and `docker compose --profile cli run --rm cli holosmith image build --base` (or `image build <project>`) rebuilds a
 missing image. The row's `status_reason` carries the failed build's tail and `<data>/images/<repository>.log` holds the
 whole build log.
+
+## Schema
+
+The database is created from one embedded schema, `crates/holosmith-controller/schema.sql`, and `SCHEMA_VERSION = 11`
+is a literal in `crates/holosmith-controller/src/state/schema.rs` because `version --json` must answer without opening
+a database. The schema has `schema_version`, `sessions`, `events` and `terminal_chunks` only; tables that belonged to
+removed hub, multi-machine and push features are deliberately absent (ADR-0202).
+
+Opening a missing or empty database creates the schema and records the version in one transaction; opening a database
+recording the matching version proceeds; any other recorded version refuses before writes with the exact sentence from
+`state::schema::mismatch_sentence`:
+
+```text
+the database at <database path> records schema <recorded>, and this build uses schema 11: this build does not migrate old databases — delete and recreate the data directory <data directory>
+```
+
+`doctor`'s `database` finding prints the same sentence for a mismatch and a pass for an absent or empty database.
+Holosmith never automatically deletes a mismatched database; the operator deletes and recreates the data directory
+explicitly (which also removes `data/secrets` and the dictation model under `data/dictation`; recreate both mode 0700,
+install the model again if dictation is enabled, and run `key set` again). There is no migration runner, no numbered migration files, no previous-schema snapshot test and no
+migration gate phase. A future schema change edits `schema.sql` and bumps `SCHEMA_VERSION`; automatic migrations are
+not part of this build.
+
+Compaction (ADR-0032) retired with the message kinds it folded (ADR-0147), but the rule it left behind is a fact about
+the log: a seq is **strictly increasing with gaps** and the next one is `last_seq + 1`, never `MAX(seq) + 1`.
