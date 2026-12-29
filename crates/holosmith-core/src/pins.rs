@@ -28,6 +28,16 @@ pub fn subagents_version() -> &'static str {
     env!("HOLOSMITH_SUBAGENTS_VERSION")
 }
 
+/// The pinned Debian `fd-find` package version: the `fd` search program the base image installs.
+pub fn fd_find_version() -> &'static str {
+    env!("HOLOSMITH_FD_FIND_VERSION")
+}
+
+/// The pinned Debian `ripgrep` package version: the `rg` search program the base image installs.
+pub fn ripgrep_version() -> &'static str {
+    env!("HOLOSMITH_RIPGREP_VERSION")
+}
+
 /// The Docker Engine package version pinned for the session recipe.
 pub fn docker_ce_version() -> &'static str {
     env!("HOLOSMITH_DOCKER_CE_VERSION")

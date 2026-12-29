@@ -1,7 +1,7 @@
 # holosmith: embedded base image
 #
 # The **generic** session image: pi at the pinned version, the `pi-subagents` delegation extension under it, node, git,
-# CA certificates, `openssl`, `procps` and `util-linux` — and nothing else. It is what a project that is not this repository runs a
+# CA certificates, `openssl`, `fd-find`, `ripgrep`, `procps` and `util-linux` — and nothing else. It is what a project that is not this repository runs a
 # session in, and it is what the config's `base_image` defaults to, so a machine that never touched the key runs its
 # sessions in this image. A project that needs a package or a toolchain of its own gives itself a recipe `FROM` this
 # one — `<project root>/docker/Dockerfile`, which is the file this repository keeps for itself (ADR-0123, ADR-0126) —
@@ -34,6 +34,11 @@
 #   program `Command::new` can find; nothing in this tree spawns a `kill` child today — the package stays because it is
 #   what the recipes were given, and `tests/images.rs` holds it in the list so a base built without it fails the gate.
 #   That is why `procps` is in this repository's own project recipe too (`docker/Dockerfile`).
+# - **fd-find** and **ripgrep**, because pi's `find` and `grep` tools run `fd` and `rg`, and a session has no network to
+#   fetch a managed binary: an image without them answers "fd is not available and could not be downloaded" for `find`
+#   and the same for `grep`. Debian's `fd-find` installs `/usr/bin/fdfind`, so the recipe links it at `/usr/local/bin/fd`
+#   under the name pi and the rest of the image use. Both packages are pinned by exact Debian version from
+#   `compose.yaml`'s x-build-args, like the Docker packages this tree installs.
 #
 # **What is absent is as deliberate as what is present**, and it is measured rather than asserted: no
 # `build-essential`, no `file`, no rustc or cargo, no cross linker, no `/opt/cargo-vendor`, no `/opt/npm-cache` and no
@@ -71,11 +76,19 @@ FROM node:${HOLOSMITH_NODE_IMAGE}
 # so a bumped extension costs the install and the labelling below it and not the apt line or pi's own install.
 ARG HOLOSMITH_PI_VERSION
 
-# The five programs the header names and the trust store they need. `--no-install-recommends` because a
+# The Debian package versions the apt layer pins. They are spent by that RUN and repeat no value: the version arrives
+# from compose.yaml's x-build-args as a build argument.
+ARG HOLOSMITH_FD_FIND_VERSION
+ARG HOLOSMITH_RIPGREP_VERSION
+
+# The programs the header names and the trust store they need. `--no-install-recommends` because a
 # recommendation is a package the contract did not ask for, and the point of this recipe is that its contents are
-# enumerable.
+# enumerable. `fd-find`'s Debian binary is `fdfind`; the link gives pi's `find` (and a user's shell) the `fd` name.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git openssl procps util-linux \
+      "fd-find=${HOLOSMITH_FD_FIND_VERSION}" \
+      "ripgrep=${HOLOSMITH_RIPGREP_VERSION}" \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
 
 # pi from npm at the pinned version, and then the npm cache cleaned away: it is 12 MB of tarballs this image has no

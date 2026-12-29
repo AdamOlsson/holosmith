@@ -140,6 +140,14 @@ fn the_embedded_pins_are_the_compose_values() {
             holosmith_controller::pins::subagents_version(),
         ),
         (
+            "HOLOSMITH_FD_FIND_VERSION",
+            holosmith_controller::pins::fd_find_version(),
+        ),
+        (
+            "HOLOSMITH_RIPGREP_VERSION",
+            holosmith_controller::pins::ripgrep_version(),
+        ),
+        (
             "HOLOSMITH_RUST_IMAGE",
             holosmith_controller::pins::rust_image(),
         ),
@@ -265,6 +273,8 @@ fn no_other_tracked_file_repeats_a_pinned_value() {
     let values = [
         compose_arg("HOLOSMITH_PI_VERSION"),
         compose_arg("HOLOSMITH_SUBAGENTS_VERSION"),
+        compose_arg("HOLOSMITH_FD_FIND_VERSION"),
+        compose_arg("HOLOSMITH_RIPGREP_VERSION"),
         compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_SHA256"),
         compose_arg("HOLOSMITH_WHISPER_CRATE_SHA256"),
         compose_arg("HOLOSMITH_VULKAN_HEADERS_SHA256"),
@@ -378,6 +388,8 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
         "HOLOSMITH_CADDY_IMAGE",
         "HOLOSMITH_PI_VERSION",
         "HOLOSMITH_SUBAGENTS_VERSION",
+        "HOLOSMITH_FD_FIND_VERSION",
+        "HOLOSMITH_RIPGREP_VERSION",
         "HOLOSMITH_DOCKER_CE_VERSION",
         "HOLOSMITH_DOCKER_CLI_VERSION",
         "HOLOSMITH_CONTAINERD_VERSION",
@@ -428,6 +440,8 @@ fn the_dockerfiles_repeat_no_pinned_value_and_the_base_recipe_declares_its_node_
         for value in [
             compose_arg("HOLOSMITH_PI_VERSION"),
             compose_arg("HOLOSMITH_SUBAGENTS_VERSION"),
+            compose_arg("HOLOSMITH_FD_FIND_VERSION"),
+            compose_arg("HOLOSMITH_RIPGREP_VERSION"),
             compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_URL"),
             compose_arg("HOLOSMITH_MUSL_TOOLCHAIN_SHA256"),
             compose_arg("HOLOSMITH_WHISPER_CRATE_URL"),

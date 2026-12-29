@@ -537,6 +537,20 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
         std::fs::read_to_string(pi_home.join("APPEND_SYSTEM.md")).expect("APPEND_SYSTEM.md"),
         holosmith_controller::agent::APPEND_SYSTEM
     );
+    assert_eq!(
+        std::fs::read_to_string(
+            pi_home.join(holosmith_controller::retrospect::run::REVIEWER_AGENT_FILE)
+        )
+        .expect("reviewer agent"),
+        holosmith_controller::retrospect::run::REVIEWER_AGENT
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            pi_home.join(holosmith_controller::retrospect::run::SLICE_EXTENSION_FILE)
+        )
+        .expect("slice extension"),
+        holosmith_controller::retrospect::run::SLICE_EXTENSION
+    );
     assert!(
         !pi_home.join("AGENTS.md").exists(),
         "a Retrospective run must not get the session environment instructions"
@@ -544,4 +558,84 @@ async fn host_resources_and_the_append_reach_a_retrospective_run() {
     gate.notify_one();
     settle(&retrospect).await;
     assert_eq!(retrospect.status().error, None);
+}
+
+/// The extension staged for `retrospective-reviewer` must expose a tool that reads a >50 KB JSONL record
+/// completely, even when the output has to be sliced across several calls. Node is present in every image this
+/// tree runs tests in; a host without node skips the execution check locally.
+#[test]
+fn the_staged_slice_tool_reads_a_large_jsonl_record_completely() {
+    let agent = holosmith_controller::retrospect::run::REVIEWER_AGENT;
+    assert!(agent.contains("name: retrospective-reviewer"), "{agent}");
+    assert!(agent.contains("read_jsonl_record"), "{agent}");
+    assert!(agent.contains("bash"), "{agent}");
+    assert!(
+        agent.contains("subagentOnlyExtensions: ../extensions/retrospect-slice/index.js"),
+        "{agent}"
+    );
+
+    let dir = TempDir::new("retrospect-slice-tool");
+    let extension = dir.file("index.js");
+    std::fs::write(
+        &extension,
+        holosmith_controller::retrospect::run::SLICE_EXTENSION,
+    )
+    .expect("extension");
+    let record = format!(
+        "{{\"type\":\"message\",\"payload\":\"{}{}\"}}",
+        "a".repeat(80 * 1024),
+        "tail-é"
+    );
+    let jsonl = dir.file("session.jsonl");
+    std::fs::write(
+        &jsonl,
+        format!("{{\"type\":\"session\"}}\n{record}\n{{\"type\":\"message\"}}\n"),
+    )
+    .expect("jsonl");
+
+    let script = r#"
+import { pathToFileURL } from "node:url";
+const [extension, file] = process.argv.slice(1);
+const mod = await import(pathToFileURL(extension).href);
+let tool;
+mod.default({ registerTool(definition) { tool = definition; } });
+let offset = 0;
+let assembled = "";
+let complete = false;
+let calls = 0;
+while (!complete) {
+  const result = await tool.execute("id", { path: file, record: 2, offset, limit: 20000 }, null, null, { cwd: process.cwd() });
+  const text = result.content[0].text;
+  const marker = text.indexOf("\n");
+  const footer = text.indexOf("\n\n[record ");
+  const body = text.slice(marker + 1, footer < 0 ? text.length : footer);
+  assembled += body;
+  offset = result.details.next_offset;
+  complete = result.details.complete;
+  calls += 1;
+  if (calls > 20) throw new Error("did not complete");
+}
+process.stdout.write(JSON.stringify({ assembled, calls }));
+"#;
+    let output = match std::process::Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(script)
+        .arg(&extension)
+        .arg(&jsonl)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("node could not be started: {error}"),
+    };
+    assert!(
+        output.status.success(),
+        "node tool check failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("tool check output");
+    assert!(parsed["calls"].as_u64().unwrap_or(0) > 1, "{parsed}");
+    assert_eq!(parsed["assembled"].as_str(), Some(record.as_str()));
 }

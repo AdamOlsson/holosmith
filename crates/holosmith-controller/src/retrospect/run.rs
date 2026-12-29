@@ -17,6 +17,17 @@ use super::{ArchiveFile, Retrospective, parser, prompt, reports};
 
 const CLEANUP_WARN: &str = "the Retrospective staging directory could not be removed after its run";
 
+/// The agent definition the Retrospective parent dispatches for each archived session file.
+pub const REVIEWER_AGENT_NAME: &str = "retrospective-reviewer";
+/// Where the reviewer agent definition lives under the Retrospective's pi-home.
+pub const REVIEWER_AGENT_FILE: &str = "agents/retrospective-reviewer.md";
+/// Where the JSONL record-slicing extension lives under the Retrospective's pi-home.
+pub const SLICE_EXTENSION_FILE: &str = "extensions/retrospect-slice/index.js";
+/// The reviewer agent definition, embedded so the controller needs no `prompts/` beside the binary.
+pub const REVIEWER_AGENT: &str = include_str!("../../../../prompts/retrospect-reviewer.md");
+/// The `read_jsonl_record` extension the reviewer agent loads, embedded for the same reason.
+pub const SLICE_EXTENSION: &str = include_str!("../../../../prompts/retrospect-slice.js");
+
 /// Run one Retrospective to completion and finish the in-memory state, always cleaning up.
 pub async fn execute(
     retrospect: Retrospective,
@@ -116,6 +127,16 @@ async fn run_inner(
             append_path.display()
         )
     })?;
+    write_staged(
+        &pi_home.join(REVIEWER_AGENT_FILE),
+        REVIEWER_AGENT,
+        "reviewer agent definition",
+    )?;
+    write_staged(
+        &pi_home.join(SLICE_EXTENSION_FILE),
+        SLICE_EXTENSION,
+        "record slicing extension",
+    )?;
 
     let current_reports = reports::list_current(data_root, shared::REPORTS_KEEP);
     reports::snapshot_current_reports(data_root, &shared::reports_snapshot(data_root))
@@ -285,6 +306,24 @@ fn exit_sentence(exit_code: i32, diagnostics: &str) -> String {
         Some(line) => format!("the Retrospective exited with code {exit_code}: {line}"),
         None => format!("the Retrospective exited with code {exit_code}"),
     }
+}
+
+/// Write one staged Retrospective support file under `/out/pi-home`, creating its parent directories.
+fn write_staged(path: &Path, contents: &str, label: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "the Retrospective {label} directory {} could not be created ({error})",
+                parent.display()
+            )
+        })?;
+    }
+    std::fs::write(path, contents).map_err(|error| {
+        format!(
+            "the Retrospective {label} {} could not be written ({error})",
+            path.display()
+        )
+    })
 }
 
 fn write_temp(path: &Path, contents: &str) -> std::io::Result<()> {
