@@ -331,7 +331,7 @@ fn broker_socket_creates_session_proxy_network_and_companion_on_a_real_daemon() 
         resources: Vec::new(),
     };
     match call(Operation::CreateSession { session }) {
-        Outcome::Created { name } => {
+        Outcome::Created { name, .. } => {
             assert_eq!(name, format!("s_{session_id}"));
             let inspected = Command::new("docker")
                 .args(["inspect", "--format", "{{json .Config.Cmd}}", &name])
@@ -436,7 +436,7 @@ fn broker_socket_creates_session_proxy_network_and_companion_on_a_real_daemon() 
         project: "bskproject".to_string(),
         companion,
     }) {
-        Outcome::Created { name } => {
+        Outcome::Created { name, .. } => {
             assert!(name.contains("companion"), "{name}");
             name
         }
@@ -784,7 +784,7 @@ fn fixture_companion_project_builds_and_runs_on_a_real_daemon() {
             project: "companion-project".to_string(),
             companion: request,
         }) {
-            Outcome::Created { name } => name,
+            Outcome::Created { name, .. } => name,
             other => panic!("CreateCompanion for {} answered {other:?}", companion.name),
         };
         let inspected = Command::new("docker")

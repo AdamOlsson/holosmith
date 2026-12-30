@@ -1,6 +1,10 @@
 > **Amended by ADR-0218:** `broker` and `cli` now mount the host `/dev` tree read-only, so device-presence checks
 > resolve against the container's view of that host tree rather than Docker's minimal container `/dev`.
 
+> **Amended by ADR-0225:** D3's absent-device refusal is replaced by device fallback: an absent device (or a Docker
+> create refusal of the device arguments) starts the session without any requested devices, and a new user-initiated
+> session records a device notice. Unknown or restricted devices and companion devices still refuse.
+
 # A project's device bindings live in its project file
 
 ADR-0193 split logical capabilities into machine-owned catalogues: `[runtimes]` and `[devices]` lived in
@@ -40,7 +44,10 @@ setup moved unchanged, though a binding in one project's file is normally unrest
 ## D3 — Refusals, doctor and hotplug are unchanged
 
 Unknown, absent and restricted devices keep their refusal codes and sentences, now naming the project's
-`holosmith.toml` for an unmapped name. `doctor --quick` and `--full` read each project's bindings and requests per
+`holosmith.toml` for an unmapped name. **Amended by ADR-0225:** unknown or restricted devices keep their refusals, but
+an absent device (or a Docker create refusal of the device arguments) no longer refuses a session: device fallback
+starts it without any requested devices, and a new user-initiated create records a device notice. Companion devices
+still refuse. `doctor --quick` and `--full` read each project's bindings and requests per
 project: `--quick` reports problems as `info`, `--full` as `fail`. Devices still attach at container create, so a
 hotplugged device or a changed binding needs a resume or recreate. `holosmith image run` still applies neither the
 session runtime nor devices.

@@ -287,6 +287,9 @@ async fn docker_session_on(
             std::path::PathBuf::from(path)
         }
         Provisioned::Nothing => panic!("the worktree step recorded nothing"),
+        Provisioned::DeviceNotice { .. } => {
+            panic!("the worktree step recorded a device notice")
+        }
     };
     (state, repo, id, path)
 }

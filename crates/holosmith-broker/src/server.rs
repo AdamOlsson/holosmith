@@ -685,8 +685,30 @@ impl Broker {
         let runtimes = DockerRuntimes(self.docker.as_ref());
         let devices = DockerDevices(self.docker.as_ref());
         let catalog = self.project_devices(&request.project)?;
-        let validated =
-            policy::session::validate_with(&self.settings, request, &runtimes, &devices, &catalog)?;
+        let (validated, unattached_devices) = match policy::session::validate_with(
+            &self.settings,
+            request,
+            &runtimes,
+            &devices,
+            &catalog,
+        ) {
+            Ok(validated) => (validated, Vec::new()),
+            Err(refusal) if refusal.code == "device_absent" && !request.devices.is_empty() => {
+                // Device config errors and companions stay hard refusals; only an operational absence falls back
+                // to creating the container with no requested devices.
+                let mut without_devices = request.clone();
+                without_devices.devices.clear();
+                let validated = policy::session::validate_with(
+                    &self.settings,
+                    &without_devices,
+                    &runtimes,
+                    &devices,
+                    &catalog,
+                )?;
+                (validated, request.devices.clone())
+            }
+            Err(refusal) => return Err(refusal),
+        };
         let (_, repository) =
             policy::session::worktree_path(&self.settings, &request.project, &request.session_id);
         let resolved = images::project_image::resolve(
@@ -734,17 +756,41 @@ impl Broker {
             policy::storage::SessionStorage::of(&self.settings, &request.session_id)?
                 .ensure_docker_dir()?;
         }
-        let arguments = container.run_args(request.subagents);
-        self.docker
-            .create_container(&container.name, &arguments)
-            .map_err(
-                |error| match resource_mount_refusal(&request.resources, &error) {
-                    Some(refusal) => refusal,
-                    None => docker_refusal(error),
-                },
-            )?;
+        let name = container.name.clone();
+        let create = |container: &session::SessionContainer| {
+            let arguments = container.run_args(request.subagents);
+            self.docker.create_container(&container.name, &arguments)
+        };
+        let create_refusal =
+            |error: DockerError| match resource_mount_refusal(&request.resources, &error) {
+                Some(refusal) => refusal,
+                None => docker_refusal(error),
+            };
+        let created = match create(&container) {
+            Ok(()) => Ok(unattached_devices),
+            Err(error) => {
+                // A failed create must not leave a half-created name behind for the retry or a later attempt.
+                let _ = self.docker.remove_container(&name);
+                let refusal = create_refusal(error);
+                if validated.devices.is_empty() {
+                    Err(refusal)
+                } else {
+                    // Docker refused the create while device flags were attached, so retry once with none
+                    // and report every requested logical name in request order.
+                    let retry = container.without_devices();
+                    match create(&retry) {
+                        Ok(()) => Ok(request.devices.clone()),
+                        Err(error) => {
+                            let _ = self.docker.remove_container(&name);
+                            Err(create_refusal(error))
+                        }
+                    }
+                }
+            }
+        };
         Ok(Outcome::Created {
-            name: container.name,
+            name,
+            unattached_devices: created?,
         })
     }
 
@@ -901,6 +947,7 @@ impl Broker {
         }
         Ok(Outcome::Created {
             name: container.name,
+            unattached_devices: Vec::new(),
         })
     }
 

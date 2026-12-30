@@ -59,6 +59,9 @@ pub struct Provisioner {
     /// ending ignores it: a recovery that failed is `error` with the failure's own sentence, which is more
     /// useful than the crash's word.
     settle_reason: Option<String>,
+    /// Whether the container step's unattached-device notice is written to the row. Only a new user-initiated
+    /// create sets this; resume, recovery and update repair use the default `false`.
+    record_device_notice: bool,
 }
 
 impl Provisioner {
@@ -70,7 +73,14 @@ impl Provisioner {
             events,
             exits,
             settle_reason: None,
+            record_device_notice: false,
         }
+    }
+
+    /// Record the container step's unattached-device notice on the row; only new user creates set this.
+    pub fn with_device_notice(mut self) -> Self {
+        self.record_device_notice = true;
+        self
     }
 
     /// The same provisioner, settling with `reason`.
@@ -207,32 +217,48 @@ impl Provisioner {
     /// Write what a step made into the row, before the next step runs.
     ///
     /// A backend cannot write the row (ADR-0019), so a step that creates something the row names answers
-    /// with it and this is the writer. The worktree step is the only one so far: its path and the commit
-    /// its branch starts from are the row's `worktree` and `base_commit`, and every reader of a session's
-    /// work — the changes sheet, the mounts and the delete's teardown — names one of
-    /// them.
+    /// with it and this is the writer. The worktree step writes `worktree` and `base_commit` — every reader
+    /// of a session's work, the changes sheet, the mounts and the delete's teardown, names one of them. The
+    /// container step writes its unattached-device notice, and only when `record_device_notice` is set (a
+    /// new user create).
     ///
     /// A failed write is logged and provisioning carries on. The resource exists either way, so failing
     /// the session over a row that could not be written would undo work that succeeded; a row without the
     /// path is a reader's problem, and the next provision recomputes it from the naming rule anyway.
     fn record(&self, session: &Session, provisioned: Provisioned) {
-        let Provisioned::Worktree {
-            path, base_commit, ..
-        } = provisioned
-        else {
-            return;
-        };
-        let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(error) = database
-            .sessions()
-            .set_worktree(&session.id, &path, &base_commit)
-        {
-            tracing::warn!(
-                target: "holosmith::provisioner",
-                session = %session.id,
-                %error,
-                "the worktree step's record was not written to the row"
-            );
+        match provisioned {
+            Provisioned::Worktree {
+                path, base_commit, ..
+            } => {
+                let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(error) =
+                    database
+                        .sessions()
+                        .set_worktree(&session.id, &path, &base_commit)
+                {
+                    tracing::warn!(
+                        target: "holosmith::provisioner",
+                        session = %session.id,
+                        %error,
+                        "the worktree step's record was not written to the row"
+                    );
+                }
+            }
+            Provisioned::DeviceNotice { unattached_devices } if self.record_device_notice => {
+                let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(error) = database
+                    .sessions()
+                    .set_device_notice(&session.id, &unattached_devices)
+                {
+                    tracing::warn!(
+                        target: "holosmith::provisioner",
+                        session = %session.id,
+                        %error,
+                        "the container step's device notice was not written to the row"
+                    );
+                }
+            }
+            Provisioned::Nothing | Provisioned::DeviceNotice { .. } => {}
         }
     }
 
@@ -645,6 +671,69 @@ mod tests {
     #[test]
     fn the_provisioner_reports_the_state_machines_event_type() {
         assert_eq!(SESSION_STATUS, "session.status");
+    }
+
+    #[test]
+    fn the_container_notice_is_recorded_only_for_a_create_origin_provisioner() {
+        use crate::state::events::WriterOptions;
+
+        let directory = crate::sql::guard::TempDir::new("notice-origin");
+        let database = Arc::new(Mutex::new(
+            Database::open(
+                &directory.path().join("app.db"),
+                OpenOptions::default(),
+                clock::unix_now(),
+            )
+            .expect("a database opens"),
+        ));
+        let (events, _stream) =
+            crate::state::events::spawn(Arc::clone(&database), WriterOptions::default());
+        let session = database
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sessions()
+            .create(
+                &NewSession {
+                    project: "holosmith".to_string(),
+                    model: "claude".to_string(),
+                    thinking: "high".to_string(),
+                    network: false,
+                    client_key: None,
+                    base_commit: None,
+                },
+                clock::unix_now(),
+            )
+            .expect("a session is creatable");
+        let notice = || Provisioned::DeviceNotice {
+            unattached_devices: vec!["esp32".to_string(), "camera".to_string()],
+        };
+        let read_notice = || {
+            database
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sessions()
+                .get(&session.id)
+                .expect("the row reads")
+                .expect("the row is there")
+                .device_notice
+        };
+        let default_provisioner = Provisioner::new(
+            Backends::Stub(Default::default()),
+            Arc::clone(&database),
+            events,
+        );
+        default_provisioner.record(&session, notice());
+        assert_eq!(
+            read_notice(),
+            None,
+            "a resume/recovery provisioner recorded a notice"
+        );
+        let create_provisioner = default_provisioner.with_device_notice();
+        create_provisioner.record(&session, notice());
+        assert_eq!(
+            read_notice(),
+            Some(vec!["esp32".to_string(), "camera".to_string()])
+        );
     }
 
     #[test]

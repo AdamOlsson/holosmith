@@ -612,6 +612,7 @@ fn the_trigger_a_row_comes_back_with_is_chosen_by_the_state_it_died_in() {
         status: Status::Stopped,
         status_reason: Some(holosmith_controller::drain::SERVER_RESTART.to_string()),
         status_fetch: None,
+        device_notice: None,
         client_key: None,
         network: false,
         created_at: NOW,

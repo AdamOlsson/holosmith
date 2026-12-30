@@ -144,16 +144,24 @@ can leave host-root-owned files there that the host user cannot delete. Stop, me
 whose entries the inner daemon left host-root-owned to the host worktree owner through a broker-owned `chown` helper
 mounted only on that worktree.
 
-The broker validates every create against the daemon's runtime list and the device path from the project's own
-`[devices]` table: an unmapped logical name, a host runtime the daemon does not offer, a known device whose path is
-absent, or a device restricted to another project is a refusal naming the logical name and the mapping. Devices are
-attached when a container is created, so a **hotplugged device needs a resume or recreate** after it appears; a create
-or resume while it is absent is refused rather than silently starting without it. The broker and `cli` mount the host
-`/dev` tree read-only (ADR-0218), so a *host* device path outside `/dev` and outside Compose's existing mounts is still
-refused as absent; paths under Compose's existing mounts (such as `/var/lib/holosmith`) or in the image can still exist.
-`doctor --quick` reports configured mappings and project requests with `runtime:` and `device:` lines as `info` so an
-optional device or runtime cannot refuse a boot; `--full` reports those same cases as `fail`. `holosmith image run`
-stays the normal default `runc` shape: it does not apply a project's `[session]` runtime or devices.
+The broker validates every create against the daemon's runtime list and the device paths from the project's own
+`[devices]` table. An unmapped or unknown logical name, a host runtime the daemon does not offer, or a device
+restricted to another project is a refusal naming the logical name and the mapping; `invalid_device`, `unknown_device`
+and `device_not_allowed` remain hard refusals. An absent mapped device path (`device_absent`), or a Docker create
+refusal of the device arguments, instead triggers **device fallback** on every provision: new create, resume, startup
+recovery and update repair each try the full `[session] devices` set once and, on that failure, start the session
+without any requested devices (all-or-nothing; no partial or subset attachment). A new user-initiated create records a
+one-shot **device notice** naming the omitted logical devices in requested order and shown once on the session screen
+until acknowledged; resume, startup recovery and update repair record none, and the sessions screen never shows it.
+Companion devices do not fall back: a companion attachment failure still refuses the create.
+Devices are attached when a container is created, so a **hotplugged device needs a resume or recreate** after it
+appears; the resume or recreate retries the full set. The broker and `cli` mount the host `/dev` tree read-only
+(ADR-0218), so a *host* device path outside `/dev` and outside Compose's existing mounts is reported absent — and now
+falls back — while paths under Compose's existing mounts (such as `/var/lib/holosmith`) or in the image can still
+exist. `doctor --quick` reports configured mappings and project requests with `runtime:` and `device:` lines as `info`
+so an optional device or runtime cannot refuse a boot; `--full` reports those same cases as `fail`, unchanged by
+fallback. `holosmith image run` stays the normal default `runc` shape: it does not apply a project's `[session]`
+runtime or devices.
 
 A Sysbox session's inner Docker daemon answers `docker info` on the container's local `/var/run/docker.sock`, so
 `scripts/verify.sh` detects that working daemon and runs the daemon, network and image cases inside the session as the
@@ -433,12 +441,12 @@ which archives local `master` (ignoring uncommitted changes), reads `[dictation]
 records the deployed commit under `data/update/deployment.json`, and rebuilds the recorded previous commit on failure
 with the same overlay. Running sessions are dropped, and no drain is performed. No `[update]` config key is read. Data
 persists under `/var/lib/holosmith` until the operator deletes it. The
-database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`): a
+database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 12`): a
 missing or empty database creates the schema and records the version; a database recording another version refuses
 with:
 
 ```text
-the database at <database path> records schema <recorded>, and this build uses schema 11: this build does not migrate old databases — delete and recreate the data directory <data directory>
+the database at <database path> records schema <recorded>, and this build uses schema 12: this build does not migrate old databases — delete and recreate the data directory <data directory>
 ```
 
 Holosmith never automatically deletes a mismatched database; the operator deletes and recreates the data directory
@@ -479,10 +487,10 @@ four browser-facing checks), ADR-0044 and ADR-0054 (the preflight), ADR-0155 (th
 and the two `[agent]` deadlines it reads), ADR-0157 (`[linear] mcp` as the MCP proxy's attach rule, and the `linear`
 finding that says when a configured machine has no key to spend), ADR-0193 (the `[runtimes]` catalogue and the broker's
 logical capability resolution), ADR-0216 (project-owned `[devices]` bindings moved from the machine config), ADR-0218
-(the broker and cli see the host `/dev` tree read-only), ADR-0201 (the single-machine Compose stack and its fixed
-layout), ADR-0202 (the single embedded schema and mismatch refusal), ADR-0213 (the TLS proxy as the one external
-listener) and ADR-0214 (dictation as a fixed local service with a terminal bar, AMD-only GPU overlays, server-side
-sanitization and no transcript persistence).
+(the broker and cli see the host `/dev` tree read-only), ADR-0225 (device fallback and the device notice), ADR-0201
+(the single-machine Compose stack and its fixed layout), ADR-0202 (the single embedded schema and mismatch refusal),
+ADR-0213 (the TLS proxy as the one external listener) and ADR-0214 (dictation as a fixed local service with a terminal
+bar, AMD-only GPU overlays, server-side sanitization and no transcript persistence).
 
 ## Running the stack by hand, and the traps in it
 

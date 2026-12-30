@@ -50,6 +50,7 @@ fn session(id: &str, base_commit: Option<&str>) -> Session {
         status: Status::Starting,
         status_reason: None,
         status_fetch: None,
+        device_notice: None,
         client_key: None,
         network: false,
         created_at: 1_760_000_000,
@@ -86,6 +87,9 @@ fn made(provisioned: Provisioned) -> (String, String, bool) {
             created,
         } => (path, base_commit, created),
         Provisioned::Nothing => panic!("the worktree step recorded nothing"),
+        Provisioned::DeviceNotice { .. } => {
+            panic!("the worktree step recorded a device notice")
+        }
     }
 }
 

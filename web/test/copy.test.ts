@@ -15,6 +15,7 @@ import {
   CLOSE_LABEL,
   DEFAULT_DOCUMENT_TITLE,
   DEFAULT_THINKING,
+  DEVICE_NOTICE_OK_LABEL,
   COMMITS_TITLE,
   DELETE_COMMITS_LABEL,
   DELETE_LABEL,
@@ -102,6 +103,8 @@ import {
   deleteQuestion,
   deleteSessionLabel,
   deletedNotice,
+  deviceNoticeAckPath,
+  deviceNoticeText,
   diffPath,
   dotIndex,
   drainText,
@@ -186,6 +189,40 @@ test("the stream is the ADR-0014 path and no resume parameter is invented", () =
     !streamPath("abc").includes("since="),
     "the browser sends Last-Event-ID, not the page",
   );
+});
+
+// ---- the device-attachment notice ---------------------------------------------------------------
+//
+// The row carries the logical names that could not be attached when a session started, in requested order, or `null`
+// when every requested device attached. The sentence, its one button's word and the acknowledgement path are here so
+// `npm test` can see them; the dialog that shows them is `main.ts`'s and has source-shape tests in
+// `session-screen.test.ts`.
+
+test("the device notice names the failed devices in requested order", () => {
+  assert.equal(
+    deviceNoticeText(["esp32_0", "esp32_1"]),
+    "Devices could not be attached: esp32_0, esp32_1. The session started without them.",
+  );
+  assert.equal(
+    deviceNoticeText(["esp32_0"]),
+    "Devices could not be attached: esp32_0. The session started without them.",
+  );
+  assert.equal(
+    deviceNoticeText(["esp32_1", "esp32_0"]),
+    "Devices could not be attached: esp32_1, esp32_0. The session started without them.",
+  );
+});
+
+test("a row with no failed device has no notice, whether absent, null or empty", () => {
+  assert.equal(deviceNoticeText(null), null);
+  assert.equal(deviceNoticeText(undefined), null, "an older row carries no device_notice key");
+  assert.equal(deviceNoticeText([]), null, "an empty list is not a sentence with no names");
+});
+
+test("the device notice's button and acknowledgement path are the contract's", () => {
+  assert.equal(DEVICE_NOTICE_OK_LABEL, "Okay");
+  assert.equal(deviceNoticeAckPath("abc"), "/api/sessions/abc/device-notice/ack");
+  assert.equal(deviceNoticeAckPath("a/b"), "/api/sessions/a%2Fb/device-notice/ack");
 });
 
 test("an evicted session's row says nothing was deleted", () => {

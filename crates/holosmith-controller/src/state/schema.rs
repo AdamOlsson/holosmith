@@ -8,7 +8,7 @@
 use std::path::Path;
 
 /// The schema version this binary creates and reports.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// The current database schema, embedded at compile time.
 pub const SCHEMA_SQL: &str = include_str!("../../schema.sql");
@@ -40,7 +40,7 @@ mod tests {
         let database = Path::new("/var/lib/holosmith/data/app.db");
         assert_eq!(
             mismatch_sentence(database, 10),
-            "the database at /var/lib/holosmith/data/app.db records schema 10, and this build uses schema 11: \
+            "the database at /var/lib/holosmith/data/app.db records schema 10, and this build uses schema 12: \
              this build does not migrate old databases — delete and recreate the data directory \
              /var/lib/holosmith/data"
         );

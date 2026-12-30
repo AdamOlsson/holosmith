@@ -524,6 +524,26 @@ export function streamPath(id: string): string {
   return sessionActionPath(id, "events");
 }
 
+// "Okay" for the device-attachment notice's one dismissing button.
+export const DEVICE_NOTICE_OK_LABEL = "Okay";
+
+// The device-attachment notice's sentence, or `null` when the row records no failed attachment.
+//
+// `names` is the row's `device_notice`: logical names in requested order, `null` when every requested device attached
+// (or none were requested), and absent on a row from a release before the column wrote. An empty list means the same
+// as `null` rather than a sentence with no names. `join(", ")` preserves the requested order.
+export function deviceNoticeText(names: readonly string[] | null | undefined): string | null {
+  if (names == null || names.length === 0) {
+    return null;
+  }
+  return `Devices could not be attached: ${names.join(", ")}. The session started without them.`;
+}
+
+// The acknowledgement route for one session's device notice.
+export function deviceNoticeAckPath(id: string): string {
+  return sessionActionPath(id, "device-notice/ack");
+}
+
 // The session id from `/sessions/<id>`; every other address, including the retired machine-qualified shape, is null.
 export function sessionIdFromPath(pathname: string): string | null {
   const segments = pathname.split("/");

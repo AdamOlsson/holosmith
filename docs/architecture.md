@@ -89,7 +89,7 @@ stream, recorded per session (`terminal_chunks`) and replayed into a pane; the e
 `synchronous=FULL`) and broadcasts after commit, and read by clients as a replayable SSE stream (ADR-0140, ADR-0147).
 
 **The database is created from one schema.** `crates/holosmith-controller/schema.sql` holds the current tables only:
-`schema_version`, `sessions`, `events` and `terminal_chunks`. `SCHEMA_VERSION = 11` is reported by `version` and
+`schema_version`, `sessions`, `events` and `terminal_chunks`. `SCHEMA_VERSION = 12` is reported by `version` and
 recorded on creation. Opening a missing or empty database creates the schema and records the version in one
 transaction; opening a database recording another version refuses before writes with the sentence naming the database
 path, the recorded version, the schema this build uses and the data directory to delete and recreate. Holosmith never

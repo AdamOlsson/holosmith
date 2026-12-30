@@ -6970,7 +6970,7 @@ case_schema_mismatch() {
   mkdir -p "$root/projects"
   json="$("$artifact" version --json)" || fail "$name/version" "version --json failed"
   schema_version="$(sed -n 's/.*"schema_version":\([0-9][0-9]*\).*/\1/p' <<<"$json")"
-  check "$name/schema" 11 "$schema_version"
+  check "$name/schema" 12 "$schema_version"
   printf 'owner = "%s"\nbackend = "stub"\ndata_root = "%s"\nprojects_root = "%s"\ncontrol_listen = "127.0.0.1:0"\nmin_free_gb = 1\n' \
     "$owner" "$data" "$root/projects" >"$config"
   chmod 0644 "$config"
@@ -6992,7 +6992,7 @@ for want in ("events", "schema_version", "sessions", "terminal_chunks"):
 for removed in ("hosts", "push_subscriptions"):
     assert removed not in tables, f"removed table {removed} is present"
 rows = db.execute("SELECT version FROM schema_version").fetchall()
-assert rows == [(11,)], f"schema_version rows: {rows}"
+assert rows == [(12,)], f"schema_version rows: {rows}"
 SQL
   assertions=$((assertions + 1))
   for arm in older newer; do
@@ -11567,7 +11567,8 @@ case_runtime_device_catalogues() {
   assertions=$((assertions + 5))
 
   # The broker's pure policy suite through the fake runtime list/device filesystem: sysbox selection becomes
-  # `--runtime sysbox-runc`, ESP32 becomes `--device`/`--group-add`, and unknown/absent/restricted devices are refused.
+  # `--runtime sysbox-runc`, ESP32 becomes `--device`/`--group-add`, an absent mapped device creates without
+  # device flags and reports the name, and unknown/restricted devices and runtimes are refused.
   if ! cargo test -p holosmith-broker --test broker_fake logical_runtime_and_device_catalogues \
     -- --nocapture >"$WORK/$name.broker" 2>&1; then
     fail "$name/broker" "the broker catalogue case failed: $(tail -20 "$WORK/$name.broker")"

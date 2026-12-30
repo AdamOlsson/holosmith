@@ -1,6 +1,6 @@
 //! In-memory Docker adapter for policy and container tests.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -80,6 +80,8 @@ struct FakeState {
     calls: Vec<DockerCall>,
     build_requests: Vec<BuildImageRequest>,
     next_error: Option<String>,
+    next_create_errors: VecDeque<(String, Option<bool>)>,
+    create_attempts: usize,
     next_remove_error: Option<String>,
     next_image_error: Option<String>,
     next_detached_error: Option<(String, Option<bool>)>,
@@ -109,6 +111,8 @@ impl Default for FakeState {
             calls: Vec::new(),
             build_requests: Vec::new(),
             next_error: None,
+            next_create_errors: VecDeque::new(),
+            create_attempts: 0,
             next_remove_error: None,
             next_image_error: None,
             next_detached_error: None,
@@ -210,6 +214,20 @@ impl FakeDocker {
     /// Make the next mutating container/network call fail with `message`.
     pub fn fail_next(&self, message: &str) {
         self.lock().next_error = Some(message.to_string());
+    }
+
+    /// Make the next `create_container` call fail with `message` without consuming `fail_next`; `leaving`
+    /// optionally inserts a container of that running state before the error, as a partially created container
+    /// would.
+    pub fn fail_next_create(&self, message: &str, leaving: Option<bool>) {
+        self.lock()
+            .next_create_errors
+            .push_back((message.to_string(), leaving));
+    }
+
+    /// How many `create_container` calls the broker made, including failed attempts.
+    pub fn create_attempts(&self) -> usize {
+        self.lock().create_attempts
     }
 
     /// Make the next `remove_container` call fail with `message` without consuming `fail_next`.
@@ -358,6 +376,13 @@ impl Docker for FakeDocker {
 
     fn create_container(&self, name: &str, run_args: &[String]) -> Result<(), DockerError> {
         let mut state = self.lock();
+        state.create_attempts += 1;
+        if let Some((sentence, leaving)) = state.next_create_errors.pop_front() {
+            if let Some(running) = leaving {
+                state.containers.insert(name.to_string(), running);
+            }
+            return Err(DockerError::new("create container", sentence));
+        }
         if let Some(sentence) = state.next_error.take() {
             return Err(DockerError::new("create container", sentence));
         }

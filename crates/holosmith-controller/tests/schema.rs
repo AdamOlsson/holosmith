@@ -114,7 +114,7 @@ fn missing_database_creates_schema_and_records_version_in_one_transaction() {
     let database =
         Database::open(&path, OpenOptions::default(), NOW).expect("a fresh database opens");
     assert_eq!(database.path(), path);
-    assert_eq!(database.schema_version(), 11);
+    assert_eq!(database.schema_version(), 12);
     assert_eq!(database.schema_version(), SCHEMA_VERSION);
     assert!(path.is_file(), "app.db was not created");
     drop(database);
@@ -330,8 +330,8 @@ fn non_empty_database_without_schema_version_is_refused_not_overwritten() {
 }
 
 #[test]
-fn schema_constant_is_eleven_and_agrees_with_schema_sql() {
-    assert_eq!(SCHEMA_VERSION, 11);
+fn schema_constant_is_twelve_and_agrees_with_schema_sql() {
+    assert_eq!(SCHEMA_VERSION, 12);
     let dir = TempDir::new("schema-constant");
     let path = dir.database();
     drop(Database::open(&path, OpenOptions::default(), NOW).expect("a fresh database opens"));

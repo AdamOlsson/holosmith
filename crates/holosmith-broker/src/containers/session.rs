@@ -137,6 +137,12 @@ impl SessionContainer {
         })
     }
 
+    /// The same session container with no host devices attached, for the create retry after a device refusal.
+    pub fn without_devices(mut self) -> Self {
+        self.devices.clear();
+        self
+    }
+
     /// This session's launch shape, from the shared runtime predicate.
     pub fn launch(&self) -> SessionLaunch {
         SessionLaunch::of(&self.runtime)

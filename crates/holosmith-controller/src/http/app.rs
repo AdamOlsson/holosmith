@@ -508,6 +508,7 @@ pub fn router(state: AppState) -> Routes {
     let merge_state = Arc::clone(&state);
     let publish_state = Arc::clone(&state);
     let resume_state = Arc::clone(&state);
+    let device_notice_state = Arc::clone(&state);
     let delete_state = Arc::clone(&state);
     let projects_list_state = Arc::clone(&state);
     let project_create_state = Arc::clone(&state);
@@ -684,6 +685,16 @@ pub fn router(state: AppState) -> Routes {
                 let state = Arc::clone(&resume_state);
                 let id = id.map(|Path(id)| id).unwrap_or_default();
                 async move { sessions::resume(&state, &id).await }
+            },
+        )
+        // The device notice's acknowledgement: a mutating route with no body. The path is a `Result` for the
+        // same reason as its siblings — a `%FF` segment is a session the table does not hold.
+        .post(
+            "/api/sessions/{id}/device-notice/ack",
+            move |id: Result<Path<String>, PathRejection>| {
+                let state = Arc::clone(&device_notice_state);
+                let id = id.map(|Path(id)| id).unwrap_or_default();
+                async move { sessions::ack_device_notice(&state, &id).await }
             },
         )
         // The delete: the one route in this table whose method is not `GET` or `POST`, and

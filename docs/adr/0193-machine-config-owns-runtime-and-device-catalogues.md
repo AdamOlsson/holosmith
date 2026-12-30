@@ -3,6 +3,11 @@
 > including the security argument against project-named host paths, is superseded. Resolution, hotplug and doctor
 > behaviour below still hold with the per-project catalogue.
 
+> **Amended by ADR-0225:** the absent-device refusal in D2–D4 is replaced by device fallback: an absent mapped path
+> (or a Docker create refusal of the device arguments) starts the session without any requested devices, and a new
+> user-initiated session records a device notice. Doctor reporting and hard refusals for other device errors are
+> unchanged.
+
 # Machine config owns host runtimes and devices; projects name logical capabilities
 
 A project's `holosmith.toml` runs in containers on a machine the project does not own. The project may need a Docker
@@ -55,6 +60,9 @@ list and a fake device filesystem; production uses `docker info` and `stat`/path
 A Docker device is attached when a container is created. A device that appears after a container is running is not
 attached by Docker; the operator resumes or recreates the session so the create-time validation and arguments run
 again. A create or resume while the mapped path is absent is refused rather than silently starting without the device.
+**Amended by ADR-0225:** every provision — create, resume, startup recovery and update repair — now tries the full
+requested device set once and falls back to starting without any requested devices; only a new user-initiated create
+records a device notice, and companion devices still refuse.
 
 ## D4 — Doctor reports mappings without changing a plain machine's list
 

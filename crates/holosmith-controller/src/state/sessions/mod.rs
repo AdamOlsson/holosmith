@@ -94,9 +94,9 @@ pub fn is_id(id: &str) -> bool {
 /// One `sessions` row. `PartialEq` is what makes "reads back identically" an assertion rather
 /// than a field-by-field ceremony.
 ///
-/// The field set is the table's, with the build's class beside the reason it explains — a reader wants it next to
-/// the sentence it is a code for, even though the table's own order puts it last. The wire
-/// shape is the row: `Option` fields serialise as explicit `null`. The one extra key a create's response carries
+/// The field set is the table's, with the build's class and the device notice moved beside `status_reason` — a
+/// reader wants the class next to the sentence it is a code for, even though the table's own order puts both last.
+/// The wire shape is the row: `Option` fields serialise as explicit `null`. The one extra key a create's response carries
 /// (`events`) belongs to the HTTP wrapper in `http::sessions`, not here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
@@ -116,6 +116,9 @@ pub struct Session {
     /// reason and cleared with it, and it is what lets a reader tell *a host that was away* from *an image that is
     /// broken* without reading the sentence (ADR-0111).
     pub status_fetch: Option<Fetch>,
+    /// The logical devices a create could not attach, in request order; `None` when there is no unacknowledged
+    /// notice. Set only on a new user-initiated create, cleared by an acknowledgement or an error transition.
+    pub device_notice: Option<Vec<String>>,
     /// The idempotency key the create carried; `None` is not a key.
     pub client_key: Option<String>,
     /// The spec's `network INTEGER` column, as the checkbox a client sends.
@@ -183,6 +186,8 @@ pub enum RepoError {
     Status(String),
     /// A create carried an idempotency key another session already holds.
     DuplicateClientKey,
+    /// A row's `device_notice` is not a JSON string array; it carries the text that was found.
+    DeviceNotice(String),
 }
 
 impl RepoError {
@@ -209,6 +214,10 @@ impl fmt::Display for RepoError {
             Self::DuplicateClientKey => {
                 f.write_str("create: a session already holds this client key")
             }
+            Self::DeviceNotice(text) => write!(
+                f,
+                "a session row holds the device notice \"{text}\", which is not a JSON array of strings"
+            ),
         }
     }
 }
@@ -217,7 +226,7 @@ impl std::error::Error for RepoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sqlite { source, .. } => Some(source),
-            Self::Status(_) | Self::DuplicateClientKey => None,
+            Self::Status(_) | Self::DuplicateClientKey | Self::DeviceNotice(_) => None,
         }
     }
 }
@@ -238,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_serialises_to_the_sixteen_column_names_in_the_order_a_reader_wants_them() {
+    fn a_session_serialises_to_the_seventeen_column_names_in_the_order_a_reader_wants_them() {
         // Key order is declaration order, so one exact string pins both the field set and the order. `Option` fields
         // are explicit `null`: one stable shape. The build's class is the one key that is not in the table's own
         // order — the table puts it last — and it sits beside the reason it is a code for, which is where a
@@ -253,6 +262,7 @@ mod tests {
             status: Status::Starting,
             status_reason: None,
             status_fetch: None,
+            device_notice: None,
             client_key: Some("the-key".to_string()),
             network: true,
             created_at: 1_760_000_000,
@@ -262,12 +272,12 @@ mod tests {
             usage_out: 0,
         };
         assert_eq!(
-            serde_json::to_string(&session).expect("sixteen fields always serialise"),
+            serde_json::to_string(&session).expect("seventeen fields always serialise"),
             concat!(
                 r#"{"id":"0123456789abcdef","project":"holosmith","#,
                 r#""model":"claude-sonnet-4.5","thinking":"high","worktree":"","#,
                 r#""base_commit":null,"status":"starting","status_reason":null,"#,
-                r#""status_fetch":null,"client_key":"the-key","network":true,"#,
+                r#""status_fetch":null,"device_notice":null,"client_key":"the-key","network":true,"#,
                 r#""created_at":1760000000,"last_active_at":1760000000,"#,
                 r#""stopped_at":null,"usage_in":0,"usage_out":0}"#
             )

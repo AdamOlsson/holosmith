@@ -75,11 +75,11 @@ after correcting ownership or ids.
 
 ## Schema mismatch
 
-The database is created from one embedded schema (`schema.sql`, `SCHEMA_VERSION = 11`). If it records another
+The database is created from one embedded schema (`schema.sql`, `SCHEMA_VERSION = 12`). If it records another
 version, the controller refuses before writes and `doctor`'s database finding prints the same sentence:
 
 ```text
-the database at /var/lib/holosmith/data/app.db records schema <recorded>, and this build uses schema 11: this build does not migrate old databases — delete and recreate the data directory /var/lib/holosmith/data
+the database at /var/lib/holosmith/data/app.db records schema <recorded>, and this build uses schema 12: this build does not migrate old databases — delete and recreate the data directory /var/lib/holosmith/data
 ```
 
 Holosmith never automatically deletes data. The operator deletes and recreates the data directory explicitly, which
@@ -149,8 +149,12 @@ spelling and is not a command inside a session.
 The session's three limits (`container_cpus`, `container_memory_mb`, `container_pids`) bound the session, its inner
 daemon and nested containers together, and `session_disk_soft_gb` counts the worktree's `target/` plus
 `<data>/sessions/<id>/docker`. A mapped device (`[devices]` in the project's `holosmith.toml`) is attached at
-container create; if it was absent the create or resume refused `device_absent` / `device_not_allowed`, and after
-plugging it in resume or recreate the session.
+container create. Every provision — new session create, resume, startup recovery and update repair — tries the
+session's full `[session] devices` set once; when a mapped host path is absent (`device_absent`) or Docker refuses the
+device arguments, the session starts without any requested devices (device fallback, all-or-nothing), and a new
+user-initiated session records a one-shot device notice naming the omitted logical devices. Plug the device in and
+resume or recreate to attach it; unknown, invalid or restricted device selections still refuse, and a resume, startup
+recovery or update repair records no notice.
 
 ## When something refuses
 
@@ -158,7 +162,8 @@ plugging it in resume or recreate the session.
 | --- | --- |
 | `sysbox` missing | the host daemon does not offer `sysbox-runc`; install Sysbox CE on the host and register the runtime, then add `sysbox = "sysbox-runc"` under `[runtimes]` in `/var/lib/holosmith/config.toml`. `doctor --quick` reports a missing/unavailable configured mapping as `info`; `--full` reports it as `fail` |
 | inner `docker info` fails in a session | the project does not request a mapped `sysbox` runtime, or its recipe installs no Docker Engine; check `holosmith.toml`, `[runtimes]`, the recipe and the host's `sysbox-runc` |
-| `device_absent` or `device_not_allowed` | the logical device is mapped in the project's `holosmith.toml` `[devices]` to an absent host path or restricted to another project: plug it in, add or widen its `[devices]` binding in that file, then resume or recreate the session (devices attach at create). The broker and `cli` mount the host `/dev` tree read-only (ADR-0218), so a *host* path outside `/dev` and outside Compose's existing mounts is reported absent, while paths under those mounts (such as `/var/lib/holosmith`) or in the image can still exist. After updating an existing deployment, recreate `broker` (`docker compose up -d --force-recreate broker` or `docker compose up -d --build`); the profile-gated `cli` gets the mount on its next `docker compose --profile cli run --rm cli ...` |
+| Session started without devices / device notice (`Devices could not be attached: …`) | one or more mapped logical devices had an absent host path (`device_absent`) or had their device arguments refused by Docker; all requested devices were omitted (all-or-nothing). A new user-initiated create records a one-shot notice naming the omitted devices in requested order, shown once on the session screen until acknowledged and cleared on session error; resume, startup recovery and update repair record none. Plug the device in and resume or recreate to attach it (devices attach at create), and run `doctor --full` to name missing paths. The broker and `cli` mount the host `/dev` tree read-only (ADR-0218), so a *host* path outside `/dev` and outside Compose's existing mounts is reported absent — triggering fallback — while paths under those mounts (such as `/var/lib/holosmith`) or in the image can still exist. After updating an existing deployment, recreate `broker` (`docker compose up -d --force-recreate broker` or `docker compose up -d --build`); the profile-gated `cli` gets the mount on its next `docker compose --profile cli run --rm cli ...` |
+| `device_not_allowed`, `unknown_device` or `invalid_device` | hard refusal: the logical device is restricted to another project, not mapped in the project's `holosmith.toml` `[devices]`, or invalid. Fix the `[devices]` binding or allow-list in that file, then retry |
 | `403 bad_host` | the `Host` sent is not in `allowed_hosts`: add the exact name. `localhost` and `127.0.0.1` always load, `[::1]` does not |
 | `403 bad_origin` | a write whose `Origin` is not `control_origin`, character for character, port included — a scheme or port change needs the controller restarted (`docker compose restart controller`) |
 | `403 bad_client` | the request carried neither `X-Holosmith-Client: 1` nor a JSON content type: a stale tab, a script or `curl`, not the app |
@@ -244,7 +249,7 @@ whole build log.
 
 ## Schema
 
-The database is created from one embedded schema, `crates/holosmith-controller/schema.sql`, and `SCHEMA_VERSION = 11`
+The database is created from one embedded schema, `crates/holosmith-controller/schema.sql`, and `SCHEMA_VERSION = 12`
 is a literal in `crates/holosmith-controller/src/state/schema.rs` because `version --json` must answer without opening
 a database. The schema has `schema_version`, `sessions`, `events` and `terminal_chunks` only; tables that belonged to
 removed hub, multi-machine and push features are deliberately absent (ADR-0202).
@@ -254,7 +259,7 @@ recording the matching version proceeds; any other recorded version refuses befo
 `state::schema::mismatch_sentence`:
 
 ```text
-the database at <database path> records schema <recorded>, and this build uses schema 11: this build does not migrate old databases — delete and recreate the data directory <data directory>
+the database at <database path> records schema <recorded>, and this build uses schema 12: this build does not migrate old databases — delete and recreate the data directory <data directory>
 ```
 
 `doctor`'s `database` finding prints the same sentence for a mismatch and a pass for an absent or empty database.

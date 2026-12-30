@@ -1178,6 +1178,7 @@ mod tests {
             status: Status::Starting,
             status_reason: None,
             status_fetch: None,
+            device_notice: None,
             client_key: None,
             network: false,
             created_at: 1_760_000_000,

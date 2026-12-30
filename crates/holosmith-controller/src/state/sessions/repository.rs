@@ -15,10 +15,10 @@ use super::{NewSession, RepoError, Session, SessionTurn, Status, TurnGeneration}
 use crate::images::Fetch;
 
 /// Every column, in the order `row_to_session` reads them, with the build's class beside the reason it is a code
-/// for: a reader wants the two together even though the table's own order puts `status_fetch` last (`Session`'s
-/// field set is this order, and so is the wire's).
+/// for: a reader wants the two together even though the table's own order puts `status_fetch` and `device_notice`
+/// last (`Session`'s field set is this order, and so is the wire's).
 const COLUMNS: &str = "id, project, model, thinking, worktree, base_commit, status, status_reason, status_fetch, \
-     client_key, network, created_at, last_active_at, stopped_at, usage_in, usage_out";
+     device_notice, client_key, network, created_at, last_active_at, stopped_at, usage_in, usage_out";
 
 /// The id: 16 lowercase hex characters from the database that stores them, so no crate is added
 /// for a uuid and no PRNG is hand-rolled (ADR-0011).
@@ -37,7 +37,19 @@ const INSERT: &str = "INSERT INTO sessions \
 /// `status_fetch` is written in the same statement as the state and its reason, and never on its own: a class is one
 /// failure's, so the write that records the failure is the write that sets it, and the next state change is what
 /// takes it away — a row resuming out of `error` must not keep the class of the build that failed an hour ago.
-const UPDATE_STATUS: &str = "UPDATE sessions SET status = ?2, status_reason = ?3, status_fetch = ?4, stopped_at = ?5 WHERE id = ?1";
+/// A transition to `error` clears an unacknowledged device notice atomically with the status, so a row whose
+/// status says why it failed carries no notice from the create it failed to finish.
+const UPDATE_STATUS: &str = "UPDATE sessions SET status = ?2, status_reason = ?3, status_fetch = ?4, stopped_at = ?5, \
+     device_notice = CASE WHEN ?2 = 'error' THEN NULL ELSE device_notice END WHERE id = ?1";
+
+/// The device notice a container step recorded: a JSON array of logical names in request order. The
+/// `status = 'starting'` guard is [`SET_REASON`]'s: a notice belongs to the create that is starting, so
+/// a row that left `starting` (a racing error or delete) must not be re-populated with it.
+const SET_DEVICE_NOTICE: &str =
+    "UPDATE sessions SET device_notice = ?2 WHERE id = ?1 AND status = 'starting'";
+
+/// An acknowledgement clears the notice; `NULL` is no notice.
+const CLEAR_DEVICE_NOTICE: &str = "UPDATE sessions SET device_notice = NULL WHERE id = ?1";
 
 /// What a step is doing while it takes minutes: the row's `status_reason` and nothing else. A step that
 /// spends ten minutes building an image writes this before each build, so a `starting` row says what it is
@@ -480,6 +492,38 @@ impl<'a> SessionRepository<'a> {
         Ok(())
     }
 
+    /// Record the logical devices a container step could not attach, in request order.
+    ///
+    /// Not a state change, so this is the repository's and not the transitioner's. The one production caller is
+    /// [`crate::session_host::provisioner::Provisioner`], which writes it on a new create's container step only.
+    /// The `starting` guard means a racing error or delete is never re-populated with a notice after it cleared the
+    /// row.
+    pub fn set_device_notice(
+        &self,
+        id: &str,
+        unattached_devices: &[String],
+    ) -> Result<(), RepoError> {
+        let notice = serde_json::to_string(unattached_devices)
+            .expect("a device notice is one JSON array of strings");
+        self.connection
+            .execute(SET_DEVICE_NOTICE, params![id, notice])
+            .map_err(|error| RepoError::sqlite("set_device_notice", error))?;
+        Ok(())
+    }
+
+    /// Clear the device notice. `true` when the row exists, even if its notice was already clear, and `false` only
+    /// when there is no such session.
+    pub fn clear_device_notice(&self, id: &str) -> Result<bool, RepoError> {
+        let updated = self
+            .connection
+            .execute(CLEAR_DEVICE_NOTICE, [id])
+            .map_err(|error| RepoError::sqlite("clear_device_notice", error))?;
+        if updated > 0 {
+            return Ok(true);
+        }
+        Ok(self.get(id)?.is_some())
+    }
+
     /// Record what the worktree step made: the session's worktree path and the commit its branch starts
     /// from.
     ///
@@ -701,6 +745,13 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Result<Session, RepoError>>
             .get::<_, Option<String>>("status_fetch")?
             .as_deref()
             .and_then(Fetch::parse),
+        device_notice: match row.get::<_, Option<String>>("device_notice")? {
+            None => None,
+            Some(text) => match serde_json::from_str::<Vec<String>>(&text) {
+                Ok(notice) => Some(notice),
+                Err(_) => return Ok(Err(RepoError::DeviceNotice(text))),
+            },
+        },
         client_key: row.get("client_key")?,
         network: row.get("network")?,
         created_at: row.get("created_at")?,

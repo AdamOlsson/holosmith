@@ -183,9 +183,11 @@ impl std::error::Error for BackendError {}
 /// What one provisioning step made that the row records.
 ///
 /// A backend **emits** frames and cannot write the row (ADR-0019), so a step that creates something the
-/// row names answers with it and the provisioner writes it. Three of the four steps record nothing, and
+/// row names answers with it and the provisioner writes it. Two of the four steps record nothing, and
 /// that is the variant they answer: there is no "no worktree" worth writing, because the row's columns
-/// already say what the first provision left there.
+/// already say what the first provision left there. The worktree step answers [`Self::Worktree`], and the
+/// container step answers [`Self::DeviceNotice`] when it created the container without some requested
+/// devices.
 ///
 /// An enum rather than a struct of `Option` fields, so a step that records something *cannot* answer
 /// half of it: the worktree's path and its base commit are one fact about one worktree, and `ahead`
@@ -206,6 +208,11 @@ pub enum Provisioned {
         /// what [`Self::undoable`] answers.
         created: bool,
     },
+    /// The container step created the container without some requested devices.
+    DeviceNotice {
+        /// Every requested logical device, in request order.
+        unattached_devices: Vec<String>,
+    },
 }
 
 impl Provisioned {
@@ -223,7 +230,7 @@ impl Provisioned {
     /// fill.
     pub fn undoable(&self) -> bool {
         match self {
-            Self::Nothing => true,
+            Self::Nothing | Self::DeviceNotice { .. } => true,
             Self::Worktree { created, .. } => *created,
         }
     }
@@ -298,8 +305,10 @@ pub trait SessionBackend {
     /// Run one provisioning step for `session`, and answer what it made that the row records.
     ///
     /// Most steps record nothing and answer [`Provisioned::Nothing`]. The worktree step answers the path
-    /// and the commit its branch starts from, because the provisioner is what writes a row (ADR-0019) —
-    /// the backend has no `SessionRepository` and must not grow one.
+    /// and the commit its branch starts from, and the container step answers
+    /// [`Provisioned::DeviceNotice`] when it created the container without some requested devices,
+    /// because the provisioner is what writes a row (ADR-0019) — the backend has no `SessionRepository`
+    /// and must not grow one.
     ///
     /// `notes` is where a step says what it is doing while it takes minutes ([`StepNotes`]): the container step
     /// builds any image `docker run` needs, and a step that said nothing would leave the row `starting` with no

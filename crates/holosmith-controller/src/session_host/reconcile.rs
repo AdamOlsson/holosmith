@@ -781,6 +781,7 @@ mod tests {
             status,
             status_reason: None,
             status_fetch: None,
+            device_notice: None,
             client_key: None,
             network: true,
             created_at: 0,

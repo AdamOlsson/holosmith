@@ -118,10 +118,10 @@ Fixed layout `/var/lib/holosmith`:
 
 `key-proxy` and `mcp-proxy` mount the secrets directory read-only as its owner. Never mount a missing file path.
 
-The database comes from one embedded schema (`SCHEMA_VERSION = 11`). A database recording another version refuses before any write with:
+The database comes from one embedded schema (`SCHEMA_VERSION = 12`). A database recording another version refuses before any write with:
 
 ```text
-the database at /var/lib/holosmith/data/app.db records schema <recorded>, and this build uses schema 11: this build does not migrate old databases — delete and recreate the data directory /var/lib/holosmith/data
+the database at /var/lib/holosmith/data/app.db records schema <recorded>, and this build uses schema 12: this build does not migrate old databases — delete and recreate the data directory /var/lib/holosmith/data
 ```
 
 Holosmith never deletes data automatically. Delete and recreate `/var/lib/holosmith/data` explicitly. That also removes `data/secrets` and the dictation model under `data/dictation`. Recreate `data/secrets` and `data/dictation` mode 0700, install the model again if dictation is enabled, and run `key set` again.

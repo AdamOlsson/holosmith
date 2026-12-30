@@ -52,6 +52,117 @@ function declaration(body: string, property: string): string | null {
   return found === null ? null : found[1].trim();
 }
 
+// One function's source, from its `function <name>(` to its closing brace at brace depth zero. Strings and comments
+// are skipped so a brace or quote inside them cannot close the slice early, and the body's own `{` is found after the
+// parameter list so an inline parameter type's braces do not end the slice at the signature.
+function functionSource(name: string): string {
+  const start = PAGE.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `main.ts has no \`${name}\` function`);
+  let i = PAGE.indexOf("(", start);
+  let parens = 0;
+  let quote: string | null = null;
+  let lineComment = false;
+  let blockComment = false;
+  let bodyStart = -1;
+  for (; i < PAGE.length; i += 1) {
+    const ch = PAGE[i];
+    const next = PAGE[i + 1];
+    if (lineComment) {
+      if (ch === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (ch === "*" && next === "/") {
+        blockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      lineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") parens += 1;
+    if (ch === ")") {
+      parens -= 1;
+      if (parens === 0) {
+        bodyStart = PAGE.indexOf("{", i + 1);
+        break;
+      }
+    }
+  }
+  assert.notEqual(bodyStart, -1, `\`${name}\` has no body`);
+  let depth = 0;
+  quote = null;
+  lineComment = false;
+  blockComment = false;
+  for (i = bodyStart; i < PAGE.length; i += 1) {
+    const ch = PAGE[i];
+    const next = PAGE[i + 1];
+    if (lineComment) {
+      if (ch === "\n") lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (ch === "*" && next === "/") {
+        blockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      lineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      blockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return PAGE.slice(start, i + 1);
+    }
+  }
+  assert.fail(`\`${name}\` has no closing brace`);
+}
+
+function occurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
 test("the phone keeps the 11 px cell and the 27.5 rem column", () => {
   const root = block(SHEET, ":root");
   assert.equal(declaration(root, "--cell-font"), "11px");
@@ -227,4 +338,111 @@ test("the draft bubble is non-interactive and bounded, and the notice is above i
   );
   assert.equal(SHEET.slice(SHEET.lastIndexOf("[hidden] {")).match(/\}/g)?.length, 1);
   assert.ok(SHEET.trimEnd().endsWith("[hidden] {\n  display: none;\n}"));
+});
+
+// ---- the device-attachment notice ---------------------------------------------------------------
+//
+// The dialog is markup in `main.ts`, and the gate has no browser (ADR-0018): these read the source's shape, while
+// `copy.test.ts` pins the sentence, button word and acknowledgement path as pure functions.
+
+test("the device notice is a single-Okay modal whose three dismissals acknowledge once", () => {
+  const source = functionSource("openDeviceNotice");
+  assert.equal(occurrences(source, 'make("button"'), 1, "the notice has one button");
+  assert.ok(source.includes('make("button", "button button-primary", DEVICE_NOTICE_OK_LABEL)'));
+  assert.ok(source.includes('dialog.className = "sheet-dialog"'));
+  assert.ok(source.includes("dialog.showModal()"));
+  assert.ok(source.includes("dismissOnClose(dialog)"));
+  assert.ok(source.includes('okay.addEventListener("click", dismiss)'));
+  assert.ok(source.includes("event.target === dialog"), "a backdrop click is not handled");
+  assert.ok(source.includes('addEventListener("cancel"'));
+  assert.ok(source.includes("event.preventDefault()"), "Escape is not routed through dismiss");
+  assert.equal(occurrences(source, "ackDeviceNotice(id)"), 1, "ack is not exactly once");
+  assert.ok(!source.includes('addEventListener("close"'), "a programmatic close must not acknowledge");
+  const dismissAt = source.indexOf("const dismiss = ");
+  assert.notEqual(dismissAt, -1, "the dismissal is not one function");
+  const dismiss = source.slice(dismissAt);
+  assert.ok(dismiss.includes("if (dismissed) {"), "a second dismissal is not ignored");
+  assert.ok(
+    dismiss.indexOf("if (dismissed)") < dismiss.indexOf("dismissed = true"),
+    "dismissed is set before the guard",
+  );
+});
+
+test("the device notice acknowledgement is an empty-body POST with the mutating headers", () => {
+  const source = functionSource("ackDeviceNotice");
+  assert.ok(source.includes("deviceNoticeAckPath(id)"));
+  assert.ok(source.includes('method: "POST"'));
+  assert.ok(source.includes("headers: JSON_HEADERS"));
+  assert.ok(!source.includes("body:"), "the ack carries no body");
+});
+
+test("a confirmed error closes the device notice without acknowledging it", () => {
+  const suppress = functionSource("suppressDeviceNotice");
+  assert.ok(suppress.includes(".close()"), "suppression does not close the open dialog");
+  assert.ok(!suppress.includes("ackDeviceNotice"), "a suppressed notice was acknowledged");
+  const showState = functionSource("showState");
+  assert.ok(showState.includes('state === "error"'));
+  assert.ok(showState.includes("suppressDeviceNotice()"));
+  const showFor = functionSource("showDeviceNoticeFor");
+  assert.ok(showFor.includes("if (gone || noticeHandled) {"), "the show guard is missing");
+  assert.ok(showFor.includes('row.status === "error"'));
+  assert.ok(showFor.includes("suppressDeviceNotice()"));
+  assert.ok(PAGE.includes("let noticeHandled = session.status === \"error\";"));
+  assert.ok(PAGE.includes("let watchingNotice = session.status === \"starting\";"));
+});
+
+test("every stream frame reaches the screen, and step reports read the row for a device notice", () => {
+  const stream = functionSource("openSessionStream");
+  assert.ok(stream.includes("const { onFrame, lost } = target;"));
+  assert.ok(stream.includes("onFrame(frame)"), "the stream drops a decoded frame");
+  assert.ok(!stream.includes("frame.from !== frame.to"), "step reports are still filtered out");
+  assert.ok(!stream.includes("showState"), "the stream still patches state directly");
+  assert.ok(PAGE.includes("onFrame: (frame: StatusFrame) => void;"));
+
+  const start = PAGE.indexOf("openSessionStream(session.id, {");
+  assert.notEqual(start, -1, "the session screen never opens the stream");
+  const end = PAGE.indexOf("});", start);
+  assert.notEqual(end, -1, "the session screen's stream target is not closed");
+  const target = PAGE.slice(start, end);
+  assert.ok(target.includes('if (frame.from === frame.to)'));
+  assert.ok(target.includes("if (watchingNotice) {"));
+  assert.equal(occurrences(target, "refreshDeviceNotice();"), 2, "a step report and the exit from starting read the row");
+  assert.ok(target.includes('if (watchingNotice && frame.to !== "error")'));
+  assert.ok(target.includes("showFrame(frame.to, frame.reason)"));
+  assert.ok(target.includes("watchResume(frame.to, frame.reason)"));
+
+  const refresh = functionSource("refreshDeviceNotice");
+  assert.ok(refresh.includes("getJson<SessionDetail>(sessionPath(session.id))"));
+  assert.ok(
+    refresh.includes('if (gone || noticeHandled || shown.status === "error") {'),
+    "the call-time guard is missing",
+  );
+  assert.ok(
+    refresh.includes('if (!answer.ok || gone || noticeHandled || shown.status === "error") {'),
+    "the resolution-time guard is missing",
+  );
+  assert.equal(
+    occurrences(refresh, 'gone || noticeHandled || shown.status === "error"'),
+    2,
+    "both the call-time and the resolution-time guards are checked",
+  );
+});
+
+test("the device notice shows on the session screen only, after the initial row is drawn", () => {
+  assert.equal(occurrences(PAGE, "= openDeviceNotice("), 1, "the notice has more than one showing site");
+  const showFor = functionSource("showDeviceNoticeFor");
+  assert.ok(showFor.includes("openDeviceNotice(session.id, sentence)"));
+  const drawStart = PAGE.indexOf("drawBox(session.status, session.status_reason");
+  const showStart = PAGE.indexOf("showDeviceNoticeFor(session);", drawStart);
+  const streamStart = PAGE.indexOf("openSessionStream(session.id, {", drawStart);
+  assert.notEqual(drawStart, -1, "the session screen does not draw the initial box");
+  assert.notEqual(showStart, -1, "the initial row's notice is not checked");
+  assert.notEqual(streamStart, -1);
+  assert.ok(showStart > drawStart && showStart < streamStart, "the initial notice is checked after the box and before the stream");
+  const listStart = PAGE.indexOf("function sessionsScreen(");
+  const listEnd = PAGE.indexOf("function openCreateSheet(", listStart);
+  assert.notEqual(listStart, -1);
+  assert.notEqual(listEnd, -1);
+  const list = PAGE.slice(listStart, listEnd);
+  assert.ok(!list.includes("deviceNotice") && !list.includes("openDeviceNotice"));
 });

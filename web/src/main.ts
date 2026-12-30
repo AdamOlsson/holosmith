@@ -14,9 +14,10 @@
 //
 // The screens' words and paths are `copy.ts`'s and the address's two rules are `screens.ts`'s — every sentence or rule
 // either prints or obeys is a pure function tested without a DOM. The terminal is `terminal.ts`'s behind one interface
-// (ADR-0142). What the event stream still carries is `session.status`, one frame per transition, and nothing the agent
-// printed (ADR-0147): a screen reads it to patch a row's line and the box, and the agent's own output reaches it as
-// bytes in the pane.
+// (ADR-0142). What the event stream still carries is `session.status` — a transition, or a step report (`from === to`)
+// for a state the session is already in — and nothing the agent printed (ADR-0147): a screen reads it to patch a row's
+// line and the box and, on a step report, to read a row-only column (the device notice), while the agent's own output
+// reaches it as bytes in the pane.
 
 import {
   CHANGES_LABEL,
@@ -24,6 +25,7 @@ import {
   CLOSE_LABEL,
   DEFAULT_DOCUMENT_TITLE,
   DEFAULT_THINKING,
+  DEVICE_NOTICE_OK_LABEL,
   COMMITS_TITLE,
   DELETE_COMMITS_LABEL,
   DELETE_LABEL,
@@ -70,6 +72,8 @@ import {
   deleteQuestion,
   deleteSessionLabel,
   deletedNotice,
+  deviceNoticeAckPath,
+  deviceNoticeText,
   diffPath,
   dotIndex,
   fileLine,
@@ -194,6 +198,10 @@ type Session = {
   // `status_fetch` at all; `undefined` there means "no class" exactly as `null` does, which is what `paneText`'s rule
   // says and why every read site normalises with `?? null`.
   status_fetch?: string | null;
+  // Logical device names that could not be attached when this session was created, in requested order; `null` when
+  // none failed. Optional because a row from a release before the column carries no key; `deviceNoticeText` treats
+  // absent, `null`, and empty alike.
+  device_notice?: string[] | null;
   last_active_at: number;
   // When the state became `stopped`, and `null` in every other state (ADR-0016's one writer keeps the two in step).
   // The row does not draw it — the design's row is one line — and a session's screen knows the state without it; it is
@@ -287,8 +295,8 @@ function leaveScreen(): void {
   openSockets.clear();
   // A sheet is `document.body`'s and only its own `close` handler removes it, so a swap would leave it open over the
   // screen that replaced it — where a load used to take it with the document (ADR-0181). Every open dialog goes: the
-  // three sheets remove themselves on that event, and the resume-failure dialog is one element for the page's whole life
-  // (ADR-0154), so it is closed and kept.
+  // three sheets and the per-showing device-notice dialog remove themselves on that event, and the resume-failure
+  // dialog is one element for the page's whole life (ADR-0154), so it is closed and kept.
   for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]"))) {
     dialog.close();
   }
@@ -1906,17 +1914,18 @@ function showRowNotice(row: HTMLLIElement, text: string): void {
 
 // ---- one session's stream ----------------------------------------------------------------------
 
-// The nodes the stream writes into, bundled so its signature says what it needs: the one way a state change patches
-// the screen, and the line that says the machine stopped answering.
+// The nodes the stream writes into, bundled so its signature says what it needs: the one way a `session.status` frame
+// reaches the screen, and the line that says the machine stopped answering.
 //
 // **The one kind it reads is `session.status`**, and there is no second: the log's `error` frame, whose one producer is
 // the disk cap (ADR-0069), is answered by the `session.status` transition the same stop writes, and the sentence a
 // screen shows for it is the box's — the row's `status_reason` (ADR-0149).
 type StreamTarget = {
-  // The one way a `session.status` frame patches the screen: the Changes sheet and the box. The pane is not
-  // a reader: a terminal's state is its bytes. A frame carries a state and its reason and **no build class** — that
-  // is the row's, and the screen reads it for the one state that has one (see `showFrame`).
-  showState: (state: SessionState, reason: string | null) => void;
+  // Every decoded `session.status` frame, transition or step report. The pane is not a reader: a terminal's state is
+  // its bytes. A frame carries a state and its reason and **no build class** — that is the row's, and the screen reads
+  // it for the one state that has one (see `showFrame`). A step report (`from === to`) is the screen's chance to read a
+  // row-only column the frame does not carry (the device notice).
+  onFrame: (frame: StatusFrame) => void;
   lost: HTMLElement;
 };
 
@@ -1924,7 +1933,7 @@ type StreamTarget = {
 // resends the last seq it saw (ADR-0014), so a reconnect resumes after what is already on screen and the page needs
 // no cursor of its own.
 function openSessionStream(id: string, target: StreamTarget): void {
-  const { showState, lost } = target;
+  const { onFrame, lost } = target;
   const source = new EventSource(streamPath(id));
   openSources.add(source);
 
@@ -1948,12 +1957,11 @@ function openSessionStream(id: string, target: StreamTarget): void {
     if (frame === null) {
       return;
     }
-    // A step report is `from === to`: the state did not move, so there is nothing on the screen to patch.
-    if (frame.from !== frame.to) {
-      // What a frame does not carry is the failed build's class, and the screen is where that gap is filled: it reads
-      // the row for a frame that lands in `error` (`main.ts`'s `showFrame`, ADR-0176).
-      showState(frame.to, frame.reason);
-    }
+    // Every decoded frame reaches the screen, step reports included: the screen decides what each frame patches, and a
+    // step report is its chance to read a row-only column the frame does not carry (the device notice). What a frame
+    // does not carry is the failed build's class, and the screen fills that gap for a frame that lands in `error`
+    // (`main.ts`'s `showFrame`, ADR-0176).
+    onFrame(frame);
   });
 }
 
@@ -2805,6 +2813,61 @@ function showResumeFailure(text: ResumeFailure): void {
   parts.close.focus();
 }
 
+// ---- the device-attachment notice ----------------------------------------------------------------
+
+// A device notice's acknowledgement: the empty-body `POST /api/sessions/{id}/device-notice/ack` with the two headers
+// every mutating request carries. The route answers `204 No Content`; a lost answer leaves the row unacknowledged,
+// which is what a later read sees again. Nothing on the screen waits for or reports it.
+function ackDeviceNotice(id: string): void {
+  void fetch(deviceNoticeAckPath(id), { method: "POST", headers: JSON_HEADERS }).catch(() => {});
+}
+
+// The device-attachment notice: one native `<dialog>` per showing, tied to the drawn session screen through its
+// close handler. Only Okay, Escape (`cancel`), and a backdrop click acknowledge; a programmatic close (error, screen
+// leave) removes the dialog without acknowledging, so the notice survives a reload/navigation until explicitly
+// dismissed.
+function openDeviceNotice(id: string, sentence: string): HTMLDialogElement {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet-dialog";
+  dialog.id = "device-notice-dialog";
+  const message = make("p", "sheet-title", sentence);
+  message.id = "device-notice-sentence";
+  dialog.setAttribute("aria-labelledby", message.id);
+  const okay = make("button", "button button-primary", DEVICE_NOTICE_OK_LABEL);
+  okay.type = "button";
+
+  let dismissed = false;
+  const dismiss = (): void => {
+    if (dismissed) {
+      return;
+    }
+    dismissed = true;
+    dialog.close();
+    ackDeviceNotice(id);
+  };
+
+  okay.addEventListener("click", dismiss);
+  dialog.addEventListener("click", (event) => {
+    // A click whose target is the dialog itself is a click on the backdrop: the sheet's own box is a child.
+    if (event.target === dialog) {
+      dismiss();
+    }
+  });
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  dismissOnClose(dialog);
+
+  const body = make("div", "sheet-body");
+  body.append(message, okay);
+  dialog.append(make("div", "sheet-handle"), body);
+  document.body.append(dialog);
+  dialog.showModal();
+  okay.focus();
+  return dialog;
+}
+
 // ---- one resume, and the page's only spelling of it ---------------------------------------------
 
 // One resume: the empty-body `POST /api/sessions/{id}/resume` ADR-0022 describes, with the two headers every mutating
@@ -2929,6 +2992,51 @@ function sessionScreen(
   // Whether the address has moved on. A frame or a request's answer can land after it did, and neither may open a
   // terminal on a box the page has thrown away or ask a machine a second time about a screen nobody is looking at.
   let gone = false;
+
+  // One device notice per screen: whether it has been shown/suppressed (so later row reads cannot reopen it), whether
+  // a still-starting session can gain one (written during the container provisioning step), and the one dialog this
+  // screen opened.
+  let noticeHandled = session.status === "error";
+  let watchingNotice = session.status === "starting";
+  let noticeDialog: HTMLDialogElement | null = null;
+
+  function suppressDeviceNotice(): void {
+    noticeHandled = true;
+    watchingNotice = false;
+    if (noticeDialog !== null && noticeDialog.open) {
+      noticeDialog.close();
+    }
+    noticeDialog = null;
+  }
+
+  function showDeviceNoticeFor(row: { status: SessionState; device_notice?: string[] | null }): void {
+    if (gone || noticeHandled) {
+      return;
+    }
+    if (row.status === "error" || shown.status === "error") {
+      suppressDeviceNotice();
+      return;
+    }
+    const sentence = deviceNoticeText(row.device_notice);
+    if (sentence === null) {
+      return;
+    }
+    noticeHandled = true;
+    watchingNotice = false;
+    noticeDialog = openDeviceNotice(session.id, sentence);
+  }
+
+  function refreshDeviceNotice(): void {
+    if (gone || noticeHandled || shown.status === "error") {
+      return;
+    }
+    void getJson<SessionDetail>(sessionPath(session.id)).then((answer) => {
+      if (!answer.ok || gone || noticeHandled || shown.status === "error") {
+        return;
+      }
+      showDeviceNoticeFor(answer.value);
+    });
+  }
 
   // Final dictation reaches the terminal through the same WebSocket bytes as typing, with no newline appended. The
   // controller only calls this with a sanitized final, and only while the session is live; a missing connection or a
@@ -3162,6 +3270,11 @@ function sessionScreen(
     if (gone) {
       return;
     }
+    if (state === "error") {
+      suppressDeviceNotice();
+    } else if (state !== "starting") {
+      watchingNotice = false;
+    }
     shown.status = state;
     shown.reason = reason;
     shown.fetch = fetch;
@@ -3305,10 +3418,23 @@ function sessionScreen(
   // The box is decided here rather than with the nodes: a box that is not in the document has no size, and the grid is
   // what a size is divided by.
   drawBox(session.status, session.status_reason, session.status_fetch ?? null);
+  showDeviceNoticeFor(session);
   openSessionStream(session.id, {
-    showState: (state, reason) => {
-      showFrame(state, reason);
-      watchResume(state, reason);
+    onFrame: (frame) => {
+      if (frame.from === frame.to) {
+        // Step reports are the only frames during provisioning; the notice is written during the container step, so
+        // read the row while the session is still starting and no notice has been handled.
+        if (watchingNotice) {
+          refreshDeviceNotice();
+        }
+        return;
+      }
+      // The transition out of `starting` is the last chance to see a notice written during provisioning.
+      if (watchingNotice && frame.to !== "error") {
+        refreshDeviceNotice();
+      }
+      showFrame(frame.to, frame.reason);
+      watchResume(frame.to, frame.reason);
     },
     lost,
   });
@@ -3968,6 +4094,10 @@ function onPress(anchor: HTMLAnchorElement, address: string): void {
 // none (a session's terminal, a failure) is focused itself.
 function arrive(): void {
   window.scrollTo(0, 0);
+  // A modal dialog opened while the screen drew owns focus; moving focus to the screen behind it would take it away.
+  if (document.querySelector("dialog[open]") !== null) {
+    return;
+  }
   const drawn = app?.firstElementChild;
   if (!(drawn instanceof HTMLElement)) {
     return;

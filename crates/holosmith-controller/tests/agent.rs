@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use holosmith_controller::backend::{
-    BackendError, BrokerBackend, ProcessEnd, SessionBackend, Step,
+    BackendError, BrokerBackend, ProcessEnd, Provisioned, SessionBackend, Step,
 };
 use holosmith_controller::broker_client::FakeBroker;
 use holosmith_controller::config::LinearMcp;
@@ -37,6 +37,7 @@ fn session(id: &str) -> Session {
         status: Status::Starting,
         status_reason: None,
         status_fetch: None,
+        device_notice: None,
         client_key: None,
         network: false,
         created_at: 1_760_000_000,
@@ -561,4 +562,56 @@ fn session_instructions_and_docs_describe_the_sysbox_inner_daemon_and_recipe() {
             );
         }
     }
+}
+
+#[test]
+fn container_step_reports_the_logical_devices_the_broker_could_not_attach() {
+    let fixture = fixture("device-notice");
+    fixture
+        .fake
+        .unattached_devices_on_next_create(&["esp32", "camera"]);
+    let runtime = runtime();
+    let _ = fixture.root;
+    runtime.block_on(async {
+        for step in [Step::Worktree, Step::Network] {
+            fixture
+                .backend
+                .provision(&fixture.session, step, None)
+                .await
+                .unwrap_or_else(|error| panic!("the {step} step works: {error}"));
+        }
+        let provisioned = fixture
+            .backend
+            .provision(&fixture.session, Step::Container, None)
+            .await
+            .expect("the container step works");
+        assert_eq!(
+            provisioned,
+            Provisioned::DeviceNotice {
+                unattached_devices: vec!["esp32".to_string(), "camera".to_string()],
+            }
+        );
+    });
+}
+
+#[test]
+fn container_step_without_unattached_devices_reports_nothing() {
+    let fixture = fixture("device-notice-none");
+    let runtime = runtime();
+    let _ = fixture.root;
+    runtime.block_on(async {
+        for step in [Step::Worktree, Step::Network] {
+            fixture
+                .backend
+                .provision(&fixture.session, step, None)
+                .await
+                .unwrap_or_else(|error| panic!("the {step} step works: {error}"));
+        }
+        let provisioned = fixture
+            .backend
+            .provision(&fixture.session, Step::Container, None)
+            .await
+            .expect("the container step works");
+        assert_eq!(provisioned, Provisioned::Nothing);
+    });
 }

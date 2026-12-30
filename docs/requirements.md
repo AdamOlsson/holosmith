@@ -128,7 +128,7 @@ then the stack, waits for a fresh healthy controller and broker, records the dep
 are dropped and no drain is performed. When an update fails or rolls back, `POST /api/update/repair` creates one
 session in `holosmith` at the report's commit with the report and log snapshotted under its agent directory (ADR-0216).
 
-The database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 11`). A
+The database is created from one embedded schema (`crates/holosmith-controller/schema.sql`, `SCHEMA_VERSION = 12`). A
 missing or empty database creates the schema and records the version in one transaction; a database recording any
 other version refuses before writes with the sentence naming the database path, the recorded version, the schema this
 build uses and the data directory to delete and recreate. Holosmith never automatically deletes mismatched data; the

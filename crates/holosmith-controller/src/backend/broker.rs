@@ -399,16 +399,19 @@ impl BrokerBackend {
         notes: Option<StepNotes>,
     ) -> Result<Provisioned, BackendError> {
         let _start = self.start_lock(&session.id).await;
-        self.start_container(session, notes)
-            .await
-            .map(|_| Provisioned::Nothing)
+        let unattached_devices = self.start_container(session, notes).await?;
+        if unattached_devices.is_empty() {
+            Ok(Provisioned::Nothing)
+        } else {
+            Ok(Provisioned::DeviceNotice { unattached_devices })
+        }
     }
 
     async fn start_container(
         &self,
         session: &Session,
         mut notes: Option<StepNotes>,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<String>, BackendError> {
         let helper = self.helper();
         let home = agent::home(&self.settings.data_root, &session.id);
         // The agent directory is a mount source for the container step and the session directory holds the live
@@ -540,8 +543,11 @@ impl BrokerBackend {
                 Operation::CreateSession { session: request },
             )
             .await?;
-        let name = match created {
-            Outcome::Created { name } => name,
+        let (name, unattached_devices) = match created {
+            Outcome::Created {
+                name,
+                unattached_devices,
+            } => (name, unattached_devices),
             other => {
                 return Err(BackendError::failed(format!(
                     "the container step: the broker answered {other:?} for creating the session"
@@ -636,7 +642,7 @@ impl BrokerBackend {
             generation,
             "the agent is attached through the broker"
         );
-        Ok(())
+        Ok(unattached_devices)
     }
 
     async fn provision_agent(&self, session: &Session) -> Result<Provisioned, BackendError> {
@@ -947,7 +953,7 @@ impl SessionBackend for BrokerBackend {
         self.apply_egress_proxy(session).await;
         self.apply_mcp_proxy(session).await;
         self.apply_pinned_proxy(session).await;
-        self.start_container(session, None).await
+        self.start_container(session, None).await.map(|_| ())
     }
 
     async fn delete(&self, session: &Session) -> Result<(), BackendError> {
@@ -1146,6 +1152,7 @@ mod tests {
             status: Status::Starting,
             status_reason: None,
             status_fetch: None,
+            device_notice: None,
             client_key: None,
             network: false,
             created_at: 1_760_000_000,
@@ -1217,6 +1224,7 @@ mod tests {
             status: Status::Starting,
             status_reason: None,
             status_fetch: None,
+            device_notice: None,
             client_key: None,
             network: false,
             created_at: 1_760_000_000,

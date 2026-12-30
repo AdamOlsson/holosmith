@@ -302,7 +302,7 @@ pub async fn create(
         base_commit: None,
     };
     match slot_for(state, &spec, key, refusal, None).await {
-        Ok((session, inserted)) => hand_off(state, session, inserted).await,
+        Ok((session, inserted)) => hand_off(state, session, inserted, true).await,
         Err(error) => error.into_response(),
     }
 }
@@ -314,7 +314,12 @@ pub async fn create(
 /// provisioner get the session on another task — so the 202 can never wait for a step, and the
 /// body can never show a state a step has already moved past. A retry of the same key inserts
 /// nothing and is answered from the row it already has, so one session is provisioned once.
-pub(crate) async fn hand_off(state: &AppState, session: Session, inserted: bool) -> Response {
+pub(crate) async fn hand_off(
+    state: &AppState,
+    session: Session,
+    inserted: bool,
+    record_device_notice: bool,
+) -> Response {
     let response = created(session.clone());
     if inserted {
         // Spec item 1's `project_backup`: the day's bundle is taken **before** the session can
@@ -323,7 +328,13 @@ pub(crate) async fn hand_off(state: &AppState, session: Session, inserted: bool)
         // awaited *here* rather than on the request's first line so a retry, a refusal and a
         // full machine do not pay for it.
         back_up(state, &session.project).await;
-        state.provisioner().spawn(session);
+        let provisioner = state.provisioner();
+        let provisioner = if record_device_notice {
+            provisioner.with_device_notice()
+        } else {
+            provisioner
+        };
+        provisioner.spawn(session);
     }
     response
 }
@@ -801,6 +812,23 @@ fn one_locked(state: &AppState, id: &str) -> Result<Option<Session>, ApiError> {
         .sessions()
         .get(id)
         .map_err(|error| internal("get", error))
+}
+
+/// Answer `POST /api/sessions/{id}/device-notice/ack`: clear the notice and answer `204 No Content`, or ADR-0008's
+/// `not_found` envelope for an unknown session. A session whose notice is already clear still answers `204`.
+pub async fn ack_device_notice(state: &AppState, id: &str) -> Response {
+    let cleared = {
+        let database = state
+            .database
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        database.sessions().clear_device_notice(id)
+    };
+    match cleared {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => ApiError::unknown_session().into_response(),
+        Err(error) => internal("clear_device_notice", error).into_response(),
+    }
 }
 
 /// Answer `POST /api/sessions/{id}/resume`: 202 and the row, now `starting`, or ADR-0008's envelope.
@@ -1330,6 +1358,7 @@ mod tests {
             status: crate::state::sessions::Status::Starting,
             status_reason: None,
             status_fetch: None,
+            device_notice: None,
             client_key: Some("the-key".to_string()),
             network: false,
             created_at: 1_760_000_000,
@@ -1344,7 +1373,7 @@ mod tests {
         let object = value.as_object().expect("the response is an object");
         assert_eq!(
             object.len(),
-            17,
+            18,
             "the response is the row plus one key: {json}"
         );
         assert_eq!(object["id"].as_str(), Some(session.id.as_str()));
@@ -1367,6 +1396,7 @@ mod tests {
             "status",
             "status_reason",
             "status_fetch",
+            "device_notice",
             "client_key",
             "network",
             "created_at",

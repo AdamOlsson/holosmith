@@ -87,6 +87,7 @@ fn the_table_has_every_column_the_spec_names() {
             "turn_generation",
             "last_chunk_seq",
             "status_fetch",
+            "device_notice",
         ],
         "the sessions table is not the one the spec names: {columns:?}"
     );
@@ -106,6 +107,7 @@ fn the_table_has_every_column_the_spec_names() {
         "worktree",
         "status",
         "client_key",
+        "device_notice",
     ] {
         assert_eq!(text(name), "TEXT", "{name} is not TEXT");
     }
@@ -143,11 +145,12 @@ fn the_table_has_every_column_the_spec_names() {
         assert!(column(name).2, "{name} must be NOT NULL");
     }
     assert!(column("id").4, "id must be the primary key");
-    // The five nullable columns.
+    // The six nullable columns.
     for name in [
         "base_commit",
         "status_reason",
         "status_fetch",
+        "device_notice",
         "client_key",
         "stopped_at",
     ] {
@@ -963,6 +966,159 @@ fn set_worktree_succeeds_for_an_unknown_id() {
         .sessions()
         .set_worktree("no-such-id", "/srv/projects/.worktrees/an-id", "abc123")
         .expect("recording a row that is gone is not a failure");
+}
+
+// ---- device notice -------------------------------------------------------------------
+
+#[test]
+fn device_notice_round_trips_in_requested_order() {
+    let dir = TempDir::new("device-notice");
+    let database = open(&dir);
+    let repository = database.sessions();
+    let created = repository
+        .create(&new_session(Some("notice")), NOW)
+        .expect("a session is creatable");
+    assert_eq!(created.device_notice, None);
+    repository
+        .set_device_notice(&created.id, &["esp32".to_string(), "camera".to_string()])
+        .expect("the notice is writable");
+    let read = repository
+        .get(&created.id)
+        .expect("the read succeeds")
+        .expect("the session exists");
+    assert_eq!(
+        read.device_notice,
+        Some(vec!["esp32".to_string(), "camera".to_string()])
+    );
+}
+
+#[test]
+fn set_device_notice_writes_only_while_starting() {
+    let dir = TempDir::new("device-notice-starting");
+    let database = open(&dir);
+    let repository = database.sessions();
+    let created = repository
+        .create(&new_session(Some("notice-race")), NOW)
+        .expect("a session is creatable");
+    repository
+        .set_status(&created.id, Status::Idle, None, None, NOW + 1)
+        .expect("the update succeeds");
+    repository
+        .set_device_notice(&created.id, &["esp32".to_string()])
+        .expect("the guarded write is not an error");
+    let read = repository
+        .get(&created.id)
+        .expect("the read succeeds")
+        .expect("the session exists");
+    assert_eq!(
+        read.device_notice, None,
+        "a notice landed on a row that had already left starting"
+    );
+}
+
+#[test]
+fn an_error_transition_clears_the_notice_and_other_transitions_keep_it() {
+    let dir = TempDir::new("device-notice-error");
+    let database = open(&dir);
+    let repository = database.sessions();
+    let kept = repository
+        .create(&new_session(Some("notice-kept")), NOW)
+        .expect("a session is creatable");
+    repository
+        .set_device_notice(&kept.id, &["camera".to_string()])
+        .expect("the notice is writable");
+    repository
+        .set_status(&kept.id, Status::Idle, None, None, NOW + 1)
+        .expect("the update succeeds");
+    assert_eq!(
+        repository
+            .get(&kept.id)
+            .expect("the read succeeds")
+            .expect("the session exists")
+            .device_notice,
+        Some(vec!["camera".to_string()]),
+        "a non-error transition dropped the notice"
+    );
+
+    let failed = repository
+        .create(&new_session(Some("notice-failed")), NOW)
+        .expect("a session is creatable");
+    repository
+        .set_device_notice(&failed.id, &["esp32".to_string()])
+        .expect("the notice is writable");
+    let error = repository
+        .set_status(
+            &failed.id,
+            Status::Error,
+            Some("provisioning_failed"),
+            None,
+            NOW + 2,
+        )
+        .expect("the update succeeds")
+        .expect("the session exists");
+    assert_eq!(
+        error.device_notice, None,
+        "the error transition kept the notice"
+    );
+}
+
+#[test]
+fn clear_device_notice_clears_and_reports_whether_the_row_exists() {
+    let dir = TempDir::new("device-notice-clear");
+    let database = open(&dir);
+    let repository = database.sessions();
+    let created = repository
+        .create(&new_session(Some("notice-clear")), NOW)
+        .expect("a session is creatable");
+    repository
+        .set_device_notice(&created.id, &["esp32".to_string()])
+        .expect("the notice is writable");
+    assert!(
+        repository
+            .clear_device_notice(&created.id)
+            .expect("the clear succeeds")
+    );
+    assert_eq!(
+        repository
+            .get(&created.id)
+            .expect("the read succeeds")
+            .expect("the session exists")
+            .device_notice,
+        None
+    );
+    assert!(
+        repository
+            .clear_device_notice(&created.id)
+            .expect("the second clear succeeds"),
+        "an existing row with no notice still answers exist"
+    );
+    assert!(
+        !repository
+            .clear_device_notice("0000000000000000")
+            .expect("the clear succeeds")
+    );
+}
+
+#[test]
+fn invalid_device_notice_json_is_a_read_error() {
+    let dir = TempDir::new("device-notice-corrupt");
+    let created = open(&dir)
+        .sessions()
+        .create(&new_session(Some("notice-corrupt")), NOW)
+        .expect("a session is creatable");
+    Connection::open(dir.database())
+        .expect("the database is writable")
+        .execute(
+            "UPDATE sessions SET device_notice = 'not json' WHERE id = ?1",
+            [&created.id],
+        )
+        .expect("the row is corruptible");
+    let database = open(&dir);
+    let error = database
+        .sessions()
+        .get(&created.id)
+        .expect_err("a corrupt notice is a read-time error");
+    assert!(matches!(error, RepoError::DeviceNotice(_)), "{error}");
 }
 
 // ---- the demo ------------------------------------------------------------------------

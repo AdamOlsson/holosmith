@@ -1,3 +1,6 @@
+> **Amended by ADR-0225:** an absent host path now triggers device fallback for sessions rather than refusing them;
+> companion devices still refuse. The path remains unseen.
+
 # The broker and cli see the host device tree read-only
 
 Project-owned `[devices]` bindings resolve against the host filesystem from `compose.yaml`'s long-lived containers
@@ -24,10 +27,11 @@ list is maintained in Compose.
 ## D3 — Host paths outside `/dev` stay unseen
 
 The bind adds only the host `/dev` tree to the containers' view. A *host* device path outside `/dev` and outside
-Compose's existing mounts (such as `/var/lib/holosmith/...`) remains invisible to both containerized checks and is still
-refused as absent. Paths inside the broker or CLI container — under a mounted path or in the image — can still exist;
-this decision is about host paths, not container paths. Operators keep host device paths under `/dev`; widening the
-mount to more of the host filesystem is a separate decision.
+Compose's existing mounts (such as `/var/lib/holosmith/...`) remains invisible to both containerized checks.
+**Amended by ADR-0225:** an absent host path now triggers device fallback for sessions rather than refusing them;
+companion devices still refuse. Paths inside the broker or CLI container — under a mounted path or in the image — can
+still exist; this decision is about host paths, not container paths. Operators keep host device paths under `/dev`;
+widening the mount to more of the host filesystem is a separate decision.
 
 ## D4 — Proof
 

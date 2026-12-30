@@ -76,7 +76,9 @@ pub async fn repair(
             // lookup wins, and a refusal never snapshots, evicts or inserts.
             let spec = repair_spec(None);
             return match sessions::slot_for(state, &spec, key, Some(refusal), None).await {
-                Ok((session, inserted)) => sessions::hand_off(state, session, inserted).await,
+                Ok((session, inserted)) => {
+                    sessions::hand_off(state, session, inserted, false).await
+                }
                 Err(error) => error.into_response(),
             };
         }
@@ -106,7 +108,7 @@ pub async fn repair(
             if !inserted {
                 remove_prepared_evidence(state, &id);
             }
-            sessions::hand_off(state, session, inserted).await
+            sessions::hand_off(state, session, inserted, false).await
         }
         Err(error) => {
             remove_prepared_evidence(state, &id);

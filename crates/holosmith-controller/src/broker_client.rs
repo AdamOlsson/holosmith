@@ -514,6 +514,7 @@ struct FakeState {
     operations: Vec<Operation>,
     responses: Vec<(Operation, Outcome)>,
     next_outcome: Option<Outcome>,
+    next_unattached_devices: Option<Vec<String>>,
     next_failure: Option<BrokerError>,
     attach_failure: Option<BrokerError>,
     attach_plan: AttachPlan,
@@ -559,6 +560,13 @@ impl FakeBroker {
     /// Queue the next response regardless of operation.
     pub fn queue(&self, outcome: Outcome) -> &Self {
         self.lock().next_outcome = Some(outcome);
+        self
+    }
+
+    /// Make the next session create report these logical devices as unattached, in order.
+    pub fn unattached_devices_on_next_create(&self, devices: &[&str]) -> &Self {
+        self.lock().next_unattached_devices =
+            Some(devices.iter().map(|device| (*device).to_string()).collect());
         self
     }
 
@@ -650,6 +658,7 @@ impl FakeBroker {
             | Operation::RemoveCompanions { .. } => Outcome::Ok,
             Operation::CreateSession { session } => Outcome::Created {
                 name: format!("s_{}", session.session_id),
+                unattached_devices: Vec::new(),
             },
             Operation::StartSession { session_id } => Outcome::Started {
                 name: format!("s_{session_id}"),
@@ -668,6 +677,7 @@ impl FakeBroker {
             }
             Operation::CreateCompanion { companion, .. } => Outcome::Created {
                 name: companion.name.clone(),
+                unattached_devices: Vec::new(),
             },
             Operation::Inspect { subject, .. } => match subject {
                 holosmith_core::broker_protocol::InspectSubject::Container => {
@@ -727,6 +737,14 @@ impl FakeBroker {
         {
             let (_, outcome) = state.responses.remove(index);
             return map_outcome(outcome);
+        }
+        if let Operation::CreateSession { session } = operation
+            && let Some(unattached_devices) = state.next_unattached_devices.take()
+        {
+            return Ok(Outcome::Created {
+                name: format!("s_{}", session.session_id),
+                unattached_devices,
+            });
         }
         if let Operation::ImageProgress { .. } = operation {
             return Ok(Outcome::ImageProgress {

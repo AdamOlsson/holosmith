@@ -194,6 +194,20 @@ fn run_args(fake: &FakeDocker, name: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("no container {name} was created: {:?}", fake.calls()))
 }
 
+fn last_run_args(fake: &FakeDocker, name: &str) -> Vec<String> {
+    fake.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            DockerCall::CreateContainer {
+                name: recorded,
+                arguments,
+            } if recorded == name => Some(arguments),
+            _ => None,
+        })
+        .next_back()
+        .unwrap_or_else(|| panic!("no container {name} was created: {:?}", fake.calls()))
+}
+
 fn flag_value(arguments: &[String], flag: &str) -> Option<String> {
     arguments
         .windows(2)
@@ -237,7 +251,7 @@ fn session_lifecycle_creates_starts_stops_and_removes_through_the_fake() {
 
     let reply = machine.request(1, Operation::CreateSession { session: request });
     match &reply.outcome {
-        Outcome::Created { name } => assert_eq!(name, "s_0123456789abcdef"),
+        Outcome::Created { name, .. } => assert_eq!(name, "s_0123456789abcdef"),
         other => panic!("expected Created, got {other:?}"),
     }
     let arguments = run_args(&machine.fake, "s_0123456789abcdef");
@@ -643,7 +657,7 @@ fn project_and_companion_images_build_with_one_log_under_the_data_root() {
         )
         .outcome
     {
-        Outcome::Created { name } => assert!(name.contains("firecracker")),
+        Outcome::Created { name, .. } => assert!(name.contains("firecracker")),
         other => panic!("expected Created, got {other:?}"),
     }
     let companion_args = machine
@@ -1251,14 +1265,41 @@ fn policy_refuses_unknown_runtimes_devices_and_bad_session_shape() {
     });
     assert_eq!(code, "invalid_device");
 
-    // A configured device whose host path is absent and one restricted to another project.
+    // A configured device whose host path is absent falls back to creating without it.
     let missing_device = machine.root.join("missing-device");
     machine.set_project_devices("demo", &[("esp32", DeviceBinding::new(&missing_device))]);
     base.devices = vec!["esp32".to_string()];
-    let (code, _) = machine.refused(Operation::CreateSession {
-        session: base.clone(),
-    });
-    assert_eq!(code, "device_absent");
+    match machine
+        .request(
+            1,
+            Operation::CreateSession {
+                session: base.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, "s_0123456789abcdef");
+            assert_eq!(unattached_devices, ["esp32"]);
+        }
+        other => panic!("expected Created with unattached devices, got {other:?}"),
+    }
+    let fallback_args = last_run_args(&machine.fake, "s_0123456789abcdef");
+    assert!(
+        !fallback_args
+            .iter()
+            .any(|word| word == "--device" || word == "--group-add"),
+        "a fallback container carried a device flag: {fallback_args:?}"
+    );
+    machine.request(
+        2,
+        Operation::RemoveSession {
+            session_id: "0123456789abcdef".to_string(),
+        },
+    );
 
     let present = machine.root.join("device");
     std::fs::write(&present, "").expect("device stand-in");
@@ -1540,17 +1581,24 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
     let mut request = machine.session_request("demo", "0123456789abcdef");
     request.runtime = Some("sysbox".to_string());
     request.devices = vec!["esp32".to_string()];
-    assert!(matches!(
-        machine
-            .request(
-                1,
-                Operation::CreateSession {
-                    session: request.clone()
-                }
-            )
-            .outcome,
-        Outcome::Created { .. }
-    ));
+    match machine
+        .request(
+            1,
+            Operation::CreateSession {
+                session: request.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, "s_0123456789abcdef");
+            assert!(unattached_devices.is_empty(), "{unattached_devices:?}");
+        }
+        other => panic!("expected Created, got {other:?}"),
+    }
     let args = run_args(&machine.fake, "s_0123456789abcdef");
     assert_eq!(
         flag_value(&args, "--runtime").as_deref(),
@@ -1567,6 +1615,12 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
         vec!["993".to_string()],
         "{args:?}"
     );
+    machine.request(
+        10,
+        Operation::RemoveSession {
+            session_id: "0123456789abcdef".to_string(),
+        },
+    );
 
     // A mapped host runtime the daemon does not offer is refused, and adding it fixes the same request.
     machine.fake.set_runtimes(["runc"]);
@@ -1580,16 +1634,40 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
     );
     machine.fake.insert_runtime("sysbox-runc");
 
-    // A device the fake filesystem says is absent is refused before Docker is asked to create anything.
+    // A device the fake filesystem says is absent falls back to creating with no requested devices.
     machine.fake.set_device_present(&device_path, false);
-    let (code, sentence) = machine.refused(Operation::CreateSession {
-        session: request.clone(),
-    });
-    assert_eq!(code, "device_absent", "{sentence}");
-    assert!(sentence.contains("esp32"), "{sentence}");
+    match machine
+        .request(
+            11,
+            Operation::CreateSession {
+                session: request.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, "s_0123456789abcdef");
+            assert_eq!(unattached_devices, ["esp32"]);
+        }
+        other => panic!("expected Created with unattached devices, got {other:?}"),
+    }
+    let fallback_args = last_run_args(&machine.fake, "s_0123456789abcdef");
     assert!(
-        sentence.contains("resume or recreate"),
-        "the refusal does not say how a hotplugged device is attached: {sentence}"
+        all_flag_values(&fallback_args, "--device").is_empty(),
+        "{fallback_args:?}"
+    );
+    assert!(
+        all_flag_values(&fallback_args, "--group-add").is_empty(),
+        "{fallback_args:?}"
+    );
+    machine.request(
+        12,
+        Operation::RemoveSession {
+            session_id: "0123456789abcdef".to_string(),
+        },
     );
     machine.fake.set_device_present(&device_path, true);
 
@@ -1675,37 +1753,81 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
         "{default_args:?}"
     );
 
-    // A mapped device is attached at container create, so a stop/remove and resume/recreate while the host path is
-    // absent is refused, and plugging it back in lets the recreate carry the same --device/--group-add again.
+    // A mapped device is attached at container create, so recreating while the host path is absent creates
+    // without it and reports it, and plugging it back in lets the next recreate carry --device/--group-add again.
     let hotplug_id = "0011223344556677";
+    let hotplug_name = format!("s_{hotplug_id}");
     let mut hotplug = machine.session_request("demo", hotplug_id);
     hotplug.runtime = Some("sysbox".to_string());
     hotplug.devices = vec!["esp32".to_string()];
     machine.fake.set_device_present(&device_path, false);
-    let (code, sentence) = machine.refused(Operation::CreateSession {
-        session: hotplug.clone(),
-    });
-    assert_eq!(code, "device_absent", "{sentence}");
+    match machine
+        .request(
+            13,
+            Operation::CreateSession {
+                session: hotplug.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, hotplug_name);
+            assert_eq!(unattached_devices, ["esp32"]);
+        }
+        other => panic!("expected Created with unattached devices, got {other:?}"),
+    }
+    let absent_args = last_run_args(&machine.fake, &hotplug_name);
     assert!(
-        sentence.contains("resume or recreate") && sentence.contains("esp32"),
-        "{sentence}"
+        all_flag_values(&absent_args, "--device").is_empty(),
+        "{absent_args:?}"
+    );
+    assert!(
+        all_flag_values(&absent_args, "--group-add").is_empty(),
+        "{absent_args:?}"
+    );
+    machine.request(
+        14,
+        Operation::RemoveSession {
+            session_id: hotplug_id.to_string(),
+        },
     );
     machine.fake.set_device_present(&device_path, true);
+    match machine
+        .request(
+            15,
+            Operation::CreateSession {
+                session: hotplug.clone(),
+            },
+        )
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, hotplug_name);
+            assert!(unattached_devices.is_empty(), "{unattached_devices:?}");
+        }
+        other => panic!("expected Created, got {other:?}"),
+    }
+    let attached_args = last_run_args(&machine.fake, &hotplug_name);
+    assert_eq!(
+        all_flag_values(&attached_args, "--device"),
+        vec![format!("{0}:{0}", device_path.display())],
+        "{attached_args:?}"
+    );
+    assert_eq!(
+        all_flag_values(&attached_args, "--group-add"),
+        vec!["993".to_string()],
+        "{attached_args:?}"
+    );
     assert!(matches!(
         machine
             .request(
-                4,
-                Operation::CreateSession {
-                    session: hotplug.clone()
-                }
-            )
-            .outcome,
-        Outcome::Created { .. }
-    ));
-    assert!(matches!(
-        machine
-            .request(
-                5,
+                16,
                 Operation::StopSession {
                     session_id: hotplug_id.to_string()
                 }
@@ -1716,7 +1838,7 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
     assert!(matches!(
         machine
             .request(
-                6,
+                17,
                 Operation::RemoveSession {
                     session_id: hotplug_id.to_string()
                 }
@@ -1725,40 +1847,20 @@ fn logical_runtime_and_device_catalogues_resolve_host_runtime_groups_and_refusal
         Outcome::Ok
     ));
     machine.fake.set_device_present(&device_path, false);
-    let (code, _) = machine.refused(Operation::CreateSession {
-        session: hotplug.clone(),
-    });
-    assert_eq!(code, "device_absent");
+    match machine
+        .request(18, Operation::CreateSession { session: hotplug })
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, hotplug_name);
+            assert_eq!(unattached_devices, ["esp32"]);
+        }
+        other => panic!("expected Created with unattached devices, got {other:?}"),
+    }
     machine.fake.set_device_present(&device_path, true);
-    assert!(matches!(
-        machine
-            .request(7, Operation::CreateSession { session: hotplug })
-            .outcome,
-        Outcome::Created { .. }
-    ));
-    let hotplug_name = format!("s_{hotplug_id}");
-    let recreated_args = machine
-        .fake
-        .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            DockerCall::CreateContainer { name, arguments } if name == hotplug_name => {
-                Some(arguments)
-            }
-            _ => None,
-        })
-        .next_back()
-        .expect("the hotplugged session was recreated");
-    assert_eq!(
-        all_flag_values(&recreated_args, "--device"),
-        vec![format!("{0}:{0}", device_path.display())],
-        "{recreated_args:?}"
-    );
-    assert_eq!(
-        all_flag_values(&recreated_args, "--group-add"),
-        vec!["993".to_string()],
-        "{recreated_args:?}"
-    );
 }
 
 #[test]
@@ -1805,7 +1907,7 @@ fn stopping_and_removing_a_session_stops_and_removes_its_companions() {
             )
             .outcome
         {
-            Outcome::Created { name } => {
+            Outcome::Created { name, .. } => {
                 assert!(name.starts_with("c_0123456789abcdef_"), "{name}")
             }
             other => panic!("expected Created, got {other:?}"),
@@ -3393,6 +3495,238 @@ fn a_failed_updater_launch_removes_the_stopped_container_it_left() {
             .iter()
             .any(|call| matches!(call, DockerCall::RemoveContainer { name } if name == UPDATER_CONTAINER_NAME)),
         "the stopped container was not removed: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn device_fallback_drops_every_requested_device_in_request_order() {
+    let machine = Machine::new("device-fallback-all-or-nothing");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let present = machine.root.join("present-device");
+    let absent = machine.root.join("absent-device");
+    std::fs::write(&present, "").expect("device stand-in");
+    machine.set_project_devices(
+        "demo",
+        &[
+            ("present", DeviceBinding::new(&present).gid(993)),
+            ("absent", DeviceBinding::new(&absent)),
+        ],
+    );
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.devices = vec!["present".to_string(), "absent".to_string()];
+    match machine
+        .request(1, Operation::CreateSession { session: request })
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, "s_0123456789abcdef");
+            assert_eq!(unattached_devices, ["present", "absent"]);
+        }
+        other => panic!("expected Created with unattached devices, got {other:?}"),
+    }
+    let args = run_args(&machine.fake, "s_0123456789abcdef");
+    assert!(
+        !args
+            .iter()
+            .any(|word| word == "--device" || word == "--group-add"),
+        "a fallback container carried a device flag: {args:?}"
+    );
+    assert!(machine.fake.container_exists("s_0123456789abcdef"));
+}
+
+#[test]
+fn device_configuration_errors_are_not_masked_by_an_absent_device() {
+    let machine = Machine::new("device-config-before-absence");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let absent = machine.root.join("absent-device");
+    let present = machine.root.join("present-device");
+    std::fs::write(&present, "").expect("device stand-in");
+    machine.set_project_devices(
+        "demo",
+        &[
+            ("absent", DeviceBinding::new(&absent)),
+            (
+                "restricted",
+                DeviceBinding::new(&present).restricted_to(vec!["elsewhere".to_string()]),
+            ),
+        ],
+    );
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.devices = vec!["absent".to_string(), "nope".to_string()];
+    let (code, sentence) = machine.refused(Operation::CreateSession {
+        session: request.clone(),
+    });
+    assert_eq!(code, "unknown_device", "{sentence}");
+    request.devices = vec!["restricted".to_string(), "absent".to_string()];
+    let (code, sentence) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "device_not_allowed", "{sentence}");
+    assert!(
+        !machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::CreateContainer { .. })),
+        "a config refusal still asked Docker to create a container: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn companion_device_failures_remain_hard_refusals() {
+    let machine = Machine::new("companion-device-refusal");
+    let absent = machine.root.join("absent-companion-device");
+    let present = machine.root.join("present-companion-device");
+    std::fs::write(&present, "").expect("device stand-in");
+    machine.set_project_devices(
+        "demo",
+        &[
+            ("absent", DeviceBinding::new(&absent)),
+            (
+                "restricted",
+                DeviceBinding::new(&present).restricted_to(vec!["elsewhere".to_string()]),
+            ),
+        ],
+    );
+    let mut companion =
+        machine.project_with_companion("demo", "fire", "FROM holosmith-base:test\n");
+    companion.devices = vec!["absent".to_string()];
+    let (code, sentence) = machine.refused(Operation::BuildCompanionImage {
+        project: "demo".to_string(),
+        companion: companion.clone(),
+        force: false,
+    });
+    assert_eq!(code, "device_absent", "{sentence}");
+    let (code, sentence) = machine.refused(Operation::CreateCompanion {
+        session_id: "0123456789abcdef".to_string(),
+        project: "demo".to_string(),
+        companion: companion.clone(),
+    });
+    assert_eq!(code, "device_absent", "{sentence}");
+    companion.devices = vec!["absent".to_string(), "restricted".to_string()];
+    let (code, sentence) = machine.refused(Operation::CreateCompanion {
+        session_id: "0123456789abcdef".to_string(),
+        project: "demo".to_string(),
+        companion,
+    });
+    assert_eq!(code, "device_not_allowed", "{sentence}");
+    assert!(
+        !machine
+            .fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, DockerCall::RunDetached { .. })),
+        "a companion device refusal still started a container: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn docker_create_refusal_with_devices_retries_once_without_devices_and_cleans_up() {
+    let machine = Machine::new("device-create-retry");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let device = machine.root.join("device");
+    std::fs::write(&device, "").expect("device stand-in");
+    machine.set_project_devices("demo", &[("esp32", DeviceBinding::new(&device))]);
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.devices = vec!["esp32".to_string()];
+    machine
+        .fake
+        .fail_next_create("device rejected", Some(false));
+    match machine
+        .request(1, Operation::CreateSession { session: request })
+        .outcome
+    {
+        Outcome::Created {
+            name,
+            unattached_devices,
+        } => {
+            assert_eq!(name, "s_0123456789abcdef");
+            assert_eq!(unattached_devices, ["esp32"]);
+        }
+        other => panic!("expected Created with unattached devices, got {other:?}"),
+    }
+    assert_eq!(machine.fake.create_attempts(), 2);
+    let args = last_run_args(&machine.fake, "s_0123456789abcdef");
+    assert!(
+        !args
+            .iter()
+            .any(|word| word == "--device" || word == "--group-add"),
+        "the retried container carried a device flag: {args:?}"
+    );
+    let calls = machine.fake.calls();
+    let removed_at = calls
+        .iter()
+        .position(|call| matches!(call, DockerCall::RemoveContainer { name } if name == "s_0123456789abcdef"))
+        .expect("the half-created container was not removed");
+    let created_at = calls
+        .iter()
+        .position(|call| matches!(call, DockerCall::CreateContainer { name, .. } if name == "s_0123456789abcdef"))
+        .expect("the retried container was not created");
+    assert!(
+        removed_at < created_at,
+        "the half-created container was not removed before the retry: {calls:?}"
+    );
+    assert!(machine.fake.container_exists("s_0123456789abcdef"));
+}
+
+#[test]
+fn no_device_retry_failure_is_returned_and_leaves_no_container() {
+    let machine = Machine::new("device-create-retry-fails");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let device = machine.root.join("device");
+    std::fs::write(&device, "").expect("device stand-in");
+    machine.set_project_devices("demo", &[("esp32", DeviceBinding::new(&device))]);
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.devices = vec!["esp32".to_string()];
+    machine
+        .fake
+        .fail_next_create("first create refused", Some(false));
+    machine.fake.fail_next_create("retry create refused", None);
+    let (code, sentence) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "docker_failed", "{sentence}");
+    assert_eq!(machine.fake.create_attempts(), 2);
+    assert!(
+        !machine.fake.container_exists("s_0123456789abcdef"),
+        "a failed retry left a container behind: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn create_refusal_without_requested_devices_does_not_retry() {
+    let machine = Machine::new("create-no-devices-no-retry");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let request = machine.session_request("demo", "0123456789abcdef");
+    machine.fake.fail_next_create("create refused", Some(false));
+    let (code, _) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "docker_failed");
+    assert_eq!(machine.fake.create_attempts(), 1);
+    assert!(
+        !machine.fake.container_exists("s_0123456789abcdef"),
+        "a failed create left a container behind: {:?}",
+        machine.fake.calls()
+    );
+}
+
+#[test]
+fn validation_fallback_create_failure_does_not_retry() {
+    let machine = Machine::new("fallback-create-fails");
+    machine.project_with_recipe("demo", "FROM holosmith-base:test\n");
+    let absent = machine.root.join("absent-device");
+    machine.set_project_devices("demo", &[("esp32", DeviceBinding::new(&absent))]);
+    let mut request = machine.session_request("demo", "0123456789abcdef");
+    request.devices = vec!["esp32".to_string()];
+    machine.fake.fail_next_create("create refused", None);
+    let (code, _) = machine.refused(Operation::CreateSession { session: request });
+    assert_eq!(code, "docker_failed");
+    assert_eq!(machine.fake.create_attempts(), 1);
+    assert!(
+        !machine.fake.container_exists("s_0123456789abcdef"),
+        "a failed fallback create left a container behind: {:?}",
         machine.fake.calls()
     );
 }

@@ -27,7 +27,8 @@ CREATE TABLE sessions (
     expected_stop   INTEGER NOT NULL DEFAULT 0,
     turn_generation INTEGER NOT NULL DEFAULT 0,
     last_chunk_seq  INTEGER NOT NULL DEFAULT 0,
-    status_fetch    TEXT
+    status_fetch    TEXT,
+    device_notice   TEXT
 );
 CREATE INDEX sessions_status ON sessions (status);
 CREATE INDEX sessions_last_active ON sessions (last_active_at);

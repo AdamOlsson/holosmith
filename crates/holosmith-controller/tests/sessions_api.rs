@@ -678,7 +678,7 @@ async fn a_create_answers_202_with_the_row_and_one_extra_key() {
     let object = body.as_object().expect("the response is an object");
     assert_eq!(
         object.len(),
-        17,
+        18,
         "the response must be the row's columns plus events: {}",
         response.body
     );
@@ -695,6 +695,7 @@ async fn a_create_answers_202_with_the_row_and_one_extra_key() {
         row.status_fetch
             .map(holosmith_controller::images::Fetch::as_str)
     );
+    assert_eq!(body["device_notice"], serde_json::json!(row.device_notice));
     assert_eq!(body["client_key"].as_str(), row.client_key.as_deref());
     assert_eq!(body["network"].as_bool(), Some(row.network));
     assert_eq!(body["created_at"].as_i64(), Some(row.created_at));

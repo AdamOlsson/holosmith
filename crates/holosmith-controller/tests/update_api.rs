@@ -768,8 +768,13 @@ async fn repair_accepts_a_failed_update_and_answers_the_fixed_session_with_evide
     let object = body.as_object().expect("the response is an object");
     assert_eq!(
         object.len(),
-        17,
+        18,
         "the response is the session row plus events: {}",
+        response.body
+    );
+    assert!(
+        body["device_notice"].is_null(),
+        "a repair create carries no device notice: {}",
         response.body
     );
     assert_eq!(body["project"].as_str(), Some("holosmith"));

@@ -235,6 +235,8 @@ pub enum Outcome {
     },
     Created {
         name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unattached_devices: Vec<String>,
     },
     Started {
         name: String,
@@ -722,6 +724,7 @@ mod tests {
             Outcome::Removed { count: 1 },
             Outcome::Created {
                 name: "s_a".to_string(),
+                unattached_devices: vec!["esp32".to_string()],
             },
             Outcome::Started {
                 name: "s_a".to_string(),
@@ -826,6 +829,50 @@ mod tests {
         let read: Request = serde_json::from_str(&json).expect("reads back");
         assert_eq!(read, request);
         assert_eq!(UPDATER_CONTAINER_NAME, "holosmith-updater");
+    }
+
+    #[test]
+    fn created_outcome_reports_unattached_devices_only_when_present() {
+        let plain = Reply {
+            id: 1,
+            outcome: Outcome::Created {
+                name: "s_a".to_string(),
+                unattached_devices: Vec::new(),
+            },
+        };
+        let json = serde_json::to_string(&plain).expect("serialises");
+        assert_eq!(
+            json,
+            r#"{"id":1,"outcome":{"outcome":"created","name":"s_a"}}"#
+        );
+        let read: Reply = serde_json::from_str(&json).expect("reads back");
+        assert_eq!(read, plain);
+
+        let fallback = Reply {
+            id: 2,
+            outcome: Outcome::Created {
+                name: "s_b".to_string(),
+                unattached_devices: vec!["esp32".to_string(), "camera".to_string()],
+            },
+        };
+        let json = serde_json::to_string(&fallback).expect("serialises");
+        assert_eq!(
+            json,
+            r#"{"id":2,"outcome":{"outcome":"created","name":"s_b","unattached_devices":["esp32","camera"]}}"#
+        );
+        let read: Reply = serde_json::from_str(&json).expect("reads back");
+        assert_eq!(read, fallback);
+
+        let defaulted: Reply =
+            serde_json::from_str(r#"{"id":3,"outcome":{"outcome":"created","name":"s_c"}}"#)
+                .expect("unattached_devices defaults");
+        assert_eq!(
+            defaulted.outcome,
+            Outcome::Created {
+                name: "s_c".to_string(),
+                unattached_devices: Vec::new(),
+            }
+        );
     }
 
     #[test]

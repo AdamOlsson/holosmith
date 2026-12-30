@@ -12,7 +12,7 @@ index below, then grep for its `**Term**:` line or read only that term's section
 - [Compose deployment](#compose-deployment): Compose service; Image target; Proxy service; TLS proxy; TLS root; CLI service; Workspace service; Deployment checkout; Updater; Deployment state
 - [Machines and roles](#machines-and-roles): Machine; Machine name; Preflight; Role; Server; Deploy; Service user; Root; Hub; Hub deploy; Deploy half; Deploy report; Tier; Phase line (retired); Progress line (retired); Host registry (retired); Hosts seed (retired); Host probe (retired); Machine trust (retired); Reach (retired); Local (retired); Forwarded request (retired)
 - [Configuration](#configuration): Config; Config source; Project file; Data root; Projects root; Secrets file
-- [Sessions and turns](#sessions-and-turns): Project; Session; Session name; Create; Idempotency key; Sessions screen; New-project sheet; Session screen; Computers screen (retired); Update screen; Update sheet; Update report; Update log; Update repair session; Update repair message; Terminal keys (retired); Sticky Ctrl (retired); Turn (retired); Abort; Turn generation (retired); Turn timeout (retired); State; Trigger; Transition; Stopped; Expected stop; Fetch class; Exit classification; Resume; Live session; Cap; Disk floor; Session disk cap; Evict; Idle stop; Sweeper; Startup reconcile; Stopped-session expiry; Delete flow; Session record; Delete sheet; Kept work; Unsaved work; Drain; Provisioner; Companion; Step; Backend; Container runtime; Device catalogue; Stub backend; Fake pi; Agent process; Agent directory; Host resource; Skill source; Prompt-template source; Delegation extension; Box; Pane; Terminal channel; Mark; Grid; Recording; Chunk; Replay; First bytes; Launch generation; Launch line
+- [Sessions and turns](#sessions-and-turns): Project; Session; Session name; Create; Idempotency key; Sessions screen; New-project sheet; Session screen; Computers screen (retired); Update screen; Update sheet; Update report; Update log; Update repair session; Update repair message; Terminal keys (retired); Sticky Ctrl (retired); Turn (retired); Abort; Turn generation (retired); Turn timeout (retired); State; Trigger; Transition; Stopped; Expected stop; Fetch class; Exit classification; Resume; Live session; Cap; Disk floor; Session disk cap; Evict; Idle stop; Sweeper; Startup reconcile; Stopped-session expiry; Delete flow; Session record; Delete sheet; Kept work; Unsaved work; Drain; Provisioner; Companion; Step; Backend; Container runtime; Device catalogue; Device fallback; Device notice; Stub backend; Fake pi; Agent process; Agent directory; Host resource; Skill source; Prompt-template source; Delegation extension; Box; Pane; Terminal channel; Mark; Grid; Recording; Chunk; Replay; First bytes; Launch generation; Launch line
 - [Dictation](#dictation): Dictation; Dictation service; Terminal bar; Live draft
 - [Events and history](#events-and-history): Event; Seq; Message snapshot (retired); Session log; Event writer; Stream; Last-Event-ID; Stream registry; Keep-alive comment; Coalescing (retired); Usage; Token budget (retired); Record (retired); Transcript (retired)
 - [Work and results](#work-and-results): Worktree; Start lock; Session container; Session shape; Mounts; Refused project; Session branch; Base commit; Ahead; Unmerged; Behind; Target branch; WIP snapshot; WIP ref; Commit author; Project backup; DB backup; Changes view; Changes sheet; Unified diff; Mergeability; Merge; Merge strategy; Temporary merge worktree; Conflict; Publish; Protected name; `touches_ci`
@@ -237,7 +237,7 @@ The deterministic, human-readable name shown for one **session** in the app: der
 _Avoid_: Session label, session title, container name, project name
 
 **Create**:
-One `POST /api/sessions` request: it validates the body, writes a `starting` row and answers 202 with it. Provisioning happens after the answer, never inside it.
+One `POST /api/sessions` request: it validates the body, writes a `starting` row and answers 202 with it. Provisioning happens after the answer, never inside it. A user-initiated create whose provision takes **device fallback** records an unacknowledged **device notice** on the session.
 _Avoid_: Start, launch, new session, create session
 
 **Idempotency key**:
@@ -293,7 +293,8 @@ own actions, plus the **resume** its **Box** offers; a delete is asked for and c
 is `/sessions/<id>` — the one address for a session's terminal — so a reload lands on the same terminal and every
 request the screen makes is made against this machine. Its first answer is `GET /api/sessions/:id` and everything
 after that arrives on the session's stream; the path is read from the address, not from a router. The page does not
-scroll: the pane scrolls its own scrollback and the **Changes sheet** its own body.
+scroll: the pane scrolls its own scrollback and the **Changes sheet** its own body. An unacknowledged **device notice** is
+shown once as a modal until acknowledged; the **sessions screen** never shows it.
 _Avoid_: Detail page, viewer, session viewer
 
 **Computers screen** (retired):
@@ -420,7 +421,8 @@ a session's screen is also an action: the screen resumes it once, on this machin
 after each wait to decide whether the attempt is over, watching or posting again (`resumeAfterWait`), and says what the
 machine said in a `<dialog>` when it cannot come back
 (`resumeFailure`). Its names in the server are `Trigger::Resume`, `http::sessions::resume` and `room_for_resume` for the
-slot it takes.
+slot it takes. A resume requests the session's full device set again and may take **device fallback**, but records no
+**device notice**.
 _Avoid_: Restart, reopen, revive, unpause, wake
 
 **Live session**:
@@ -599,8 +601,9 @@ _Avoid_: Launcher, bootstrapper
 **Companion**:
 One project-defined container declared in a project's **Project file** under `[[companion]]`: a unique `name`, a
 `dockerfile` path confined to the project, and optional logical `runtime` and `devices`. Every declared companion starts
-with every session of that project, joined to `agents_<id>` with its name as the network alias; a start failure refuses
-the create and rolls the partial resources back, and stop/delete/resume carry the companions with the session, as does
+with every session of that project, joined to `agents_<id>` with its name as the network alias; a start failure —
+including a device attachment failure — refuses the create and rolls the partial resources back (**device fallback**
+does not apply to companions), and stop/delete/resume carry the companions with the session, as does
 a natural agent exit (the companions stop). Its image is `hs-<project>-<name>:<digest>` built under the same
 machine/per-image locks and `<data>/images` log as a project image; the digest is the SHA-256 of the length-prefixed
 repository name (`hs-<project>-<name>`), the length-prefixed recipe bytes and the base image's tag. There are no
@@ -638,11 +641,26 @@ A project's `[devices]` table in its **Project file**, a `DeviceCatalog` mapping
 to an approved **DeviceBinding**: an absolute host `path`, an optional `gid` added as `--group-add`, and an optional
 `projects` allow-list. The project's `[session] devices` and a companion's `devices` select logical names from that
 table; the broker resolves each for the project against the container's view of the host filesystem (host `/dev` mounted
-read-only) to a `ResolvedDevice`, passes `--device <path>:<path>`, and refuses an unknown, restricted or absent device.
-A device is attached at create, so a hotplugged one needs a **resume** or recreate. `doctor --quick` prints the bindings
-and requests and reports a problem as `info`; `doctor --full` reports it as `fail` (ADR-0193, ADR-0216, ADR-0218).
+read-only) to a `ResolvedDevice`, passes `--device <path>:<path>`, and refuses an unknown or restricted device. An
+absent device triggers **device fallback** for a session; a companion's devices still refuse. A device is attached at
+create, so a hotplugged one needs a **resume** or recreate. `doctor --quick` prints the bindings
+and requests and reports a problem as `info`; `doctor --full` reports it as `fail` (ADR-0193, ADR-0216, ADR-0218,
+ADR-0225).
 _Avoid_: Device list, device config, host device path (when a logical device name is meant), catalogue (alone — say
 **runtime catalogue** or **device catalogue**)
+
+**Device fallback**:
+The provision-time rule that a session starts without any of its requested devices when attaching them fails
+operationally, rather than refusing the session; a device selection error still refuses it. It applies on every
+provision and is all-or-nothing: one attempt with the full requested set, and a failure drops every requested device
+(ADR-0225).
+_Avoid_: Partial attach, best-effort devices, device retry
+
+**Device notice**:
+The one-shot warning on a new session created through **device fallback**, naming the omitted logical devices in
+requested order until acknowledged; it is not raised by a **resume**, startup recovery or update repair and clears on
+session error (ADR-0225).
+_Avoid_: Device error, device toast, warning banner
 
 **Stub backend**:
 A session backend that performs the lifecycle without Docker, git or a real agent: a provisioning step is a delay and a
@@ -1362,7 +1380,7 @@ Retired with the migration framework; there is no migration sequence or expand/c
 _Avoid_: Cleanup script, destructive migration, breaking migration
 
 **Schema version**:
-`SCHEMA_VERSION = 11`: the version of the one embedded `schema.sql`, which `version` reports and the database records
+`SCHEMA_VERSION = 12`: the version of the one embedded `schema.sql`, which `version` reports and the database records
 in `schema_version`. A missing or empty database creates the schema and records that version in one transaction; a
 database recording another version is refused before any write with the sentence naming the database path, the
 recorded version, the schema this build uses and the data directory to delete and recreate (`state::schema::mismatch_sentence`).
